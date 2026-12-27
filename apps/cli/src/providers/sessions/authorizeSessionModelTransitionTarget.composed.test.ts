@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSessionModelTransitionRpc } from '@/agent/runtime/session/loop/createSessionModelTransitionRpc';
+import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -28,13 +30,13 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 
-import { authorizeSessionModelTransitionProviderTargetWithLease, resolveSessionModelTransitionAuthorizationRoute } from './authorizeSessionModelTransitionTarget';
+import { authorizeSessionModelTransitionProviderTargetWithLease, createSessionModelTransitionAuthorizer, resolveSessionModelTransitionAuthorizationRoute } from './authorizeSessionModelTransitionTarget';
 import {
   resolveProviderAuthorizationApplyPolicyForActiveBinding,
   sameProviderAuthorizationRuntimeBindingDimensions,
 } from './providerAuthorizationApplyPolicy';
-import type {
-  AuthorizedSessionModelTransitionTarget,
+import {
+  createSessionModelTransitionCoordinator, type AuthorizedSessionModelTransitionTarget,
 } from './sessionModelTransitionCoordinator';
 
 const contributionKey = 'happier.provider.cliproxyapi/cliproxyapi';
@@ -284,7 +286,9 @@ describe('real Claude registry Provider transition authorization composition', (
     const activeTarget: AuthorizedSessionModelTransitionTarget = {
       selection: activeHaiku.selection,
       policy: 'live',
-      providerBinding: null,
+      providerBinding: projectAgentSessionProviderBindingV1({
+        metadata: activeHaiku.authorization.sessionBindingMetadata, materialization: { v: 1, kind: 'spawnEnv' },
+      }),
       sessionBindingMetadata:
         activeHaiku.authorization.sessionBindingMetadata,
       runtimeBindingBasis:
@@ -364,10 +368,14 @@ describe('real Claude registry Provider transition authorization composition', (
       modelSettingsMutation: async () => { throw new Error('Transition must not mutate Model Settings'); },
     });
     let custodianAccountId = accountId;
+    let commandProjectionCount: number | undefined;
     // Replace the authenticated transport. The selected Machine still uses its real source catalog owner.
     transport.call.mockImplementation(async (call) => {
       expect(call).toMatchObject({ machineId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, credentials });
       if (!call.signal) throw new Error('Expected the transition admission lifetime');
+      if (commandProjectionCount !== undefined && ++commandProjectionCount > 1) {
+        throw new Error('The saved model projection was already admitted');
+      }
       return models.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(call.request), call.signal, {
         signal: call.signal,
         machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId,
@@ -385,6 +393,38 @@ describe('real Claude registry Provider transition authorization composition', (
     expect(entryTarget).toMatchObject({ selection: entrySelection, policy: 'live',
       model: { id: sonnet.id }, sessionBindingMetadata: { connectionId },
       runtimeBindingBasis: { connectionId, agentTargetKey } });
+    const lifetime = new AbortController();
+    const transitionAuthorizer = createSessionModelTransitionAuthorizer({
+      signal: lifetime.signal, sessionId: 'session-active-haiku', machineId, agentId: 'claude',
+      agentTargetKey, nativeModelApplyPolicy: 'live', readActiveTarget: () => activeTarget,
+      authorizeProviderTarget: (input, signal) => authorizeSessionModelTransitionProviderTargetWithLease({
+        sessionId: 'session-active-haiku', machineId, agentId: 'claude', agentTargetKey, lease, input, signal,
+      }),
+    });
+    const applyRuntime = vi.fn(async () => ({ status: 'applied' as const }));
+    const publishActive = vi.fn(async (_target: AuthorizedSessionModelTransitionTarget) => {});
+    const coordinator = createSessionModelTransitionCoordinator({
+      runId: 'claude-run', agentTargetKey, initialActiveTarget: activeTarget, initialActiveTargetConfirmed: true,
+      readModelSelectionIntent: () => null, isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
+      authorize: transitionAuthorizer, applyRuntime, publishActive, publishIntent: async () => ({ accepted: true, updatedAt: 1 }),
+      revokeActiveSelectionProof: async () => {}, fencePromptAdmission: async () => {}, clearPromptAdmission: async () => {},
+      transferPromptAdmission: async () => { throw new Error('The immediate command has no prompt'); },
+    });
+    const rpc = createSessionModelTransitionRpc({
+      signal: lifetime.signal, readAuthorityPreparation: async () => ({ status: 'claimed' }),
+    });
+    rpc.settle(coordinator);
+    commandProjectionCount = 0;
+    try {
+      const result = await rpc.handler({ v: 1, selection: entrySelection, applyTiming: 'immediate' });
+      expect.soft(commandProjectionCount).toBe(1);
+      expect(result).toMatchObject({ ok: true, status: 'applied', activeSelection: entrySelection });
+      expect(applyRuntime).toHaveBeenCalledOnce();
+      expect(publishActive).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selection: entrySelection }));
+    } finally {
+      commandProjectionCount = undefined;
+      await coordinator.dispose();
+    }
     custodianAccountId = 'another-account';
     await expect(authorizeEntry()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
     } finally {

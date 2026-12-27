@@ -1,13 +1,14 @@
 import { sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from './read';
-import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '../operationLifetime';
+import { awaitWithinProviderOperation, createProviderOperationLifetime, ProviderOperationAbandonedError,
+  type ProviderOperationLifetime } from '../operationLifetime';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { randomUUID } from 'node:crypto';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { beginActiveProviderConnectionsCatalogRefresh, commitActiveProviderConnectionsCatalog,
-  getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+  getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, subscribeActiveAccountLifetimeChanges } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { sameProviderConnectionsCatalogAuthority } from '@/providers/lifecycle/currentAccountSettingsSnapshot';
 import { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation, observeProviderCatalogPhase,
@@ -80,10 +81,7 @@ function readProviderConnectionsCatalogForCli(input: CliCatalogInput, reobserve:
     };
     // Readiness belongs to the refresh, including an equal-row publication
     // which intentionally produces no broad Account notification.
-    const completion = refresh(refreshInput, reobserve ? 'reobserve' : 'read', observeReadable);
-    // Source preference handoff still precedes this publication; optional
-    // history maintenance remains with the loader without holding admission.
-    const result = await Promise.race([completion, readable]);
+    const result = await refresh(refreshInput, reobserve ? 'reobserve' : 'read', { observe: observeReadable, ready: readable });
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
     if (input.operationContext && !await input.operationContext.isCurrent()) return { status: 'unavailable', reason: 'scope-retired' };
     const admitted = readSnapshot();
@@ -103,7 +101,10 @@ export function refreshActiveProviderConnectionsCatalog(input: RefreshInput,
   return refresh(input, options?.afterChange === true ? 'change' : 'read');
 }
 
-function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 'read', onReadable?: () => void): Promise<ProviderConnectionsCatalogSnapshotV1> {
+function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 'read', publication?: Readonly<{
+  observe(): void;
+  ready: Promise<ProviderConnectionsCatalogSnapshotV1>;
+}>): Promise<ProviderConnectionsCatalogSnapshotV1> {
   const context = input.operationContext;
   const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -111,7 +112,25 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
   const readSnapshot = () => context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   const current = () => readSnapshot()?.scopeKey === scopeKey
     && (context ? context.credentials.token === input.credentials.token : getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken);
-  if (!current() || input.signal?.aborted) return Promise.resolve({ status: 'unavailable', reason: 'scope-retired' });
+  if (!current()) return Promise.resolve({ status: 'unavailable', reason: 'scope-retired' });
+  if (input.signal?.aborted) return Promise.resolve({ status: 'unavailable', reason: 'cancelled' });
+  const waitForResult = async (completion: Promise<ProviderConnectionsCatalogSnapshotV1>, readers?: Set<() => void>): Promise<ProviderConnectionsCatalogSnapshotV1> => {
+    if (publication) readers?.add(publication.observe);
+    // Source preference handoff precedes readable publication. Optional history
+    // maintenance stays with the loader after the waiter has settled.
+    const result = publication ? Promise.race([completion, publication.ready]) : completion;
+    try {
+      return await (context || !input.signal ? result
+        : awaitWithinProviderOperation(result, createProviderOperationLifetime({ signal: input.signal })));
+    } catch (error) {
+      if (error instanceof ProviderOperationAbandonedError && error.reason === 'cancelled') {
+        return { status: 'unavailable', reason: current() ? 'cancelled' : 'scope-retired' };
+      }
+      throw error;
+    } finally {
+      if (publication) readers?.delete(publication.observe);
+    }
+  };
   const previousCatalog = readSnapshot()?.providerConnectionsCatalog;
   const sourceCleanupPending = previousCatalog?.status === 'ready' && previousCatalog.cleanup?.status === 'cleanup-pending';
   const existing = context ? undefined : pending.get(key);
@@ -121,14 +140,17 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
     if (intent === 'change') {
       reloadAfterPending.add(key); beginActiveProviderConnectionsCatalogRefresh({ scopeKey, lifetimeToken });
     }
-    if (onReadable) existing.readers.add(onReadable);
-    return existing.completion;
+    return waitForResult(existing.completion, existing.readers);
   }
   if (!context && (intent !== 'reobserve' || readSnapshot()?.providerConnectionsCatalog?.status !== 'ready')) {
     beginActiveProviderConnectionsCatalogRefresh({ scopeKey, lifetimeToken });
   }
-  const store = context ? createCliProviderConnectionsStoreForOperation({ operationContext: context, signal: input.signal })
-    : createCliProviderConnectionsStore(input);
+  // An ambient refresh belongs to the Account even if every current waiter leaves.
+  const accountLifetime = context ? undefined : new AbortController();
+  const stopWatchingAccount = accountLifetime && subscribeActiveAccountLifetimeChanges(() => accountLifetime.abort());
+  const refreshSignal = accountLifetime?.signal ?? input.signal;
+  const store = context ? createCliProviderConnectionsStoreForOperation({ operationContext: context, signal: refreshSignal })
+    : createCliProviderConnectionsStore({ ...input, signal: refreshSignal });
   const publish = async (catalog: ProviderConnectionsCatalogSnapshotV1) => {
     if (!current() || context && !await context.isCurrent()) return false;
     const expectedSettingsVersion = readSnapshot()?.settingsVersion;
@@ -150,7 +172,7 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
             if (!context && reloadAfterPending.has(key)) return;
             const admitted = readSnapshot()?.providerConnectionsCatalog;
             publishedReady = admitted?.status === 'ready' ? admitted : ready;
-            if (context) onReadable?.();
+            if (context) publication?.observe();
             else {
               const request = pending.get(key);
               if (request) {
@@ -165,7 +187,7 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
           }
         }, hasPendingCleanup: () => !context && pending.get(key)?.completion === work && reloadAfterPending.has(key) });
       } catch (error) {
-        catalog = projectProviderCatalogReadFailure(error, input.signal);
+        catalog = projectProviderCatalogReadFailure(error, refreshSignal);
       }
       if (!current()) return { status: 'unavailable', reason: 'scope-retired' };
       if (!context && publishedReady) {
@@ -184,10 +206,12 @@ function refresh(input: RefreshInput, intent: 'read' | 'reobserve' | 'change' = 
       return catalog;
     }
   })().finally(() => {
+    stopWatchingAccount?.();
     if (pending.get(key)?.completion === work) { pending.delete(key); reloadAfterPending.delete(key); }
   });
-  if (!context) pending.set(key, { completion: work, readers: new Set(onReadable ? [onReadable] : []) });
-  return work;
+  const readers = context ? undefined : new Set<() => void>();
+  if (readers) pending.set(key, { completion: work, readers });
+  return waitForResult(work, readers);
 }
 
 /** The incumbent Account-change observer reopens only an already-demanded catalog. */

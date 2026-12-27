@@ -41,6 +41,21 @@ import {
   type ProviderOperationLifetime,
 } from '../operationLifetime';
 import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
+
+async function closeManagedCatalogLaunch(launch: Readonly<{ close(): Promise<void> }>): Promise<void> {
+  try {
+    await launch.close();
+  } catch (error) {
+    const { errorClass, errorCode } = readUnexpectedActionErrorDiagnosticV1(error);
+    try {
+      logger.warnLocalFile('[Provider] Managed catalog cleanup failed', { errorClass, errorCode });
+    } catch {
+      // Diagnostic output cannot replace the catalog outcome.
+    }
+  }
+}
 
 export type ProviderProbeEndpoint = Readonly<{
   endpointTemplateId: string;
@@ -468,6 +483,49 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       const contributedParsers = input.contributedCatalogParsers;
       const operationScope = input.operationScope;
       const catalogParsers = contributedParsers?.parsersByFormat;
+      type FailedCatalogAuthorization = Readonly<{
+        ticket: TTicket;
+        request: ProviderProbeAuthorizationRequest;
+        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1;
+      }>;
+      const markFailedCatalogObservation = (
+        catalogFingerprint: ReturnType<typeof createProviderCatalogFingerprintV1>,
+        failedAuthorizations: readonly FailedCatalogAuthorization[],
+        isRuntimeCurrent?: () => boolean,
+      ) => {
+        const failedAt = now();
+        const attemptedAuthorizationFingerprints = new Set(
+          failedAuthorizations.map((authorization) => authorization.observationAuthorizationFingerprint),
+        );
+        return updateAuthorized(failedAuthorizations, (state) => {
+          if (isRuntimeCurrent?.() === false) {
+            throw new ProviderProbeCommitAuthorizationError(
+              createProviderErrorV1('provider_authorization_changed', { connectionId, machineId }),
+            );
+          }
+          return {
+            ...state,
+            catalogs: state.catalogs.map((previous) => {
+              if (previous.key.machineId !== machineId
+                || previous.key.connectionId !== connectionId
+                || previous.key.catalogFingerprint !== catalogFingerprint
+                || !attemptedAuthorizationFingerprints.has(previous.key.observationAuthorizationFingerprint)
+                || !previous.state.snapshot) return previous;
+              return {
+                ...previous,
+                state: {
+                  catalogObservationId: previous.state.catalogObservationId,
+                  ...applyProviderCatalogRefreshV1(
+                    { snapshot: previous.state.snapshot, staleProbeModels: previous.state.staleProbeModels },
+                    { status: 'failed', failedAt },
+                  ),
+                },
+                lastAccessedAt: failedAt,
+              };
+            }),
+          };
+        }, operationScope);
+      };
       if (input.managedSources) {
         if (input.mode === 'health') return { status: 'not_supported' };
         if (!dependencies.managedCatalogRuntime) {
@@ -592,7 +650,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           // finishes after the admitted operation retires, release the exact
           // launch rather than abandoning SVC09 custody.
           void launchPromise.then(async (late) => {
-            if (late.ok) await late.close();
+            if (late.ok) await closeManagedCatalogLaunch(late);
           }, () => {});
           if (error instanceof ProviderOperationAbandonedError) {
             if (error.reason === 'cancelled') throw new ProviderProbeCancelledError();
@@ -781,6 +839,10 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               if (fallback.error) lastError = fallback.error;
             }
           }
+          if (lastError) {
+            const staleCommitError = await markFailedCatalogObservation(catalogFingerprint, failedAuthorizations, launched.isCurrent);
+            if (staleCommitError) return { status: 'error', error: staleCommitError };
+          }
           return {
             status: 'error',
             error: lastError ?? createProviderErrorV1('provider_probe_response_invalid', {
@@ -788,20 +850,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
               machineId,
             }),
           };
-        } catch (error) {
-          if (error instanceof ProviderProbeCancelledError) throw error;
-          throw error;
         } finally {
-          await launched.close();
+          await closeManagedCatalogLaunch(launched);
         }
       }
       const { requests, catalogFingerprint } = resolveProviderProbeRequests(input);
       let lastError: ProviderErrorV1 | undefined;
-      const failedAuthorizations: Array<Readonly<{
-        ticket: TTicket;
-        request: ProviderProbeAuthorizationRequest;
-        observationAuthorizationFingerprint: ProviderObservationAuthorizationFingerprintV1;
-      }>> = [];
+      const failedAuthorizations: FailedCatalogAuthorization[] = [];
 
       const authorizeRequest = async (request: ResolvedProviderProbeRequest) => {
         const authorizationRequest: ProviderProbeAuthorizationRequest = {
@@ -1111,31 +1166,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
         if (fallback.error) lastError = fallback.error;
       }
 
-      const failedAt = now();
-      const attemptedAuthorizationFingerprints = new Set(
-        failedAuthorizations.map((authorization) => authorization.observationAuthorizationFingerprint),
-      );
-      const staleCommitError = await updateAuthorized(failedAuthorizations, (state) => ({
-        ...state,
-        catalogs: state.catalogs.map((previous) => {
-          if (previous.key.machineId !== machineId
-            || previous.key.connectionId !== connectionId
-            || previous.key.catalogFingerprint !== catalogFingerprint
-            || !attemptedAuthorizationFingerprints.has(previous.key.observationAuthorizationFingerprint)
-            || !previous.state.snapshot) return previous;
-          return {
-            ...previous,
-            state: {
-              catalogObservationId: previous.state.catalogObservationId,
-              ...applyProviderCatalogRefreshV1(
-                { snapshot: previous.state.snapshot, staleProbeModels: previous.state.staleProbeModels },
-                { status: 'failed', failedAt },
-              ),
-            },
-            lastAccessedAt: failedAt,
-          };
-        }),
-      }), operationScope);
+      const staleCommitError = await markFailedCatalogObservation(catalogFingerprint, failedAuthorizations);
       if (staleCommitError) return { status: 'error', error: staleCommitError };
       return { status: 'error', error: lastError };
     },

@@ -1244,6 +1244,68 @@ it('uses the admitted Provider catalog mode for opening an absent row source whi
   expect(reads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(4);
 });
 
+it.each(['caller-cancelled', 'scope-retired'] as const)('settles a shared Provider read on %s', async (outcome) => {
+  const credentials = { token: 'provider-shared-read-owner', encryption: null };
+  const scopeKey = resolveAccountSettingsScopeKey(credentials);
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey };
+  setActiveAccountSettingsSnapshot(snapshot);
+  let releaseRow!: () => void;
+  const rowHeld = new Promise<void>(resolve => { releaseRow = resolve; });
+  let enteredRow!: () => void;
+  const rowStarted = new Promise<void>(resolve => { enteredRow = resolve; });
+  let rowReads = 0;
+  let rowSignal: AbortSignal | undefined;
+  vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/entity-rows/provider-connections') {
+      rowReads++;
+      if (config?.signal instanceof AbortSignal) rowSignal = config.signal;
+      enteredRow();
+      const signal = rowSignal;
+      let cancel!: () => void;
+      const aborted = new Promise<never>((_, reject) => { cancel = () => reject(new CanceledError()); });
+      signal?.addEventListener('abort', cancel, { once: true });
+      try { await Promise.race([rowHeld, aborted]); }
+      finally { signal?.removeEventListener('abort', cancel); }
+      return { status: 200, data: { status: 'present', revision: 7,
+        content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
+    }
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 4, content: { t: 'plain', v: {} } } };
+    const historyResponse = emptyAccountSettingsHistoryCaptureResponse(path);
+    if (historyResponse) return historyResponse;
+    throw new Error(`Unexpected Provider HTTP boundary: ${path}`);
+  });
+  const caller = new AbortController();
+  const initiator = refreshProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey, credentials, signal: caller.signal });
+  await rowStarted;
+  const survivor = refreshProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey, credentials });
+  let settled: Awaited<typeof initiator> | undefined;
+  void initiator.then(result => { settled = result; });
+  try {
+    if (outcome === 'caller-cancelled') {
+      caller.abort();
+      await vi.waitFor(() => expect(settled).toEqual({ status: 'unavailable', reason: 'cancelled' }));
+      expect(rowSignal?.aborted).toBe(false);
+      releaseRow();
+      await expect(survivor).resolves.toMatchObject({ status: 'ready', revision: 7 });
+      expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({ status: 'ready', revision: 7 });
+    } else {
+      setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: 'replacement', settingsVersion: 1 });
+      expect(rowSignal?.aborted).toBe(true);
+      await expect(survivor).resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
+      await expect(initiator).resolves.toEqual({ status: 'unavailable', reason: 'scope-retired' });
+      expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toBeUndefined();
+    }
+    expect(rowReads).toBe(1);
+  } finally {
+    releaseRow();
+    await Promise.allSettled([initiator, survivor]);
+  }
+});
+
 it('opens keyless Plain Provider rows and refuses a late row from a retired Account lifetime', async () => {
   const credentials = { token: 'provider-catalog-owner', encryption: null };
   const scopeKey = resolveAccountSettingsScopeKey(credentials);

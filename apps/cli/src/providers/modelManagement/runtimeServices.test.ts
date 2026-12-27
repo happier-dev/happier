@@ -66,6 +66,7 @@ import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
 import * as providerContributions from '@/providers/registry/contributions';
 import {
   resolveProviderProbeAuthorization,
@@ -214,6 +215,65 @@ it('reads the CLI-refreshed Provider catalog through all three Machine-selected 
     process.exitCode = previousExitCode;
     await fixture.cleanup();
   }
+});
+
+it('retains the active probe-only model for a local launch after the managed gateway becomes unavailable', async () => {
+  const fixture = await createManagedRunLaunchFixture({ probeCatalog: true });
+  try {
+    const { machineId, agentTargetKey, record, snapshot, providerSettings, contributes } = fixture;
+    const resolveManagedPurposeBindingIntent = async (): Promise<never> => {
+      throw new Error('This gateway declares no Connected Account purposes');
+    };
+    let modelIds = ['retained', 'removed'];
+    let status = 200;
+    const services = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir: fixture.happyHomeDir, registry: contributes,
+      featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...fixture.lease, release: async () => {} }),
+      resolveManagedPurposeBindingIntent,
+      // Simulate only the supervised gateway process and its HTTP transport.
+      managedCatalogRuntime: { launch: async () => ({
+        ok: true, endpointUrl: () => 'http://127.0.0.1:45123/v1', isCurrent: () => true, close: async () => {},
+        access: { request: async () => ({
+          status, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ object: 'list', data: modelIds.map(id => ({ id, object: 'model' })) })).body,
+        }) },
+      }) },
+      modelSettingsMutation: async () => { throw new Error('A catalog read cannot mutate settings'); },
+    });
+    const connectionId = record.connectionId;
+    const modelRequest = { machineId, connectionId };
+    const probe = () => services.probe(modelRequest);
+    const signal = new AbortController().signal;
+    const select = (modelId: string) => resolveProviderRuntimeCatalogSelectionObservation(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+      machineId, accountSettings: snapshot.settings, providerSettings, registry: contributes,
+      dnsEvidenceByEndpointUrl: new Map(),
+      resolveManagedPurposeBindingIntent, runtimeStateStore: services.runtimeStore,
+      readModelProjection: (request, readSignal) => services.projectModels(request, readSignal),
+      signal,
+    }));
+
+    const initial = await probe();
+    expect(initial, JSON.stringify(initial)).toMatchObject({ status: 'success', models: expect.arrayContaining([
+      expect.objectContaining({ id: 'retained' }), expect.objectContaining({ id: 'removed' }),
+    ]) });
+    modelIds = ['retained'];
+    const refreshed = await probe();
+    expect(refreshed).toMatchObject({ status: 'success', models: [expect.objectContaining({ id: 'retained' })] });
+    expect((await services.runtimeStore.read()).catalogs[0]?.state.staleProbeModels).toMatchObject([{ id: 'removed' }]);
+    status = 503;
+    await expect(probe()).resolves.toMatchObject({ status: 'error', error: { code: 'provider_endpoint_unavailable' } });
+    const saved = await services.projectModels({ machineId, agentTargetKey, mode: 'management',
+      sourceConnectionId: connectionId, refreshPolicy: 'current_only' });
+    expect.soft(saved).toMatchObject({ status: 'success', groups: [{
+      rows: expect.arrayContaining([expect.objectContaining({
+        descriptor: expect.objectContaining({ id: 'retained' }), catalog: expect.objectContaining({ stale: true }),
+      })]),
+    }] });
+    await expect(select('retained')).resolves.toMatchObject({ model: { id: 'retained' }, loadState: 'unknown' });
+    await expect(select('removed')).rejects.toMatchObject({ code: 'provider_model_not_found' });
+  } finally { await fixture.cleanup(); }
 });
 
 it('reconciles an admitted binding for a credentialless external connection on this Machine', async () => {
@@ -558,7 +618,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
   }
 });
 
-it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its pending catalog HTTP read', async custody => {
+it.each(['owner', 'joined'] as const)('cancels %s broker eligibility while the Account catalog read continues', async custody => {
   const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [] } });
   const credentials = { token: 'eligibility-cancellation', encryption: null };
   const snapshot = providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1);
@@ -605,7 +665,7 @@ it.each(['owner', 'joined'] as const)('cancels %s broker eligibility inside its 
     await vi.waitFor(() => expect(readCredentials).toHaveBeenCalledTimes(1));
     controller.abort();
     await vi.waitFor(() => expect(settled).toBe(true));
-    expect(transportAborted).toBe(custody === 'owner');
+    expect(transportAborted).toBe(false);
     await expect(eligibility).resolves.toMatchObject({ status: 'unavailable' });
   } finally { releaseRow(); await eligibility; await maintenance; await runtime.dispose(); }
 });
@@ -618,7 +678,7 @@ async function runtimeStoreWithState(state = createEmptyProviderRuntimeStateFile
   return store;
 }
 
-it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered Provider %s handler inside its pending Home catalog read', async operation => {
+it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered Provider %s handler while the Account catalog read continues', async operation => {
   const credentials = { token: 'provider-read-cancellation', encryption: null };
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
     scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), providerConnectionsCatalog: undefined });
@@ -672,7 +732,7 @@ it.each(['projection', 'manualAdd', 'models'] as const)('cancels the registered 
     await Promise.race([rowEntered, pending.then(result => { throw new Error(`Settled before Home read: ${JSON.stringify(result)}`); })]);
     controller.abort();
     await vi.waitFor(() => expect(settled).toBe(true));
-    expect(transportSignal?.aborted).toBe(true);
+    expect(transportSignal?.aborted).toBe(false);
     await expect(pending).resolves.toMatchObject({ error: { name: 'ProviderOperationAbandonedError', reason: 'cancelled' } });
   } finally { releaseRow(); await pending; }
 });

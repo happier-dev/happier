@@ -1596,6 +1596,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (armedSelection && !isDeepStrictEqual(armedSelection.ref, proposal.modelRef)) armedSelection = null;
 
     const previousTarget = activeTarget;
+    // An immediate command applies the same live binding admitted above.
+    // Publisher permission and observed runtime drift still govern the effect.
+    const admittedLiveTarget = proposal.source === 'command'
+      && target !== previousTarget && target.policy === 'live'
+      && previousTarget.providerBinding !== null && target.providerBinding !== null
+      && target.selection.providerConnectionId !== null
+      && target.selection.modelId !== previousTarget.selection.modelId ? target : null;
     const previousModel = proposal.runWithActiveSelection ? readTransitionModelRef(previousTarget) : undefined;
     if (!activeFenceEpochId) {
       const epochId =
@@ -1622,7 +1629,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // Restart-only targets have no materialized binding yet. The replacement
     // factory admits that binding before apply/publication; checking the
     // unopened target here would refuse every changed model before restart.
-    if (target.policy !== 'restart_session'
+    if (target !== admittedLiveTarget && target.policy !== 'restart_session'
       && (target.selection.providerConnectionId !== null || target.providerBinding !== null)) {
       const authorizationStillCurrent =
         await targetAuthorizationStillCurrent(target);
@@ -1905,7 +1912,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
 
     try {
-      if (target.selection.providerConnectionId !== null || target.providerBinding !== null) {
+      if ((target !== admittedLiveTarget || applied.status === 'deferred')
+        && (target.selection.providerConnectionId !== null || target.providerBinding !== null)) {
         const authorizationStillCurrent =
           await targetAuthorizationStillCurrent(target);
         if (!isCurrent()) {
@@ -1939,7 +1947,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (runtimeObservedDriftModelId !== null) {
         throw new Error('runtime_model_drift_observed_during_publication');
       }
-      if (applied.status === 'applied') {
+      if (applied.status === 'applied' && target !== admittedLiveTarget) {
         const authorization = await targetAuthorizationStillCurrent(target);
         if (!authorization.current) {
           throw Object.assign(new Error('provider_authorization_changed_during_publication'), { failureCause: authorization.failureCause });

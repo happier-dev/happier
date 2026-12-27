@@ -146,6 +146,8 @@ async function readProviderRuntimeCatalogSelectionProjection(
   localPurposeBindings?: QualifiedConnectedAccountPurposeBindingsV1,
 ): Promise<ProviderRuntimeCatalogSelectionObservation | null> {
   const connectionId = record.connectionId;
+  const local = machineId === input.machineId;
+  const managed = record.deployment.kind === 'managedLocal';
   const unavailable = () => createProviderErrorV1('provider_endpoint_unavailable', { connectionId, machineId });
   if (!input.readModelProjection || !input.signal) throw unavailable();
   input.signal.throwIfAborted();
@@ -156,7 +158,7 @@ async function readProviderRuntimeCatalogSelectionProjection(
       connectionId: record.connectionId, expectedConnectionSecurityFingerprint: record.connectionSecurityFingerprint,
       agentTargetKey: input.selection.ref.agentTargetKey, refreshPolicy: 'current_only' }),
     // Another Machine may lack this Agent. This one has it, and only its Agent projection covers a Provider without a key.
-    ...(machineId === input.machineId ? {} : { sourceCatalog: true as const }) }, input.signal,
+    ...(local ? {} : { sourceCatalog: true as const }) }, input.signal,
   ));
   input.signal.throwIfAborted();
   if (response.status === 'error') throw response.error;
@@ -168,15 +170,19 @@ async function readProviderRuntimeCatalogSelectionProjection(
   if (!group) throw unavailable();
   if (!group.authorization.authorized) throw group.authorization.error;
   const requestedIds = new Set([input.selection.ref.modelId, ...(input.additionalModelIds ?? [])]);
-  const selected = group.rows.filter(row => requestedIds.has(row.ref.modelId));
+  // Active aged rows carry the observation time. Removed rows only carry the
+  // time they were marked stale, and recovery rows represent selection intent.
+  const selected = group.rows.filter(row => requestedIds.has(row.ref.modelId)
+    && (!managed || !local || (!row.catalog.selectionRecovery
+      && (!row.catalog.stale || row.catalog.observedAt !== undefined))));
   const primary = selected.find(row => row.ref.modelId === input.selection.ref.modelId);
   const catalogObserved = group.catalogObserved !== false;
-  if (!primary && catalogObserved && record.deployment.kind === 'managedLocal') {
+  if (!primary && catalogObserved && managed) {
     throw createProviderErrorV1('provider_model_not_found', { connectionId, machineId });
   }
   for (const row of selected) {
     if (row.ref.agentTargetKey !== input.selection.ref.agentTargetKey || readSessionModelRefProviderConnectionId(row.ref) !== connectionId
-      || row.descriptor.id !== row.ref.modelId || record.deployment.kind === 'managedLocal' && row.catalog.stale) throw unavailable();
+      || row.descriptor.id !== row.ref.modelId || managed && !local && row.catalog.stale) throw unavailable();
   }
   // The local source projection and the admitted runtime must refer to the
   // same saved purpose targets, including the account behind each purpose.

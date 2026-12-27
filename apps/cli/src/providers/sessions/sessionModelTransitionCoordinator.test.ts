@@ -492,7 +492,7 @@ it.each(['withdrawn', 'unavailable'] as const)('retains the Home publisher decis
 it.each([
   ['before', 'changed'], ['before', 'rejected'], ['after', 'changed'], ['after', 'rejected'],
   ['readback', 'rejected'], ['readback_publication', 'rejected'],
-] as const)('retains Provider authority diagnostics %s the runtime effect: %s', async (phase, outcome) => {
+] as const)('retains Provider authority diagnostics for a metadata choice %s the runtime effect: %s', async (phase, outcome) => {
   const root = await mkdtemp(join(tmpdir(), 'model-transition-currentness-'));
   const authority = await createAgentRuntimeDaemonServiceAuthorityFixture({ happyHomeDir: root,
     runner: { pid: 1234, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:fixture' } });
@@ -555,7 +555,7 @@ it.each([
     transferPromptAdmission: unused,
   });
   try {
-    const result = await coordinator.submit(selection, { source: 'command' });
+    const result = await coordinator.submit(selection, { source: 'metadata' });
     expect(result).toMatchObject({ ok: false, status: phase === 'before' ? 'apply_failed' : 'reconciliation_required' });
     if (outcome === 'rejected') expect(result).toMatchObject({ failureCause: { actionCause: failureCause } });
     else expect(result).not.toMatchObject({ failureCause: { actionCause: { errorCode: 'ECONNRESET' } } });
@@ -3081,13 +3081,11 @@ describe('createSessionModelTransitionCoordinator', () => {
         return () => undefined;
       },
     });
-    const revalidateBeforeEffect = vi.fn()
-      .mockResolvedValueOnce(true)
-      .mockImplementationOnce(async () => {
-        runtimeModelId = 'contradictory-runtime-model';
-        notifyRuntimeModelChange(runtimeModelId);
-        return true;
-      });
+    const revalidateBeforeEffect = vi.fn(async () => {
+      runtimeModelId = 'contradictory-runtime-model';
+      notifyRuntimeModelChange(runtimeModelId);
+      return true;
+    });
     harness.authorize.mockResolvedValueOnce({
       ...authorized(provider('pc_work', 'next')),
       revalidateBeforeEffect,
@@ -3112,7 +3110,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       activeSelection: null,
       reason: 'runtime_model_drift_observed_during_readback_revalidation',
     });
-    expect(revalidateBeforeEffect).toHaveBeenCalledTimes(2);
+    expect(revalidateBeforeEffect).toHaveBeenCalledTimes(1);
     expect(harness.publishActive).not.toHaveBeenCalled();
     expect(harness.unfence).not.toHaveBeenCalled();
   });
@@ -3155,7 +3153,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       activeSelection: null,
       reason: 'provider_authorization_changed_during_readback_publication',
     });
-    expect(revalidateBeforeEffect).toHaveBeenCalledTimes(3);
+    expect(revalidateBeforeEffect).toHaveBeenCalledTimes(2);
     expect(harness.unfence).not.toHaveBeenCalled();
   });
 
@@ -3335,7 +3333,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     authorizationCurrent = false;
     publication.resolve();
 
-    await vi.waitFor(() => expect(revalidateBeforeEffect).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(revalidateBeforeEffect).toHaveBeenCalledTimes(2));
     expect(harness.unfence).not.toHaveBeenCalled();
     await expect(
       harness.coordinator.submit(
@@ -3864,7 +3862,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
 
     await expect(
-      harness.coordinator.submit(next, { source: 'command' }),
+      harness.coordinator.submit(next, { source: 'metadata' }),
     ).resolves.toMatchObject({
       ok: false,
       status: 'apply_failed',
@@ -3889,7 +3887,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
 
     await expect(
-      harness.coordinator.submit(next, { source: 'command' }),
+      harness.coordinator.submit(next, { source: 'metadata' }),
     ).resolves.toMatchObject({
       ok: false,
       status: 'reconciliation_required',
@@ -3921,7 +3919,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       async () => await publication.promise,
     );
 
-    const result = harness.coordinator.submit(next, { source: 'command' });
+    const result = harness.coordinator.submit(next, { source: 'metadata' });
     await vi.waitFor(() => expect(harness.publishActive).toHaveBeenCalledTimes(1));
     authorizationCurrent = false;
     publication.resolve();
@@ -4017,7 +4015,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       revalidateBeforeEffect,
     });
 
-    const result = harness.coordinator.submit(next, { source: 'command' });
+    const result = harness.coordinator.submit(next, { source: 'metadata' });
     await vi.waitFor(() => expect(revalidateBeforeEffect).toHaveBeenCalledTimes(1));
     harness.retireRun();
     revalidation.resolve(true);
