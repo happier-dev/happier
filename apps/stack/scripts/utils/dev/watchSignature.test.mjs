@@ -253,5 +253,9 @@ test('the source observer names the files changed since a process started, witho
   const startedAt = Date.now();
   await writeFile(join(sourceDir, 'edited.ts'), 'export const edited = 1;');
   await readDevReloadWatchChangeSignatureAsync([sourceDir]);
-  assert.deepEqual(await observer.readChangedFiles(startedAt), [join(sourceDir, 'edited.ts')]);
+  const edited = join(sourceDir, 'edited.ts');
+  assert.deepEqual(await observer.readChangedFiles(startedAt), [edited]);
+  const { ctimeMs } = await stat(edited);
+  assert.deepEqual(await observer.readChangedFiles(ctimeMs + 5), [edited], 'a file time can lie just before the clock reading');
+  assert.deepEqual(await observer.readChangedFiles(ctimeMs + 1_000), []);
 });
