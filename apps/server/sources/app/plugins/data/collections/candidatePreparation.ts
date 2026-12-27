@@ -56,7 +56,7 @@ import {
     readPluginCollectionAccountActivationUsageInTx,
     readPluginCollectionAccountCandidateStageUsageInTx,
     type PluginCollectionQuotaIncompatibility,
-    type PluginCollectionQuotaPolicy,
+    type PluginCollectionActivationQuotaPolicy,
 } from "./quota";
 
 const CANDIDATE_PREPARATION_BINDING_DOMAIN =
@@ -710,21 +710,18 @@ function stageProjectionEntries(value: unknown): readonly Readonly<{
     return sourceProjectionEntries(projection);
 }
 
-function quotaPolicyIdentity(contract: NormalizedPluginAccountCollectionContractV1): string {
-    return `${contract.pluginId}\u0000${contract.collectionId}\u0000${contract.contractDigest}`;
-}
-
 function addCandidateQuotaPolicy(
-    policies: Map<string, PluginCollectionQuotaPolicy>,
+    policies: Map<string, PluginCollectionActivationQuotaPolicy>,
+    contractId: string,
     contract: NormalizedPluginAccountCollectionContractV1,
 ): void {
-    const policy: PluginCollectionQuotaPolicy = {
+    const policy: PluginCollectionActivationQuotaPolicy = {
         pluginId: contract.pluginId,
         collectionId: contract.collectionId,
+        contractId,
         quota: contract.quota,
     };
-    const key = quotaPolicyIdentity(contract);
-    const existing = policies.get(key);
+    const existing = policies.get(contractId);
     if (
         existing
         && JSON.stringify(existing.quota) !== JSON.stringify(policy.quota)
@@ -733,7 +730,7 @@ function addCandidateQuotaPolicy(
             "collection_candidate_preparation_contract_mismatch",
         );
     }
-    policies.set(key, policy);
+    policies.set(contractId, policy);
 }
 
 async function readCandidateStageQuotaSnapshotInTx(input: Readonly<{
@@ -803,9 +800,9 @@ async function assertCandidateStageBatchQuotaInTx(input: Readonly<{
                 isReplaced: row => prospectiveSources.has(row.id)
                     || stagedSources.has(`${row.id}\u0000${row.contractId}\u0000${row.revision}`),
             });
-        const policies = new Map<string, PluginCollectionQuotaPolicy>();
+        const policies = new Map<string, PluginCollectionActivationQuotaPolicy>();
         for (const persisted of usage.contracts.values()) {
-            addCandidateQuotaPolicy(policies, readMaterializedPluginCollectionContract(
+            addCandidateQuotaPolicy(policies, persisted.id, readMaterializedPluginCollectionContract(
                 persisted as StoredCollectionContract,
             ));
         }
@@ -818,18 +815,19 @@ async function assertCandidateStageBatchQuotaInTx(input: Readonly<{
                     "collection_candidate_preparation_contract_mismatch",
                 );
             }
-            addCandidateQuotaPolicy(policies, contract);
+            addCandidateQuotaPolicy(policies, stage.targetContractId, contract);
             return {
                 storageKey: `\u0000candidate-stage:${stage.id}`,
                 pluginId: stage.pluginId,
                 collectionId: stage.collectionId,
+                contractId: stage.targetContractId,
                 rowId: stage.rowId,
                 contentEnvelope: stage.targetContentEnvelope,
                 projections: stageProjectionEntries(stage.targetProjection),
             };
         });
         for (const prospective of input.prospective) {
-            addCandidateQuotaPolicy(policies, prospective.target.contract);
+            addCandidateQuotaPolicy(policies, prospective.target.id, prospective.target.contract);
         }
         const prospectiveUsage = extendPluginCollectionAccountActivationUsageWithStoredRows({
             usage,
@@ -839,6 +837,7 @@ async function assertCandidateStageBatchQuotaInTx(input: Readonly<{
                     storageKey: `\u0000candidate-stage:prospective:${input.candidateIdentity}:${prospective.sourceRowDbId}:${prospective.target.id}`,
                     pluginId: prospective.target.ref.pluginId,
                     collectionId: prospective.target.ref.collectionId,
+                    contractId: prospective.target.id,
                     rowId: prospective.rowId,
                     contentEnvelope: prospective.content,
                     projections: sourceProjectionEntries(prospective.projection),

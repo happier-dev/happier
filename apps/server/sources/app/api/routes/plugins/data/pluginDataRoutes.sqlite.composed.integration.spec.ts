@@ -1219,12 +1219,12 @@ async function seedReadyRelationCollectionAccount(accountId: string, manifest: u
     return { projectRef, taskRef };
 }
 
-async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
+async function seedReadyNullifyRelationCollectionAccount(accountId: string, manifest: unknown = NULLIFY_RELATION_COLLECTION_MANIFEST) {
     await createAccount({ id: accountId, mode: "plain", seq: 0 });
     const refs = await inTx(async (tx) => (
         await materializePluginCollectionContractsFromManifestTx({
             tx,
-            manifest: NULLIFY_RELATION_COLLECTION_MANIFEST,
+            manifest,
         })
     ));
     const refsByCollectionId = new Map(refs.map((ref) => [ref.collectionId, ref]));
@@ -1234,7 +1234,7 @@ async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
     await db.accountPluginIntent.create({
         data: {
             accountId,
-            pluginId: NULLIFY_RELATION_COLLECTION_MANIFEST.id,
+            pluginId: taskRef.pluginId,
             desiredVersion: "1.0.0",
             enabled: true,
             offlineUiHosting: "disabled",
@@ -1242,7 +1242,7 @@ async function seedReadyNullifyRelationCollectionAccount(accountId: string) {
             revision: BigInt(1),
         },
     });
-    await retainCollectionRelease({ accountId, manifest: NULLIFY_RELATION_COLLECTION_MANIFEST, refs });
+    await retainCollectionRelease({ accountId, manifest, refs });
     const taskContract = await db.pluginCollectionContract.findFirstOrThrow({
         where: {
             pluginId: taskRef.pluginId,
@@ -7491,9 +7491,28 @@ describe("plugin collection UI query route", () => {
         });
     });
 
-    it("nullifies an optional same-plugin relation through the dependent projection before deleting its target", async () => {
+    it.each(["no Machine", "retained Machine", "mismatched Machine"] as const)("nullifies an optional same-plugin relation on delete with %s", async (machineCase) => {
         const accountId = "account-collection-nullify-relation";
-        const { projectRef, taskRef, taskIndexState } = await seedReadyNullifyRelationCollectionAccount(accountId);
+        const withMachine = machineCase !== "no Machine";
+        const [project, task] = NULLIFY_RELATION_COLLECTION_MANIFEST.contributes.accountCollections;
+        const machine = HOST_MACHINE_RELATION_COLLECTION_MANIFEST.contributes.accountCollections[0].relations[0];
+        const manifest = withMachine ? {
+            ...NULLIFY_RELATION_COLLECTION_MANIFEST,
+            contributes: { accountCollections: [project, {
+                ...task,
+                schema: {
+                    ...task.schema,
+                    properties: { ...task.schema.properties, "machine-id": { type: "string", maxLength: 256 } },
+                    required: [...task.schema.required, "machine-id"],
+                },
+                serverReadable: [...task.serverReadable, "machine-id"],
+                relations: [...task.relations, machine],
+            }] },
+        } as const : NULLIFY_RELATION_COLLECTION_MANIFEST;
+        const { projectRef, taskRef, taskIndexState } = await seedReadyNullifyRelationCollectionAccount(accountId, manifest);
+        if (withMachine) {
+            await db.machine.create({ data: { id: "task-machine", accountId, metadata: "{}" } });
+        }
 
         await withPluginDataApp(async (app) => {
             const headers = {
@@ -7539,11 +7558,23 @@ describe("plugin collection UI query route", () => {
                         expectedRevision: "absent",
                         expectedAbsenceEpoch: 0,
                         content: { t: "plain", v: {} },
-                        projection: { id: "task-a", title: "Task A", "project-id": "project-a" },
+                        projection: {
+                            id: "task-a",
+                            title: "Task A",
+                            "project-id": "project-a",
+                            ...(withMachine ? { "machine-id": "task-machine" } : {}),
+                        },
                     }],
                 },
             })).resolves.toMatchObject({ statusCode: 200 });
 
+            if (machineCase === "mismatched Machine") {
+                // A stored projection whose Machine differs from its admitted edge must not create a new edge.
+                await db.pluginCollectionRelation.updateMany({
+                    where: { accountId, sourceRowId: "task-a", relationId: "machine", deletedAt: null },
+                    data: { targetRowId: "other-machine" },
+                });
+            }
             const deleted = await app.inject({
                 method: "POST",
                 url: "/v1/plugins/data/mutate",
@@ -7562,13 +7593,25 @@ describe("plugin collection UI query route", () => {
                     }],
                 },
             });
-            expect(deleted.statusCode).toBe(200);
+            if (machineCase === "mismatched Machine") {
+                expect(deleted.statusCode).toBe(409);
+                expect(deleted.json()).toEqual({ error: "collection_relation_unavailable" });
+                return;
+            }
+            expect({ statusCode: deleted.statusCode, body: deleted.json() }).toMatchObject({ statusCode: 200 });
             expect(deleted.json()).toEqual({
                 status: "updated",
                 results: [{ rowId: "project-a", revision: 2, deleted: true }],
                 changeCursor: 4,
             });
         });
+
+        if (machineCase === "mismatched Machine") {
+            await expect(db.pluginCollectionRow.count({
+                where: { accountId, rowId: { in: ["project-a", "task-a"] }, revision: 1, deletedAt: null },
+            })).resolves.toBe(2);
+            return;
+        }
 
         await expect(db.pluginCollectionRow.findUniqueOrThrow({
             where: {
@@ -7590,18 +7633,24 @@ describe("plugin collection UI query route", () => {
             revision: 2,
             projections: [
                 { typedEncodedValue: "\"task-a\"", rowRevision: 2 },
+                ...(withMachine ? [{ typedEncodedValue: '"task-machine"', rowRevision: 2 }] : []),
                 { typedEncodedValue: "null", rowRevision: 2 },
                 { typedEncodedValue: "\"Task A\"", rowRevision: 2 },
             ],
         });
-        await expect(db.pluginCollectionRelation.count({
+        await expect(db.pluginCollectionRelation.findMany({
             where: {
                 accountId,
                 sourceCollectionId: "tasks",
                 sourceRowId: "task-a",
                 deletedAt: null,
             },
-        })).resolves.toBe(0);
+            select: { relationId: true, targetRowId: true, sourceRevision: true },
+        })).resolves.toEqual(withMachine ? [{
+            relationId: "machine",
+            targetRowId: "task-machine",
+            sourceRevision: 2,
+        }] : []);
         await expect(db.pluginCollectionIndexEntry.findMany({
             where: { indexStateId: taskIndexState.id },
             select: { encodedSortKey: true, rowId: true, rowRevision: true },

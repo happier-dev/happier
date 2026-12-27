@@ -37,22 +37,23 @@ export type PluginCollectionAccountUsage = Readonly<{
  * every retained row. Mutation supplies only changed row identities alongside
  * its persisted totals for the monotonic transition rule.
  */
-export type PluginCollectionActivationUsage = Readonly<{
+type PluginCollectionActivationUsage = Readonly<{
     rows: number;
     encodedBytes: number;
-    maximumRowEncodedBytes: number;
 }>;
 
 export type PluginCollectionAccountActivationUsage = Readonly<{
     rows: number;
     encodedBytes: number;
     collections: ReadonlyMap<string, PluginCollectionActivationUsage>;
+    maximumRowEncodedBytesByContractId: ReadonlyMap<string, number>;
     contracts: ReadonlyMap<string, PluginCollectionPersistedContractForQuota>;
 }>;
 
 /** A non-canonical staged row measured through the same stored-row metric. */
 export type PluginCollectionAdditionalStoredRowForQuota = Readonly<{
     storageKey: string;
+    contractId: string;
     pluginId: string;
     collectionId: string;
     rowId: string;
@@ -66,6 +67,12 @@ export type PluginCollectionQuotaPolicy = Readonly<{
     collectionId: string;
     quota: PluginCollectionQuotaRequestV1 | undefined;
 }>;
+
+export type PluginCollectionActivationQuotaPolicy = PluginCollectionQuotaPolicy & Readonly<{ contractId: string }>;
+
+function recordMaximumRowEncodedBytes(maximums: Map<string, number>, contractId: string, encodedBytes: number): void {
+    maximums.set(contractId, Math.max(maximums.get(contractId) ?? 0, encodedBytes));
+}
 
 /**
  * The normalized static data needed to use the established raw-ordinal prefix
@@ -139,7 +146,6 @@ function emptyActivationUsage(): PluginCollectionActivationUsage {
     return {
         rows: 0,
         encodedBytes: 0,
-        maximumRowEncodedBytes: 0,
     };
 }
 
@@ -161,11 +167,11 @@ export function extendPluginCollectionAccountActivationUsageWithStoredRows(input
     usage: PluginCollectionAccountActivationUsage;
     rows: readonly PluginCollectionAdditionalStoredRowForQuota[];
 }>): PluginCollectionAccountActivationUsage {
-    const collections = new Map<string, PluginCollectionActivationUsage>(input.usage.collections);
+    const collections = new Map(input.usage.collections);
+    const maximumRowEncodedBytesByContractId = new Map(input.usage.maximumRowEncodedBytesByContractId);
     const changedCollections = new Map<string, {
         rows: number;
         encodedBytes: number;
-        maximumRowEncodedBytes: number;
         storageKeys: Set<string>;
     }>();
     let rows = input.usage.rows;
@@ -184,10 +190,9 @@ export function extendPluginCollectionAccountActivationUsageWithStoredRows(input
                 ? {
                     rows: existing.rows,
                     encodedBytes: existing.encodedBytes,
-                    maximumRowEncodedBytes: existing.maximumRowEncodedBytes,
                     storageKeys: new Set(),
                 }
-                : { rows: 0, encodedBytes: 0, maximumRowEncodedBytes: 0, storageKeys: new Set() };
+                : { rows: 0, encodedBytes: 0, storageKeys: new Set() };
             changedCollections.set(key, collection);
         }
         if (collection.storageKeys.has(row.storageKey)) {
@@ -202,7 +207,7 @@ export function extendPluginCollectionAccountActivationUsageWithStoredRows(input
         });
         collection.rows += 1;
         collection.encodedBytes += measured;
-        collection.maximumRowEncodedBytes = Math.max(collection.maximumRowEncodedBytes, measured);
+        recordMaximumRowEncodedBytes(maximumRowEncodedBytesByContractId, row.contractId, measured);
         collection.storageKeys.add(row.storageKey);
         rows += 1;
         encodedBytes += measured;
@@ -211,13 +216,13 @@ export function extendPluginCollectionAccountActivationUsageWithStoredRows(input
         collections.set(key, Object.freeze({
             rows: usage.rows,
             encodedBytes: usage.encodedBytes,
-            maximumRowEncodedBytes: usage.maximumRowEncodedBytes,
         }));
     }
     return Object.freeze({
         rows,
         encodedBytes,
         collections,
+        maximumRowEncodedBytesByContractId,
         contracts: input.usage.contracts,
     });
 }
@@ -450,7 +455,7 @@ export async function readPluginCollectionAccountUsageInTx(input: Readonly<{
 /**
  * Reads the bounded aggregate needed for contract activation and candidate
  * staging. It intentionally retains no per-row identity map: all activation
- * row-size checks reduce exactly to the collection maximum.
+ * row-size checks reduce exactly to each contributing contract's maximum.
  */
 export async function readPluginCollectionAccountActivationUsageInTx(input: Readonly<{
     tx: Tx;
@@ -464,9 +469,9 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
     const mutableCollections = new Map<string, {
         rows: number;
         encodedBytes: number;
-        maximumRowEncodedBytes: number;
     }>();
     const contracts = new Map<string, PluginCollectionPersistedContractForQuota>();
+    const maximumRowEncodedBytesByContractId = new Map<string, number>();
     let accountRows = 0;
     let accountEncodedBytes = 0;
     await forEachLivePluginCollectionQuotaCensusRowInTx({
@@ -477,12 +482,12 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
             const key = collectionKey(row.pluginId, row.collectionId);
             let collection = mutableCollections.get(key);
             if (!collection) {
-                collection = { rows: 0, encodedBytes: 0, maximumRowEncodedBytes: 0 };
+                collection = { rows: 0, encodedBytes: 0 };
                 mutableCollections.set(key, collection);
             }
             collection.rows += 1;
             collection.encodedBytes += encodedBytes;
-            collection.maximumRowEncodedBytes = Math.max(collection.maximumRowEncodedBytes, encodedBytes);
+            recordMaximumRowEncodedBytes(maximumRowEncodedBytesByContractId, row.contractId, encodedBytes);
             accountRows += 1;
             accountEncodedBytes += encodedBytes;
         },
@@ -492,10 +497,16 @@ export async function readPluginCollectionAccountActivationUsageInTx(input: Read
         collections.set(key, Object.freeze({
             rows: usage.rows,
             encodedBytes: usage.encodedBytes,
-            maximumRowEncodedBytes: usage.maximumRowEncodedBytes,
         }));
     }
-    return Object.freeze({ rows: accountRows, encodedBytes: accountEncodedBytes, collections, contracts });
+    // The lookup includes live source rows skipped by the visitor. A fully
+    // replaced contract contributes neither rows nor policy to this census.
+    for (const id of contracts.keys()) {
+        if (!maximumRowEncodedBytesByContractId.has(id)) contracts.delete(id);
+    }
+    return Object.freeze({
+        rows: accountRows, encodedBytes: accountEncodedBytes, collections, maximumRowEncodedBytesByContractId, contracts,
+    });
 }
 
 /** Candidate staging shares the live-row metric and includes all retained target custody. */
@@ -516,7 +527,7 @@ async function readPostgresActivationUsageInTx(input: Readonly<{
     const aggregates = await readPluginCollectionPostgresQuotaAggregateInTx(input);
     const contracts = new Map<string, PluginCollectionPersistedContractForQuota>();
     const collections = new Map<string, PluginCollectionActivationUsage>();
-    if (aggregates.length === 0) return { rows: 0, encodedBytes: 0, collections, contracts };
+    const maximumRowEncodedBytesByContractId = new Map<string, number>();
     const contractIds = [...new Set(aggregates.map(aggregate => aggregate.contractId))];
     for (const chunk of portableQueryChunks({ values: contractIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const persisted = await input.tx.pluginCollectionContract.findMany({
@@ -540,12 +551,12 @@ async function readPostgresActivationUsageInTx(input: Readonly<{
         }
         const key = collectionKey(aggregate.pluginId, aggregate.collectionId);
         const previous = collections.get(key) ?? emptyActivationUsage();
-        collections.set(key, { rows: previous.rows + measured.rows, encodedBytes: previous.encodedBytes + measured.encodedBytes,
-            maximumRowEncodedBytes: Math.max(previous.maximumRowEncodedBytes, measured.maximumRowEncodedBytes) });
+        collections.set(key, { rows: previous.rows + measured.rows, encodedBytes: previous.encodedBytes + measured.encodedBytes });
+        recordMaximumRowEncodedBytes(maximumRowEncodedBytesByContractId, aggregate.contractId, measured.maximumRowEncodedBytes);
         rows += measured.rows;
         encodedBytes += measured.encodedBytes;
     }
-    return { rows, encodedBytes, collections, contracts };
+    return { rows, encodedBytes, collections, maximumRowEncodedBytesByContractId, contracts };
 }
 
 function prefixQuotaUsageIdentity(input: Readonly<{
@@ -871,7 +882,7 @@ export function findPluginCollectionMutationQuotaIncompatibility(input: Readonly
 export function findPluginCollectionActivationQuotaIncompatibility(input: Readonly<{
     deployment: PluginDataCollectionsCapabilities;
     usage: PluginCollectionAccountActivationUsage;
-    collections: readonly PluginCollectionQuotaPolicy[];
+    collections: readonly PluginCollectionActivationQuotaPolicy[];
     prefixUsage: PluginCollectionPrefixQuotaUsage;
 }>): PluginCollectionQuotaIncompatibility | null {
     const collections = [...input.collections].sort((left, right) => (
@@ -894,7 +905,7 @@ export function findPluginCollectionActivationQuotaIncompatibility(input: Readon
         if (usage.encodedBytes > limits.maxCollectionEncodedBytes) {
             return { dimension: 'maxCollectionEncodedBytes', effectiveMaximum: limits.maxCollectionEncodedBytes };
         }
-        if (usage.maximumRowEncodedBytes > limits.maxRowEncodedBytes) {
+        if ((input.usage.maximumRowEncodedBytesByContractId.get(collection.contractId) ?? 0) > limits.maxRowEncodedBytes) {
             return { dimension: 'maxRowEncodedBytes', effectiveMaximum: limits.maxRowEncodedBytes };
         }
     }

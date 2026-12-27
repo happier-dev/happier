@@ -1070,7 +1070,7 @@ async function validateCollectionRelationTargetsInTx(input: Readonly<{
     }
 }
 
-/** A migration can carry a current host relation without gaining authority to create one. */
+/** A migration or nullification can carry a current host relation without authority to create one. */
 async function validateRetainedHostRelationsInTx(input: Readonly<{
     tx: Tx;
     accountId: string;
@@ -1234,6 +1234,7 @@ export async function preparePluginCollectionRelationReplacementInTx(input: Read
     maximumBatchRows: number;
     authentication: SessionAccessAuthentication | undefined;
     candidatePromotion?: true;
+    retainHostRelations?: true;
 }>): Promise<PluginCollectionPreparedRelationReplacement> {
     const prepared = derivePluginCollectionRelationReplacement(input);
     const { sourceRowDbIds, edges } = prepared;
@@ -1268,7 +1269,7 @@ export async function preparePluginCollectionRelationReplacementInTx(input: Read
         edges,
         maximumBatchRows: input.maximumBatchRows,
     });
-    if (input.candidatePromotion) {
+    if (input.candidatePromotion || input.retainHostRelations) {
         await validateRetainedHostRelationsInTx({ tx: input.tx, accountId: input.accountId, edges });
     } else {
         await validateHostRelationTargetsInTx({
@@ -1397,6 +1398,7 @@ export async function replaceRelationEdgesForRowsTx(input: Readonly<{
     changes: readonly RelationRowChange[];
     maximumBatchRows: number;
     authentication: SessionAccessAuthentication | undefined;
+    retainHostRelations?: true;
 }>): Promise<void> {
     const prepared = await preparePluginCollectionRelationReplacementInTx({
         tx: input.tx,
@@ -1406,6 +1408,7 @@ export async function replaceRelationEdgesForRowsTx(input: Readonly<{
         changes: input.changes,
         maximumBatchRows: input.maximumBatchRows,
         authentication: input.authentication,
+        retainHostRelations: input.retainHostRelations,
     });
     await materializePluginCollectionRelationReplacementInTx({
         tx: input.tx,
@@ -1964,6 +1967,7 @@ async function applyIncomingRelationDeletesTx(input: Readonly<{
             changes: groupRelationChanges,
             maximumBatchRows: input.maximumBatchRows,
             authentication: undefined,
+            retainHostRelations: true,
         });
     }
     return changes;

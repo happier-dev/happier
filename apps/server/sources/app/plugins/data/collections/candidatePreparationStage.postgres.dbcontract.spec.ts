@@ -259,9 +259,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         }
         const liveMeasurements = storedRows.map(measurePluginCollectionStoredRowEncodedBytes);
         const expectedBytes = liveMeasurements.reduce((sum, bytes) => sum + bytes, 0);
+        const sourceContract = fixture.contracts.find(contract => contract.contractDigest === fixture.binding.source.contractDigest)!;
+        const targetContract = fixture.contracts.find(contract => contract.contractDigest === fixture.binding.target.contractDigest)!;
         const maximumRowEncodedBytes = Math.max(...liveMeasurements);
         expect(live.encodedBytes).toBe(expectedBytes);
-        expect([...live.collections.values()]).toEqual([{ rows: values.length, encodedBytes: expectedBytes, maximumRowEncodedBytes }]);
+        expect([...live.collections.values()]).toEqual([{ rows: values.length, encodedBytes: expectedBytes }]);
+        expect(live.maximumRowEncodedBytesByContractId).toEqual(new Map([[sourceContract.id, maximumRowEncodedBytes]]));
         await stagePluginCollectionCandidatePreparation({ accountId: fixture.accountId, request });
         const retained = await inTx(tx => readPluginCollectionAccountCandidateStageUsageInTx({ tx, accountId: fixture.accountId }));
         const staged = await db.pluginCollectionCandidatePreparationStage.findMany({ where: { accountId: fixture.accountId },
@@ -273,8 +276,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("C
         }));
         const retainedBytes = expectedBytes + stagedMeasurements.reduce((sum, bytes) => sum + bytes, 0);
         expect(retained.encodedBytes).toBe(retainedBytes);
-        expect([...retained.collections.values()]).toEqual([{ rows: 2 * values.length, encodedBytes: retainedBytes,
-            maximumRowEncodedBytes: Math.max(maximumRowEncodedBytes, ...stagedMeasurements) }]);
+        expect([...retained.collections.values()]).toEqual([{ rows: 2 * values.length, encodedBytes: retainedBytes }]);
+        expect(retained.maximumRowEncodedBytesByContractId).toEqual(new Map([
+            [sourceContract.id, maximumRowEncodedBytes],
+            [targetContract.id, Math.max(...stagedMeasurements)],
+        ]));
     });
 
     it("rolls back only a failed batch and resumes prior committed stages at the exact binding", async () => {

@@ -33,15 +33,16 @@ describe('Plugin Collection quota policy', () => {
             encodedBytes,
             collections: new Map([[
                 'example.tasks\u0000tasks',
-                { rows, encodedBytes, maximumRowEncodedBytes },
+                { rows, encodedBytes },
             ]]),
+            maximumRowEncodedBytesByContractId: new Map([['fixture-contract', maximumRowEncodedBytes]]),
             contracts: new Map(),
         });
         const activation = (usage: ReturnType<typeof activationUsage>) => (
             findPluginCollectionActivationQuotaIncompatibility({
                 deployment,
                 usage,
-                collections: [{ pluginId: 'example.tasks', collectionId: 'tasks', quota }],
+                collections: [{ pluginId: 'example.tasks', collectionId: 'tasks', contractId: 'fixture-contract', quota }],
                 prefixUsage: [],
             })
         );
@@ -254,9 +255,9 @@ describe('Plugin Collection quota policy', () => {
                 {
                     rows: 2,
                     encodedBytes: 200,
-                    maximumRowEncodedBytes: 100,
                 },
             ]]),
+            maximumRowEncodedBytesByContractId: new Map([['fixture-contract', 100]]),
             contracts: new Map(),
         };
 
@@ -266,6 +267,7 @@ describe('Plugin Collection quota policy', () => {
             collections: [{
                 pluginId: 'example.tasks',
                 collectionId: 'tasks',
+                contractId: 'fixture-contract',
                 quota: {
                     maxRowsByIndexPrefix: [{ indexId: 'by-status', prefix: ['open'], maxRows: 1 }],
                 },
@@ -282,7 +284,7 @@ describe('Plugin Collection quota policy', () => {
         })).toEqual({ dimension: 'maxRows', effectiveMaximum: 1 });
     });
 
-    it('enforces activation row bytes through the compact collection maximum', () => {
+    it('enforces activation row bytes through the compact contract maximum', () => {
         const usage = {
             rows: 1,
             encodedBytes: 600,
@@ -291,9 +293,9 @@ describe('Plugin Collection quota policy', () => {
                 {
                     rows: 1,
                     encodedBytes: 600,
-                    maximumRowEncodedBytes: 600,
                 },
             ]]),
+            maximumRowEncodedBytesByContractId: new Map([['fixture-contract', 600]]),
             contracts: new Map(),
         };
 
@@ -303,6 +305,7 @@ describe('Plugin Collection quota policy', () => {
             collections: [{
                 pluginId: 'example.tasks',
                 collectionId: 'tasks',
+                contractId: 'fixture-contract',
                 quota: { maxRowEncodedBytes: 512 },
             }],
             prefixUsage: [],
