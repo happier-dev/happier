@@ -1,6 +1,10 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import axios from '@/api/client/credentialAxios';
+import { listAutomationDefinitionDetails } from '@/api/automations';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { sameAvailableAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { materializeAutomationDefinitionDisplaysV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayReaderV1';
 
 import { AutomationConversationActionHttpPathsV1, AutomationConversationActionHttpRequestSchemasV1, AutomationConversationAdmitEncryptedHttpRequestV1Schema } from '@happier-dev/protocol/automations/event';
 import { AutomationConversationActionInputSchemasV1, AutomationConversationActionOutputSchemasV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -230,11 +234,32 @@ export function createAutomationConversationActionExecutor(params: Readonly<{
     if (args.actionId === 'automation.conversation.targets.list') {
       const staleCaller = await callerNoLongerCurrent();
       if (staleCaller) return staleCaller;
-      return await transport.execute(args.actionId, {
+      const result = await transport.execute(args.actionId, {
         v: 1,
         caller,
         input: AutomationConversationActionInputSchemasV1[args.actionId].parse(args.input),
       }, args.signal);
+      const page = AutomationConversationActionOutputSchemasV1[args.actionId].safeParse(result);
+      if (!page.success) return result;
+      const automationIds = page.data.items.filter(item => item.label === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1)
+        .map(item => item.automationId);
+      if (automationIds.length === 0) return result;
+      const encryption = await resolveAccountEncryption(args.signal);
+      if (!encryption) return result;
+      const details = await listAutomationDefinitionDetails({
+        token: params.credentials.token, automationIds, limit: automationIds.length, signal: args.signal,
+      }).catch(() => {
+        args.signal?.throwIfAborted();
+        return undefined;
+      });
+      if (!details) return result;
+      const rows = await materializeAutomationDefinitionDisplaysV1(details.automations, encryption);
+      const current = await resolveAccountEncryption(args.signal);
+      if (!current || !sameAvailableAutomationAccountContentIdentityV1(encryption, current)) return result;
+      const labels = new Map(rows.filter(row => row.displayUnavailable === undefined).map(row => [row.id, row.name]));
+      return (await callerNoLongerCurrent()) ?? { ...page.data, items: page.data.items.map(item => ({
+        ...item, label: item.label === AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 ? labels.get(item.automationId) ?? item.label : item.label,
+      })) };
     }
     if (args.actionId === 'automation.conversation.target.verify') {
       const input = AutomationConversationActionInputSchemasV1[args.actionId].parse(args.input);

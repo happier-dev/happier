@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1 } from '@happier-dev/protocol/automations/automationApiV3';
 import {
   PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
   AutomationConversationAdmitEncryptedHttpRequestV1Schema,
@@ -11,7 +12,9 @@ import {
   deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1,
   isAutomationTriggerEvidenceCiphertextV1,
   openAutomationConversationReplyContextStoredEnvelopeV1,
+  admitAccountWritePolicy,
   openAccountScopedBlobCiphertext,
+  sealAccountScopedBlobCiphertext,
   type AccountEncryptionCurrentnessResponse,
 } from '@happier-dev/protocol';
 
@@ -380,6 +383,42 @@ describe('createAutomationConversationActionExecutor', () => {
         }),
       }),
     );
+  });
+
+  it.each(['plain', 'e2ee'] as const)('opens private target labels for eligible IDs with one definition read in %s mode', async mode => {
+    const e2ee = e2eeAccountFixture();
+    const marker = AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1;
+    const items = ['review', 'ship', 'missing'].map(automationId => ({
+      automationId, label: marker, execution: { targetType: 'new_session', enabled: true },
+    }));
+    const definition = (id: string, name: string) => {
+      const payload = { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, display: { name, description: null } };
+      const workflow = mode === 'plain' ? { t: 'plain', v: payload } : { t: 'encrypted',
+        c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          kind: 'automation_template_payload', material: e2ee.snapshot.material, payload, randomBytes: e2ee.deps.randomBytes }) };
+      return {
+        id, name: marker, description: null, targetType: 'newSession', enabled: true,
+        existingSessionId: null, templateVersion: 1, workflowDefinitionId: null, scopeSessionId: null,
+        lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [], triggers: [],
+        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow },
+      };
+    };
+    transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
+    transportMocks.post
+      .mockResolvedValueOnce({ status: 200, data: { items, nextCursor: 'missing' } })
+      .mockResolvedValueOnce({ status: 200, data: { automations: [
+        definition('review', 'Review changes'), definition('ship', 'Ship the result'),
+      ], nextCursor: null } });
+    const executor = createAutomationConversationActionExecutor({ credentials, ...currentCaller, ...(mode === 'plain' ? plainAccount : e2ee.deps) });
+    await expect(executor({ actionId: 'automation.conversation.targets.list', input: { limit: 3 },
+      caller: { kind: 'plugin', pluginId: callerMaterialization.pluginId, contributionLocalId: 'binding/create-v1',
+        occurrenceId: callerOccurrenceId, sourceCustody: callerSourceCustody, materialization: callerMaterialization },
+    })).resolves.toEqual({ nextCursor: 'missing', items: [
+      { ...items[0], label: 'Review changes' }, { ...items[1], label: 'Ship the result' }, items[2],
+    ] });
+    expect(transportMocks.post).toHaveBeenNthCalledWith(2, expect.stringMatching(/\/v3\/automations\/query$/u),
+      { automationIds: ['review', 'ship', 'missing'], details: true, limit: 3 }, expect.anything());
+    expect(transportMocks.post).toHaveBeenCalledTimes(2);
   });
 
   it('honors cancellation before the target-list HTTP request', async () => {
