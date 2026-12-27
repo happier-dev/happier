@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { startMachineAgentSignIn } from './startAgentSignIn.js';
+import { restartMachineAgentSignIn, startMachineAgentSignIn } from './startAgentSignIn.js';
+import type { AgentSignInPrepareResponse } from './agentSignIn.js';
 import type { DaemonTerminalEnsureResponse } from './terminal.js';
 
 describe('native machine Agent sign-in execution', () => {
   function boundary() {
     return {
-      prepare: vi.fn(async () => ({ method: 'native', launch: { kind: 'agent_login', agentId: 'fixture/agent' } })),
+      prepare: vi.fn(async (): Promise<AgentSignInPrepareResponse> => ({ method: 'native', launch: { kind: 'agent_login', agentId: 'fixture/agent' } })),
       beginConnect: vi.fn(async () => ({ status: 'unavailable' as const, code: 'connected_account_daemon_runtime_unavailable' as const })),
       ensureTerminal: vi.fn(async (): Promise<DaemonTerminalEnsureResponse> => ({ ok: true, terminalId: 'terminal', reused: false })),
       closeTerminal: vi.fn(async () => ({ ok: true as const })),
@@ -30,7 +31,7 @@ describe('native machine Agent sign-in execution', () => {
       for (const answer of [false, true]) {
         const operations = boundary();
         operations.prepare.mockResolvedValueOnce({ method: 'native', launch: { kind: 'agent_login', agentId: 'fixture/agent' },
-          ...(signInScope ? { signInScope } : {}) } as never);
+          ...(signInScope ? { signInScope } : {}) });
         const reviewNativeSignInLaunch = vi.fn(async () => {
           expect(operations.ensureTerminal).not.toHaveBeenCalled();
           return answer;
@@ -48,6 +49,47 @@ describe('native machine Agent sign-in execution', () => {
       }
     }
   });
+
+  it.each(['declined', 'unsupported', 'unavailable', 'started'] as const)(
+    'preserves the original sign-in through restart preparation and review (%s)', async (outcome) => {
+      const terminalKey = 'provider-login:machine:fixture/agent';
+      const operations = boundary();
+      let activeTerminal = 'original';
+      const unavailable = { ok: false as const, errorCode: 'agent_cli_missing', error: 'Agent CLI is missing' };
+      const unsupported = { ok: false as const, errorCode: 'agent_login_unsupported', error: 'Login is unsupported' };
+      operations.prepare.mockImplementation(async () => outcome === 'unsupported' ? unsupported : ({
+        method: 'native', launch: { kind: 'agent_login', agentId: 'fixture/agent' },
+      }));
+      operations.ensureTerminal.mockImplementation(async () => {
+        if (outcome === 'unavailable') return unavailable;
+        if (activeTerminal) return { ok: true, terminalId: activeTerminal, reused: true, agentLoginLaunchMatched: true };
+        activeTerminal = 'replacement';
+        return { ok: true, terminalId: activeTerminal, reused: false };
+      });
+      operations.closeTerminal.mockImplementation(async () => {
+        activeTerminal = '';
+        return { ok: true };
+      });
+      const result = await restartMachineAgentSignIn({ machineId: 'machine', agentId: 'fixture/agent', terminalId: 'original' }, {
+        ...operations,
+        listTerminals: async () => ({ ok: true, terminals: activeTerminal
+          ? [{ terminalId: activeTerminal, terminalKey, cwd: '/fixture', ended: false, exit: null }] : [] }),
+        reviewNativeSignInLaunch: async () => {
+          expect(activeTerminal).toBe('original');
+          return outcome !== 'declined';
+        },
+      });
+      if (outcome === 'started') {
+        expect(result).toEqual({ terminalKey, terminalId: 'replacement' });
+        expect(operations.closeTerminal.mock.calls).toEqual([['original']]);
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: outcome === 'declined' ? 'approval_canceled'
+          : outcome === 'unsupported' ? unsupported.errorCode : unavailable.errorCode });
+        expect(activeTerminal).toBe('original');
+        expect(operations.closeTerminal).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('switches to a named sign-in launch when the daemon only reports reuse', async () => {
     const operations = boundary();

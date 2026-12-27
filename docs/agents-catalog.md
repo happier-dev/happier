@@ -2928,7 +2928,11 @@ Native sign-in uses the existing daemon terminal owner through
 `packages/protocol/src/daemon/startAgentSignIn.ts`. Its start result carries the
 acquired `terminalId` alongside `terminalKey`. Cancel and Restart Actions require
 that acquired ID and verify it against the sign-in terminal key before closing;
-an old request cannot close a replacement process. They use the same authenticated
+an old request cannot close a replacement process. Restart prepares and reviews
+the new native launch while the original is still open. If the person declines
+or preparation rejects the launch, the original stays available to continue
+or cancel. Each sign-in key holds one live terminal, so a resolved replacement
+takes over the key when the old terminal closes. Both Actions use the same authenticated
 machine transport and Action admission as Start. In the app, Actions and presenters
 share `agents/machineAgents/signIn/useAgentSignIn.ts`'s Account-scoped custody.
 Closing a presenter does not transfer process ownership to its terminal renderer.

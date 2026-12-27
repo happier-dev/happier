@@ -806,13 +806,18 @@ describe('UI machine Agent inventory Action transport', () => {
 
     it('restarts and cancels the acquired native-login process through the UI Action owner', async () => {
         const serverId = await addHome({ name: 'Lifecycle Home', serverUrl: 'https://lifecycle.test', accountId: 'alice' });
-        let terminalId = 'first-login';
+        let terminalId: string | null = null;
+        let nextTerminalId = 'first-login';
         const closed: string[] = [];
         rpc.machine.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string } }) => {
             if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
-            if (method === 'daemon.terminal.ensure') return { ok: true, terminalId, reused: false };
+            if (method === 'daemon.terminal.ensure') {
+                const reused = terminalId !== null;
+                terminalId ??= nextTerminalId;
+                return { ok: true, terminalId, reused };
+            }
             if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId, terminalKey: 'provider-login:machine-1:codex', cwd: '/fixture', ended: false, exit: null }] };
-            if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); terminalId = 'second-login'; return { ok: true }; }
+            if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); terminalId = null; nextTerminalId = 'second-login'; return { ok: true }; }
             throw new Error(method);
         });
         const executor = createDefaultActionExecutor();

@@ -64,7 +64,7 @@ export const AgentSignInTerminalView = React.memo(function AgentSignInTerminalVi
 function SidePanel(props: AgentSignInTerminalViewProps) {
     const { theme } = useUnistyles();
     const { session, handlers, testID } = props;
-    if (session.phase === 'signedIn') {
+    if (session.phase === 'signedIn' && !session.failure) {
         return (
             <>
                 <View style={styles.head}>
@@ -95,11 +95,11 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
             <SharedUserWarning warning={props.sharedUserWarning} testID={testID} />
             <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
             {session.authUrl ? <AuthUrl url={session.authUrl} onOpen={handlers.onOpenUrl} testID={testID} /> : null}
-            {session.phase === 'failed' ? (
+            {session.failure ? (
                 <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
             ) : (
                 <>
-                    <WaitingLine startedAtMs={session.startedAtMs} />
+                    {session.phase !== 'failed' ? <WaitingLine startedAtMs={session.startedAtMs} /> : null}
                     <View style={styles.grow} />
                     <View style={styles.actions}>
                         <Text style={styles.quiet}>{t('machineAgents.signedInAlready')}</Text>
@@ -114,21 +114,22 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
 function SignInSheet(props: AgentSignInTerminalViewProps) {
     const { theme } = useUnistyles();
     const { session, handlers, testID } = props;
+    const signedIn = session.phase === 'signedIn' && !session.failure;
     const [chosen, setTerminalShown] = React.useState<boolean | null>(null);
     const terminalShown = chosen ?? props.codeInTerminal === true;
     return (
         <View testID={testID} style={styles.sheet} accessibilityLiveRegion="polite">
             <View style={styles.head}>
-                {session.phase === 'signedIn'
+                {signedIn
                     ? <Icon name="check-circle" size={20} color={theme.colors.state.success.foreground} />
                     : props.mark}
                 <Text style={styles.sheetTitle}>
-                    {session.phase === 'signedIn'
+                    {signedIn
                         ? t('machineAgents.readyLine', { agent: props.agentTitle, machine: props.machineName })
                         : t('machineAgents.signInTitle', { agent: props.agentTitle })}
                 </Text>
             </View>
-            {session.phase === 'signedIn' ? (
+            {signedIn ? (
                 <>
                     {props.accountLabel ? <Text style={styles.sheetLead}>{t('machineAgents.panelSignedInAs', { account: props.accountLabel })}</Text> : null}
                     {handlers.onStartSession ? (
@@ -144,9 +145,9 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
                     {session.authUrl ? (
                         <RoundButton testID={`${testID}.openUrl`} title={t('machineAgents.openSignInPage')} onPress={() => handlers.onOpenUrl(session.authUrl!)} />
                     ) : null}
-                    {session.phase === 'failed'
-                        ? <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
-                        : <WaitingLine startedAtMs={session.startedAtMs} />}
+                    {session.failure ? (
+                        <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
+                    ) : session.phase !== 'failed' ? <WaitingLine startedAtMs={session.startedAtMs} /> : null}
                 </>
             )}
             <ExpandableItem
@@ -173,6 +174,7 @@ function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string
         if (terminalFailure) return t(terminalFailure.bodyKey);
         switch (props.failure) {
             case 'action_disabled': return t('common.disabled');
+            case 'agent_cli_missing': return t('session.collaboration.readiness.cause.agentNotInstalled', { agent: props.agentTitle });
             case 'agent_login_unsupported': return t('machineAgents.noNativeLogin', { agent: props.agentTitle });
             case 'connected_service_unsupported': return t('machineAgents.signInServiceUnsupported');
             case 'sign_in_cancelled': return t('machineAgents.signInCancelled');

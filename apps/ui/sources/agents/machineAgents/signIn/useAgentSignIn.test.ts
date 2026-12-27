@@ -301,7 +301,8 @@ describe('shared Agent sign-in', () => {
 
   it('shares Action restart and cancel with mounted custody and refuses a stale acquired identity', async () => {
     vi.useFakeTimers();
-    let process = 'first-login';
+    let process: string | null = null;
+    let nextProcess = 'first-login';
     const closed: string[] = [];
     const prepared: Array<{ launchId?: string; method?: string }> = [];
     boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId?: string; launchId?: string; method?: string } }) => {
@@ -309,9 +310,13 @@ describe('shared Agent sign-in', () => {
         prepared.push(payload);
         return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex', launchId: payload.launchId } };
       }
-      if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: process, reused: false };
+      if (method === 'daemon.terminal.ensure') {
+        const reused = process !== null;
+        process ??= nextProcess;
+        return { ok: true, terminalId: process, reused };
+      }
       if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId: process, terminalKey: 'provider-login:action-lifecycle:codex', cwd: '/fixture', ended: false, exit: null }] };
-      if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); process = 'second-login'; return { ok: true }; }
+      if (method === 'daemon.terminal.close') { closed.push(payload.terminalId!); process = null; nextProcess = 'second-login'; return { ok: true }; }
       throw new Error(method);
     });
     const target = { serverId, machineId: 'action-lifecycle', agentId: 'codex' };
@@ -332,6 +337,81 @@ describe('shared Agent sign-in', () => {
     expect(closed).toEqual(['first-login', 'second-login']);
     await presenter.unmount();
   });
+
+  it.each(['declined', 'unsupported'] as const)(
+    'keeps the original terminal visible and cancellable when Restart is %s', async (outcome) => {
+      const target = { serverId, machineId: 'restart-' + outcome, agentId: 'codex' };
+      const terminalKey = 'provider-login:' + target.machineId + ':codex';
+      const originalId = 'running-login';
+      const review = createDeferred<boolean>();
+      const reviewReached = createDeferred<void>();
+      let starting = true;
+      let running = false;
+      const closed: string[] = [];
+      boundary.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { terminalId: string } }) => {
+        if (method === 'daemon.agents.signIn.prepare') return outcome === 'unsupported' && !starting
+          ? { ok: false, errorCode: 'agent_login_unsupported', error: 'Login is unsupported' }
+          : { method: 'native', launch: { kind: 'agent_login', agentId: target.agentId } };
+        if (method === 'daemon.terminal.ensure') {
+          const reused = running;
+          running = true;
+          return { ok: true, terminalId: originalId, reused };
+        }
+        if (method === 'daemon.terminal.list') return { ok: true, terminals: running
+          ? [{ terminalId: originalId, terminalKey, cwd: '/fixture', ended: false, exit: null }] : [] };
+        if (method === 'daemon.terminal.close') {
+          closed.push(payload.terminalId);
+          running = false;
+          return { ok: true };
+        }
+        return { status: 'signedOut', checkedAt: 1, nativeLogin: 'login_terminal', connectedServices: [] };
+      });
+      const presenter = await renderHook(() => useAgentSignIn(target, { reviewNativeSignInLaunch: async () => {
+        if (starting) return true;
+        reviewReached.resolve();
+        return review.promise;
+      } }));
+      try {
+        await act(async () => { await presenter.getCurrent().start(); });
+        starting = false;
+        if (outcome === 'declined') {
+          let restart!: ReturnType<ReturnType<typeof useAgentSignIn>['restart']>;
+          await act(async () => {
+            restart = presenter.getCurrent().restart();
+            await reviewReached.promise;
+          });
+          const duringReview = presenter.getCurrent();
+          const stillRunning = running;
+          await act(async () => {
+            review.resolve(false);
+            await restart;
+          });
+          expect(duringReview).toMatchObject({ phase: 'waiting', terminalId: originalId });
+          expect(stillRunning).toBe(true);
+        } else {
+          await act(async () => {
+            await expect(presenter.getCurrent().restart()).resolves.toMatchObject({ ok: false, errorCode: 'agent_login_unsupported' });
+          });
+        }
+        expect(presenter.getCurrent()).toMatchObject({
+          terminalId: originalId,
+          failure: outcome === 'unsupported' ? 'agent_login_unsupported' : null,
+        });
+        expect(running).toBe(true);
+        if (outcome === 'unsupported') {
+          await act(async () => { await presenter.getCurrent().checkAgain(); });
+          expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: originalId, failure: null });
+          await act(async () => { await presenter.getCurrent().restart(); });
+          expect(presenter.getCurrent().failure).toBe('agent_login_unsupported');
+        }
+        expect(closed).toEqual([]);
+        await act(async () => { await presenter.getCurrent().cancel(); });
+        expect(presenter.getCurrent()).toMatchObject({ phase: 'idle', terminalId: null });
+        expect(closed).toEqual([originalId]);
+        expect(running).toBe(false);
+      } finally { await presenter.unmount(); }
+    },
+  );
 
   it('starts the device-code login in place of an ordinary one that is still waiting, and only then', async () => {
     let opened = 0;

@@ -9,6 +9,7 @@ import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/de
 import { type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
 import type { TerminalStreamReadResponse } from '@happier-dev/protocol/terminal/stream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { t } from '@/text';
 
 const boundary = vi.hoisted(() => ({ rpc: vi.fn(), confirm: vi.fn() }));
 vi.mock('@/modal', async () => {
@@ -175,7 +176,11 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         const secondStream = createDeferred<TerminalStreamReadResponse>();
         const original = boundary.rpc.getMockImplementation()!;
         let acquisitions = 0;
+        let refuseRestart = false;
         boundary.rpc.mockImplementation(async (request: { method: string; payload?: { terminalId?: string } }) => {
+            if (request.method === 'daemon.agents.signIn.prepare' && refuseRestart) {
+                return { ok: false, errorCode: 'agent_login_unsupported', error: 'Login is unsupported' };
+            }
             if (request.method === 'daemon.terminal.ensure' && ++acquisitions > 1) {
                 return { ok: true, terminalId: 'second-terminal', reused: false };
             }
@@ -190,8 +195,26 @@ describe('Agent sign-in terminal lifecycle on web', () => {
             frames: [{ t: 'exit', terminalId: 'first-terminal', byteOffset: 0, exitCode: 1, signal: null }],
             nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, nextControlCursor: 1, done: true }); });
         await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('failed'));
-        await act(async () => { screen.find((node) => typeof node.props.controller?.requestRestart === 'function').props.controller.requestRestart(); });
-        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('waiting'));
+        refuseRestart = true;
+        await screen.pressByTestIdAsync('agent-sign-in-terminal-state-line-action');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineAgents.noNativeLogin', { agent: 'Codex' })));
+        expect(screen.find((node) => Boolean(node.props.session)).props.session.terminalId).toBe('first-terminal');
+        expect(boundary.rpc.mock.calls.some(([request]) => request.method === 'daemon.terminal.close')).toBe(false);
+
+        // A successful status read clears the restart refusal even though the old process has exited.
+        await screen.pressByTestIdAsync('agent-sign-in.checkAgain');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('agent-sign-in.failure')).toBeNull());
+        expect(screen.find((node) => Boolean(node.props.session)).props.session.terminalId).toBe('first-terminal');
+
+        // A subsequent successful Restart clears an outstanding refusal as well.
+        await screen.pressByTestIdAsync('agent-sign-in-terminal-state-line-action');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('agent-sign-in.failure')).not.toBeNull());
+        refuseRestart = false;
+        await screen.pressByTestIdAsync('agent-sign-in-terminal-state-line-action');
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({
+            phase: 'waiting', terminalId: 'second-terminal', failure: null,
+        }));
+        expect(screen.findByTestId('agent-sign-in.failure')).toBeNull();
         expect(onTerminalExit).toHaveBeenCalledTimes(1);
         await act(async () => { secondStream.resolve({ ok: true, terminalId: 'second-terminal',
             frames: [{ t: 'exit', terminalId: 'second-terminal', byteOffset: 0, exitCode: 1, signal: null }],

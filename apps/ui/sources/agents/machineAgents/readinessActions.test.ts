@@ -252,14 +252,19 @@ describe('readiness user intents through mounted Actions', () => {
     it('native start/check/restart/cancel honor admission and share the mounted sign-in custody', async () => {
         boundary.confirm.mockResolvedValue(true);
         const addressed = await target('admitted-sign-in');
-        let terminalId = 'first-login';
+        let terminalId: string | null = null;
+        let nextTerminalId = 'first-login';
         let signedIn = false;
         boundary.rpc.mockImplementation(async ({ method }) => {
             if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: addressed.agentId } };
-            if (method === 'daemon.terminal.ensure') return { ok: true, terminalId, reused: false };
+            if (method === 'daemon.terminal.ensure') {
+                const reused = terminalId !== null;
+                terminalId ??= nextTerminalId;
+                return { ok: true, terminalId, reused };
+            }
             if (method === 'daemon.terminal.list') return { ok: true, terminals: [{ terminalId,
                 terminalKey: `provider-login:${addressed.machineId}:${addressed.agentId}`, cwd: '/fixture', ended: false, exit: null }] };
-            if (method === 'daemon.terminal.close') { terminalId = 'second-login'; return { ok: true }; }
+            if (method === 'daemon.terminal.close') { terminalId = null; nextTerminalId = 'second-login'; return { ok: true }; }
             if (method === 'daemon.agents.signIn.status') return { status: signedIn ? 'signedIn' : 'signedOut', accountLabel: null, checkedAt: 1, nativeLogin: 'login_terminal', connectedServices: [] };
             throw new Error(method);
         });
