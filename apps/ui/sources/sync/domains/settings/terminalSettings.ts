@@ -84,9 +84,9 @@ export function resolveTerminalSpawnOptions(params: {
 
     const isolated = override?.isolated ?? settings.sessionTmuxIsolated;
 
-    const tmpDir = (override ? normalizeOptionalString(override.tmpDir) : null)
-        ?? normalizeOptionalString(settings.sessionTmuxTmpDir)
-        ?? null;
+    const tmpDir = override?.tmpDir === null
+        ? null
+        : normalizeOptionalString(override?.tmpDir) ?? normalizeOptionalString(settings.sessionTmuxTmpDir);
 
     return {
         mode: 'tmux',

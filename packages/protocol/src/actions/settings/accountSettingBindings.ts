@@ -461,7 +461,8 @@ export function readMachineTerminalHostOverride(settings: MachineTerminalSetting
     const host = hosts && Object.hasOwn(hosts, machineId) ? hosts[machineId] : undefined;
     const machineOptions = settings.sessionTmuxOptionsByMachineId;
     const savedOptions = machineOptions && Object.hasOwn(machineOptions, machineId) ? machineOptions[machineId] : undefined;
-    const legacyOptions = tmux && { sessionName: tmux.sessionName, isolated: tmux.isolated, tmpDir: tmux.tmpDir };
+    // Choosing a host copies the Account's folder into this record, so an empty one here is no choice.
+    const legacyOptions = tmux && { sessionName: tmux.sessionName, isolated: tmux.isolated, tmpDir: tmux.tmpDir ?? undefined };
     return {
         host: tmux?.useTmux ? 'tmux' as const : host ?? (tmux ? 'none' as const : null),
         tmux: savedOptions ? { ...legacyOptions, ...savedOptions } : legacyOptions,

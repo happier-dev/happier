@@ -48,6 +48,7 @@ import {
     type SessionSpawnNewResultV1,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -2680,6 +2681,58 @@ describe('useCreateNewSession permission seeding', () => {
         expect(captured.value?.initialInput).toBeUndefined();
         expect(syncSendMessageSpy).toHaveBeenCalledTimes(0);
         expect(routerReplace).toHaveBeenCalledWith('/session/sess_new?serverId=server-a', expect.anything());
+    });
+
+    it.each([
+        { label: 'a cleared folder', legacyDir: undefined, change: { tmpDir: null }, expectedDir: null },
+        { label: 'a cleared legacy folder', legacyDir: '/tmp/machine', change: { tmpDir: null }, expectedDir: null },
+        { label: 'a legacy record that never had a folder', legacyDir: null, change: { sessionName: 'machine-work' }, expectedDir: '/tmp/account' },
+        { label: 'a name-only override', legacyDir: undefined, change: { sessionName: 'machine-work' }, expectedDir: '/tmp/account' },
+    ])('uses the effective tmux folder in the start request for $label', async ({ legacyDir, change, expectedDir }) => {
+        const { useCreateNewSession, captured, storage } = await setupUseCreateNewSessionHarness();
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const settings = settingsParse({
+            ...storage.getState().settings,
+            sessionTerminalHost: 'tmux',
+            sessionTmuxSessionName: 'account-work',
+            sessionTmuxIsolated: true,
+            sessionTmuxTmpDir: '/tmp/account',
+            sessionTmuxByMachineId: legacyDir !== undefined
+                ? { m1: { useTmux: true, sessionName: 'machine-work', isolated: true, tmpDir: legacyDir } }
+                : {},
+            sessionTmuxOptionsByMachineId: legacyDir === undefined && change.tmpDir === null
+                ? { m1: { sessionName: 'machine-work', tmpDir: '/tmp/machine' } }
+                : {},
+        });
+        const patch = buildMachineTerminalHostSettingMutation(settings, 'm1', { tmux: change });
+        expect(patch).not.toBeNull();
+        storage.getState().applySettingsLocal(settingsParse({ ...settings, ...patch }));
+
+        let handleCreateSession: ReturnType<typeof useCreateNewSession>['handleCreateSession'] | null = null;
+        function Test() {
+            ({ handleCreateSession } = useCreateNewSession({
+                launchIntentSignature: 'test-launch-intent',
+                router: { push: vi.fn(), replace: vi.fn() },
+                selectedMachineId: 'm1', selectedPath: '/tmp',
+                selectedMachine: createMachineFixture({ id: 'm1' }),
+                setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
+                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                agentType: 'codex', permissionMode: 'default', modelMode: 'default',
+                promptStore: createNewSessionPromptStore(''), resumeSessionId: '', agentNewSessionOptions: null,
+                machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+                secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+                sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: null,
+                targetServerId: 'server-a', allowedTargetServerIds: ['server-a'],
+            }));
+            return React.createElement('View');
+        }
+
+        await renderScreen(React.createElement(Test));
+        await act(async () => { await invokeHandleCreateSession(handleCreateSession, { initialMessage: 'skip' }); });
+
+        expect(captured.value?.terminal).toMatchObject({
+            mode: 'tmux', tmux: { sessionName: 'machine-work', isolated: true, tmpDir: expectedDir },
+        });
     });
 
     it.each([
