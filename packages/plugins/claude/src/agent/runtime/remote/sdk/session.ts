@@ -156,7 +156,7 @@ import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
 import { readClaudeAgentSdkRetryAuthFailure } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
 import { createClaudeLocalTerminalTurn, readClaudeTypedPrompt } from './localTerminalTurn.js';
-import { createClaudeSdkCompactionControl, isClaudeSdkCompactionFailure } from './compactionControl.js';
+import { createClaudeSdkCompactionControl, isClaudeSdkCompactionFailure, readClaudeSdkCompactionFailureMessage } from './compactionControl.js';
 import {
     createClaudeProviderActivityLedger,
     isClaudeProviderActivityHookObservationLoss,
@@ -2684,13 +2684,17 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 if (isClaudeSdkCompactionFailure(message) && !isReplayClaudeAgentSdkMessage(message)
                     && isClaudePrimaryNativeActivity(message)) {
-                    const reason = sanitizeProviderErrorPreview(message.compact_error);
+                    const cancelled = cancelledQueries.get(turnQuery) === 'user_request';
+                    const phase = cancelled ? 'cancelled' : 'failed';
+                    const reason = cancelled ? null
+                        : readClaudeSdkCompactionFailureMessage(message.compact_error, sanitizeProviderErrorPreview);
                     const foregroundTurnId = readForegroundTurnId();
                     publishCompactionEvent({
                         kind: 'context-compaction', sessionId: readRuntimeEventSessionId(), sequence: 0,
                         emittedAtMs: Date.now(), compactionId: readString(message.uuid) ?? randomUUID(),
-                        phase: 'failed', trigger: 'automatic',
-                        diagnostic: { code: 'claude_sdk_compaction_failed', severity: 'error', ...(reason ? { message: reason } : {}) },
+                        phase, trigger: 'automatic',
+                        diagnostic: { code: `claude_sdk_compaction_${phase}`, severity: cancelled ? 'warning' : 'error',
+                            ...(reason ? { message: reason } : {}) },
                         ...(foregroundTurnId ? { turnId: foregroundTurnId } : {}),
                     });
                 }

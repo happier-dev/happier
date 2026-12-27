@@ -10,6 +10,14 @@ export function isClaudeSdkCompactionFailure(message: SDKMessage): boolean {
     return message.type === 'system' && message.subtype === 'status' && message.compact_result === 'failed';
 }
 
+export function readClaudeSdkCompactionFailureMessage(
+    value: unknown,
+    sanitizeErrorPreview: (value: unknown) => string | null,
+): string | null {
+    if (typeof value !== 'string' || !/\p{L}[^\S\r\n]+\p{L}/u.test(value)) return null;
+    return sanitizeErrorPreview(value);
+}
+
 /** A compact owns a resumed query, without borrowing foreground turn ownership. */
 export function createClaudeSdkCompactionControl(params: Readonly<{
     sessionId: string;
@@ -78,7 +86,7 @@ export function createClaudeSdkCompactionControl(params: Readonly<{
                         publish({ ...base, emittedAtMs: Date.now(), phase: 'completed', ...readClaudeCompactionMetadata(message) });
                     }
                     if (isClaudeSdkCompactionFailure(message)) {
-                        terminal('failed', params.sanitizeErrorPreview(message.compact_error));
+                        terminal('failed', readClaudeSdkCompactionFailureMessage(message.compact_error, params.sanitizeErrorPreview));
                     }
                     if (message.type === 'assistant' && typeof message.local_command_source === 'string') {
                         // Claude Code reports local-command stderr even when its result has is_error: false.
