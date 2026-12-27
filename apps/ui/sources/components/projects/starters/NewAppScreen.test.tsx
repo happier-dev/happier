@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
@@ -281,6 +281,35 @@ it('shows a linked workspace starter even though it is excluded from app starter
     await screen.pressByTestIdAsync('newApp.continue');
     expect(screen.findByTestId('newApp.description')).toBeTruthy();
     expect(screen.findByTestId('newApp.details')).toBeTruthy();
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it.each([false, true])('opens the chosen Store starter on Describe and goes back to Source (summary=%s)', async withSummary => {
+  const fixture = await starterHome('https://new-app-store-starter-entry.test');
+  try {
+    const { Modal } = await import('@/modal');
+    const { useOpenNewApp } = await import('./newAppPresentation');
+    const hook = await renderHook(useOpenNewApp);
+    const pointer = { sourceId: 'starter-catalog', itemId: 'static-website' };
+    await act(async () => hook.getCurrent()(withSummary ? {
+      ...pointer, kind: 'starter', title: 'Static website',
+    } : pointer));
+    const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
+    if (!modal) throw new Error('Expected the New App dialog');
+    const screen = await renderScreen(<modal.component {...modal.props} onClose={() => {}} />);
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('newApp.description')).toBeTruthy();
+      expect(screen.findByTestId('newApp.details')).toBeTruthy();
+    });
+    expect(screen.findByTestId('newApp.continue')).toBeNull();
+    await screen.pressByTestIdAsync('newApp.back');
+    expect(screen.findByTestId('newApp.description')).toBeNull();
+    expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy();
+    await screen.unmount();
+    await hook.unmount();
   } finally {
     await standardCleanup();
     await fixture.dispose();

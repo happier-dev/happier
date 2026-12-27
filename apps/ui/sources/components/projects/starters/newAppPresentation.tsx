@@ -62,7 +62,7 @@ function NewAppDialog(props: CustomModalInjectedProps & NewAppContext & Readonly
       <LazyNewAppScreen onClose={props.onClose} setChrome={props.setChrome} onClone={props.onClone} starter={props.starter} machine={props.machine} serverId={props.serverId}
         projectSourceId={props.projectSourceId} projectSourceServerId={props.projectSourceServerId}
         projectCheckout={props.projectCheckout} starterReceipt={props.starterReceipt}
-        startOn={props.startOn} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} catalogApp={props.catalogApp} />
+        startOn={props.startOn ?? (props.starter ? 'starter' : null)} suggestion={props.suggestion} prepareRailpack={props.prepareRailpack} catalogApp={props.catalogApp} />
     </React.Suspense>
   );
 }

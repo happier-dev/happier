@@ -168,8 +168,8 @@ export type NewAppScreenProps = Partial<
     /** Review the build preview named by a Deploy to Production entry point. */
     /** A checked Session suggestion to open with its description and first card already selected. */
     suggestion?: NewAppSuggestionContext | null;
-    /** An empty state's "Describe your app": the dialog opens on the describe step (journey-deploy S1). */
-    startOn?: 'describe' | null;
+    /** Describe opens suggestions. A Store starter opens the chosen starter's description. */
+    startOn?: 'describe' | 'starter' | null;
     prepareRailpack?: Extract<NewAppDeploySource, { kind: 'repository' }>['prepareRailpack'] | null;
     /** An app chosen before the flow opened: it starts on Where. */
     catalogApp?: RegistryCatalogItemSummary | null;
@@ -287,19 +287,18 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     ? readDeploySuggestionRoute(props.suggestion.recommendation, props.suggestion.catalog) : null);
   const [step, setStep] = React.useState<Step>(starterReceipt ? 'create'
     : startsWithRailpack || props.catalogApp || incomingSuggestionRoute?.kind === 'where' ? 'deploy'
-    : incomingSuggestionRoute?.kind === 'needsCreateInput' ? 'describe'
+    : incomingSuggestionRoute?.kind === 'needsCreateInput' || (props.startOn === 'starter' && props.starter) ? 'describe'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
   // Keep the selected starter available when its gallery stops reading or a search hides its tile.
   const [pickedStarter, setPickedStarter] = React.useState<StarterReference | null>(
     props.starter ?? (props.suggestion ? suggestedStarterReference(props.suggestion) : null),
   );
   const [appliedSuggestion, setAppliedSuggestion] = React.useState<NewAppAutoChosen | null>(props.suggestion ?? null);
-  const resolvingSuggestedStarter = step === 'describe' && pickedStarter !== null && !('title' in pickedStarter)
-    && appliedSuggestion?.recommendation.source.kind === 'starter';
+  const resolvingStarter = step === 'describe' && pickedStarter !== null && !('title' in pickedStarter);
   const { read: starterCatalog, items: starters, state: starterState } =
     useDeploymentStarterList(
       { query: search, scope: scope ?? undefined },
-      { presented: (step === 'start' || resolvingSuggestedStarter) && scope !== null },
+      { presented: (step === 'start' || resolvingStarter) && scope !== null },
       machines.length > 0,
     );
   // Describe your app (journey-deploy S1/S2/S!): the suggestion owner's last report, and the setup the person chose.
@@ -491,8 +490,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     candidate.itemId === pickedStarter.itemId && (pickedStarter.sourceId === undefined || candidate.sourceId === pickedStarter.sourceId)));
   const hasStarterSelection = Boolean(starter || (pickedStarter?.sourceId && pickedStarter.version));
   React.useEffect(() => {
-    if (resolvingSuggestedStarter && starter) setPickedStarter(starter);
-  }, [resolvingSuggestedStarter, starter]);
+    if (resolvingStarter && starter) setPickedStarter({ ...starter, version: pickedStarter?.version });
+  }, [pickedStarter?.version, resolvingStarter, starter]);
   // Starters join Something new or already built while the step's search names them; at rest only the chosen one shows.
   const searchingStarters = search !== '';
   const otherOptions = React.useMemo((): Array<HappierRadioChoiceOption<string>> => [
