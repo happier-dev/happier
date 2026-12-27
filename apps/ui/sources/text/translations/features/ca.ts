@@ -17186,6 +17186,7 @@ const sessionAccessTranslations = { "ca": {
         preparedForEveryone: "A punt per a tothom amb accés",
         recipientRepairRequired: "Aquesta persona ha de reparar la configuració del xifratge del seu compte.",
         historicalSessionCannotShare: "Aquesta sessió es va xifrar abans que desactivessis el xifratge, així que no es pot compartir. Continua-la en una sessió nova per compartir-la.",
+        encryptedSessionReadOnly: "Aquesta sessió es manté xifrada i és de només lectura. Pots continuar-la en una sessió nova.",
         recipientChanged: "L’accés o les claus de xifratge d’aquesta persona han canviat mentre comparties. Comprova qui hi té accés i torna-ho a provar.",
         pending: "Accés xifrat pendent",
         setup: "Cal configurar el xifratge",

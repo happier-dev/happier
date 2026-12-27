@@ -614,10 +614,10 @@ describe('fetchSessionByIdWithServerScope', () => {
             },
             accountMode: 'plain' as const,
             snapshotMode: 'owner' as const,
-            expectedOwnerEnvelopeKind: 'plain' as const,
+            expectedOwnerEnvelopeKind: null,
         },
     ])(
-        'keeps owner-envelope mode independent from $transcriptMode transcript mode',
+        'admits $transcriptMode owner metadata writes on a $accountMode Account only when writable',
         async ({
             transcriptMode,
             ownerEnvelope,
@@ -685,7 +685,7 @@ describe('fetchSessionByIdWithServerScope', () => {
                     decryptMetadata: vi.fn(async () => null),
                 })),
             } as any;
-            const result = await fetchMutationSnapshotForTest({
+            const result = fetchMutationSnapshotForTest({
                 sessionId: 'session-1',
                 activeCredentials: accountMode === 'plain'
                     ? { token: 'active-token' }
@@ -702,20 +702,19 @@ describe('fetchSessionByIdWithServerScope', () => {
                 log: { log: vi.fn() },
             });
 
-            expect(
-                result.metadataTupleWriterContext
-                    ?.encodeOwnerMetadata({ v: 1 }).t,
-            ).toBe(expectedOwnerEnvelopeKind);
-            if (accountMode === 'e2ee') {
-                expect(
-                    result.metadataTupleWriterContext
-                        ?.ownerMigrationCurrentness,
-                ).toEqual({
-                    expectedAccountEncryptionMode: 'e2ee',
-                    expectedAccountContentPublicKeyFingerprint:
-                        ACCOUNT_CONTENT_PUBLIC_KEY_FINGERPRINT,
+            if (expectedOwnerEnvelopeKind === null) {
+                await expect(result).rejects.toMatchObject({
+                    code: 'encrypted_session_read_only',
+                    effectAttempted: false,
                 });
+                return;
             }
+            const captured = await result;
+            expect(captured.metadataTupleWriterContext?.encodeOwnerMetadata({ v: 1 }).t).toBe(expectedOwnerEnvelopeKind);
+            expect(captured.metadataTupleWriterContext?.ownerMigrationCurrentness).toEqual({
+                expectedAccountEncryptionMode: 'e2ee',
+                expectedAccountContentPublicKeyFingerprint: ACCOUNT_CONTENT_PUBLIC_KEY_FINGERPRINT,
+            });
         },
     );
 

@@ -1,7 +1,7 @@
 import retained from '../../../../../../packages/protocol/fixtures/0.2-retained-session-layout0.json';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { afterEach, expect, it, vi } from 'vitest';
-import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -12,6 +12,7 @@ import { createPlainSessionCurrentProjectionRecordFixture,
 import { renderHook } from '@/dev/testkit';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
 import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1, sealSessionOwnerDisplayEnvelopeV1,
@@ -293,8 +294,9 @@ it('writes only the 50 owed legacy tuples in a mixed E2EE recovery batch and wri
     expect(await Promise.all(rows.map(row => readPersisted(row.id)))).toEqual(after);
 });
 
-it('migrates a released layout-zero Session on the first owner open only', async () => {
+it.each(['e2ee', 'plain'] as const)('opens a released encrypted Session on a %s Account', async accountMode => {
     const id = 'released-owner-backfill';
+    const sealed = accountMode === 'plain';
     const accountId = 'retained-owner';
     const vector = retained.vectors.find(row => row.variant === 'dataKey');
     if (!vector) throw new Error('Expected the immutable 0.2 data-key vector');
@@ -309,21 +311,27 @@ it('migrates a released layout-zero Session on the first owner open only', async
         ...base, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
         metadata: dataKeyMetadata, agentState: vector.agentState, dataEncryptionKey: vector.dataEncryptionKey,
     }));
-    const transport = createSessionReadBatchHttpBoundary(request => persisted.handle(request.url, {
+    const transport = createSessionReadBatchHttpBoundary(request =>
+        sealed && request.path === `/v2/sessions/${id}` && request.method === 'PATCH'
+            ? Response.json({ error: 'invalid-params' }, { status: 400 })
+            : persisted.handle(request.url, {
         method: request.method, headers: request.headers,
         ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
     }) ?? undefined);
     homes = await serveAccountHomes({ homes: [{
-        key: 'owner', serverUrl: 'https://released-owner-backfill.test', accountId, currentAccount: true, accountMode: 'e2ee',
+        key: 'owner', serverUrl: 'https://released-owner-backfill.test', accountId, currentAccount: true, accountMode,
         credentials: { token: createServedHomeAccountToken(accountId, true), encryption: {
             publicKey: encodeBase64(publicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64'),
-        } },
-        encryptionCurrentness: () => createDataKeyAccountEncryptionCurrentnessFixture({ publicKey, machineKey }),
+        }, ...(sealed ? { custody: 'historical' as const } : {}) },
+        encryptionCurrentness: sealed ? undefined : () => createDataKeyAccountEncryptionCurrentnessFixture({ publicKey, machineKey }),
     }], route: request => transport.handle(request) });
     const home = homes.homes.owner!;
+    // A readable key at the scoped boundary must never decide the Account's write mode.
+    const retainedReader = sealed ? await Encryption.createFromContentKeyPair({ publicKey, machineKey }) : null;
     const open = () => runWithServerRequestAuthorityForServerAccountScope({ serverId: home.id, activeRequest: serverFetch },
         authority => readSessionSnapshotsForAuthority({
-            authority, sessionIds: [id], includeTurns: true, awaitDisplayProjectionMaintenance: true,
+            authority: retainedReader ? { ...authority, context: { ...authority.context, encryption: retainedReader } } : authority,
+            sessionIds: [id], includeTurns: true, awaitDisplayProjectionMaintenance: true,
         }));
     const patches = () => homes!.httpRequests.filter(request => request.path === `/v2/sessions/${id}` && request.method === 'PATCH');
 
@@ -331,6 +339,21 @@ it('migrates a released layout-zero Session on the first owner open only', async
     expect(opened.get(id)).toMatchObject({ ok: true, snapshot: { session: {
         metadataLayoutVersion: 0, agentState: retained.agentState,
     } } });
+    if (sealed) {
+        expect((await open()).get(id)).toMatchObject({ ok: true, snapshot: { session: {
+            metadataLayoutVersion: 0, agentState: retained.agentState,
+        } } });
+        expect.soft(patches()).toHaveLength(0);
+
+        const writesBeforeRename = homes.httpRequests.filter(request => request.method === 'PATCH').length;
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
+        const result = await executeSessionLifecycleAction('session.title.set', id, { serverId: home.id }, 'New private title');
+        expect.soft(result).toMatchObject({ success: false, code: 'encrypted_session_read_only', effectAttempted: false });
+        expect.soft(result.message).toMatch(/encrypted.*read.only.*new session/i);
+        expect(homes.httpRequests.filter(request => request.method === 'PATCH')).toHaveLength(writesBeforeRename);
+        return;
+    }
     expect(patches()).toEqual([expect.objectContaining({ body: expect.objectContaining({
         mode: 'owner_migration', source: {
             metadataLayoutVersion: 0, metadata: { version: 11, ciphertext: dataKeyMetadata },
@@ -349,13 +372,20 @@ it('migrates a released layout-zero Session on the first owner open only', async
     expect(patches()).toHaveLength(1);
 });
 
-it.each(['default', 'read-only'] as const)('retains full Session content with %s tuple-maintenance demand', async demand => {
+it.each(['default', 'read-only', 'plain-layout-0'] as const)('retains full Session content with %s tuple-maintenance demand', async demand => {
     const id = `full-${demand}`;
     const persisted = createSessionMetadataHttpBoundary(() => ({}));
-    persisted.replaceSession(id, SessionCurrentProjectionRecordV1Schema.parse({ ...createPlainSessionCurrentProjectionRecordFixture({
-        id, metadataVersion: 7, agentStateVersion: 4,
-        metadata: { name: 'Private full Session', path: '/full/private', host: 'owner-host' },
-    }), agentState: JSON.stringify({ requests: {}, completedRequests: {} }) }));
+    const metadata = { name: 'Private full Session', path: '/full/private', host: 'owner-host' };
+    const { ownerMetadata, ...base } = createPlainSessionCurrentProjectionRecordFixture({
+        id, metadataVersion: 7, agentStateVersion: 4, metadata,
+    });
+    persisted.replaceSession(id, SessionCurrentProjectionRecordV1Schema.parse({
+        ...base,
+        ...(demand === 'plain-layout-0'
+            ? { metadataLayoutVersion: 0, metadata: JSON.stringify(metadata) }
+            : { ownerMetadata }),
+        agentState: JSON.stringify({ requests: {}, completedRequests: {} }),
+    }));
     const transport = createSessionReadBatchHttpBoundary(request => persisted.handle(request.url, {
         method: request.method, headers: request.headers,
         ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -375,6 +405,11 @@ it.each(['default', 'read-only'] as const)('retains full Session content with %s
     if (!opened?.ok) throw new Error('Expected admitted full Session');
     expect(opened.snapshot.displayProjectionMaintenance).toEqual(demand === 'read-only' ? undefined : { status: 'satisfied' });
     expect(persisted.writes).toEqual(demand === 'read-only' ? [] : [id]);
+    if (demand === 'plain-layout-0') {
+        expect(homes.requests.find(request => request.method === 'PATCH')?.body).toMatchObject({
+            mode: 'owner_migration', source: { metadataLayoutVersion: 0 },
+        });
+    }
     expect(homes.requests.filter(request => request.path === `/v2/sessions/${id}` && request.method === 'PATCH'))
         .toHaveLength(demand === 'read-only' ? 0 : 1);
     expect(homes.requests.filter(request => request.path === '/v2/sessions/read-batch')).toHaveLength(1);

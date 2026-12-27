@@ -17194,6 +17194,7 @@ const sessionAccessTranslations = { "it": {
         preparedForEveryone: "Pronto per tutte le persone con accesso",
         recipientRepairRequired: "Questa persona deve riparare la configurazione della cifratura del proprio account.",
         historicalSessionCannotShare: "Questa sessione è stata cifrata prima che disattivassi la cifratura, quindi non può essere condivisa. Continuala in una nuova sessione per condividerla.",
+        encryptedSessionReadOnly: "Questa sessione rimane cifrata ed è di sola lettura. Puoi continuarla in una nuova sessione.",
         recipientChanged: "L’accesso o le chiavi di cifratura di questa persona sono cambiati durante la condivisione. Controlla chi ha accesso, poi riprova.",
         pending: "Accesso cifrato in attesa",
         setup: "Configurazione della cifratura necessaria",

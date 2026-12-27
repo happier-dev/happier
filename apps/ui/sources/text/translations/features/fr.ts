@@ -17222,6 +17222,7 @@ const sessionAccessTranslations = { "fr": {
         preparedForEveryone: "Prêt pour toutes les personnes ayant accès",
         recipientRepairRequired: "Cette personne doit réparer la configuration du chiffrement de son compte.",
         historicalSessionCannotShare: "Cette session a été chiffrée avant que vous désactiviez le chiffrement. Elle ne peut donc pas être partagée. Reprenez-la dans une nouvelle session pour la partager.",
+        encryptedSessionReadOnly: "Cette session reste chiffrée et est en lecture seule. Vous pouvez la reprendre dans une nouvelle session.",
         recipientChanged: "L’accès ou les clés de chiffrement de cette personne ont changé pendant le partage. Vérifiez qui a accès, puis réessayez.",
         pending: "Accès chiffré en attente",
         setup: "Configuration du chiffrement requise",

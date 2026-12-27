@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { t } from '@/text';
 import { whenLaunchUsable } from '@/boot/launchCurtain';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { createPlainSessionOwnerMetadataEnvelopeV1, readSessionMetadataMutationFailureCodeV1, resolveSessionOwnerMetadataModeV1, type SessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -277,7 +279,7 @@ async function withMetadataTupleWriterContext<T extends Awaited<
     ReturnType<typeof fetchAndApplySessionById>
 >>(params: Readonly<{
     result: T;
-    includeMetadataTupleMutationSnapshot?: boolean;
+    requestedTuple: boolean;
     credentials: AuthCredentials;
     accountCurrentnessSource: ReturnType<typeof createOperationAccountCurrentnessSource>;
     encryption: SessionByIdEncryption;
@@ -285,18 +287,26 @@ async function withMetadataTupleWriterContext<T extends Awaited<
 }>): Promise<T & Readonly<{
     metadataTupleWriterContext?: SessionMetadataTupleWriterContext;
 }>> {
-    if (
-        params.includeMetadataTupleMutationSnapshot !== true
-        || !params.result.ok
-        || !params.result.metadataTupleMutationSnapshot
-    ) {
-        return params.result;
-    }
-    let mutationSnapshot =
-        params.result.metadataTupleMutationSnapshot;
+    if (!params.result.ok) return params.result;
+    let mutationSnapshot = params.result.metadataTupleMutationSnapshot;
     // The full read admitted this mode before opening the tuple. The retained
     // Session projection may have changed since that read.
     const sessionMode = params.result.encryptionMode;
+    if (!mutationSnapshot && !(params.requestedTuple && sessionMode === 'e2ee'
+        && params.result.session?.access?.role === 'owner')) return params.result;
+
+    const sharedEditor = mutationSnapshot?.mode === 'shared_editor';
+    const accountCurrentness = sharedEditor ? params.accountCurrentnessSource.peek() : await params.accountCurrentnessSource.read();
+    if (!sharedEditor && sessionMode === 'e2ee' && accountCurrentness?.mode === 'plain') {
+        if (!params.requestedTuple) return params.result;
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'encrypted_session_read_only',
+            error: t('session.access.encryptedSessionReadOnly'),
+            effectAttempted: false,
+        });
+    }
+    if (!mutationSnapshot) return params.result;
     if (!sessionMode) throw new Error(`Session mode is required to mutate metadata for ${params.sessionId}`);
     const sessionEncryption =
         sessionMode === 'plain'
@@ -318,7 +328,6 @@ async function withMetadataTupleWriterContext<T extends Awaited<
         await params.accountCurrentnessSource.ensureCurrent();
         return encrypted;
     };
-    const accountCurrentness = params.accountCurrentnessSource.peek();
     const rotatedFingerprint = accountCurrentness?.rotatedContentKeyFingerprint;
     const rotatedRoot = accountCurrentness?.mode === 'e2ee' && rotatedFingerprint
         ? await params.encryption.borrowAdmittedRotatedContentRoot?.(rotatedFingerprint) : undefined;
@@ -454,10 +463,10 @@ async function maintainAuthorizedFullRead(params: Readonly<{
     readParams: Parameters<typeof fetchAndApplySessionById>[0];
 }>): Promise<CapturedTupleRead> {
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
-    if (!snapshot || (!params.requestedTuple && (snapshot.mode === 'shared_editor'
-        || readCredentialAuthorityKind(params.credentials.token) !== 'account'))) return params.result;
+    if (!params.requestedTuple && (!snapshot || snapshot.mode === 'shared_editor'
+        || readCredentialAuthorityKind(params.credentials.token) !== 'account')) return params.result;
     // A waiting 0.2 message has no sender proof. Its computer admits it by the old layout, so that stays until the message is taken.
-    if (!params.requestedTuple && snapshot.mode === 'legacy_owner' && params.result.ok
+    if (!params.requestedTuple && snapshot?.mode === 'legacy_owner' && params.result.ok
         && typeof params.result.session?.pendingCount === 'number' && params.result.session.pendingCount > 0) {
         return { ...params.result, displayProjectionMaintenance: { status: 'deferred' } };
     }
@@ -468,9 +477,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
                 return { ...params.result, displayProjectionMaintenance: { status: 'deferred' } };
             }
         }
-        if (snapshot.mode !== 'shared_editor') await params.accountCurrentnessSource.read();
-        const captured = await withMetadataTupleWriterContext({ ...params,
-            includeMetadataTupleMutationSnapshot: true });
+        const captured = await withMetadataTupleWriterContext(params);
         if (params.requestedTuple) return captured;
         let current = captured;
         const initialSnapshot = captured.ok ? captured.metadataTupleMutationSnapshot : null;
@@ -492,7 +499,7 @@ async function maintainAuthorizedFullRead(params: Readonly<{
                 current = await withMetadataTupleWriterContext({
                     result: await fetchAndApplySessionById({ ...params.readParams, prefetched: undefined,
                         includeMetadataTupleMutationSnapshot: true, fresh: true }),
-                    includeMetadataTupleMutationSnapshot: true, credentials: params.credentials,
+                    requestedTuple: false, credentials: params.credentials,
                     accountCurrentnessSource: params.accountCurrentnessSource, encryption: params.encryption, sessionId: params.sessionId,
                 });
                 if (!current.ok || !current.metadataTupleMutationSnapshot) throw new Error('Session tuple refresh unavailable');

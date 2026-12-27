@@ -17217,6 +17217,7 @@ const sessionAccessTranslations = { "pl": {
         preparedForEveryone: "Gotowe dla wszystkich z dostępem",
         recipientRepairRequired: "Ta osoba musi naprawić konfigurację szyfrowania swojego konta.",
         historicalSessionCannotShare: "Ta sesja została zaszyfrowana, zanim szyfrowanie zostało wyłączone, dlatego nie można jej udostępnić. Kontynuuj ją w nowej sesji, aby ją udostępnić.",
+        encryptedSessionReadOnly: "Ta sesja pozostaje zaszyfrowana i jest tylko do odczytu. Możesz ją kontynuować w nowej sesji.",
         recipientChanged: "Dostęp lub klucze szyfrowania tej osoby zmieniły się podczas udostępniania. Sprawdź, kto ma dostęp, i spróbuj ponownie.",
         pending: "Dostęp szyfrowany oczekuje",
         setup: "Wymagana konfiguracja szyfrowania",
