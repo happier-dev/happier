@@ -2030,6 +2030,26 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { name: 'its owner', policy: 'online_only', guest: false, latestTurnStatus: null, starts: true },
+        { name: 'its owner, after a finished turn', policy: 'online_only', guest: false, latestTurnStatus: 'completed', starts: true },
+        { name: 'its owner, who starts Sessions by hand', policy: 'manual', guest: false, latestTurnStatus: null, starts: false },
+        { name: 'a guest', policy: 'online_only', guest: true, latestTurnStatus: null, starts: false },
+    ] as const)('says that the next message starts a Session its owner stopped only where it does ($name)', async ({ policy, guest, latestTurnStatus, starts }) => {
+        await stoppedSession();
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
+        updateSession({ latestTurnStatus, latestTurnStatusObservedAt: latestTurnStatus ? 50 : null,
+            ...(guest ? { access: createSessionAccessFixture('edit'), accessLevel: 'edit' as const, owner: 'alice' } : {}) });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            const line = queueLine(screen);
+            if (starts) expect(line?.text).toBe('sessionInfo.inactiveNextMessageCanRestart');
+            else expect(line?.text).not.toBe('sessionInfo.inactiveNextMessageCanRestart');
+            // Resume stays the held Session's action; a guest has none.
+            expect(line?.action?.label).toBe(guest ? undefined : 'session.pendingActivation.actions.resume');
+        } finally { await screen.unmount(); }
+    });
+
     it('says an archived Session takes no message and keeps the draft', async () => {
         updateSession({ active: false, presence: 0, archivedAt: 1 });
         setMachineOnline(true);

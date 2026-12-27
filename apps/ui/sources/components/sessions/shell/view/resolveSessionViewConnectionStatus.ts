@@ -127,6 +127,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     endedReasonText?: string | null;
     /** Current write, native-resume and reachable-machine facts from the Session owner. */
     inactiveResumeAvailable?: boolean;
+    /** Given only where this person's next message starts the Session (`nextMessageStartsSession`). */
     inactiveStop?: Readonly<{
         session: Parameters<typeof readSessionStopHoldAdmission>[0];
         wakeOnMessageText: string;
@@ -300,16 +301,19 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         && Boolean(inactiveStatusText);
     const inactiveRecoveryAvailable = !restartActive && !input.sessionStatusResuming && !sessionNeedsPersonNow
         && input.inactiveResumeAvailable && input.usageLimitRecoveryCardShown !== true;
-    const unheldStop = (showsInactive || input.sessionStatusState === 'stopped')
-        && inactiveRecoveryAvailable && input.inactiveStop
-        && readSessionStopHoldAdmission(input.inactiveStop.session) === 'eligible' ? input.inactiveStop : null;
+    const inactiveStop = (showsInactive || input.sessionStatusState === 'stopped' || (notAnsweringText && !input.machineOfflineText))
+        && inactiveRecoveryAvailable && input.inactiveStop ? input.inactiveStop : null;
+    const stopAdmission = inactiveStop && readSessionStopHoldAdmission(inactiveStop.session);
+    const unheldStop = stopAdmission === 'eligible' ? inactiveStop : null;
+    // The owner's message also starts a Session they stopped; only the action differs, since a held one is already kept stopped.
+    const wakeOnMessageText = unheldStop || stopAdmission === 'held_by_person' ? inactiveStop?.wakeOnMessageText : null;
     const statusText = restartPending
         ? input.restartingText
         : input.connectedServicesRestartState?.status === 'failed'
             ? input.switchFailedText
             : input.sessionStatusResuming
                 ? input.sessionStatusText
-                : (unheldStop?.wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
+                : (wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
     const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
         ? input.lastTurnFailureText : null;
     return {
@@ -317,7 +321,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         // and resuming speaks alone: the resume is what delivers the queue.
         text: restartActive || input.sessionStatusResuming ? statusText
             : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
-        ...(lastTurnFailureText && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.

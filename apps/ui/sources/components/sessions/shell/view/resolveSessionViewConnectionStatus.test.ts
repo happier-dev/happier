@@ -150,7 +150,7 @@ describe('resolveSessionViewConnectionStatus', () => {
             text: 'Next message can restart the Session',
             inactiveAction: 'stop',
         });
-        expect(reopenWith(heldMetadata)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+        expect(reopenWith(heldMetadata)).toMatchObject({ text: 'Next message can restart the Session', inactiveAction: 'resume' });
         expect(reopenWith(null)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
         expect(reopenWith({ ...ownerMetadata, sessionExplicitStopV1: false }))
             .toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
