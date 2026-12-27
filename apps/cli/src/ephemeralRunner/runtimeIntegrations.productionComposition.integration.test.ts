@@ -9,7 +9,6 @@ import {
   projectSessionAccessCapabilitiesV1,
   SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
 } from '@happier-dev/protocol';
-import type { NodeIrohNativeModule } from '@happier-dev/iroh-native/node';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
@@ -41,6 +40,7 @@ import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/curr
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { sessionMcpAgentTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
 import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
+import type { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { decodeBase64, decrypt, encrypt } from '@/api/encryption';
 import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import {
@@ -49,12 +49,14 @@ import {
 } from '@/providers/broker/providerBrokerPrivateProtocol';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol';
 
+type NativeEndpointCreateRequest = Parameters<Awaited<ReturnType<typeof requireCliIrohNative>>['createEndpoint']>[0];
+
 const boundary = vi.hoisted(() => ({
   io: vi.fn(),
   brokerOpen: vi.fn(),
   tunnelRetire: vi.fn(async () => undefined),
   tunnelClose: vi.fn(async () => undefined),
-  nativeEndpointCreate: vi.fn(async (_request: Parameters<NodeIrohNativeModule['createEndpoint']>[0]) => ({
+  nativeEndpointCreate: vi.fn(async (_request: NativeEndpointCreateRequest) => ({
     endpointId: 'a'.repeat(64), endpointHandle: 'runner-endpoint',
   })),
   nativeAcceptorStart: vi.fn(async () => undefined),

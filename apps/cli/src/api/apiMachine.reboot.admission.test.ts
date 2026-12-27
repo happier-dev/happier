@@ -27,7 +27,7 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/composition/executableTypes';
 import { authorizeResolvedProjectExecLaunchForHost, createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createLiveDeploymentEnvironmentDetailFixture } from '@/deployments/deploymentEnvironmentForHost.testkit';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 /** Everything a shared Machine runs for its owner and for a guest, under the real services owner. */
-async function superviseSharedServices(owner: ReturnType<typeof createManagedServicesOwner>, serverId: string, installationId: string) {
+async function superviseSharedServices(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'], serverId: string, installationId: string) {
     const machineId = 'machine', rootPath = process.cwd();
     const lifecycle = { inspect: async () => ({ phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null }),
         stop: async () => { throw new Error('A restart must not stop a Service'); } };
@@ -91,7 +91,7 @@ async function superviseSharedServices(owner: ReturnType<typeof createManagedSer
     await owner.reconcileInfrastructureServices({ serverId, machineId, sourceId: 'proxy' }, [{ name: 'Proxy', signal: new AbortController().signal,
         identity: { kind: 'infrastructure', machineId, serviceId: 'proxy', declarationRevision: 'one' },
         lifecycle: { inspect: lifecycle.inspect, observe: async listener => {
-            listener(await lifecycle.inspect()); return { dispose() {} };
+            listener(await lifecycle.inspect()); return { async dispose() {} };
         } } }]);
     return owner.listMachineServices().map(handle => handle.serviceId);
 }
