@@ -5,12 +5,12 @@
  * regex, bound, and traversal-rejection policy.
  */
 
-import { readPortablePathSegmentViolation } from '../filesystem/portablePathSegment.js';
+import { createPortablePathCollisionRegistry, readPortablePathSegmentViolation } from '../filesystem/portablePathSegment.js';
 
 const PACK_ID_FILESYSTEM_SAFE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const PACK_ID_MAX_LENGTH = 256;
 const PORTABLE_PATH_ASCII_SEGMENT = /^[\x20-\x7e]+$/;
-const MODEL_PACK_HOST_OWNED_ROOT_PATH_ALIAS_KEYS = new Set(['pack.json', '.resume-plan.json']);
+const MODEL_PACK_HOST_OWNED_ROOT_PATHS: readonly string[] = ['pack.json', '.resume-plan.json'];
 
 /**
  * Split a relative model-pack file path into trimmed segments, rejecting unsafe
@@ -54,12 +54,6 @@ export function assertModelPackFilePathPortable(path: string): readonly string[]
   return parts;
 }
 
-function modelPackPathAliasKey(path: string): string {
-  return assertModelPackFilePathPortable(path)
-    .map((part) => part.toLowerCase())
-    .join('/');
-}
-
 /**
  * Validate that a pack id is safe to use as a filesystem path segment and return
  * its trimmed form. Throws (via `onInvalid`, default `Error`) when unsafe.
@@ -87,20 +81,14 @@ export function assertPackIdFilesystemSafe(
  * test fixtures can be validated.
  */
 export function assertManifestPathsSafe(manifest: Readonly<{ files: readonly Readonly<{ path: string }>[] }>): void {
-  const paths = manifest.files.map((file) => file.path);
-  if (paths.some((path) => MODEL_PACK_HOST_OWNED_ROOT_PATH_ALIAS_KEYS.has(path.toLowerCase()))) {
-    throw new Error('model_pack_reserved_path');
-  }
-  const aliasKeys = paths.map(modelPackPathAliasKey);
-  if (new Set(aliasKeys).size !== aliasKeys.length) {
-    throw new Error('model_pack_path_alias');
-  }
-  const sorted = [...aliasKeys].sort();
-  for (let index = 0; index < sorted.length - 1; index += 1) {
-    const current = sorted[index]!;
-    const next = sorted[index + 1]!;
-    if (next.startsWith(`${current}/`)) {
-      throw new Error('model_pack_path_file_directory_conflict');
-    }
+  const registry = createPortablePathCollisionRegistry();
+  for (const path of MODEL_PACK_HOST_OWNED_ROOT_PATHS) registry.add(path, 'file');
+  for (const { path } of manifest.files) {
+    assertModelPackFilePathPortable(path);
+    const collision = registry.add(path, 'file');
+    if (!collision) continue;
+    if (MODEL_PACK_HOST_OWNED_ROOT_PATHS.includes(collision.existingPath)) throw new Error('model_pack_reserved_path');
+    throw new Error(collision.kind === 'duplicate_or_case_alias'
+      ? 'model_pack_path_alias' : 'model_pack_path_file_directory_conflict');
   }
 }
