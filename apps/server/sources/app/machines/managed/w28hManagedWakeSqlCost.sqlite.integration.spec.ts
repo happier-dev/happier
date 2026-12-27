@@ -161,11 +161,17 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
         );
         expect(unscoped.result.targets).toEqual([]);
         const unscopedModels = unscoped.requests.map(r => r.model);
-        // Unscoped checks preset acquisitions (1 AutomationRun; webhook endpoints no longer name a preset, e888c006db3),
-        // but must NOT issue per-guest Session, AccessKey, assigned-run, webhook-delivery, or reply-handoff reads.
+        // Unscoped checks preset acquisitions with two AutomationRun reads, however many computers there are: one for runs
+        // with a stored placement for this controller, one for older runs without a stored placement (c2dadca2b8a).
+        // It must NOT issue per-guest Session, AccessKey, assigned-run, webhook-delivery, or reply-handoff reads.
         expect(unscopedModels.filter(model => model === 'Session')).toEqual([]);
         expect(unscopedModels.filter(model => model === 'AccessKey')).toEqual([]);
-        expect(unscopedModels.filter(model => model === 'AutomationRun')).toHaveLength(1);
+        const runReads = unscoped.requests.filter(r => r.model === 'AutomationRun');
+        expect(runReads).toHaveLength(2);
+        for (const { guest, managed } of fixture.online) {
+            expect(JSON.stringify(runReads)).not.toContain(guest.id);
+            expect(JSON.stringify(runReads)).not.toContain(managed.id);
+        }
         expect(unscopedModels.filter(model => model === 'PluginWebhookDelivery')).toEqual([]);
     });
 
