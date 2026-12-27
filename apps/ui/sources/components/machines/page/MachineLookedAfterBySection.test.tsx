@@ -384,17 +384,25 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
       : { body: { ok: true, kind: 'updated', units: 1 } },
   });
 
-  it('declining first-use Cloud Terms leaves the paid managed-server add-on untouched', async () => {
-    const view = await mount('proAtLimit', null, true);
-    answerAddOnUntilTermsConfirmed(view.serverId);
+  it.each(['proAtLimit', 'proWithRoom'] as const)('leaves the choice editable and shows no error after declining Cloud Terms (%s)', async (state) => {
+    const view = await mount(state, null, true);
+    if (state === 'proAtLimit') {
+      answerAddOnUntilTermsConfirmed(view.serverId);
+    } else {
+      homes.answer(view.serverId, ENROLLMENT_PATH, { status: 409, body: { ok: false, error: 'terms_acceptance_required' } });
+    }
+    const earlier = view.actionRequests().length;
     await view.choose({ kind: 'home' });
     await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(view.actionRequests()).toEqual([
-      { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } },
+    await view.settle(() => expect(view.actionRequests().slice(earlier)).toEqual([
+      state === 'proAtLimit'
+        ? { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } }
+        : { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
     ]));
-    // Nothing else is asked: no confirmed retry, no enrollment.
-    await act(async () => {});
-    expect(view.actionRequests()).toHaveLength(1);
+    expect(view.notice()).toBeUndefined();
+    expect(view.offlineAlertMachineIds()).toEqual([]);
+    expect(view.apply().props.onPress).toBeTypeOf('function');
+    expect(view.field().props.value).toBe(lookedAfterByChoiceId({ kind: 'home' }));
   });
 
   it('a cloud-check pack is bought only with the first-use Cloud Terms confirmation in the same Action', async () => {
@@ -413,7 +421,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
       await act(async () => { outcome = await buyServerMonitorPack({ scope: view.scope, offer }); });
       return outcome;
     };
-    expect(await buy()).toEqual({ kind: 'refused', code: 'terms_acceptance_required' });
+    expect(await buy()).toEqual({ kind: 'cancelled' });
     expect(requests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'serverMonitors', units: 1 } }]);
 
     termsPrompt.accept = true;

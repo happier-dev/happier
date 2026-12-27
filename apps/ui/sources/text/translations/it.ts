@@ -1853,6 +1853,7 @@ export const it: TranslationStructure = {
         retry: 'Riprova',
         refreshFailedLine: ({ time }: { time: string }) => `Aggiornamento non riuscito · dati delle ${time}`,
         checkoutUnavailable: 'L’acquisto non è ancora disponibile. Torna presto.',
+        storePricesUnavailable: 'Al momento i prezzi non sono disponibili.',
         storeSubscriptionActive: 'Gestisci l’abbonamento attivo nell’App Store o su Google Play.',
         webSubscriptionActive: 'Gestisci l’abbonamento attivo nella fatturazione web di Happier.',
         checkoutOpenFailed: 'Impossibile aprire la pagina di acquisto.',

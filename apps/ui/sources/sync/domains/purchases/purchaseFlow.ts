@@ -441,8 +441,10 @@ function resolveBillingManageTarget(source: string | null): 'app_store' | 'play'
     return supportsHostedCheckout() ? 'polar' : null;
 }
 
-export function canOpenBillingManageHere(source: string | null): boolean {
-    return resolveBillingManageTarget(source) !== null;
+export function canManageAccountPlanHere(plan: NonNullable<AccountPlanResponseV1['plan']>): boolean {
+    const source = normalizePlanBillingSource(plan.source);
+    return plan.via === 'account' && (source === 'polar' || source === 'app_store' || source === 'play')
+        && resolveBillingManageTarget(source) !== null;
 }
 
 /** Opens the billing provider's portal: a signed-in session where the server issues one, else the public email-code portal. */
@@ -486,12 +488,16 @@ export async function restoreStorePurchases(accountId: string, transport?: Purch
         return { restored: false as const, supporterCodeStatus: supporterCodeStatus ?? 'pending' };
     }
     const { status, data } = getAccountPlanEntry();
-    if (status !== 'ready' || !data) return { restored: false as const };
+    if (status !== 'ready' || !data) return { error: 'plans_unavailable' } as const;
     const entitlements = restored.entitlements.all;
     const planRestored = data.plan && isCurrentNativeStorePlan(data.plan) && entitlements[data.plan.id]?.isActive === true;
     const supporterRestored = data.supporter.active && data.supporter.number !== null
         && entitlements.supporter?.isActive === true;
-    return planRestored || supporterRestored ? { restored: true as const } : { restored: false as const };
+    if (planRestored || supporterRestored) return { restored: true as const };
+    if (restored.activeSubscriptions.length > 0 || Object.values(entitlements).some(entitlement => entitlement.isActive)) {
+        return { error: 'plans_unavailable' } as const;
+    }
+    return { restored: false as const };
 }
 
 async function settleSupporterCodeFromCloud(shouldContinue: () => boolean, code: string, transport?: PurchaseTransport): Promise<SupporterCodeStatusV1 | undefined> {

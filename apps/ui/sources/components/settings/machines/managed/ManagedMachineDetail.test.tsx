@@ -2122,12 +2122,23 @@ describe('managed Machine detail', () => {
             presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'home', size: 'small', ...payer },
                 nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } } } },
                 recipientEnvelope: null } });
+        let hoursRestored = false;
+        let failHoursRead = false;
+        let failedHoursReads = 0;
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
-            if (url.pathname === '/v1/machines/managed/cloud-computers') return Response.json({ sizes: expected === 'draining' ? [] : ['small'], sources: expected === 'draining' || expected === 'nothingLeft' ? [] : [
-                ...(expected === 'ownGone' ? [] : [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }]),
-                { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
-                { team: { id: 'team-empty', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: 0 }] });
+            if (url.pathname === '/v1/machines/managed/cloud-computers') {
+                if (failHoursRead) {
+                    failedHoursReads += 1;
+                    return Response.json({ error: 'unavailable' }, { status: 503 });
+                }
+                return Response.json({ sizes: expected === 'draining' ? [] : ['small'], sources: expected === 'draining' || expected === 'nothingLeft' ? [] : [
+                    ...(expected === 'ownGone' ? [] : [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }]),
+                    { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
+                    { team: { id: 'team-empty', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: hoursRestored ? 24_500 : 0 },
+                    ...(hoursRestored ? [{ team: { id: 'team-gone', name: 'Backstage' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] : []),
+                ] });
+            }
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (url.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: createPlainManagedMachinePresetFixture({ id: 'included-preset',
@@ -2173,6 +2184,9 @@ describe('managed Machine detail', () => {
             expect(screen.getTextContent()).not.toContain(t('managedMachines.receipt.paidByAccount', { provider: 'E2B' }));
             expect(screen.findByTestId('managed-machine.ssh')).toBeNull();
         } finally { await screen.unmount(); }
+        // Reopening first renders the cached answer. The Home has hours again, but its first reread fails.
+        const checkRetry = expected === 'gone' || expected === 'usedUp';
+        hoursRestored = failHoursRead = checkRetry;
         // A phone starts with who pays, what is left and Stop or Start, whatever the computer is doing.
         device.phone = true;
         const phone = await renderScreen(<ManagedMachineDetail managedId="included-hours" serverId={target.id}
@@ -2185,6 +2199,16 @@ describe('managed Machine detail', () => {
                 const progress = shown.findIndex(id => id.startsWith('managed-machine.progress'));
                 expect([receipt >= 0, progress >= 0, receipt < progress]).toEqual([true, true, true]);
             });
+            if (checkRetry) {
+                await waitForHomeGovernance(() => expect(failedHoursReads).toBeGreaterThan(0));
+                expect(phone.findByTestId('managed-machine.progress:start')).toBeNull();
+                const retry = 'managed-machine.hours-retry';
+                await waitForHomeGovernance(() => expect(phone.findByTestId(retry)).toBeTruthy());
+                failHoursRead = false;
+                await phone.pressByTestIdAsync(retry);
+                await waitForHomeGovernance(() => expect(phone.findByTestId('managed-machine.progress:start')).toBeTruthy());
+                expect(phone.findByTestId(retry)).toBeNull();
+            }
         } finally { await phone.unmount(); }
     });
     it.each([null, 2222] as const)('shows a machine reached through a saved SSH host with its command to copy (port %s)', async port => {

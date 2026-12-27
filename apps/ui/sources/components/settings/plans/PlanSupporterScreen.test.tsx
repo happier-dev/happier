@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
-import { BILLING_PLAN_CANCEL_PATH_V1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_PLAN_CANCEL_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { AccountAvatar } from '@/components/account/AccountAvatar';
@@ -1352,10 +1352,23 @@ describe('PlanSupporterScreen', () => {
         const block = texts(covered.findHostByTestId('plan-member-block') as never);
         expect(block).toContain(`${t('planSurface.billedBy')} | ${t('planSurface.teamTitle')}`);
         expect(block).not.toContain(t('planSurface.ifYouCancel'));
+        expect(block).not.toContain('Supporter No.');
+        expect(stylePickers(covered)).toBe(0);
         const pack = () => covered.root.find((node) => node.props.testID === 'plan-add-on-supporter');
         expect(texts(pack() as never)).not.toContain(t('planSurface.included'));
         expect(texts(covered.root as never)).not.toContain(t('planSurface.packTitle'));
         await covered.unmount();
+
+        resetAccountPlanResourceForTests();
+        respond = () => Response.json({ ...seat, contributor: { number: 7, since: '2026-11-29T00:00:00.000Z' } });
+        const contributor = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        const contributorBlock = contributor.findHostByTestId('plan-contributor-block');
+        expect(texts(contributorBlock as never)).toContain('Contributor No.');
+        expect(texts(contributor.findHostByTestId('plan-member-block') as never)).not.toContain('Supporter No.');
+        expect(texts(contributor.root.find(node => node.props.testID === 'plan-supporter-ring') as never)).toContain('Contributor ring');
+        expect(stylePickers(contributor)).toBe(1);
+        await contributor.unmount();
 
         resetAccountPlanResourceForTests();
         respond = () => Response.json({ ...seat, supporter: { active: true, since: 1, number: 42, recurringSince: 1 } });
@@ -1364,6 +1377,7 @@ describe('PlanSupporterScreen', () => {
         expect(texts(both.root.find((node) => node.props.testID === 'plan-add-on-supporter') as never)).toContain(t('planSurface.included'));
         expect(texts(both.root as never)).toContain(t('planSurface.packTitle'));
         expect(both.findAllByTestId('plan-manage-billing').length).toBeGreaterThan(0);
+        expect(stylePickers(both)).toBe(1);
         await both.unmount();
     });
 
@@ -2174,6 +2188,58 @@ describe('PlanSupporterScreen', () => {
         expect(unsigned.findAllByTestId('plan-pass-save-png').length).toBeGreaterThan(0);
         expect(unsigned.findAllByTestId('plan-pass-wallet-apple')).toHaveLength(0);
         expect(unsigned.findAllByTestId('plan-pass-wallet-google')).toHaveLength(0);
+    });
+
+    it.each([
+        { source: 'team', ownBilling: 'none' },
+        { source: 'team', ownBilling: 'extra' },
+        { source: 'team', ownBilling: 'supporter' },
+        { source: 'manual', ownBilling: 'none' },
+        { source: 'polar', ownBilling: 'plan' },
+        { source: 'app_store', ownBilling: 'plan' },
+        { source: 'play', ownBilling: 'plan' },
+    ] as const)('offers billing controls for $source with $ownBilling', async ({ source, ownBilling }) => {
+        const accountId = 'portal-controls-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const member = freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]);
+        member.plan = { id: 'plus', name: 'Plus', via: source === 'team' ? 'team' : 'account', source,
+            endsAt: Date.now() + 86_400_000, renews: true, graceEndsAt: null, overdue: false };
+        if (ownBilling === 'supporter') member.supporter = { active: true, since: 1, number: 42, recurringSince: 1 };
+        if (ownBilling === 'extra') member.offers = {
+            ...member.offers!,
+            alwaysOn: { homeKind: 'cloud', homeName: 'Billing Home',
+                alwaysOn: { status: 'active', monthlyPriceCents: 500, currency: 'usd' },
+                managedServers: { active: 3, included: 2, addOnUnits: 1, unitPriceCents: 400 },
+                serverMonitors: { active: 0, included: 3, addOnUnits: 0, addOnPackSize: SERVER_MONITOR_ADD_ON_PACK_SIZE, packPriceCents: 200 } },
+        };
+        homes.answer(serverId, '/v1/account/plan', { body: member });
+        const signedIn = 'https://billing.example.test/personal-portal';
+        homes.answer(serverId, 'POST /v1/billing/portal', { body: { url: signedIn } });
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('plan-member-name')).toBeTruthy());
+            expect(Boolean(screen.findByTestId('plan-ladder-move-free'))).toBe(ownBilling === 'plan');
+            expect(Boolean(screen.findByTestId('plan-manage-billing'))).toBe(ownBilling !== 'none');
+            expect(Boolean(screen.findByTestId('plan-manage'))).toBe(ownBilling === 'plan');
+            if (ownBilling === 'extra' || ownBilling === 'supporter') {
+                openBrowser.mockClear();
+                await screen.pressByTestIdAsync('plan-manage-billing');
+                await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledExactlyOnceWith(signedIn));
+            }
+        } finally {
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
     });
 
     it.each(['plan', 'recurring Supporter', 'detached recurring Supporter', 'one-time Supporter'] as const)('opens the signed billing portal from Manage on the %s pass', async (pass) => {

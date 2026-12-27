@@ -1820,6 +1820,7 @@ export const ca: TranslationStructure = {
         retry: 'Torna-ho a provar',
         refreshFailedLine: ({ time }: { time: string }) => `No s’ha pogut actualitzar · dades de les ${time}`,
         checkoutUnavailable: 'La compra encara no està disponible. Torna aviat.',
+        storePricesUnavailable: 'Ara mateix, els preus no estan disponibles.',
         storeSubscriptionActive: 'Gestiona la subscripció activa a l’App Store o a Google Play.',
         webSubscriptionActive: 'Gestiona la teva subscripció activa a la facturació web de Happier.',
         checkoutOpenFailed: 'No s’ha pogut obrir la pàgina de compra.',

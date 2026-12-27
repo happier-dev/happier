@@ -62,7 +62,7 @@ import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/syn
 import { hasSupporterPack, hasSupporterPerks, shouldEnableSupporterRingForPurchase } from '@/sync/domains/plans/supporterPerks';
 import { settleFirstSupporterRing } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import { useAccountSupporterRingVisible } from '@/sync/domains/plans/useAccountSupporterRingVisible';
-import { canApplySupporterCode, canOpenBillingManageHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { canApplySupporterCode, canManageAccountPlanHere, canPurchasePlanHere, completeSupporterGitHubClaim, isCurrentNativeStorePlan, readNativePlanPrice, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -448,8 +448,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const currentPlan = planStanding.state === 'current' ? planStanding.plan : null;
     const planPeriod = data?.plan ? formatPlanPeriod(data.plan, data.offers?.plans.find((plan) => plan.id === planId)?.prices ?? []) : null;
     // Its receipts and payment details stay with the billing provider after a plan ends.
-    const manageablePlan = paidPlans && projectedPlan?.via === 'account'
-        && canOpenBillingManageHere(projectedPlan.source);
+    const manageablePlan = paidPlans && projectedPlan !== null && canManageAccountPlanHere(projectedPlan);
     let overdueNotice: string | null = null;
     if (currentPlan?.overdue) {
         if (currentPlan.via === 'team') {
@@ -462,6 +461,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }
     const manageableSupporter = !manageablePlan && hostedCheckout && data?.supporter.active === true && data.supporter.recurringSince !== null
         && (accountBilling || Boolean(data.offers?.portalUrl));
+    const alwaysOn = data?.offers?.alwaysOn;
+    const manageableExtras = hostedCheckout && accountBilling
+        && ((alwaysOn?.managedServers.addOnUnits ?? 0) > 0 || (alwaysOn?.serverMonitors.addOnUnits ?? 0) > 0);
     const hero = paidPlans ? (
         <SettingsPageHeader
             title={title}
@@ -480,7 +482,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
             ) : undefined}
-            primaryAction={manageablePlan || manageableSupporter ? {
+            primaryAction={manageablePlan || manageableSupporter || manageableExtras ? {
                 title: t('planSurface.manageBilling'), presentation: 'secondary', onPress: manage, testID: 'plan-manage-billing',
             } : undefined}
         />
@@ -613,7 +615,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     // The Supporter minimum, where this app may show it; native store sheets price the pack themselves.
     const supporterFrom = supporterOffer ? shownHostedAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null;
-    const serverAddOn = accountBilling ? offers?.alwaysOn : undefined;
+    const serverAddOn = accountBilling ? alwaysOn : undefined;
     const serverPrice = serverAddOn?.managedServers.unitPriceCents && serverAddOn.alwaysOn.currency
         ? shownHostedAmount(serverAddOn.managedServers.unitPriceCents, serverAddOn.alwaysOn.currency)
         : null;
@@ -634,7 +636,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // Whether a Supporter, plan or Support Happier block stands above the Contributor block.
     const passBlockAbove = isMember || isSupporter || supportBlock !== null;
     // A contributor without a financial pass wears the silver Contributor ring and styles their own pass.
-    const contributorOnly = contributorIdentity !== null && !isMember && !isSupporter;
+    const contributorOnly = contributorIdentity !== null && !hasPack;
     const contributorPerks = data.discordAvailable ? CONTRIBUTOR_PERKS : CONTRIBUTOR_PERKS.filter((perk) => perk.id !== 'discord');
 
     const manageButton = (
@@ -739,7 +741,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {currentPlan ? (
                 <ItemGroup title={t('planSurface.memberTitle')}>
                     <View style={[styles.offerRow, compact ? styles.offerRowCompact : null]} testID="plan-member-block">
-                        <PassColumn
+                        {hasPack ? <PassColumn
                             compact={compact}
                             width={passWidth}
                             card="supporter"
@@ -747,7 +749,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             identity={identity}
                             tenure={supporterTenure}
                             walletAvailable={data.walletAvailable}
-                        />
+                        /> : null}
                         <View style={styles.memberContent}>
                             {/* The plan leads the column by name, with where it stands right under it. */}
                             <View style={styles.planHeading} testID="plan-member-name">
@@ -777,7 +779,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                     <RoundButton size="normal" display="secondary" title={t('planSurface.supportAgain')} onPress={supportAgain} testID="plan-support-again" />
                                 ) : null}
                             </View>
-                            <SupporterPassStylePicker />
+                            {hasPack ? <SupporterPassStylePicker /> : null}
                         </View>
                     </View>
                 </ItemGroup>

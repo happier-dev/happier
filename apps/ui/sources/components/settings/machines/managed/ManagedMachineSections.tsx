@@ -846,7 +846,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
     const offerStartOnRow = startAction !== undefined && asleepWithStorage;
     const receiptActions = offerStartOnRow || !canStart ? allReceiptActions.filter(action => !starts(action)) : allReceiptActions;
-    const pageReceipt: ManagedReceiptModel = receiptActions === allReceiptActions ? receipt : { ...receipt, secondary: receiptActions };
+    // Keep the last hours visible. If that answer blocks Start after a failed read, the person can check again here.
+    const actionsWithHoursRetry = asleepWithStorage && !resourceGone && !canStart && cloudComputerOffer.readFailed ? [
+        ...receiptActions, { label: t('common.retry'), onPress: cloudComputerOffer.retry, testID: 'managed-machine.hours-retry' },
+    ] : receiptActions;
+    const pageReceipt: ManagedReceiptModel = actionsWithHoursRetry === allReceiptActions ? receipt : { ...receipt, secondary: actionsWithHoursRetry };
     const policyFailurePresentation = policyFailure ? presentManagedReadFailure(policyFailure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
         // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.

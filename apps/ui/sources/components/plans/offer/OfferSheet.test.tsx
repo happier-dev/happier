@@ -4,6 +4,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
+import { AppIconScreen } from '@/components/settings/appearance/appIcon/AppIconScreen';
+import { resolveAppIconHost } from '@/components/settings/appearance/appIcon/appIconHost';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -34,7 +39,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 vi.mock('@/config', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/config')>();
-    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key', revenueCatGoogleKey: 'google-test-key' } };
 });
 
 const storeSdk = vi.hoisted(() => ({
@@ -286,30 +291,42 @@ describe('OfferSheet', () => {
         await screen.unmount();
     });
 
-    it('turns to the thank-you step by itself when the Home records the payment', async () => {
+    it('turns the locked App icon offer to the thank-you step when the Home records the payment', async () => {
         let supporter: Supporter = inactiveSupporter;
         const { checkouts, serverId } = await openCheckoutFixture(offer, () => supporter);
         homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => ({
             body: { ok: true, checkoutReceipt: { status: supporter.active ? 'settled' : 'pending' } },
         }) });
-        const screen = await renderScreen(<ModalChromeHost>{setChrome => (
-            <OfferSheet setChrome={setChrome} offer={offer} scope={captureActiveServerAccountScopeLifetime()} onClose={() => {}}
-                allowCodePaste={false} prefilledCode={null} />
-        )}</ModalChromeHost>);
+        const features = createRootLayoutFeaturesResponse({ features: { plans: { enabled: true }, supporter: { enabled: true } } });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const desktop = createDesktopSecureStorageBoundary();
+        const previousDesktop = Object.getOwnPropertyDescriptor(globalThis, '__TAURI_INTERNALS__');
+        Object.defineProperty(globalThis, '__TAURI_INTERNALS__', { configurable: true, value: {
+            invoke: async (command: string, args?: Readonly<Record<string, unknown>>) =>
+                command === 'desktop_get_app_icon' ? 'default' : desktop.invoke(command, args),
+        } });
+        const screen = await renderScreen(<><AppIconScreen host={resolveAppIconHost()!} /><ModalProvider /></>);
         try {
-            const pay = screen.root.find(node => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
-            await act(async () => pay.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('settings-app-icon:gold')).toBeTruthy());
+            await screen.pressByTestIdAsync('settings-app-icon:gold');
+            await vi.waitFor(() => expect(screen.findByTestId('supporter-checkout-cta')).toBeTruthy());
+            await screen.pressByTestIdAsync('supporter-checkout-cta');
             await vi.waitFor(() => expect(screen.findByTestId('supporter-check-again')).toBeTruthy());
             expect(checkouts).toHaveLength(1);
 
             supporter = { active: true, since: 1000, number: 123, recurringSince: null };
-            await act(async () => refreshAccountPlan());
+            await act(async () => invalidateAccountPlan(serverId));
             await vi.waitFor(() => expect(screen.findByTestId('supporter-thanks')).toBeTruthy());
             expect(homes.requestsFor('/v1/billing/refresh').map(request => request.input)).toEqual([
                 { checkoutId: '9e6d11a5-a9e1-4f2c-8d55-300a20f21746' },
             ]);
         } finally {
+            await act(async () => Modal.hideAll());
             await screen.unmount();
+            if (previousDesktop) Object.defineProperty(globalThis, '__TAURI_INTERNALS__', previousDesktop);
+            else Reflect.deleteProperty(globalThis, '__TAURI_INTERNALS__');
         }
     });
 
@@ -501,15 +518,19 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:once', amountCents: 1000 })]);
     });
 
-    it('retries a failed native price load in the open Supporter sheet', async () => {
-        Platform.OS = 'ios';
+    it.each(['ios', 'android'] as const)('shows pending prices and retries a failed price load in the open Supporter sheet on %s', async (os) => {
+        Platform.OS = os;
         const accountOffer = { ...offer, storeOfferingId: 'supporter' };
         const { checkouts } = await openCheckoutFixture(accountOffer);
         const tier = {
             identifier: 'supporter-cad-5', packageType: 'CUSTOM',
             product: { identifier: 'supporter-5', currencyCode: 'CAD', price: 5, priceString: 'CA$5.00' },
         };
-        storeSdk.getOfferings.mockRejectedValueOnce(new Error('Store unavailable')).mockResolvedValueOnce({
+        const pending = createDeferred<void>();
+        storeSdk.getOfferings.mockImplementationOnce(async () => {
+            await pending.promise;
+            throw new Error('Store unavailable');
+        }).mockResolvedValueOnce({
             current: null,
             all: { supporter: { identifier: 'supporter', availablePackages: [tier] } },
         });
@@ -518,8 +539,12 @@ describe('OfferSheet', () => {
             await act(async () => showSupporterOfferSheet({ offer: accountOffer }));
             const retry = () => screen.root.findAll(node => node.props.title === t('planSurface.retry')
                 && typeof node.props.onPress === 'function')[0];
+            expect(screen.findByTestId('supporter-store-prices-loading')).toBeTruthy();
+            expect(retry()).toBeUndefined();
+            await act(async () => pending.resolve());
             await vi.waitFor(() => expect(retry()).toBeDefined());
-            expect(screen.getTextContent()).toContain(t('planInterval.effectUnavailable'));
+            expect(screen.findByTestId('supporter-store-prices-loading')).toBeFalsy();
+            expect(screen.getTextContent()).toContain(t('planSurface.storePricesUnavailable'));
             await act(async () => retry().props.onPress());
             await vi.waitFor(() => expect(screen.root.findAll(node => node.props.title ===
                 t('planSurface.payOnce', { amount: 'CA$5.00' }) && typeof node.props.onPress === 'function')).not.toHaveLength(0));

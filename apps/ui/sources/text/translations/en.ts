@@ -27015,6 +27015,7 @@ const enPlanSurface = {
         retry: 'Retry',
         refreshFailedLine: ({ time }: { time: string }) => `Couldn’t refresh · as of ${time}`,
         checkoutUnavailable: 'Checkout isn’t available yet. Check back soon.',
+        storePricesUnavailable: 'Prices aren’t available right now.',
         storeSubscriptionActive: 'Manage your active subscription in the App Store or Google Play.',
         webSubscriptionActive: 'Manage your active subscription in Happier web billing.',
         checkoutOpenFailed: 'Couldn’t open the checkout page.',

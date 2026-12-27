@@ -1623,6 +1623,7 @@ export const de: TranslationStructure = {
         retry: 'Erneut versuchen',
         refreshFailedLine: ({ time }: { time: string }) => `Aktualisierung fehlgeschlagen · Stand ${time}`,
         checkoutUnavailable: 'Der Kauf ist noch nicht verfügbar. Schau bald wieder vorbei.',
+        storePricesUnavailable: 'Die Preise sind gerade nicht verfügbar.',
         storeSubscriptionActive: 'Verwalte dein aktives Abo im App Store oder bei Google Play.',
         webSubscriptionActive: 'Verwalte dein aktives Abo in der Web-Abrechnung von Happier.',
         checkoutOpenFailed: 'Die Kaufseite konnte nicht geöffnet werden.',

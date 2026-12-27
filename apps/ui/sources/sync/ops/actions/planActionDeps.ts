@@ -207,7 +207,8 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
             try {
                 const outcome = await restorePurchases(account.accountId, { request: account.request, signal });
                 account.assertCurrent();
-                return outcome ?? refusal('billing_restore_unavailable');
+                if (!outcome) return refusal('billing_restore_unavailable');
+                return outcome.error ? refusal(outcome.error) : outcome;
             } catch (error) {
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;

@@ -1872,6 +1872,7 @@ export const ru: TranslationStructure = {
         retry: 'Повторить',
         refreshFailedLine: ({ time }: { time: string }) => `Не удалось обновить · данные на ${time}`,
         checkoutUnavailable: 'Оформление пока недоступно. Загляните позже.',
+        storePricesUnavailable: 'Цены сейчас недоступны.',
         storeSubscriptionActive: 'Управляйте активной подпиской в App Store или Google Play.',
         webSubscriptionActive: 'Управляйте активной подпиской на странице оплаты Happier в браузере.',
         checkoutOpenFailed: 'Не удалось открыть страницу оформления.',

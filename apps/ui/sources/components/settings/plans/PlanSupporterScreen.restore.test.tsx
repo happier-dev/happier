@@ -281,14 +281,20 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             await screen.pressByTestIdAsync('plan-restore-purchases');
             await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.restoreNothingFound')));
 
-            restored = true;
-            storeSdk.restorePurchases.mockResolvedValueOnce({ ...restoredCustomer,
+            const storePack = { ...restoredCustomer,
                 entitlements: { all: { supporter: { isActive: true, identifier: 'supporter' } } },
-            });
+            };
+            storeSdk.restorePurchases.mockResolvedValueOnce(storePack);
             await screen.pressByTestIdAsync('plan-restore-purchases');
-            await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(2));
-            expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(3);
-            await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.restoreNothingFound')));
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.checkFailed')));
+            expect(texts(screen.root)).not.toContain(t('planSurface.restoreNothingFound'));
+
+            restored = true;
+            storeSdk.restorePurchases.mockResolvedValueOnce(storePack);
+            await screen.pressByTestIdAsync('plan-restore-purchases');
+            await vi.waitFor(() => expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(3));
+            expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(4);
+            await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.checkFailed')));
             await screen.unmount();
         } finally {
             binding.dispose();
@@ -316,18 +322,31 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             ...restoredCustomer, originalAppUserId: accountId, activeSubscriptions: ['plus.ios'], entitlements: { all: { plus: { isActive: true, identifier: 'plus' } } },
         });
         let supporter: AccountPlanResponseV1['supporter'] = free.supporter;
-        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: { ...free, plan, supporter } }) });
-        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true } });
+        let failAfterRefresh = false;
+        let homeUnreadable = false;
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => homeUnreadable
+            ? { status: 503, body: { error: 'unavailable' } }
+            : { body: { ...free, plan, supporter } } });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { select: () => {
+            homeUnreadable = failAfterRefresh;
+            return { body: { ok: true } };
+        } });
         const actions = createDefaultActionExecutor();
         const restore = () => actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, { surface: 'ui', serverId, expectedAccountId: accountId });
         try {
             await homes.setActionPolicy(serverId, BILLING_RESTORE_ACTION_ID_V1, 'ui', 'allowed');
             const pending = await restore();
-            expect(pending).toMatchObject({ ok: true, result: { restored: false } });
+            expect.soft(pending).toMatchObject({ ok: false, errorCode: 'plans_unavailable' });
             expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(1);
-            // The Home still says that subscription ended, so the Store's answer alone restores nothing.
             plan = { ...monthlyStorePlan, endsAt: Date.now() - 1000, renews: false, graceEndsAt: Date.now() + 86_400_000 };
-            expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
+            expect.soft(await restore()).toMatchObject({ ok: false, errorCode: 'plans_unavailable' });
+
+            failAfterRefresh = true;
+            storeSdk.restorePurchases.mockResolvedValueOnce(restoredCustomer);
+            expect.soft(await restore()).toMatchObject({ ok: false, errorCode: 'plans_unavailable' });
+            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(3);
+            failAfterRefresh = homeUnreadable = false;
+
             plan = monthlyStorePlan;
             expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
 
@@ -337,7 +356,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             const packInStore = (isActive: boolean) => storeSdk.restorePurchases.mockResolvedValue({ ...restoredCustomer,
                 originalAppUserId: accountId, entitlements: { all: { supporter: { isActive, identifier: 'supporter' } } } });
             packInStore(true);
-            expect(await restore()).toMatchObject({ ok: true, result: { restored: false } });
+            expect(await restore()).toMatchObject({ ok: false, errorCode: 'plans_unavailable' });
             supporter = activePack;
             expect(await restore()).toMatchObject({ ok: true, result: { restored: true } });
             packInStore(false);

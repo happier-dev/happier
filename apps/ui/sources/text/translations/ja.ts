@@ -1837,6 +1837,7 @@ export const ja: TranslationStructure = {
         retry: '再試行',
         refreshFailedLine: ({ time }: { time: string }) => `更新できませんでした · ${time} 時点`,
         checkoutUnavailable: '購入はまだご利用いただけません。もうしばらくお待ちください。',
+        storePricesUnavailable: '現在、価格を表示できません。',
         storeSubscriptionActive: '有効なサブスクリプションは App Store または Google Play で管理してください。',
         webSubscriptionActive: '有効なサブスクリプションは Happier のウェブ決済ページで管理してください。',
         checkoutOpenFailed: '購入ページを開けませんでした。',

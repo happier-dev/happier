@@ -174,7 +174,7 @@ async function addAlwaysOnUnit(scope: ServerAccountScope, addOn: AlwaysOnAddOnV1
     let added = await setUnits();
     if (added.kind === 'failed' && added.failure.code === 'terms_acceptance_required') {
         if (!await requestHostedTermsAcceptance(undefined,
-            tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'))) return refused(added.failure);
+            tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'))) return { kind: 'cancelled' };
         added = await setUnits({ version: HAPPIER_CLOUD_TERMS_VERSION });
     }
     if (added.kind === 'failed') return refused(added.failure);
@@ -230,7 +230,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
         if (enabled && set.kind === 'failed' && set.failure.code === 'terms_acceptance_required') {
             const accepted = await requestHostedTermsAcceptance(undefined,
                 tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'));
-            if (!accepted) return refused(set.failure);
+            if (!accepted) return { kind: 'cancelled' };
             set = await runTeamAction({ scope, actionId: ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
                 input: { machineId, enabled, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
                 outputSchema: AlwaysOnServerEnrollmentSetResultV1Schema });

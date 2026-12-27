@@ -20,7 +20,7 @@ import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
-import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { useAccountPlan, useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { settleFirstSupporterRing, type FirstSupporterRingSettlement } from '@/sync/domains/purchases/settleFirstSupporterRing';
 import type { Package } from '@/sync/domains/purchases/types';
@@ -130,7 +130,7 @@ export function OfferSheet(props: OfferSheetProps) {
     }, [loadStorePackages, storeAttempt]);
     const storePricesUnavailable = storePackages === null;
 
-    const supporter = useAccountPlanValue(selectSupporterIdentity);
+    const supporter = useAccountPlan(selectSupporterIdentity, { enabled: scope?.isCurrent() === true });
     // The preview pass carries the number this purchase would give, when the server can say.
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
@@ -320,7 +320,7 @@ export function OfferSheet(props: OfferSheetProps) {
                     <ModalCardFooterActions
                         lead={storePricesUnavailable && step === 'choose' ? (
                             <Text style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="polite">
-                                {t('planInterval.effectUnavailable')}
+                                {t('planSurface.storePricesUnavailable')}
                             </Text>
                         ) : purchaseNote(billingNote, phoneSheet)}
                     >
@@ -421,6 +421,9 @@ export function OfferSheet(props: OfferSheetProps) {
                     {!checkoutAvailable ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                 </> : (
                     <View style={styles.storeTiers}>
+                        {loadStorePackages && storePackages === undefined ? (
+                            <Text style={styles.reason} testID="supporter-store-prices-loading" accessibilityLabel={t('common.loading')}>—</Text>
+                        ) : null}
                         {!loadStorePackages || storePackages?.length === 0 ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                         {storePackages?.map((tier) => (
                             <RoundButton

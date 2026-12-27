@@ -1871,6 +1871,7 @@ export const pl: TranslationStructure = {
         retry: 'Spróbuj ponownie',
         refreshFailedLine: ({ time }: { time: string }) => `Nie udało się odświeżyć · stan z ${time}`,
         checkoutUnavailable: 'Zakup nie jest jeszcze dostępny. Zajrzyj wkrótce.',
+        storePricesUnavailable: 'Ceny są teraz niedostępne.',
         storeSubscriptionActive: 'Zarządzaj aktywną subskrypcją w App Store lub Google Play.',
         webSubscriptionActive: 'Zarządzaj aktywną subskrypcją w rozliczeniach internetowych Happier.',
         checkoutOpenFailed: 'Nie udało się otworzyć strony zakupu.',
