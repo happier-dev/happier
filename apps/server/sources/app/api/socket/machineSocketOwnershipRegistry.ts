@@ -167,7 +167,7 @@ export function createMachineSocketOwnershipRegistry(params: Readonly<{
     let sharedRefreshTimer: NodeJS.Timeout | null = null;
     let sharedRefreshTimerAtMs = Number.POSITIVE_INFINITY;
     const ttlSeconds = resolveMachineSocketOwnerTtlSeconds(params.config);
-    const refreshIntervalMs = Math.max(1000, Math.floor((ttlSeconds * 1000) / 2));
+    const refreshIntervalMs = Math.floor((ttlSeconds * 1000) / 2);
     const refreshCoalesceWindowMs = Math.min(1000, Math.floor(refreshIntervalMs / 10));
 
     function readLocalSocket(socketId: string) {
