@@ -464,6 +464,8 @@ export async function readSessionMessagePage(input: Readonly<{
                     ...(beforeSeq !== undefined
                         ? { transcriptAnchorMinSeq: { lt: beforeSeq } }
                         : {}),
+                    // PostgreSQL sorts a turn that has no range yet first; it holds no message to page.
+                    transcriptAnchorMaxSeq: { not: null },
                 },
                 // Uses SessionTurn_transcript_anchor_range_idx.
                 orderBy: { transcriptAnchorMaxSeq: 'desc' },

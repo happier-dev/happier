@@ -23,6 +23,34 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         await shutdownDbClient();
     });
 
+    it("pages turns past a begun turn that has no transcript range yet", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        try {
+            const session = await db.session.create({
+                data: { accountId: owner.id, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", seq: 2 },
+            });
+            await db.sessionMessage.createMany({ data: [1, 2].map(seq => ({ sessionId: session.id, seq, localId: `local-${seq}`,
+                messageRole: "user", content: { t: "plain", v: { role: "user", content: { type: "text", text: `prompt ${seq}` } } } })) });
+            await db.sessionTurn.createMany({ data: [1, 2, null].map(seq => ({
+                sessionId: session.id, turnId: `turn-${seq}`, status: seq === null ? "in_progress" : "completed", startedAt: BigInt(seq ?? 3),
+                updatedAt: BigInt(seq ?? 3), transcriptAnchorProjectionVersion: 1, transcriptAnchorMinSeq: seq, transcriptAnchorMaxSeq: seq,
+                transcriptAnchorsJson: seq === null ? null : JSON.stringify({ startUserMessageSeq: seq, userMessageSeqs: [seq] }),
+            })) });
+            await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                const read = async (cursor = "") => (await app.inject({
+                    method: "GET", url: `/v1/sessions/${session.id}/messages?projection=turns&limit=1${cursor}`,
+                    headers: { "x-test-user-id": owner.id },
+                })).json();
+                expect(await read()).toMatchObject({ messages: [{ seq: 2 }], hasMore: true, nextBeforeSeq: 2 });
+                expect(await read("&beforeSeq=2")).toMatchObject({ messages: [{ seq: 1 }], hasMore: false, nextBeforeSeq: null });
+            });
+        } finally {
+            await db.sessionMessage.deleteMany({ where: { session: { accountId: owner.id } } });
+            await db.session.deleteMany({ where: { accountId: owner.id } });
+            await db.account.delete({ where: { id: owner.id } });
+        }
+    });
+
     it("carries a clipped prompt as a witness and resumes at each raw cursor", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         try {
