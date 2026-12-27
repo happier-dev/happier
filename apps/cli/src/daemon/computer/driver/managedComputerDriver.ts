@@ -326,7 +326,7 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
       let result: NativeToolResult = { structuredContent: { effect: 'unverifiable' } };
       let completedTextPiece = false;
       for (const call of calls) {
-        if (operation.kind === 'type' && context?.signal?.aborted) return { status: 'interrupted', completion: 'known',
+        if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known',
           ...(completedTextPiece ? { code: 'text_partially_typed' } : {}) };
         const first = !admitted;
         admitted = true;

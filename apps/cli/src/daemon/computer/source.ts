@@ -255,26 +255,30 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
         },
         applySidebandControl(sideband) {
           if (sideband.sourceId !== sourceId || sideband.streamId !== startInput.streamId) return { ok: false, reasonCode: 'invalid_control' };
-          if (stopped) return { ok: false, reasonCode: 'capture_stopped' };
+          if (stopped || closed) return { ok: false, reasonCode: 'capture_stopped' };
           const operation = viewerOperation(sideband, latest);
           if (!operation || !latest) return result.session.applySidebandControl?.(sideband) ?? { ok: false, reasonCode: 'input_not_supported' };
           const viewedGeometry = latest.geometry;
-          if (operation.kind === 'move') {
-            const status = control.getStatus();
-            if (status.controller !== 'human' || status.stopping || status.uncertain) return { ok: false, reasonCode: 'invalid_control' };
+          const status = control.getStatus();
+          if (operation.kind === 'move' && (status.controller !== 'human' || status.stopping || status.uncertain)) {
+            return { ok: false, reasonCode: 'invalid_control' };
           }
-          // Present-user sidebands are admitted by the existing stream custody/lease owner.
+          // Bind accepted input to this human hold. Drain in queue order so a later
+          // input on the same hold cannot interrupt an earlier human action.
+          const takeover = status.controller === 'human' ? undefined : control.takeOver();
+          const epoch = control.getStatus().controlEpoch;
           pendingInput = pendingInput.then(async () => {
-            // Take over in queue order so later hover cannot cancel an earlier human action.
-            const drain = await control.takeOver();
+            if (stopped) return;
+            if (control.getStatus().controlEpoch !== epoch) { failInput('stale_capture'); return; }
+            const drain = await (takeover ?? control.takeOver());
             if (stopped) return;
             if (drain.completion === 'unknown') { failInput('human_input_interruption_uncertain'); return; }
+            if (control.getStatus().controlEpoch !== epoch) { failInput('stale_capture'); return; }
             let captureId: string | null = null;
             if (operation.kind === 'click' || operation.kind === 'move' || operation.kind === 'drag' || operation.kind === 'wheel') {
-              const epoch = control.getStatus().controlEpoch;
               const observation = await (await getDriver()).capture(input.target, { includeAccessibility: false });
-              control.observe(epoch);
-              if (JSON.stringify(observation.geometry) !== JSON.stringify(viewedGeometry)) { failInput('stale_capture'); return; }
+              if (stopped) return;
+              if (!control.observe(epoch) || JSON.stringify(observation.geometry) !== JSON.stringify(viewedGeometry)) { failInput('stale_capture'); return; }
               captureId = observation.captureId;
             }
             const outcome = await execute(captureId, operation, 'human');

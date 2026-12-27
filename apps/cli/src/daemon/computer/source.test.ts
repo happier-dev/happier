@@ -332,6 +332,70 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
     } finally { await stream.session.stop(); await source.close(); }
   });
 
+  it.each(['Hand Back', 'Stop', 'Hand Back with queued input'] as const)(
+    'refuses a pending viewer drag after %s and allows a fresh agent edit', async boundary => {
+    const entered = deferred<void>();
+    const picture = deferred<ReturnType<typeof observation>>();
+    let holdPicture = false;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') {
+        if (holdPicture && args.include_screenshot) {
+          entered.resolve(undefined);
+          return picture.promise;
+        }
+        return observation();
+      }
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'viewer-hand-back', target, executablePath: '/managed/cua-driver' });
+    const failures: string[] = [];
+    const streamId = 'viewer-hand-back';
+    const stream = await source.adapter.start({ streamId, streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId, streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }),
+      emitReceipt(receipt) { if (receipt.reasonCode) failures.push(receipt.reasonCode); },
+    });
+    if (!stream.ok) throw new Error(stream.reasonCode);
+    try {
+      holdPicture = true;
+      expect(stream.session.applySidebandControl?.({ v: 1, streamId, sourceId: source.sourceId,
+        eventId: 'viewer-drag', kind: 'drag', fromX: 0.1, fromY: 0.1, toX: 0.5, toY: 0.5 })).toEqual({ ok: true });
+      await entered.promise;
+      if (boundary === 'Hand Back with queued input') {
+        expect(stream.session.applySidebandControl?.({ v: 1, streamId, sourceId: source.sourceId,
+          eventId: 'queued-key', kind: 'keyboard_key', key: 'Return' })).toEqual({ ok: true });
+      }
+      if (boundary === 'Stop') await stream.session.stop();
+      else expect(source.handBack()).toBe(true);
+      holdPicture = false;
+      picture.resolve(observation());
+      // Let the settled capture and the immediate native test transport drain.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(native.tools.filter(tool => tool.name === 'drag' || tool.name === 'press_key')).toEqual([]);
+      if (boundary === 'Stop') {
+        expect(failures).toEqual([]);
+        // Stopping this viewer does not hand back the Computer.
+        expect(source.handBack()).toBe(true);
+      } else {
+        expect(failures).toEqual(boundary === 'Hand Back' ? ['stale_capture'] : ['stale_capture', 'stale_capture']);
+      }
+      const fresh = await source.observe();
+      expect(await source.input(fresh.captureId, { kind: 'type', text: 'fresh agent edit' }, 'agent'))
+        .toMatchObject({ status: 'dispatched' });
+      expect(native.tools.filter(tool => tool.name === 'type_text')).toMatchObject([
+        { arguments: { text: 'fresh agent edit' } },
+      ]);
+    } finally {
+      picture.resolve(observation());
+      await stream.session.stop();
+      await source.close();
+    }
+  });
+
   it.each(['unknown', 'stale'] as const)('reports the actual %s native viewer input failure without replaying physical input', async kind => {
     let physicalInputs = 0;
     native.call.mockImplementation(async ({ name, arguments: args }) => {

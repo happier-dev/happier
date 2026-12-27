@@ -61,6 +61,36 @@ describe('native primary-display and macOS contract', () => {
       expect(native.tools.filter(tool => tool.name === 'press_key' || tool.name === 'type_text')).toHaveLength(2);
     } finally { await driver.close(); }
   });
+  it.each([false, true])('dispatches diagonal scroll in order and drops the remaining axis on takeover (%s)', async takeOver => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const directions: unknown[] = [];
+    const source = createComputerCaptureSource({ sessionId: 'diagonal-scroll', target, executablePath: '/managed/native-driver' });
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') return captureResult();
+      if (name === 'scroll') {
+        directions.push(args.direction);
+        if (directions.length === 1) {
+          entered.resolve();
+          await release.promise;
+        }
+      }
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    try {
+      const capture = await source.observe();
+      const input = source.input(capture.captureId, { kind: 'wheel', x: 10, y: 20, deltaX: 2, deltaY: 3 }, 'agent');
+      await Promise.race([entered.promise, input.then(result => { throw new Error(`Input settled before scrolling: ${JSON.stringify(result)}`); })]);
+      const interruption = takeOver ? source.interrupt() : undefined;
+      release.resolve();
+      const result = await input;
+      await interruption;
+      expect(directions).toEqual(takeOver ? ['right'] : ['right', 'up']);
+      expect(result).toMatchObject(takeOver ? { status: 'interrupted', completion: 'known' } : { status: 'dispatched' });
+      expect(result).not.toHaveProperty('code');
+    } finally { release.resolve(); await source.close(); }
+  });
+
   it.each(['stop', 'take control', 'stop sharing', 'finish'] as const)(
     'delivers long Unicode text in order and drains only the current native piece on %s', async mode => {
       const expected = 'a👩🏽‍💻e\u0301\n'.repeat(1_000);
