@@ -297,8 +297,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
           return { tools: projectDiscoveredCustomMcpTools(server.source, tools.filter(isModelVisible), server.settings?.tools) };
         } catch (error) {
           active.throwIfAborted();
-          if (error instanceof PluginError) throw error;
-          return { warning: { source: server.source, error: error instanceof Error ? error.message : String(error) } };
+          return { warning: { source: server.source, error: projectToolCallFailure(error, server).error } };
         }
       });
       active.throwIfAborted();

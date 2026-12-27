@@ -47,10 +47,20 @@ it('preserves the revoked Request Auth refusal in the Session tool result withou
 
     // The Agent repeats this to the person: it names the server as the MCP servers list does, never by its tool prefix.
     auth.signOut();
+    const signInSentence = expect.stringMatching(/ my-tracker\..*sign in/i);
     expect(await bridge.call(call)).toEqual({ ok: false, errorCode: 'request_auth_not_active',
-      error: expect.stringMatching(/ my-tracker\..*sign in/i) });
+      error: signInSentence, signInMessage: signInSentence });
     server = { ...server, settings: { name: 'my-tracker', title: 'My tracker' } };
     expect(await bridge.call(call)).toMatchObject({ error: expect.stringMatching(/ My tracker\./) });
+    // A search that has to open the server says the same, not only the code.
+    const searchPool = createSessionCustomMcpClientPool({ processEnv: process.env });
+    try {
+      const search = createSessionMcpCustomToolsBridge({ pool: searchPool, readServers: () => new Map([[server.id, server]]),
+        authorize: async () => ({ ok: true }), isConfined: () => false });
+      expect(await search.list()).toEqual({ tools: [], warnings: [{ source: 'fixture', error: expect.stringMatching(/ My tracker\..*sign in/i) }] });
+    } finally {
+      await searchPool.dispose();
+    }
 
     auth.revoke();
     const issuer = await createConnectedAccountRequestAuthClient({ capabilityFile: auth.capabilityFile });
