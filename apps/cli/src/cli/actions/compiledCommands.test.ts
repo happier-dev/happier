@@ -1258,6 +1258,18 @@ describe('parseActionCliInput without a declared command path', () => {
     ])).toMatchObject({ ok: true, input: { localId: 'retry-1', message: 'Hello' } });
   });
 
+  it.each([
+    { name: 'flags', tokens: ['session_1', '--intent', 'delegate', '--crew-row-id', 'checker', '--instructions', 'Check the release'] },
+    { name: 'JSON and flags', tokens: ['--input-json', JSON.stringify({ sessionId: 'session_1', crewRowId: 'checker' }),
+      '--intent', 'delegate', '--instructions', 'Check the release'] },
+  ])('leaves the permission of a Crew row to the row unless the person names one ($name)', ({ tokens }) => {
+    const chosen = composeCompiled(['session', 'run', 'start'], tokens);
+    expect(chosen).toMatchObject({ ok: true, input: { crewRowId: 'checker', intent: 'delegate' } });
+    expect(chosen).not.toHaveProperty('input.permissionMode');
+    expect(composeCompiled(['session', 'run', 'start'], [...tokens, '--permission-mode', 'workspace_write']))
+      .toMatchObject({ ok: true, input: { crewRowId: 'checker', permissionMode: 'workspace_write' } });
+  });
+
   it('validates canonical JSON before binding and rejects transformed canonical overlap', () => {
     const canonicalSchema = z.strictObject({
       target: z.object({ id: z.string().check(z.minLength(1)) }),

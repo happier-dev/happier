@@ -135,7 +135,9 @@ export function bindExecutionRunStartCliInput(
     ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
     ...(input.permissionMode !== undefined
       ? { permissionMode: ExecutionRunActionPermissionModeSchema.parse(input.permissionMode) }
+      // A Preset or Crew row brings its own permission; a default here would count as the person's choice.
       : intent === undefined || canonicalInput?.presetId !== undefined
+        || input.crewRowId !== undefined || canonicalInput?.crewRowId !== undefined
         ? {}
         : { permissionMode: actionCliDerivedDefault(defaultExecutionRunPermissionMode(intent)) }),
     ...(input.retention !== undefined
