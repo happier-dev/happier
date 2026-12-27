@@ -9,6 +9,7 @@ import { isWorkerLeaseActive } from "@/app/workers/workerLeaseContract";
 
 import { markPluginWebhookAccountChangedInTxV1, markPluginWebhookAccountsChangedBatchInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const DISCARDED_METADATA_RETENTION_MS_V1 = 30 * DAY_MS;
@@ -58,10 +59,14 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
     return await inTx(async (tx) => {
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
         if (fence.status !== "ready") return { kind: "unavailable" };
+        const binding = {
+            id: params.deliveryId,
+            accountId: params.accountId,
+            endpoint: activePluginWebhookEndpointWithRouteWhereV1,
+        };
         const current = await tx.pluginWebhookDelivery.findUnique({
-            where: { id: params.deliveryId },
+            where: binding,
             select: {
-                accountId: true,
                 revision: true,
                 state: true,
                 replayCount: true,
@@ -77,7 +82,6 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
         });
         if (
             !current
-            || current.accountId !== params.accountId
             || current.state !== "dead_letter"
             || current.payloadBytes <= 0n
             || current.payloadPurgeAt === null
@@ -105,8 +109,7 @@ export async function replayPluginWebhookDeliveryV1(params: Readonly<{
         if (target.kind !== "current") return { kind: "unavailable" };
         const updated = await tx.pluginWebhookDelivery.updateMany({
             where: {
-                id: params.deliveryId,
-                accountId: params.accountId,
+                ...binding,
                 revision: params.expectedRevision,
                 state: "dead_letter",
                 replayCount: current.replayCount,

@@ -15,6 +15,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
     resolveCurrentPluginWebhookContributionTxV1,
@@ -259,12 +260,7 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
                     { state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(params.now) },
                 ],
             }],
-            endpoint: {
-                enabled: true,
-                revokedAt: null,
-                releasedAt: null,
-                route: { enabled: true, revokedAt: null },
-            },
+            endpoint: activePluginWebhookEndpointWithRouteWhereV1,
             ...(params.eligiblePaths === undefined ? {} : {
                 OR: params.eligiblePaths.map((eligible) => ({
                     endpointWebhookContributionId: eligible.webhookContributionId,
@@ -274,13 +270,10 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
                     targetPluginId: eligible.pluginId,
                     targetPluginVersion: eligible.version,
                     endpoint: {
+                        ...activePluginWebhookEndpointWithRouteWhereV1,
                         routingKind: eligible.routingKind,
-                        enabled: true,
-                        revokedAt: null,
-                        releasedAt: null,
                         route: {
-                            enabled: true,
-                            revokedAt: null,
+                            ...activePluginWebhookEndpointWithRouteWhereV1.route,
                             verifierKind: eligible.verifierKind,
                         },
                     },

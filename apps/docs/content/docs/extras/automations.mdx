@@ -1356,8 +1356,9 @@ first execution.
 If GitHub shows a failed response, correct its URL or secret and request
 redelivery there. If delivery was accepted but processing fails, use **Plugin
 webhooks** to inspect queue counts and dead-letter metadata. **Replay delivery**
-retries a retained dead letter after you address its failure; it cannot recover
-a request Happier never committed. Delivery bodies are not shown on that screen.
+retries a retained dead letter while its endpoint is available. You can still
+inspect or discard a retained letter after revoking its endpoint. The screen only
+shows deliveries Happier accepted and omits their bodies.
 
 #### Recover a lost signing secret
 

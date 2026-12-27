@@ -75,7 +75,10 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     account: { select: { encryptionMode: true } },
 } as const;
 
-const activeEndpointV1 = { enabled: true, revokedAt: null, releasedAt: null } as const;
+const activeRouteV1 = { enabled: true, revokedAt: null } as const;
+const activeEndpointV1 = { ...activeRouteV1, releasedAt: null } as const;
+
+export const activePluginWebhookEndpointWithRouteWhereV1 = { ...activeEndpointV1, route: activeRouteV1 } as const;
 
 export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Promise<ActivePluginWebhookRouteV1 | null> {
     const route = await db.pluginWebhookRoute.findUnique({
@@ -93,8 +96,8 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
     });
     if (
         !route
-        || !route.enabled
-        || route.revokedAt !== null
+        || route.enabled !== activeRouteV1.enabled
+        || route.revokedAt !== activeRouteV1.revokedAt
         || (!isPluginWebhookSignedVerifierKindV1(route.verifierKind) && route.verifierKind !== "capabilityUrl_v1")
         || !isPluginWebhookRoutingKindV1(route.routingKind)
         || route.policyVersion !== 1
@@ -173,8 +176,7 @@ export async function readDiscordGatewayRouteWithActiveBindingV1(contribution: R
             operatorPluginId: contribution.pluginId,
             operatorWebhookContributionId: contribution.localId,
             ...discordGatewayRouteV1,
-            enabled: true,
-            revokedAt: null,
+            ...activeRouteV1,
             policyVersion: 1,
             endpoints: { some: { ...activeEndpointV1, routingKind: discordGatewayRouteV1.routingKind,
                 setupKind: DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1, accountId: { not: null }, providerInstallationId: { not: null } } },
