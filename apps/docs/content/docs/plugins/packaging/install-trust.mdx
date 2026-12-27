@@ -311,7 +311,8 @@ hdev plugins rollback com.example.my-plugin
 ```
 
 Rollback is available only while the prior immutable bytes are retained and
-still verify. It is distinct from automatic last-known-good recovery.
+still verify. Rollback preserves whether the plugin is enabled. It is distinct
+from automatic last-known-good recovery.
 For archives, Happier retains the prior generation only when the update comes
 from the same local filename and directory or the same archive URL. Installing
 from a different archive path, as in the versioned-filename example above,

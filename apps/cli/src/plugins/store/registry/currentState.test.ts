@@ -1472,17 +1472,6 @@ describe('PluginRegistryStateStore', () => {
         },
       });
 
-    await store.update((current) => ({
-      ...current,
-      plugins: {
-        ...current.plugins,
-        'acme.registry.plugin': {
-          ...current.plugins['acme.registry.plugin']!,
-          state: { ...current.plugins['acme.registry.plugin']!.state, enabled: false },
-        },
-      },
-    }));
-
     const storagePath = join(store.paths.storageDir, 'acme.registry.plugin', 'local.v1.json');
     await mkdir(join(store.paths.storageDir, 'acme.registry.plugin'), { recursive: true });
     await writeFile(storagePath, '{"preserved":true}', 'utf8');
@@ -1505,7 +1494,7 @@ describe('PluginRegistryStateStore', () => {
     const secondCommit = (await readPluginRegistryCommitRecord(store.paths))!;
     const secondGenerationId = secondCommit.pluginOccurrenceIds['acme.registry.plugin']!.immutableGenerationId;
     const secondState = await readInstallationStateRevision({ paths: store.paths, reference: secondCommit.installationState });
-    expect(secondCommit.revision).toBe(4);
+    expect(secondCommit.revision).toBe(3);
     expect(secondState.rollbackRetention).toHaveLength(1);
     expect(secondState.rollbackRetention[0]?.installReviewPrincipalDigest)
       .toBe(INSTALL_REVIEW_PRINCIPAL_A);
@@ -1515,7 +1504,9 @@ describe('PluginRegistryStateStore', () => {
     expect(secondState.plugins['acme.registry.plugin']?.approvedAuthorityManifest?.version).toBe('2.0.0');
     expect(secondState.plugins['acme.registry.plugin']?.materializationId)
       .toBe(firstMaterializationId);
-    expect((await store.read()).plugins['acme.registry.plugin']?.state.enabled).toBe(false);
+    expect((await store.read()).plugins['acme.registry.plugin']?.state.enabled).toBe(true);
+    await expect(store.setEnabledWithResult('acme.registry.plugin', false))
+      .resolves.toMatchObject({ transaction: { status: 'committed' } });
 
     const rollbackRecord = join(store.paths.generationsDir, firstGenerationId, 'plugin-generation.v1.json');
     const firstRead = vi.mocked(readFile).mock.calls.length;
@@ -1532,7 +1523,11 @@ describe('PluginRegistryStateStore', () => {
     expect(vi.mocked(readFile).mock.calls.slice(selectedRead).filter(([path]) => path === rollbackRecord)).toHaveLength(1);
 
     await store.rollback('acme.registry.plugin');
-    expect((await store.read()).plugins['acme.registry.plugin']?.install.manifestVersion).toBe('1.0.0');
+    expect((await store.read()).plugins['acme.registry.plugin']).toMatchObject({
+      install: { manifestVersion: '1.0.0' },
+      state: { enabled: false },
+    });
+    await expect(loadInstalledPlugins({ happyHomeDir })).resolves.toMatchObject({ loadedPlugins: [] });
     await expect(store.readSnapshot()).resolves.toMatchObject({
       admittedIntegrityByPluginId: {},
       installReviewPrincipalDigestsByPluginId: {

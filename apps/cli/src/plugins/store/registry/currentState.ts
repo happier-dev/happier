@@ -1480,6 +1480,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
       });
       const rolledBackCatalog = PluginStateRecordSchema.parse({
         ...retainedCatalog,
+        state: { ...retainedCatalog.state, enabled: installation.enabled },
         install: {
           ...retainedCatalog.install,
           trust: targetTrust,
