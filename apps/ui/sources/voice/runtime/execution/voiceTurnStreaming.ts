@@ -236,8 +236,9 @@ export function createVoiceTurnStreaming(args: Readonly<{
         try {
             return await sendWithHandle(userText);
         } catch (error) {
+            if (!lastHandle) throw error;
             if (isVoiceAgentRpcMethodUnavailable(error)) {
-                await clearStaleDaemonRunState(sessionId, lastHandle).catch(() => {});
+                await clearStaleDaemonRunState(lastHandle).catch(() => {});
                 args.resetCachedHandle(sessionId);
                 return await sendWithHandle(userText);
             }

@@ -38,8 +38,7 @@ import { resolveDisabledVoiceActionIdsFromState } from '@/voice/tools/resolveDis
 import {
     DEFAULT_AGENT_ID,
 } from '@/agents/catalog/catalog';
-import { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunStop,
-    type SessionExecutionRunGetResult, type SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
+import { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
 import { assertDaemonVoiceAgentRuntimeSupported } from '@/voice/agent/assertDaemonVoiceAgentRuntimeSupported';
 import { recoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/recoverUnavailableGlobalVoiceAutoMachine';
 import { applyRecoveredGlobalVoiceMachineDecision } from '@/voice/agent/applyRecoveredGlobalVoiceMachineDecision';
@@ -47,7 +46,7 @@ import {
     clearVoiceAgentMachineSwitch,
     readVoiceAgentMachineSwitch,
 } from '@/voice/agent/voiceAgentRecoveryReplayState';
-import { shouldRecoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/shouldRecoverUnavailableGlobalVoiceAutoMachine';
+import { isVoiceAgentMachineAvailabilityRefusal, shouldRecoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/shouldRecoverUnavailableGlobalVoiceAutoMachine';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import { readPersistedVoiceConversationRuntimeState, type PersistedVoiceConversationRuntimeState } from '@/voice/binding/voiceConversationBindingPersistence';
 import {
@@ -84,15 +83,6 @@ import { readPersistentVoiceTranscriptEpoch } from '@/voice/persistence/voiceTra
 import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { buildVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-
-function throwIfVoiceCarrierEncryptionUnavailable(result: SessionExecutionRunGetResult | SessionExecutionRunListResult | null): void {
-    const code = result && 'errorCode' in result ? result.errorCode : undefined;
-    if (code === 'scoped_session_encryption_unavailable' || code === 'session_encryption_not_found') {
-        // Run reads return typed refusals as values. An unreadable carrier is
-        // not an absent Run and cannot authorize a fresh Start or attachment.
-        throw createRpcCallError({ error: code, errorCode: code });
-    }
-}
 
 type InitializeVoiceAgentHandleParams = Readonly<{
     sessionId: string;
@@ -557,8 +547,8 @@ async function initializeVoiceAgentHandleWithAccount(
         backend === 'daemon'
         && sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
         && configuredTranscriptPersistenceMode === 'persistent';
-    const hasPersistentTranscript = (run: ExecutionRunPublicState | null | undefined) =>
-        run?.transcript?.persistenceMode === 'persistent';
+    const hasPersistentTranscript = (run: ExecutionRunPublicState) =>
+        run.transcript?.persistenceMode === 'persistent';
     const doesRunMatchResolvedBackendTarget = (run: ExecutionRunPublicState): boolean => {
         if (!resolvedBackendTarget) return false;
         return backendTargetKeysMatch(run.backendTarget, resolvedBackendTarget);
@@ -743,87 +733,79 @@ async function initializeVoiceAgentHandleWithAccount(
         persistedRunMeta = next;
     };
 
+    const getRun = (runId: string) => sessionExecutionRunGet(rpcSessionId, { runId, includeStructured: false }, runOptions);
+
     const started = await (async () => {
-        const ensureExistingGlobalDaemonRunHasPersistentTranscript = async () => {
-            if (!requiresPersistentHiddenVoiceTranscript() || !existingRunId) return;
-            const existingRunGet = await sessionExecutionRunGet(rpcSessionId, {
-                runId: existingRunId,
-                includeStructured: false,
-            }, runOptions).catch(() => null);
-            throwIfVoiceCarrierEncryptionUnavailable(existingRunGet);
-            if (existingRunGet && 'run' in existingRunGet && hasPersistentTranscript(existingRunGet.run)) {
-                retainedRunState = existingRunGet.run;
-                return;
-            }
-            await sessionExecutionRunStop(rpcSessionId, { runId: existingRunId }, runOptions).catch(() => {});
+        const readRun = async (runId: string): Promise<ExecutionRunPublicState | null> => {
+            const result = await getRun(runId);
+            if ('run' in result) return result.run;
+            if (result.errorCode === 'execution_run_not_found') return null;
+            throw createRpcCallError(result);
+        };
+
+        const clearCurrentRun = async () => {
             await clearVoiceAgentRunMetadata(runMetadataSessionId, accountLifetime).catch(() => {});
             persistedRunMeta = null;
             existingRunId = null;
+            retainedRunState = null;
             startResumeHandle = null;
         };
 
-        const reconcileExistingDaemonRuns = async () => {
-            if (backend !== 'daemon' || !runMetadataSessionId || !resolvedBackendTarget) return;
-            const listed = await sessionExecutionRunList(rpcSessionId, {}, runOptions);
-            throwIfVoiceCarrierEncryptionUnavailable(listed);
-            if (!('runs' in listed)) return;
+        const reconcileExistingDaemonRuns = async (listRuns = true) => {
+            const retainedId = requiresPersistentHiddenVoiceTranscript() ? existingRunId : null;
+            const retained = retainedId ? await readRun(retainedId) : null;
+            const retireRetained = retainedId !== null && (!retained || !hasPersistentTranscript(retained));
 
-            const matchingRuns = listed.runs
-                .filter((run) =>
-                    run.intent === 'voice_agent'
-                    && run.status === 'running'
-                    && doesRunMatchResolvedBackendTarget(run),
-                )
-                .sort((left, right) => {
-                    if (right.startedAtMs !== left.startedAtMs) return right.startedAtMs - left.startedAtMs;
-                    return left.runId.localeCompare(right.runId);
-                });
-            if (matchingRuns.length === 0) return;
-
-            const adoptedRun = matchingRuns[0]!;
-            let adoptedRunState = retainedRunState?.runId === adoptedRun.runId && retainedRunState.status === 'running'
-                ? retainedRunState
-                : null;
-            if (!adoptedRunState) {
-                const adoptedRunGet = await sessionExecutionRunGet(rpcSessionId, {
-                    runId: adoptedRun.runId,
-                    includeStructured: false,
-                }, runOptions);
-                throwIfVoiceCarrierEncryptionUnavailable(adoptedRunGet);
-                adoptedRunState = 'run' in adoptedRunGet ? adoptedRunGet.run : null;
+            let matchingRuns: ExecutionRunPublicState[] = [];
+            if (listRuns && backend === 'daemon' && runMetadataSessionId && resolvedBackendTarget) {
+                const listed = await sessionExecutionRunList(rpcSessionId, {}, runOptions);
+                if (!('runs' in listed)) throw createRpcCallError(listed);
+                matchingRuns = listed.runs
+                    .filter((run) =>
+                        run.intent === 'voice_agent'
+                        && run.status === 'running'
+                        && (!retireRetained || run.runId !== retainedId)
+                        && doesRunMatchResolvedBackendTarget(run),
+                    )
+                    .sort((left, right) => {
+                        if (right.startedAtMs !== left.startedAtMs) return right.startedAtMs - left.startedAtMs;
+                        return left.runId.localeCompare(right.runId);
+                    });
             }
-            if (requiresPersistentHiddenVoiceTranscript() && !hasPersistentTranscript(adoptedRunState)) {
+
+            const candidate = matchingRuns[0];
+            const current = retained?.runId === candidate?.runId && retained?.status === 'running' ? retained : null;
+            const adopted = current ?? (candidate ? await readRun(candidate.runId) : null);
+            const retireAdopted = adopted !== null && (
+                (requiresPersistentHiddenVoiceTranscript() && !hasPersistentTranscript(adopted))
+                || (configuredTranscriptPersistenceMode === 'persistent'
+                    && resumabilityMode === 'provider_resume'
+                    && !runtimePublicationSupportsTranscriptSource())
+            );
+
+            // Resolve every required read before changing the binding or stopping any Run.
+            if (retireRetained && retained) {
+                await sessionExecutionRunStop(rpcSessionId, { runId: retained.runId }, runOptions).catch(() => {});
+            }
+            if (retireAdopted) {
                 for (const matchingRun of matchingRuns) {
                     await sessionExecutionRunStop(rpcSessionId, { runId: matchingRun.runId }, runOptions).catch(() => {});
                 }
-                await clearVoiceAgentRunMetadata(runMetadataSessionId, accountLifetime).catch(() => {});
-                persistedRunMeta = null;
-                existingRunId = null;
-                startResumeHandle = null;
-                return;
             }
-            if (
-                configuredTranscriptPersistenceMode === 'persistent'
-                && resumabilityMode === 'provider_resume'
-                && !runtimePublicationSupportsTranscriptSource()
-            ) {
-                for (const matchingRun of matchingRuns) {
-                    await sessionExecutionRunStop(rpcSessionId, { runId: matchingRun.runId }, runOptions).catch(() => {});
-                }
-                await clearVoiceAgentRunMetadata(runMetadataSessionId, accountLifetime).catch(() => {});
-                persistedRunMeta = null;
-                existingRunId = null;
-                startResumeHandle = null;
-                return;
+            if (retireRetained || retireAdopted || (candidate && !adopted && candidate.runId === existingRunId)) {
+                await clearCurrentRun();
+            } else if (retained) {
+                retainedRunState = retained;
             }
-            existingRunId = adoptedRun.runId;
-            retainedRunState = adoptedRunState ?? adoptedRun;
-            const adoptedResumeHandle = adoptedRunState?.resumeHandle ?? adoptedRun.resumeHandle ?? null;
+            if (!candidate || !adopted || retireAdopted) return;
+
+            existingRunId = candidate.runId;
+            retainedRunState = adopted;
+            const adoptedResumeHandle = adopted.resumeHandle ?? candidate.resumeHandle ?? null;
             startResumeHandle = shouldUseProviderResume() ? adoptedResumeHandle : null;
-            await persistCurrentRunMetadata(adoptedRun.runId, adoptedResumeHandle);
+            await persistCurrentRunMetadata(candidate.runId, adoptedResumeHandle);
 
-            const duplicateRuns = matchingRuns.slice(1);
-            for (const duplicateRun of duplicateRuns) {
+            for (const duplicateRun of matchingRuns.slice(1)) {
                 await sessionExecutionRunStop(rpcSessionId, { runId: duplicateRun.runId }, runOptions).catch(() => {});
             }
         };
@@ -885,10 +867,10 @@ async function initializeVoiceAgentHandleWithAccount(
             try {
                 return await startOnce();
             } catch (error) {
-                const err: any = error;
+                const code = readRpcErrorCode(error);
                 const canRetryFreshStart = backend === 'daemon' && Boolean(existingRunId);
-                const isNotFound = typeof err?.rpcErrorCode === 'string' && err.rpcErrorCode === 'execution_run_not_found';
-                const isNotAllowed = typeof err?.rpcErrorCode === 'string' && err.rpcErrorCode === 'execution_run_not_allowed';
+                const isNotFound = code === 'execution_run_not_found';
+                const isNotAllowed = code === 'execution_run_not_allowed' && !requiresPersistentHiddenVoiceTranscript();
 
                 if (canRetryFreshStart && isNotFound) {
                     if (shouldUseProviderResume()) {
@@ -907,18 +889,20 @@ async function initializeVoiceAgentHandleWithAccount(
             }
         };
 
-        let attemptedGlobalMachineRecovery = false;
         try {
-            await ensureExistingGlobalDaemonRunHasPersistentTranscript();
-            if (!carrierPreparation?.newlyCreated) await reconcileExistingDaemonRuns();
+            await reconcileExistingDaemonRuns(!carrierPreparation?.newlyCreated);
             return await startDaemonForCurrentSession();
         } catch (initialError) {
             let error = initialError;
             const code = readRpcErrorCode(error);
-            if (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_not_found') {
+            if (
+                (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_not_found')
+                && !isVoiceAgentMachineAvailabilityRefusal(error)
+            ) {
                 try {
-                    await ensureVoiceConversationRuntime({ sessionId: rpcSessionId, accountLifetime, signal, forceResume: true });
-                    await ensureExistingGlobalDaemonRunHasPersistentTranscript();
+                    await ensureVoiceConversationRuntime({
+                        sessionId: rpcSessionId, accountLifetime, signal, forceResume: true,
+                    });
                     await reconcileExistingDaemonRuns();
                     return await startDaemonForCurrentSession();
                 } catch (recoveryError) {
@@ -926,20 +910,17 @@ async function initializeVoiceAgentHandleWithAccount(
                 }
             }
             if (
-                !attemptedGlobalMachineRecovery
-                && backend === 'daemon'
+                backend === 'daemon'
                 && isGlobalVoiceAgent
                 && sessionId === VOICE_AGENT_GLOBAL_SESSION_ID
                 && shouldFallbackFromDaemon(error)
             ) {
-                attemptedGlobalMachineRecovery = true;
                 const recoveryDecision = await recoverUnavailableGlobalVoiceAutoMachine();
                 if (recoveryDecision.kind === 'retry' || recoveryDecision.kind === 'switch') {
                     applyRecoveredGlobalVoiceMachineDecision(recoveryDecision);
                     daemonConversationSessionId = await ensureVoiceConversationSessionId(signal);
                     await refreshStartState('daemon', daemonConversationSessionId ?? sessionId);
                     assertAccountCurrent();
-                    await ensureExistingGlobalDaemonRunHasPersistentTranscript();
                     await reconcileExistingDaemonRuns();
                     return await startDaemonForCurrentSession();
                 }
@@ -957,9 +938,14 @@ async function initializeVoiceAgentHandleWithAccount(
             const retainedStartedRun = retainedRunState as ExecutionRunPublicState | null;
             const getRes = retainedStartedRun?.runId === started.voiceAgentId && retainedStartedRun.status === 'running'
                 ? { run: retainedStartedRun }
-                : await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
-            throwIfVoiceCarrierEncryptionUnavailable(getRes);
-            if (getRes && 'run' in getRes) {
+                : await getRun(started.voiceAgentId);
+            if (!('run' in getRes)) {
+                if (started.voiceAgentId === existingRunId
+                    || getRes.errorCode === 'scoped_session_encryption_unavailable'
+                    || getRes.errorCode === 'session_encryption_not_found') {
+                    throw createRpcCallError(getRes);
+                }
+            } else {
                 retainedRunState = getRes.run;
                 resumeHandle = retainedRunState.resumeHandle ?? null;
                 if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {

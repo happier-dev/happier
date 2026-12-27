@@ -24,7 +24,7 @@ import {
 import {
   SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
@@ -34,6 +34,7 @@ import {
   ExecutionRunEnsureOrStartRequestSchema,
 } from '@happier-dev/protocol/execution/runs/index';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { AccessibleMachineAccessV1Schema, MachineAccessGrantsListResponseV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
@@ -66,6 +67,10 @@ let sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
 const purposes = createConnectedPurposeCatalogHttpBoundary();
 const transcriptMemory = createAccountKvHttpFixture();
 let runActionBoundaries: Awaited<ReturnType<typeof createRetainedVoiceAgentActionHttpBoundaries>> = [];
+let offlineRunReadMachineId: string | undefined;
+const refusedRunReadMachines: string[] = [];
+const resumedSessions: string[] = [];
+let resumeCountAtRunReadRefusal = 0;
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -237,6 +242,15 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     const signedTarget = new Headers(init?.headers).get(EXTERNAL_ACTION_RESOLVED_TARGET_HEADER);
     const target = signedTarget ? decodeExternalActionResolvedTargetV1(signedTarget) : body.envelope?.target ?? body.target;
     const machineId = body.machineId ?? (target?.kind === 'machine' ? target.machineId : undefined);
+    if (offlineRunReadMachineId && machineId === offlineRunReadMachineId
+      && (['execution.run.get', 'execution.run.list'] as const).some(actionId =>
+        url.pathname === bindExternalActionExecutionAuthorizationHttpPathV1(actionId))) {
+      refusedRunReadMachines.push(machineId);
+      resumeCountAtRunReadRefusal = resumedSessions.length;
+      const { payload, statusCode } = projectExternalActionHttpError('target_unavailable', body.envelope.requestId,
+        undefined, undefined, undefined, { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+      return Response.json(payload, { status: statusCode });
+    }
     boundaries = runActionBoundaries.filter(boundary => boundary.machine.id === machineId);
   }
   for (const boundary of boundaries) {
@@ -382,6 +396,7 @@ async function dispatchMachineRpc(method: string, payload: unknown) {
     }
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
       const input = payload as { sessionId: string };
+      resumedSessions.push(input.sessionId);
       return { type: 'success', sessionId: input.sessionId };
     }
     if (method !== RPC_METHODS.SESSION_SPAWN_NEW) throw new Error(`Unexpected machine RPC: ${method}`);
@@ -567,6 +582,10 @@ describe('VoiceExecutionTransport (persistence)', () => {
     publishedSessionIds.clear();
     sessionMetadataHttp = createSessionMetadataHttpBoundary(() => ({}));
     runActionBoundaries = [];
+    offlineRunReadMachineId = undefined;
+    refusedRunReadMachines.length = 0;
+    resumedSessions.length = 0;
+    resumeCountAtRunReadRefusal = 0;
     daemonStreamSequence = 0;
     daemonStart.mockReset();
     daemonStart.mockImplementation(async (params?: any) => ({ ok: true, runId: params?.runId ?? 'run_1', created: !params?.runId }));
@@ -1553,9 +1572,13 @@ describe('VoiceExecutionTransport (persistence)', () => {
   });
 
   it.each([
-    { online: 'their own computer beside somebody else\'s', ownOnline: true },
-    { online: 'only somebody else\'s and a managed computer', ownOnline: false },
-  ])('moves to another computer without asking only when it is the person\'s own: $online', async ({ ownOnline }) => {
+    { online: 'their own computer beside somebody else\'s', ownOnline: true, refusal: 'start' },
+    { online: 'only somebody else\'s and a managed computer', ownOnline: false, refusal: 'start' },
+    { online: 'after GET fails on the original computer', ownOnline: true, refusal: 'get' },
+    { online: 'after LIST fails on the original computer', ownOnline: true, refusal: 'list' },
+    { online: 'after wake then LIST on the original computer', ownOnline: true, refusal: 'list after wake' },
+  ])('moves to another computer without asking only when it is the person\'s own: $online', async ({ ownOnline, refusal }) => {
+    if (refusal === 'get') state.settings.voice.providers.local_conversation.config.agent.resumabilityMode = 'provider_resume';
     const nextSysVoice = {
       id: 'sys_voice',
       serverId: homeId,
@@ -1569,6 +1592,11 @@ describe('VoiceExecutionTransport (persistence)', () => {
         path: '/old/.happier/voice-agent',
         systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
         voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+        ...(refusal === 'get' ? {
+          agentRuntimeFacetsV1: { v: 1, transcriptSource: { supported: true, followLeaseSupported: true } },
+          voiceAgentRunV1: { v: 1, runId: 'run_old', backendId: 'claude', updatedAtMs: 1,
+            resumeHandle: { kind: 'provider_session.v1', backendId: 'claude', providerSessionId: 'vs_old' } },
+        } : {}),
       },
     };
     state = {
@@ -1650,9 +1678,25 @@ describe('VoiceExecutionTransport (persistence)', () => {
     };
     state.settings.recentMachinePaths = [];
     useVoiceTargetStore.getState().rememberAutoTargetMachine({ serverId: homeId, accountId: 'account-a' }, 'm_old');
+    let resumeCountAtStartRefusal = Number.POSITIVE_INFINITY;
+    if (refusal !== 'start') {
+      daemonRunList.mockImplementation(async (sessionId: string) => sessionId === 'sys_voice'
+        && (refusal === 'list' || resumedSessions.length > resumeCountAtStartRefusal)
+        ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
+        : { runs: [] });
+      if (refusal === 'get') daemonRunGet.mockImplementation(async (sessionId: string) => sessionId === 'sys_voice'
+        ? { ok: false, ...buildSessionRunnerUnavailableRefusal() }
+        : { run: buildExecutionRunPublicState({ runId: 'run_new', transcript: { persistenceMode: 'persistent', epoch: 1 } }) });
+      offlineRunReadMachineId = 'm_old';
+    }
     // The Home's own answer for a Machine whose daemon is not connected.
     daemonStart.mockImplementation(async (params?: any) => {
       if (params?.sessionId !== 'sys_voice') return { ok: true, runId: 'run_new', created: true };
+      if (refusal === 'list after wake') {
+        resumeCountAtStartRefusal = resumedSessions.length;
+        const unavailable = buildSessionRunnerUnavailableRefusal();
+        throw Object.assign(new Error(unavailable.error), { rpcErrorCode: unavailable.errorCode });
+      }
       throw Object.assign(new Error('target_unavailable'), { rpcErrorCode: 'target_unavailable',
         details: MachineAvailabilityDiagnosticV1Schema.parse({ reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' }) });
     });
@@ -1705,7 +1749,7 @@ describe('VoiceExecutionTransport (persistence)', () => {
 
     const turn = controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello after switch');
     if (!ownOnline) {
-      await expect(turn).rejects.toThrow('target_unavailable');
+      await expect(turn).rejects.toMatchObject({ rpcErrorCode: 'execution_run_target_unavailable' });
       expect(nativeAlert).toHaveBeenCalled();
       expect(nativeConfirmationCount).toBe(0);
       expect(spawnSession).not.toHaveBeenCalled();
@@ -1721,7 +1765,20 @@ describe('VoiceExecutionTransport (persistence)', () => {
       machineId: 'm_new',
       directory: { kind: 'managed' },
     }));
-    expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(['sys_voice', 'sys_voice_new']);
+    expect(daemonStart.mock.calls.map(([params]) => params?.sessionId)).toEqual(
+      refusal === 'get' || refusal === 'list' ? ['sys_voice_new'] : ['sys_voice', 'sys_voice_new']);
+    if (refusal !== 'start') {
+      expect(refusedRunReadMachines).toEqual(['m_old']);
+      if (refusal === 'list after wake') {
+        expect(resumedSessions.slice(resumeCountAtStartRefusal, resumeCountAtRunReadRefusal)).toEqual(['sys_voice']);
+      }
+      expect(resumedSessions.slice(resumeCountAtRunReadRefusal)).not.toContain('sys_voice');
+      expect(daemonRunStop).not.toHaveBeenCalled();
+    }
+    if (refusal === 'get') {
+      expect(daemonRunGet).toHaveBeenCalledWith('sys_voice', expect.objectContaining({ runId: 'run_old' }), expect.anything());
+      expect(readSessionOwnerMetadataView(state.sessions.sys_voice)?.voiceAgentRunV1).toMatchObject({ runId: 'run_old' });
+    }
     expect(daemonStart).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sys_voice_new',
       replay: expect.objectContaining({

@@ -11,10 +11,7 @@ import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/m
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import {
-    readPersistedVoiceConversationRuntimeState,
-    resolvePersistedVoiceConversationMetadataSessionId,
-} from '@/voice/binding/voiceConversationBindingPersistence';
+import { resolvePersistedVoiceConversationMetadataSessionId } from '@/voice/binding/voiceConversationBindingPersistence';
 import { readLastVoiceConversationAddress } from '@/voice/binding/resolveVoiceConversationSelection';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
@@ -222,26 +219,9 @@ export async function clearVoiceAgentRunMetadata(metadataSessionId: string | nul
     await clearVoiceAgentRunMetadataFromSession({ sessionId: metadataSessionId, accountLifetime });
 }
 
-export async function clearStaleDaemonRunState(
-    sessionId: string,
-    handle: VoiceAgentHandle | null,
-): Promise<void> {
-    const accountLifetime = handle?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
-    if (!accountLifetime) return;
-    const persistedRuntimeState = readPersistedVoiceConversationRuntimeState({
-        managedSessionId: sessionId,
-        conversationSessionId: handle?.rpcSessionId,
-    });
-    const metadataSessionId = handle ? handle.metadataSessionId : persistedRuntimeState?.metadataSessionId ?? null;
-    const persistedRunMeta = persistedRuntimeState?.runMetadata ?? null;
-    const staleRunId = normalizeNonEmptyString(handle?.voiceAgentId ?? persistedRunMeta?.runId ?? null);
-    const staleRpcSessionId =
-        normalizeNonEmptyString(handle?.rpcSessionId)
-        ?? normalizeNonEmptyString(metadataSessionId)
-        ?? sessionId;
-
-    if (staleRunId) {
-        await sessionExecutionRunStop(staleRpcSessionId, { runId: staleRunId }, { scope: accountLifetime.scope }).catch(() => {});
-    }
-    await clearVoiceAgentRunMetadata(metadataSessionId, accountLifetime).catch(() => {});
+export async function clearStaleDaemonRunState(handle: VoiceAgentHandle): Promise<void> {
+    await sessionExecutionRunStop(handle.rpcSessionId, { runId: handle.voiceAgentId }, {
+        scope: handle.accountLifetime.scope,
+    }).catch(() => {});
+    await clearVoiceAgentRunMetadata(handle.metadataSessionId, handle.accountLifetime).catch(() => {});
 }
