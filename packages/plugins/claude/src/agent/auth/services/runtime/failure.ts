@@ -173,6 +173,10 @@ function readCredentialProviderEmail(record: OauthCredentialRecord | TokenCreden
     : readString(record.token.providerEmail);
 }
 
+function readCredentialProviderOrganizationId(record: OauthCredentialRecord | TokenCredentialRecord): string | null {
+  return record.kind === 'oauth' ? readClaudeOauthCredentialOrganizationId(record.oauth.raw) : null;
+}
+
 function readMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return typeof error === 'string' ? error : String(error ?? '');
@@ -392,7 +396,7 @@ function readSelectionIds(selection: unknown): Readonly<{
   };
 }
 
-function isClaudeSubscriptionGroupOAuthSelection(input: ClaudeRuntimeAuthTargetInput): boolean {
+function isClaudeSubscriptionGroupSelection(input: ClaudeRuntimeAuthTargetInput): boolean {
   const record = readRecord(input.selection);
   if (!record) return false;
   const selectionServiceId = readString(record.serviceId);
@@ -423,8 +427,7 @@ function materializedCredentialMatchesRecord(params: Readonly<{
   const built = buildClaudeCodeCredentialPayload(params.record);
   if (built.status !== 'ok') return false;
   const rootIdentity = readClaudeNativeAccountIdentity(parseJsonFile(params.files, '.claude.json'));
-  const expectedOrganizationId = params.record.kind === 'oauth'
-    ? readClaudeOauthCredentialOrganizationId(params.record.oauth.raw) : null;
+  const expectedOrganizationId = readCredentialProviderOrganizationId(params.record);
   const expectedAccountId = readCredentialProviderAccountId(params.record);
   if ((expectedAccountId && rootIdentity?.providerAccountId !== expectedAccountId)
     || (expectedOrganizationId && rootIdentity?.providerOrganizationId !== expectedOrganizationId)) return false;
@@ -550,7 +553,7 @@ export function createClaudeConnectedServiceRuntimeAuthAdapter(): ClaudeConnecte
       return { supported: false, recovery: 'restart_resume' };
     },
     canHotApply(input) {
-      if (input.materializeNativeAuth && isClaudeSubscriptionGroupOAuthSelection(input)) {
+      if (input.materializeNativeAuth && isClaudeSubscriptionGroupSelection(input)) {
         return {
           supported: true,
         };
@@ -558,7 +561,7 @@ export function createClaudeConnectedServiceRuntimeAuthAdapter(): ClaudeConnecte
       return { supported: false, reason: 'hot_apply_unsupported', recovery: 'restart_resume' };
     },
     async hotApply(input) {
-      if (!input.materializeNativeAuth || !isClaudeSubscriptionGroupOAuthSelection(input)) {
+      if (!input.materializeNativeAuth || !isClaudeSubscriptionGroupSelection(input)) {
         return { applied: false, reason: 'hot_apply_unsupported', recovery: 'restart_resume' };
       }
       const verification = await input.materializeNativeAuth();
@@ -579,7 +582,7 @@ export function createClaudeConnectedServiceRuntimeAuthAdapter(): ClaudeConnecte
           reason: 'missing_materialized_claude_config_dir',
         };
       }
-      if (!isClaudeSubscriptionGroupOAuthSelection(input)) {
+      if (!isClaudeSubscriptionGroupSelection(input)) {
         return {
           status: 'unavailable',
           retryable: false,
@@ -604,13 +607,13 @@ export function createClaudeConnectedAccountNativeAuthCodec(): AgentConnectedAcc
       const groupId = readString(selection.groupId);
       const generation = readNonnegativeInteger(selection.groupGeneration ?? selection.generation);
       const credentialRevision = readString(selection.credentialRevision);
-      if (!record || record.kind !== 'oauth' || record.serviceId !== 'claude-subscription'
+      if (!record || record.serviceId !== 'claude-subscription'
         || !groupId || generation === null || !credentialRevision) {
-        throw new TypeError('Claude native auth materialization requires an OAuth group generation');
+        throw new TypeError('Claude native auth materialization requires a subscription group generation');
       }
       const built = buildClaudeCodeCredentialPayload(record);
       if (built.status !== 'ok') {
-        throw new TypeError('Claude native auth materialization requires a supported OAuth credential');
+        throw new TypeError('Claude native auth materialization requires a supported subscription credential');
       }
       const provenance = buildClaudeCodeNativeAuthProvenance({
         record,
@@ -629,7 +632,7 @@ export function createClaudeConnectedAccountNativeAuthCodec(): AgentConnectedAcc
             previousCredential: parseJsonFile(files ?? {}, '.credentials.json'),
             providerAccountId: readCredentialProviderAccountId(record),
             providerEmail: readCredentialProviderEmail(record),
-            providerOrganizationId: readClaudeOauthCredentialOrganizationId(record.oauth.raw),
+            providerOrganizationId: readCredentialProviderOrganizationId(record),
           }))}\n`),
           [CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME]: encoder.encode(`${JSON.stringify(provenance)}\n`),
         },
