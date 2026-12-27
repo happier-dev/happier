@@ -20,7 +20,7 @@ import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { COLLECTION_SPACE_KIND_PRESENTATION } from '@/components/settings/session/collectionSpaceKindPresentation';
-import { deploymentEnvironmentRowState } from './deploymentPresentation';
+import { deploymentEnvironmentRowState, deploymentEnvironmentRunsVersion } from './deploymentPresentation';
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 
@@ -41,7 +41,7 @@ export function deploymentEnvironmentListFilterFacts(
         ? 'needsYou'
         : latest
           ? 'deploying'
-          : 'deployed',
+          : deploymentEnvironmentRunsVersion(item) ? 'deployed' : 'notDeployed',
     machineId: item.environment.controllerMachineId,
   };
 }

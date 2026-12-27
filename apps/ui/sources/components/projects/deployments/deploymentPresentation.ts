@@ -1,6 +1,6 @@
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
@@ -487,6 +487,20 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
   if (fact.tone) return { tone: fact.tone === 'danger' ? 'danger' : 'warning', text: fact.value,
     ...(causeTitle ? { causeTitle } : {}) };
   return state ? deploymentRailState(state) : null;
+}
+
+/**
+ * Whether a version runs on the Environment's present link: the fact its page reads. The latest receipt can be a removal
+ * or belong to an earlier link, so it answers only while the link wasn't read.
+ */
+export function deploymentEnvironmentRunsVersion(item: Readonly<{
+  environment: Pick<DeploymentEnvironmentHeaderV1, 'runtimeTargetLinkId'>;
+  currentDeployment?: Pick<DeploymentReceiptHeaderV1, 'state'> | null;
+  runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
+}>): boolean {
+  if (item.runtimeTargetLink) return item.runtimeTargetLink.activeDeploymentId !== undefined;
+  if (item.runtimeTargetLink === null && !item.environment.runtimeTargetLinkId) return false;
+  return Boolean(item.currentDeployment);
 }
 
 /** A list's quiet State word for a settled deploy: a version running without a health check was still deployed. */
