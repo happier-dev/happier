@@ -128,7 +128,7 @@ describe('openProject with a subfolder the repository lacks', () => {
   });
 
 
-  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup', 'source offline', 'encrypted requester on a friend’s receiving Machine'] as const)(
+  it.each(['copied', 'wrong Machine at preflight', 'wrong Machine at prepare', 'refused with failing cleanup', 'source offline', 'unconfirmed transfer', 'encrypted requester on a friend’s receiving Machine'] as const)(
     'settles an admitted plain-folder Copy to a fresh path (%s)', async outcome => {
       const fixture = await realpath(await mkdtemp(join(tmpdir(), 'happier-remote-open-copy-')));
       temporaryRoots.push(fixture);
@@ -263,6 +263,10 @@ describe('openProject with a subfolder the repository lacks', () => {
             throw createRpcCallError({ error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
               machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
           }
+          if (outcome === 'unconfirmed transfer') {
+            return { kind: 'outcomeUnknown', failureCause: { phase: 'projects.open', errorClass: 'Error',
+              errorCode: 'machine_carrier_unavailable', httpStatus: null } };
+          }
           const callbackContext = { ...targetContext, ...(copyTarget ? { projectOpenCopyTarget: copyTarget } : {}) };
           try {
             const preflight = await target.preflightHandoffTargetReplacementHere({ v: 1, serverId,
@@ -334,6 +338,10 @@ describe('openProject with a subfolder the repository lacks', () => {
           unavailableMachine: { machineId: 'source', diagnostic: { reason: 'machine_offline' } } });
         expect(final.workspaceRefs).toMatchObject(initial.workspaceRefs);
         await expect(access(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else if (outcome === 'unconfirmed transfer') {
+        expect(OpenProjectResultV1Schema.parse(opened)).toMatchObject({ kind: 'outcomeUnknown',
+          failureCause: { phase: 'projects.open', errorCode: 'machine_carrier_unavailable' } });
+        expect(final.workspaceRefs).toContainEqual(expect.objectContaining({ machineId: 'target', rootPath: targetRoot }));
       } else {
         // The Source's typed refusal survives a cleanup that cannot settle.
         expect(opened).toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable', failureCause: {

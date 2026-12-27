@@ -137,7 +137,7 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
   }),
   z.strictObject({ kind: z.literal('ambiguous'), candidates: z.array(WorkspaceRefV1WriteSchema) }),
   OpenProjectRefusalV1Schema,
-  z.strictObject({ kind: z.literal('outcomeUnknown'), operationId: z.optional(IdSchema) }),
+  z.strictObject({ kind: z.literal('outcomeUnknown'), operationId: z.optional(IdSchema), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type OpenProjectResultV1 = z.infer<typeof OpenProjectResultV1Schema>;
 
@@ -196,6 +196,6 @@ export const ProjectOpenSyncMaterializationResultV1Schema = lazyZodSchema(() => 
     copyCleanupFailure: z.optional(ActionFailureCauseV1Schema) }),
   // The SOURCE owner's typed cause travels to the opening Machine unchanged.
   z.strictObject({ kind: z.literal('refused'), code: IdSchema, failureCause: z.optional(ActionFailureCauseV1Schema) }),
-  z.strictObject({ kind: z.literal('outcomeUnknown') }),
+  z.strictObject({ kind: z.literal('outcomeUnknown'), failureCause: z.optional(ActionFailureCauseV1Schema) }),
 ]));
 export type ProjectOpenSyncMaterializationResultV1 = z.infer<typeof ProjectOpenSyncMaterializationResultV1Schema>;

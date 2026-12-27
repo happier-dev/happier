@@ -72,6 +72,7 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { WorkspaceActivationSyncFields } from '@/components/workspaces/activation/WorkspaceActivationEditor';
+import { resolveWorkspaceSyncErrorTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
 import { formatProjectSourceAddress } from '../sources/projectSourceAddress';
@@ -1016,17 +1017,25 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                     title={candidate.label ?? candidate.rootPath} subtitle={`${props.machineName(candidate.machineId)} · ${candidate.rootPath}`}
                     onPress={() => props.onChooseCandidate(candidate)} showChevron={false} />)}
             </ItemGroup>;
-        case 'outcomeUnknown':
+        case 'outcomeUnknown': {
+            const cause = result.failureCause;
+            const reasonKey = resolveWorkspaceSyncErrorTranslationKey(cause?.errorCode);
+            const description = [
+                reasonKey ? t(reasonKey) : undefined,
+                props.open.canCheck ? undefined : t('projects.open.inspectUnknown', { addProject: t('projects.actions.addProject') }),
+            ].filter(Boolean).join(' ');
+            const input = props.open.uncertainInput;
+            const details = input ? [input.serverId, props.machineName(input.machineId),
+                ...(input.materialization.kind === 'clone'
+                    ? [input.materialization.destinationParentPath, input.materialization.destinationDirectoryName]
+                    : input.materialization.kind === 'sync' ? [input.materialization.targetPath]
+                    : input.source.kind === 'folder' ? [input.source.path] : [])] : [];
+            if (cause) details.push(cause.errorCode ?? cause.errorClass);
             return <AttentionBanner testID="projects.open.unknown" announce="alert" title={t('projects.open.checkingOutcome')}
-                description={props.open.canCheck ? undefined : t('projects.open.inspectUnknown', { addProject: t('projects.actions.addProject') })}
-                details={props.open.uncertainInput ? [props.open.uncertainInput.serverId,
-                    props.machineName(props.open.uncertainInput.machineId),
-                    ...(props.open.uncertainInput.materialization.kind === 'clone'
-                        ? [props.open.uncertainInput.materialization.destinationParentPath, props.open.uncertainInput.materialization.destinationDirectoryName]
-                        : props.open.uncertainInput.materialization.kind === 'sync' ? [props.open.uncertainInput.materialization.targetPath]
-                        : props.open.uncertainInput.source.kind === 'folder' ? [props.open.uncertainInput.source.path] : [])] : undefined}
+                description={description || undefined} details={details.length ? details : undefined}
                 action={props.open.canCheck ? { label: t('projects.open.check'), onPress: () => { void props.open.check(); },
                     disabled: props.open.checking, loading: props.open.checking } : undefined} />;
+        }
         case 'refused':
             if (result.code === 'REMOTE_RATE_LIMITED') return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                 title={result.retryNotBeforeMs !== undefined

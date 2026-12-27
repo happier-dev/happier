@@ -12,7 +12,7 @@ import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRunti
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, posix } from 'node:path';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedDevcontainerChildProjectionCurrentV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
@@ -131,9 +131,9 @@ function projectRefusal(code: string, error?: unknown): Extract<OpenProjectResul
     ...(refusal.nativeCause ? { nativeCause: refusal.nativeCause } : {}) });
   return refusal;
 }
-function unconfirmedOutcome(reason: string, operationId?: string): Extract<OpenProjectResultV1, { kind: 'outcomeUnknown' }> {
+function unconfirmedOutcome(reason: string, operationId?: string, failureCause?: ActionFailureCauseV1): Extract<OpenProjectResultV1, { kind: 'outcomeUnknown' }> {
   logger.warnLocalFile('[Project Open] Outcome unknown', { reason, ...(operationId ? { operationId } : {}) });
-  return { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}) };
+  return { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}), ...(failureCause ? { failureCause } : {}) };
 }
 function codeOf(error: unknown): string {
   return error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
@@ -262,8 +262,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
   const acceptance = operationAcceptance ?? context?.localActionContext?.operationAcceptance;
   // Observation metadata is not requester custody: keep authenticated ingress
   // intact rather than synthesizing a local Action invocation to carry the id.
-  const outcomeUnknown = (reason: string) => unconfirmedOutcome(reason,
-    acceptance?.actionId === 'projects.open' ? acceptance.operationId : undefined);
+  const outcomeUnknown = (reason: string, failureCause?: ActionFailureCauseV1) => unconfirmedOutcome(reason,
+    acceptance?.actionId === 'projects.open' ? acceptance.operationId : undefined, failureCause);
   const homeId = await resolveServerProfileHomeIdentityId(runtime.serverId);
   if (!homeId || input.machineId !== runtime.machineId || !await isServerProfileHomeIdentity(runtime.serverId, input.serverId)) return refused('target_mismatch');
   // Requester custody/credentials retain the local profile scope. Workspace and
@@ -763,7 +763,10 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           throw error;
         });
         const materialized = ProjectOpenSyncMaterializationResultV1Schema.safeParse(sourceMaterialization);
-        if (!materialized.success || materialized.data.kind === 'outcomeUnknown') return outcomeUnknown('Source Sync did not confirm materialization');
+        if (!materialized.success) return outcomeUnknown('Source Sync did not confirm materialization');
+        if (materialized.data.kind === 'outcomeUnknown') {
+          return outcomeUnknown('Source Sync did not confirm materialization', materialized.data.failureCause);
+        }
         // A definite refusal can retire this Open's new row. An unconfirmed
         // transfer may still be using it, so a retry adopts that same identity.
         if (materialized.data.kind === 'refused') {
@@ -921,7 +924,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
     // Raised while materializing, before any Account row is submitted: the checkout is kept and nothing else
     // happened, so the outcome is known even though the clone ran.
     if (codeOf(error) === 'repository_subfolder_missing') return refused('repository_subfolder_missing', error);
-    return effectsIssued ? outcomeUnknown('Exception after materialization or row submission') : refused(context.signal.aborted ? 'cancelled' : codeOf(error), context.signal.aborted ? undefined : error);
+    return effectsIssued ? outcomeUnknown('Exception after materialization or row submission',
+      projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true })) : refused(context.signal.aborted ? 'cancelled' : codeOf(error), context.signal.aborted ? undefined : error);
   } finally {
     if (!managedTargetRetained) managedTargetLifetime?.abort();
     try {
@@ -1000,7 +1004,8 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
       logger.warnLocalFile('[Project Open] Source Sync settlement failed', { effectsIssued: issued, code: codeOf(error),
         error: error instanceof Error ? error.stack ?? error.message : String(error) });
       if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) return refused(error.code, error.cause);
-      return issued ? unconfirmedOutcome('Source Sync exception after effects') : refused(codeOf(error), error);
+      return issued ? unconfirmedOutcome('Source Sync exception after effects', undefined,
+        projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true })) : refused(codeOf(error), error);
     }
   }
   if (!admission || admission.machineId !== runtime.machineId || !context?.verifyMachineAdmissionCurrent) return refused('machine_admission_unavailable');
@@ -1072,7 +1077,8 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
     logger.warnLocalFile('[Project Open] Source Sync settlement failed', { effectsIssued, code: codeOf(error),
       error: error instanceof Error ? error.stack ?? error.message : String(error) });
     if (error instanceof WorkspaceSyncPreparationRefusal && !context.signal.aborted) return refused(error.code, error.cause);
-    return effectsIssued ? unconfirmedOutcome('Source Sync exception after effects')
+    return effectsIssued ? unconfirmedOutcome('Source Sync exception after effects', undefined,
+        projectActionFailureCauseV1(error, 'projects.open', { allowUnknownErrorCode: true }))
       : context.signal.aborted ? refused('cancelled') : refused(codeOf(error), error);
   }
 }

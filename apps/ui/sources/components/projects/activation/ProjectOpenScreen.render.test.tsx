@@ -716,7 +716,11 @@ describe('Project Open rendered choices', () => {
         await vi.waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
         expect(banner()).toBeDefined();
     });
-    it.each([{ operationId: undefined }, { operationId: 'operation' }])('says the way on from an unknown Open: start again, or Check where the Home can be asked ($operationId)', async ({ operationId }) => {
+    it.each([
+        { operationId: undefined, hasCarrierFailure: false },
+        { operationId: 'operation', hasCarrierFailure: false },
+        { operationId: 'operation', hasCarrierFailure: true },
+    ])('says the way on from an unknown Open ($operationId, carrier failure $hasCarrierFailure)', async ({ operationId, hasCarrierFailure }) => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         await seedOpenDraft(draftId);
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -724,11 +728,16 @@ describe('Project Open rendered choices', () => {
         const screen = await renderScreen(<ProjectOpenScreen />);
         await act(async () => { writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: {
             uncertainInputs: [{ serverId: 'home', machineId: 'machine', source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } }],
-            result: { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}) } } }); });
+            result: { kind: 'outcomeUnknown', ...(operationId ? { operationId } : {}), ...(hasCarrierFailure ? {
+                failureCause: { phase: 'projects.open', errorClass: 'Error', errorCode: 'machine_carrier_unavailable', httpStatus: null },
+            } : {}) } } }); });
         const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.unknown');
         expect(banner).toBeDefined();
         expect({ description: banner!.props.description, check: Boolean(banner!.props.action) }).toEqual({
-            description: operationId ? undefined : expect.stringContaining(t('projects.actions.addProject')), check: Boolean(operationId) });
+            description: hasCarrierFailure ? t('workspaceSync.error.machineCarrierUnavailable')
+                : operationId ? undefined : expect.stringContaining(t('projects.actions.addProject')),
+            check: Boolean(operationId),
+        });
     });
     it('says an unclassified Open failure honestly, with what failed behind Details instead of the Action id', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
