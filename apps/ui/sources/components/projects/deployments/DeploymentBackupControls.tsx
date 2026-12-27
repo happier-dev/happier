@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentReadDetailV1, DeploymentReadSnapshotV1 } from '@happier-dev/deployments';
 import { DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -98,6 +98,20 @@ const missingServicesText = (missingServices: readonly string[]) =>
   readDeploymentRefusalRecovery('backup_source_not_running', { missingServices })?.remedy;
 type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResult['history']>['entries'][number];
 type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
+type BackupRunInput = Parameters<ActionsFactoryForOperations['runBackup']>[0];
+
+/** A manual backup uses the saved setup and serving target fetched for this press. */
+export async function readCurrentDeploymentBackupInput<T>(read: Readonly<{
+  refresh: () => Promise<void>;
+  getSnapshot: () => DeploymentReadSnapshotV1<T>;
+}>, select: (value: T) => BackupRunInput | null): Promise<BackupRunInput> {
+  await read.refresh();
+  const snapshot = read.getSnapshot();
+  if (snapshot.failure) throw new HappyError(snapshot.failure.code, snapshot.failure.retryable, snapshot.failure);
+  const input = snapshot.status === 'ready' && snapshot.value ? select(snapshot.value) : null;
+  if (!input) throw new HappyError('backup_required', false, { code: 'backup_required' });
+  return input;
+}
 
 /**
  * One controller for a configured backup's operations. Back up now, a backup's checks and Remove old backups now share
@@ -107,6 +121,7 @@ export function useDeploymentBackupOperations(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1 | null;
   configuration: DeploymentBackupConfigurationV1 | null;
   backupInput?: (Omit<NonNullable<ReturnType<typeof deploymentBackupTargetOperands>>, 'deploymentId'> & Readonly<{ deploymentId?: string }>) | null;
+  readCurrentRunInput?: () => Promise<BackupRunInput>;
   actions: ActionsFactoryForOperations | null;
   review: DeploymentReviewHandle | null;
   onSettled: () => void;
@@ -114,14 +129,14 @@ export function useDeploymentBackupOperations(props: Readonly<{
   const { actions, configuration } = props;
   const change = useDeploymentChangePress(props.review, props.onSettled);
   const [result, setResult] = React.useState<string | null>(null);
-  // One admitted backup input (its deployment and config revision) for every operation: run, verify and prune.
+  // The displayed target enables operations; a manual run can refresh it on press.
   const input = props.backupInput !== undefined
     ? props.backupInput
     : (actions && props.detail && configuration ? deploymentBackupTargetOperands(props.detail, configuration) : null);
   const deploymentId = props.detail?.runtimeTargetLink?.activeDeploymentId ?? null;
   const run = actions && input ? () => change.press(async () => {
     setResult(null);
-    const capture = await actions.runBackup(input);
+    const capture = await actions.runBackup(props.readCurrentRunInput ? await props.readCurrentRunInput() : input);
     const missing = capture.missingServices && missingServicesText(capture.missingServices);
     setResult(missing ? joinHappierFacts(t('projects.deployments.databaseHistorySnapshots', { count: capture.manifests.length }), missing)
       : t('projects.deployments.backupCompleted', { count: capture.manifests.length }));

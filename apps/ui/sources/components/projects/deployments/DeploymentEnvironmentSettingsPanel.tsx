@@ -70,6 +70,7 @@ import { MoveDefinitionToRepository } from './MoveDefinitionToRepository';
 import { StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
 import {
   DeploymentBackupControls,
+  readCurrentDeploymentBackupInput,
   DeploymentBackupSectionActions,
   useDeploymentBackupOperations,
   DeploymentBackupDestinationRow,
@@ -977,6 +978,10 @@ function BackupRows(props: SectionProps) {
   const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented);
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
+    readCurrentRunInput: () => readCurrentDeploymentBackupInput(backups.environmentRead, current => {
+      const configuration = current.content?.backup;
+      return configuration && 'configRevision' in configuration ? deploymentBackupTargetOperands(current, configuration) : null;
+    }),
     actions: canDeploy ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;

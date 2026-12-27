@@ -1,3 +1,5 @@
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readEnvironmentScheduleAuthoring, selectEnvironmentScheduleAuthoring } from '@/components/workflows/triggers/environmentScheduleAuthoring';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1, DEPLOYMENT_DRIFT_READ_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBrokerCredentialWithdrawResultV1Schema, DeploymentTargetCheckResultV1Schema, type DeploymentTargetCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -650,9 +652,16 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         async setBindings(input: DeploymentUiBindingsSetInput, operation?: UiActionOperation) {
             assertCurrent();
-            return DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invoke('deployments.bindings.set', {
+            const result = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invoke('deployments.bindings.set', {
                 ...input, serverId: lifetime.scope.serverId,
             }, operation));
+            assertCurrent();
+            if (result.ok) {
+                const change = buildDeploymentAccountChangeV1({ projectSourceId,
+                    environmentId: result.environmentId, revision: result.revision });
+                publishHomeAccountChange(lifetime.scope.serverId, [change.entityId], { changeKinds: ['account'] });
+            }
+            return result;
         },
         /**
          * Candidate testing and the reserved backup leaf share the controller's configure owner. The person's press on the

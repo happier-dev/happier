@@ -34,6 +34,55 @@ describe('deployment ProjectSource scope', () => {
     beforeEach(() => homes.reset());
     afterEach(() => standardCleanup());
 
+    it('refreshes sibling Environment readers after saving Variables without waiting for the Home feed', async () => {
+        const homeId = `srv_${'4'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Variable save', serverUrl: 'https://variable-save.test',
+            serverIdentityId: homeId, accountId: 'alice', currentAccount: true });
+        const account = await captureLazyActionAccountContext(serverId);
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId, projectSourceId: 'source-variables',
+                owner: { kind: 'account', accountId: 'alice' } }),
+        });
+        const original = detail.environment;
+        const environmentPath = `/v1/deployments/environments/${original.id}`;
+        await account.createArtifactDocument({
+            artifactId: original.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+            body: JSON.stringify(detail.content),
+        });
+        let saved = original;
+        homes.answer(serverId, environmentPath, {
+            select: () => ({ body: { ok: true, environment: saved, targetLinks: [] } }),
+        });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
+            machineId: original.controllerMachineId, tokenEpoch: 0,
+            execute: () => {
+                saved = { ...original, revision: original.revision + 1 };
+                return { ok: true, environmentId: saved.id, revision: saved.revision };
+            } });
+        const demand = { mounted: true, visible: true, focused: true };
+        const hook = await renderHook(() => {
+            const project = useDeploymentProjectRoute(serverId, original.projectSourceId, demand);
+            return { actions: project.actions, read: useDeploymentEnvironment(project.controller, original.id, demand) };
+        });
+        try {
+            await vi.waitFor(() => {
+                const { snapshot } = hook.getCurrent().read;
+                expect(snapshot, JSON.stringify({ failure: snapshot.failure?.code,
+                    reads: homes.requests.filter(request => request.path.includes('/deployments/')).map(request => request.path) }))
+                    .toMatchObject({ status: 'ready', value: { environment: { revision: original.revision } } });
+            });
+            await act(async () => {
+                const result = await hook.getCurrent().actions!.setBindings({ environmentId: original.id,
+                    expectedRevision: original.revision, remove: [], set: [createDeploymentSecretVariableBindingV1({ name: 'TOKEN', phase: 'runtime',
+                        resourceId: 'ref', resourceRevision: 1 })] });
+                expect(result).toMatchObject({ ok: true, revision: original.revision + 1 });
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().read.snapshot.value?.environment.revision).toBe(saved.revision));
+        } finally { await hook.unmount(); account.dispose(); }
+    });
+
     it('routes durable receipt revisions to the exact read without duplicating an already visible revision', async () => {
         const serverId = await homes.addHome({ name: 'Receipt catch-up', serverUrl: 'https://receipt-catch-up.test', accountId: 'alice' });
         const account = await captureLazyActionAccountContext(serverId);

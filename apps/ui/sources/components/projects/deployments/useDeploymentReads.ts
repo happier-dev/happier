@@ -82,7 +82,7 @@ function useDeploymentSnapshot<T>(lease: DeploymentReadLeaseV1<T> | null, demand
     const getSnapshot = React.useCallback(() => lease?.getSnapshot() ?? readRetained?.() ?? IDLE, [lease, readRetained]);
     const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const refresh = React.useCallback(() => lease?.refresh({ supersede: true }) ?? Promise.resolve(), [lease]);
-    return React.useMemo(() => ({ snapshot, refresh }), [snapshot, refresh]);
+    return React.useMemo(() => ({ snapshot, refresh, getSnapshot }), [snapshot, refresh, getSnapshot]);
 }
 
 function useDeploymentLease<T>(acquire: ((initialDemand: DeploymentReadDemandV1) => DeploymentReadLeaseV1<T>) | null, demand: DeploymentReadDemandV1) {
@@ -288,7 +288,7 @@ export function useDeploymentEnvironmentBackups(controller: DeploymentReadContro
     const retry = React.useCallback(() => Promise.all([read.refresh(), retained.retry()]).then(() => {}),
         [read.refresh, retained.retry]);
     return { result: projectDeploymentEnvironmentTabResult(read.snapshot, items, retry), retry,
-        statusRead: retained.result };
+        environmentRead: read, statusRead: retained.result };
 }
 
 export function useDeploymentEnvironment(controller: DeploymentReadControllerV1 | null, environmentId: string | null, demand: DeploymentReadDemandV1) {

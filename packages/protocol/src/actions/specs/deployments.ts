@@ -781,7 +781,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1, 'List deployment backups', undefined, 'List restorable snapshots at the selected Environment backup destination.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, 'Back up deployment', undefined, 'Capture an on-demand backup using the saved destination and source policy for this Environment.'),
-    deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
+    deploymentReadScope: createDeploymentReadScopeV1({}), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, 'Verify deployment backup', undefined, 'Verify a retained backup snapshot through its configured repository and return the verification result.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, 'Apply backup retention', undefined, 'Apply the saved backup retention policy to eligible snapshots in the Environment’s configured repository.'),

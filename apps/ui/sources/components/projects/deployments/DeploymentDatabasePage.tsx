@@ -46,10 +46,11 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { deploymentBackupTargetOperands } from '@happier-dev/deployments';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import { DeploymentBackupControls, DeploymentBackupMissingDataRow, DeploymentBackupSectionActions, deploymentBackupAttention, useDeploymentBackupFacts,
-  useDeploymentBackupOperations } from './DeploymentBackupControls';
+  readCurrentDeploymentBackupInput, useDeploymentBackupOperations } from './DeploymentBackupControls';
 import { databaseEngineTitle, describeDatabaseSize } from './databasePresentation';
 import {
   DeployOutcomeBanner,
@@ -179,8 +180,10 @@ export function DeploymentDatabasePage(
     row.targetLink.id === configuredManagedLink && isCurrentManagedDataLinkV1(row.targetLink));
   const backupServiceId = database?.kind === 'selfHosted' ? database.data.service : selectedManagedLink;
   // The saved backups are this database's only where they copy it: the others' copies and operations are not its own.
-  const ownSources = (configuredManagedLink ?? null) === selectedManagedLink
-    ? configuredBackup?.sources.filter(source => source.service === backupServiceId) ?? [] : [];
+  const ownBackupSources = (configuration: NonNullable<typeof configuredBackup>) =>
+    (readDeploymentBackupManagedTargetLinkIdV1(configuration.sources) ?? null) === selectedManagedLink
+      ? configuration.sources.filter(source => source.service === backupServiceId) : [];
+  const ownSources = configuredBackup ? ownBackupSources(configuredBackup) : [];
   const backupConfiguration = ownSources.length > 0 ? configuredBackup : null;
   // The Environment's configured backup stream also runs here: its triggers read under Also runs here (Plan 05).
   const backupEnvironmentId = backupConfiguration && activeSelfHosted ? detail?.environment.id ?? null : null;
@@ -225,6 +228,15 @@ export function DeploymentDatabasePage(
   const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
+    readCurrentRunInput: () => readCurrentDeploymentBackupInput(databaseRead, page => {
+      const current = page.items[0]?.selected?.detail;
+      const configuration = current?.content?.backup;
+      if (!current || !configuration || !('configRevision' in configuration) || !ownBackupSources(configuration).length) return null;
+      if (selectedManagedLink === null) return deploymentBackupTargetOperands(current, configuration);
+      if (current.environment.controllerMachineId !== detail?.environment.controllerMachineId) return null;
+      const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, controllerInstallationId);
+      return target ? { ...target, configRevision: configuration.configRevision } : null;
+    }),
     actions, review: props.review, onSettled: backup.reload });
   const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
     const signal = rebindLifetime.current?.signal;

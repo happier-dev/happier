@@ -157,6 +157,7 @@ type InventoryRefusal = 'effect_in_progress' | 'repository_password_incorrect';
 
 type Answers = Readonly<{
   history?: unknown;
+  backupConfigRevision?: () => number;
   restoreSafetyCopy?: () => boolean;
   bindingRefusal?: string;
   missedSchedule?: boolean;
@@ -617,7 +618,7 @@ async function renderDatabase(
       installationId: 'installation-a',
       actionId,
       tokenEpoch: 0,
-      failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' ? {
+      failure: result => result === 'effect_in_progress' || result === 'repository_password_incorrect' || result === 'stale_input' ? {
         errorCode: result, error: result, details: projectDeploymentFailureRecoveryV1({}, result),
       } : null,
       execute: async (operand, context) => {
@@ -625,6 +626,9 @@ async function renderDatabase(
           actionId,
           input: DeploymentBackupActionInputSchemasV1[actionId].parse(operand),
         });
+        if (actionId === 'deployments.backups.run') {
+          if (input.answers?.backupConfigRevision && operand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
+        }
         if (actionId === 'deployments.backups.inventory') {
           const refusal = await input.answers?.inventoryBeforeRead?.(context.signal);
           if (refusal) return refusal;
@@ -960,8 +964,10 @@ async function renderDatabase(
       ...(input.observeEnvironmentHealth ? { observeEnvironmentHealth: input.observeEnvironmentHealth } : {}),
       listDataServicePage: async (_scope, query) => {
         const data = detail.content.template?.data?.find(service => service.service === query.database);
-        return { ok: true, value: { items: [{ environment: detail.environment, content: detail.content, title: detail.content.name,
-          selected: { detail: { ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail),
+        const configRevision = input.answers?.backupConfigRevision?.();
+        const content = configRevision === undefined ? detail.content : { ...detail.content, backup: { ...backup, configRevision } };
+        return { ok: true, value: { items: [{ environment: detail.environment, content, title: content.name,
+          selected: { detail: { ...detail, content, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail),
             builtInUrls: null, memberVersions: {}, secretRevisions: [] },
             address: data ? { kind: 'selfHosted', data } : null },
         }], nextCursor: null, coverage: 'partial' as const } };
@@ -2648,6 +2654,20 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle('project-deployments.database')).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('MySQL');
       expect(view.screen.getTextContent()).toContain('3306');
+    } finally { await view.dispose(); }
+  });
+
+  it('uses the saved configuration when it changes before pressing Back up now', async () => {
+    let configRevision = 1;
+    const view = await renderDatabase({ answers: { backupConfigRevision: () => configRevision } });
+    try {
+      expect(await view.settle(`${page}.run`)).not.toBeNull();
+      configRevision = 2;
+      await view.screen.pressByTestIdAsync(`${page}.run`);
+      await vi.waitFor(() => expect(view.effects.filter(effect => effect.actionId === 'deployments.backups.run')
+        .map(effect => effect.input.configRevision), view.screen.getTextContent()).toEqual([2]));
+      expect(await view.settle(`${page}.result`)).not.toBeNull();
+      expect(view.screen.getTextContent()).toContain('Backup complete · 1 snapshot saved');
     } finally { await view.dispose(); }
   });
 
