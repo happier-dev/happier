@@ -4,6 +4,8 @@ import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionApprovalInputV1,
   verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import * as dnsPromises from 'node:dns/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -39,8 +41,15 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { PLUGIN_MANIFEST as VERCEL_GATEWAY_MANIFEST } from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
+import { VERCEL_GATEWAY_ACCOUNT_PURPOSE, VERCEL_GATEWAY_PROVIDER_IDENTITY } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+
+vi.mock('node:dns/promises', async importOriginal => {
+  const real = await importOriginal<typeof dnsPromises>();
+  return { ...real, lookup: vi.fn(real.lookup) };
+});
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -1355,4 +1364,122 @@ it('reopens an in-flight catalog read after a source visibility mutation before 
   expect(getActiveAccountSettingsSnapshot()?.providerConnectionsCatalog).toMatchObject({
     status: 'ready', revision: 8, catalog: { modelPickerVisibilityByConnectionId: { pc_a: false } },
   });
+});
+
+it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest-connected-account'] as const)(
+  'adheres to Account Provider usage custody (%s)', async scenario => {
+  const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
+  const { homeSavedSecretFixture } = await import('@/settings/secrets/savedSecretCatalog.testkit');
+  const pinnedHttp = await import('@/network/pinnedHttp');
+  const key = 'fixture-deepseek-key-unshared';
+  const secret = homeSavedSecretFixture({ resourceId: 'balance-key', value: key, ownerAccountId: 'requester' });
+  const serverId = 'balance-home';
+  const serverHttpBaseUrl = 'https://balance-home.invalid';
+  const sessionId = 'balance-session';
+  const guest = scenario === 'guest-saved-key' || scenario === 'guest-connected-account';
+  const onMachine = guest || scenario === 'own-machine';
+  const credentials: persistence.StoredCredentials = {
+    token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`,
+    encryption: null,
+    ...(onMachine ? { requesterSessionCredentialScope: { serverId, serverHttpBaseUrl, requesterSession: {
+      sessionId, attribution: { accountId: 'requester', serverId, machineId: 'balance-machine', installationId: 'balance-installation' },
+      machineAdmission: { custodianAccountId: guest ? 'other-person' : 'requester', role: 'use' },
+    } } } : {}),
+  };
+  const account = { service: VERCEL_GATEWAY_ACCOUNT_PURPOSE.service, accountId: 'vercel-balance' };
+  const connectedAccountSource = {
+    account, purpose: { consumer: VERCEL_GATEWAY_PROVIDER_IDENTITY, purpose: VERCEL_GATEWAY_ACCOUNT_PURPOSE.purpose },
+    endpointTemplateId: 'vercel-chat', usageSourceId: 'credits',
+  };
+  const connected = scenario === 'guest-connected-account';
+  const connectedKey = 'fixture-vercel-guest-key';
+  const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
+    settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
+  const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true });
+  const contributionKey = 'happier.provider.deepseek/deepseek';
+  const readDefinitions = async () => [
+    { contributionKey, definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' as const },
+    { contributionKey: buildQualifiedPluginContributionKey(VERCEL_GATEWAY_PROVIDER_IDENTITY),
+      definition: VERCEL_GATEWAY_MANIFEST.contributes.providers[0]!, provenance: 'first_party' as const },
+  ];
+  let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  const seed = createAccountProviderActionExecuteV1({
+    readDefinitions, assertCurrent() {}, readAgentProviderRequirements: async () => null, readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+    writeCatalog: async value => { catalog = value.catalog; return { status: 'updated' }; }, now: Date.now,
+  });
+  await expect(seed(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution',
+    connectionId: 'pc_balance', contributionKey, displayName: null, savedSecretId: secret.ref, enable: true,
+  }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: true });
+  if (scenario === 'missing-grant') catalog = { ...catalog, accountGrants: [] };
+
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'unrelated-custodian', encryption: null });
+  const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+  const configurationRevision = 'cscr_balance_team';
+  const version = { revisionSemantics: 'revisioned', credentialRevision: revision, configurationRevision, authenticationModeId: 'oauth' };
+  const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const endpoint = new URL(String(url));
+    expect(endpoint.origin).toBe(serverHttpBaseUrl);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (endpoint.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+      mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+    if (endpoint.pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: secret.materials };
+    if (endpoint.pathname === '/v4/connect/qualified/credential') return { status: 200, data: {
+      ...version, ref: account,
+      content: { t: 'plain', v: { v: 1, values: { token: connectedKey } } },
+      metadata: { kind: 'oauth', scopes: [] },
+    } };
+    if (endpoint.pathname === '/v4/connect/qualified/configuration') return { status: 200, data: {
+      ...version, target: { kind: 'account', ref: account },
+      configurationContent: { t: 'plain', v: { values: { teamId: 'team_balance' }, secretRefs: {} } },
+    } };
+    throw new Error(`Unexpected Home read: ${endpoint.pathname}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const reply = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+    if (!reply) throw new Error('Unexpected Home write');
+    return reply;
+  });
+  vi.mocked(dnsPromises.lookup).mockImplementationOnce(async () => [{ address: '93.184.216.34', family: 4 }]);
+  const vendor = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
+    expect(request.url).toBe(connected ? 'https://ai-gateway.vercel.sh/v1/credits?teamId=team_balance' : 'https://api.deepseek.com/user/balance');
+    expect(request.method).toBe('GET');
+    expect(request.headers).toMatchObject({ authorization: `Bearer ${connected ? connectedKey : key}` });
+    let body: Buffer | null = Buffer.from(JSON.stringify(connected
+      ? { balance: '42.50', total_used: '1.75' }
+      : { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '42.50' }] }));
+    return { status: 200, headers: { 'content-type': 'application/json' },
+      async read() { const current = body; body = null; return current; }, contentLength: null, cancel() {} };
+  });
+  const logs = [vi.spyOn(logger, 'debug'), vi.spyOn(logger, 'debugLargeJson')];
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl, operationContext, readDefinitions });
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
+  const result = await executor.execute('providers.usage.refresh',
+    connected ? { scope: 'account', connectedAccountSource } : { scope: 'account', connectionId: 'pc_balance' },
+    onMachine ? { surface: 'agent', authority: 'account_automation', actionRequestId: 'balance-request',
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }
+      : { surface: scenario === 'mcp' ? 'mcp' : 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if (guest) {
+    expect.soft(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: connected ? 'credits' : 'balance', status: 'error', error: { code: 'provider_not_enabled_on_machine' } },
+    ] } });
+    const keyReads = home.mock.calls.filter(([url]) => [
+      '/v1/account/saved-secrets/resources/materials', '/v4/connect/qualified/credential',
+    ].includes(new URL(String(url)).pathname));
+    expect.soft(keyReads.length, 'Home key reads').toBe(0);
+    expect.soft(vendor.mock.calls.length, 'vendor reads').toBe(0);
+  } else if (scenario === 'missing-grant') {
+    expect(result).toMatchObject({ ok: false, errorCode: 'provider_connection_disabled' });
+    expect(vendor).not.toHaveBeenCalled();
+    expect(home.mock.calls.some(([url]) => String(url).includes('/resources/materials'))).toBe(false);
+  } else {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: 'balance', status: 'ok', snapshot: { meters: [{ meterId: 'balance-USD', remaining: 42.5 }] } },
+    ] } });
+    expect(vendor).toHaveBeenCalledTimes(1);
+  }
+  const publicOutput = JSON.stringify([result, logs.flatMap(log => log.mock.calls)]);
+  expect(publicOutput).not.toContain(key);
+  expect(publicOutput).not.toContain(connectedKey);
 });

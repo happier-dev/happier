@@ -4708,7 +4708,11 @@ purpose launch uses the catalog that admitted its selected model.
 
 Refreshing saved Provider usage (`providers.usage.refresh`) reads current
 spend and credits at the connection's requested scope using the shared read
-approval defaults. The operation has no Provider configuration or credential effects.
+approval defaults. For Account scope, the CLI and MCP can read a public Provider
+balance without selecting a Machine. The CLI opens the admitted Saved Secret
+only for the vendor request. A Session on another person's Machine must use the
+Machine-scoped usage route, for a saved connection. The operation has no Provider configuration or
+credential effects.
 
 In 0.3 development, the Connected Account detail can read Vercel AI Gateway
 credits through the same App usage reader. The Account action opens the exact

@@ -7,11 +7,12 @@ import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-de
 import { resolveConnectedAccountStatusConsentContext, type ConnectedAccountStatusConsentContext } from '@/daemon/connectedServices/consent/connectedAccountStatusConsent';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
-import type { ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation,
+import type { ConnectedAccountMaterialization, ConnectedAccountEstablishedRuntimeRegistry, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedInvocation,
     QualifiedConnectedAccountEstablishedInvocationBasis } from '@happier-dev/cli-common/connectedAccounts';
 import { resolveConnectedAccountAuthenticationModeMachineRequirement } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import { ConnectedAccountAuthenticationModeUnavailableError, createConnectedAccountAuthenticationAttemptOwner, createConnectedAccountConfigurationOwner,
-    executeConnectedAccountAuthenticationCommand, projectConnectedAccountFailure, type ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
+    createConnectedAccountPurposeMaterializer, executeConnectedAccountAuthenticationCommand, projectConnectedAccountFailure,
+    type ConnectedAccountAttemptTransactionRecord, type ConnectedAccountPurposeMaterializationInput } from '@happier-dev/cli-common/connectedAccounts';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, ConnectedAccountDaemonCommand,
     ConnectedAccountAttemptResponse, ConnectedAccountDaemonControlCommand, ConnectedAccountDaemonControlResponse,
     PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protocol';
@@ -58,6 +59,7 @@ export type CredentialedConnectedAccountAuthenticationHost = Readonly<{
         executeLocal: ExecuteLocal): Promise<CurrentProcessPluginActionExecutionAttempt>;
     authenticationCommand(machineId: string | undefined, command: ConnectedAccountDaemonCommand,
         options: AuthenticationOptions): Promise<ConnectedAccountAttemptResponse>;
+    materialize(input: ConnectedAccountPurposeMaterializationInput): Promise<ConnectedAccountMaterialization>;
     observeQuota(ref: QualifiedConnectedAccountRef, readConsent: (context: ConnectedAccountStatusConsentContext) => Promise<boolean>,
         signal?: AbortSignal): Promise<AccountQuotaReceipt | ActionExecuteFailure>;
     controlCommand(machineId: string | undefined, command: ConnectedAccountDaemonControlCommand,
@@ -230,6 +232,12 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     };
     const host: CredentialedConnectedAccountAuthenticationHost = Object.freeze({
         ...(input.operationContext ? { savedSecretOperationContext: input.operationContext } : {}),
+        async materialize(request) {
+            return withHome(async () => {
+                const selected = await select(request.account.service);
+                return createConnectedAccountPurposeMaterializer(establishedOwner(selected))(request);
+            });
+        },
         async observeQuota(ref, readConsent, signal) {
             const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
             return withHome(async () => {

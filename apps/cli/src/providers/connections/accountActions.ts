@@ -1,9 +1,11 @@
+import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
@@ -17,6 +19,7 @@ import type { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForC
 export function createCliAccountProviderActionExecuteV1(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  serverId?: string;
   operationContext?: SavedSecretOperationContextV1;
   isCredentialCurrent?(): boolean | Promise<boolean>;
   readDefinitions?: Parameters<typeof createAccountProviderActionExecuteV1>[0]['readDefinitions'];
@@ -99,6 +102,23 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
           indexAgentRoutingIdsByContributionIdentity([...projection.agentDefinitionsById.values()]), target.identity);
         await store.verifyCurrent();
         return agentId ? projection.agentDefinitionsById.get(agentId)?.definition.providerRequirements ?? null : null;
+      },
+      usage: {
+        staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
+        async read(request) {
+          const admission = params.operationContext?.machineAdmission ?? context.machineAdmission;
+          if (admission && !isCustodianMachineAdmission(admission)) {
+            return { status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine',
+              request.connectedAccount ? { connectedAccountTarget: { kind: 'account', account: request.connectedAccount.account } }
+                : { connectionId: request.connectionId }) };
+          }
+          const { readCliAccountProviderUsage } = await import('./accountProviderUsage');
+          return readCliAccountProviderUsage({
+            ...params,
+            serverId: params.serverId ?? context.serverId ?? params.serverHttpBaseUrl,
+            verifyCurrent: store.verifyCurrent,
+          }, request);
+        },
       },
       now: params.now ?? Date.now,
     });
