@@ -7,7 +7,7 @@ import { MachineInstallationProofV1Schema } from '../../machines/identity/instal
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
-import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
+import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
 import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
@@ -22,10 +22,10 @@ import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
-import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { readTeamCredentialProviderModelSelection, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
@@ -345,6 +345,22 @@ export function readRestrictedSpawnTeamSelectionV1(input: Readonly<{
       ...(deliveryMode === 'direct' ? { direct: { use: { slot }, credential: { kind: 'teamCredential', teamId, resourceId, resourceRevision: expectedResourceRevision } } } : {}) });
   }
   return selected;
+}
+
+/** An explicit direct Team account in a Run start uses the Session selection. */
+export function readRequesterRunTeamCredentialSelectionV1(input: unknown, parentSessionId?: string): RequesterRunTeamCredentialSelectionV1 | null {
+  const raw = readRecord(input);
+  const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(raw.connectedServices);
+  const bindings = SessionTeamCredentialBindingIntentsV1Schema.safeParse(raw.teamCredentialBindings);
+  if (!connectedServices.success || !bindings.success) return null;
+  const picks = readRestrictedSpawnTeamSelectionV1({
+    connectedServices: connectedServices.data, teamCredentialBindings: bindings.data, modelSelection: undefined,
+  });
+  if (picks?.length !== 1) return null;
+  const selected = picks[0]?.direct;
+  if (!selected || !('disclosedMember' in selected.use)) return null;
+  const { teamId, resourceRevision, resourceId } = selected.credential;
+  return { teamId, resourceRevision, use: { resourceId, ...selected.use }, ...(parentSessionId ? { parentSessionId } : {}) };
 }
 
 /**

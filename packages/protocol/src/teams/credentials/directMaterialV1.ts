@@ -270,8 +270,14 @@ export const TeamCredentialDirectMaterialOpenRequestV1Schema = lazyZodSchema(() 
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TeamCredentialConnectedServiceDirectMaterialUseV1Schema, {
     consumer: TeamCredentialDirectMaterialConsumerV1Schema,
+    requesterRunStart: z.optional(z.strictObject({
+      token: z.string().check(z.minLength(1)),
+      installationId: BoundedIdentitySchema,
+    })),
   })),
-]).check(z.refine(value => value.consumer.kind !== 'action_operation'
+]).check(z.refine(value => !('requesterRunStart' in value) || !value.requesterRunStart
+  || value.consumer.kind === 'execution_run'),
+  z.refine(value => value.consumer.kind !== 'action_operation'
   || value.slot.kind === 'connected_service_purpose'
     && value.slot.purpose.consumer.pluginId === value.consumer.purpose.consumer.pluginId
     && value.slot.purpose.consumer.localId === value.consumer.purpose.consumer.localId

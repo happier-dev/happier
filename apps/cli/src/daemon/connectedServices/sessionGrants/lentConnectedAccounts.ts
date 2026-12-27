@@ -18,8 +18,10 @@ export type LentConnectedAccounts = ReadonlyMap<string, RestrictedDaemonSessionC
  * Work that runs for a person whose sign-in isn't here answers with exactly the lent accounts it was asked for, or says
  * why it can't. The accounts of this Machine's owner are never a substitute.
  */
+type RunTeamConnectedAccount = NonNullable<WorkflowRunSignInsV1['teamConnectedAccount']>;
+type LentTeamCredentials = NonNullable<Parameters<typeof createSessionGrantConnectedAccounts>[0]['teamCredentials']>;
 export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBindingsV2) =>
-  | Readonly<{ ok: true; accounts: LentConnectedAccounts }>
+  | Readonly<{ ok: true; accounts: LentConnectedAccounts; runTeamCredentials?: LentTeamCredentials }>
   | Readonly<{ ok: false; code: string; message: string }>;
 
 export class LentConnectedAccountsRefusedError extends Error {
@@ -36,15 +38,23 @@ function refuse(code: RequesterSessionRuntimeRefusalCode, message: string) {
   return { ok: false as const, code, message };
 }
 
-/** Exactly the asked accounts. A pool, a Team credential or an account that wasn't lent is refused by its name. */
+/** Exactly the requested accounts whose material was lent to this work. */
 export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connectedServices: ConnectedServiceBindingsV2,
-  lentTo: 'Session' | 'Run' = 'Session'): ReturnType<ReadLentConnectedAccounts> {
+  lentTo: 'Session' | 'Run' = 'Session', teamAccount?: RunTeamConnectedAccount): ReturnType<ReadLentConnectedAccounts> {
   const accounts = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
+  const runTeamCredentials: LentTeamCredentials[number][] = [];
   for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {
+    if (lentTo === 'Run' && selection.kind === 'team_resource' && selection.deliveryMode === 'direct' && teamAccount) {
+      const { resourceId, slot, disclosedMember } = teamAccount.selection.use;
+      if (selection.resourceId === resourceId && sameQualifiedConnectedAccountRef(selection.disclosedMember, disclosedMember)) {
+        runTeamCredentials.push({ pick: { resourceId, slot }, disclosedMember,
+          content: { kind: 'teamCredential', payload: teamAccount.payload } });
+        continue;
+      }
+    }
     const grant = lent.get(selection.serviceId);
     if (selection.kind !== 'profile' || grant?.account.accountId !== selection.profileId) {
       const unlent = lentTo === 'Run' ? "wasn't lent to this Run" : "wasn't lent to this Session, so its Runs can't use it";
-      // The Session itself may work on a Team credential; only its Runs can't yet.
       const cause = selection.kind === 'profile' ? `The AI account "${selection.profileId}" (${selection.serviceId}) ${unlent}`
         : selection.kind === 'group' ? `The account pool "${selection.groupId}" (${selection.serviceId}) ${unlent}`
           : `${lentTo === 'Run' ? 'This Run' : 'Runs of this Session'} can't use the Team credential "${selection.resourceId}" (${selection.serviceId}) here yet`;
@@ -52,7 +62,7 @@ export function selectLentConnectedAccounts(lent: LentConnectedAccounts, connect
     }
     accounts.set(selection.serviceId, grant);
   }
-  return { ok: true, accounts };
+  return { ok: true, accounts, ...(runTeamCredentials.length ? { runTeamCredentials } : {}) };
 }
 
 /**
@@ -97,7 +107,7 @@ export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignIns
     if (!signIns && parseConnectedServiceBindingSelections(connectedServices).length > 0) {
       return refuse('connected_account_not_lent', 'This computer has no AI account of yours for this Run any more. Start a new Run.');
     }
-    return selectLentConnectedAccounts(selectBroughtAccounts(signIns?.accounts, connectedServices), connectedServices, 'Run');
+    return selectLentConnectedAccounts(selectBroughtAccounts(signIns?.accounts, connectedServices), connectedServices, 'Run', signIns?.teamConnectedAccount);
   };
 }
 
@@ -115,5 +125,6 @@ export async function openLentConnectedAccounts(input: Readonly<{
   const connectedServices = ConnectedServicesBindingsIngressSchema.parse(input.connectedServices) ?? { v: 2, bindingsByServiceId: {} };
   const lent = input.read(connectedServices);
   if (!lent.ok) throw new LentConnectedAccountsRefusedError(lent.code, lent.message);
-  return createSessionGrantConnectedAccounts({ grants: lent.accounts, registry: {}, reloadController: input.reloadController });
+  return createSessionGrantConnectedAccounts({ grants: lent.accounts, registry: {}, reloadController: input.reloadController,
+    ...(lent.runTeamCredentials ? { teamCredentials: lent.runTeamCredentials, teamCredentialConsumer: 'execution_run' } : {}) });
 }

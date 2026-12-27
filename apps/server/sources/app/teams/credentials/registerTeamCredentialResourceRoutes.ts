@@ -22,6 +22,12 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/uti
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { db } from "@/storage/db";
+import { auth } from "@/app/auth/auth";
+import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
+import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { deriveExecutionRunIdFromActionRequestId } from "@happier-dev/protocol/execution/runs/runPrimitives";
+import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -882,11 +888,31 @@ export function registerTeamCredentialResourceRoutes(
             || body.data.consumer.kind === 'action_operation' && (!request.externalActionActionMaterialAdmission || !actionBinding)) {
             return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: 'unavailable', reason: 'access_removed' }));
         }
-        const run = body.data.consumer.kind === "execution_run"
+        const { consumer } = body.data;
+        const requesterRunStart = "requesterRunStart" in body.data ? body.data.requesterRunStart : undefined;
+        const signedStart = requesterRunStart && !request.authOtherComputer && isVerifiedPresentPersonRequest(request)
+            ? await auth.verifyExternalActionExecutionAuthorization(requesterRunStart.token)
+            : null;
+        const signedChoice = signedStart?.requesterRunTeamCredential;
+        if (requesterRunStart && (!signedStart || signedStart.restrictedTarget || !signedChoice || consumer.kind !== "execution_run"
+            || signedChoice.expiresAt <= Date.now() || signedStart.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+            || signedStart.accountId !== request.userId || !("authentication" in signedStart)
+            || signedStart.authentication.tokenEpoch !== request.authTokenEpoch
+            || signedStart.serverIdentityId !== await getOrCreateServerIdentityId(env)
+            || signedStart.machineId !== consumer.workerMachineId
+            || signedStart.installationId !== requesterRunStart.installationId
+            || deriveExecutionRunIdFromActionRequestId(signedStart.requestId) !== consumer.executionRunId
+            || signedChoice.selection.teamId !== params.data.teamId
+            || !("disclosedMember" in body.data) || !sameStrictJsonValue(signedChoice.selection.use, {
+                resourceId: body.data.resourceId, slot: body.data.slot, disclosedMember: body.data.disclosedMember,
+            }))) {
+            return reply.send(TeamCredentialDirectMaterialMineResponseV1Schema.parse({ status: "unavailable", reason: "access_removed" }));
+        }
+        const run = consumer.kind === "execution_run" && !requesterRunStart
             ? await resolveExecutionRunCurrentness({
-                executionRunId: body.data.consumer.executionRunId,
+                executionRunId: consumer.executionRunId,
                 requestingAccountId: request.userId,
-                workerMachineId: body.data.consumer.workerMachineId,
+                workerMachineId: consumer.workerMachineId,
                 expectedOccurrenceId: null,
                 resolveCredentialContext: true,
                 expectedDirectMaterialUse: {
@@ -913,23 +939,37 @@ export function registerTeamCredentialResourceRoutes(
                 machineId: actionAdmission.machineId, machineInstallationId: actionAdmission.installationId,
                 consumer: body.data.consumer, directRootActionId: actionAdmission.rootActionId })
             : null;
-        const result = await inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
-            ...params.data,
-            recipientAccountId: request.userId,
-            ...(actionAdmission ? { actionAdmission: { ...actionAdmission, preparedDeclaration } } : {}),
-            ...("disclosedMember" in body.data
-                ? { slot: body.data.slot, disclosedMember: body.data.disclosedMember }
-                : { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }),
-            consumer: body.data.consumer.kind !== "execution_run"
-                ? body.data.consumer
-                : {
+        const result = await inTx(async tx => {
+            if (signedStart && signedChoice) {
+                const installed = await tx.machine.findUnique({
+                    where: { id: signedStart.machineId },
+                    select: { installationId: true, accountId: true, revokedAt: true, replacedByMachineId: true },
+                });
+                if (!installed || installed.installationId !== signedStart.installationId
+                    || installed.accountId !== signedStart.custodianAccountId
+                    || classifyMachineAvailabilityState(installed) !== "available") {
+                    return { ok: false, outcome: "unavailable", reason: "access_removed" } as const;
+                }
+            }
+            const parentSessionId = signedStart?.target.kind === "session" ? signedStart.target.sessionId
+                : signedChoice?.selection.parentSessionId ?? run?.parentSessionId ?? null;
+            return readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+                ...params.data,
+                recipientAccountId: request.userId,
+                ...(actionAdmission ? { actionAdmission: { ...actionAdmission, preparedDeclaration } } : {}),
+                ...("disclosedMember" in body.data
+                    ? { slot: body.data.slot, disclosedMember: body.data.disclosedMember }
+                    : { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }),
+                consumer: consumer.kind !== "execution_run" ? consumer : {
                     kind: "execution_run" as const,
-                    parentSessionId: run?.parentSessionId ?? null,
+                    parentSessionId,
                     ...run?.credentialContext,
                 },
-            sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
-            authentication: readTeamOperationAuthenticationFromRequest(request),
-        }), { transactionClass: "teams.credentials.direct-material.open", isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
+                ...(signedChoice ? { expectedResourceRevision: signedChoice.selection.resourceRevision } : {}),
+                sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+            });
+        }, { transactionClass: "teams.credentials.direct-material.open", isolationLevel: "Serializable" /* Material disclosure composes access, source version and recipient encryption epoch. */ });
         if (!result.ok) {
             if (result.outcome === "operation_error") return fail(reply, result.error);
             if (result.reason === 'team_seat_required') return reply.code(403).send({ error: result.reason });

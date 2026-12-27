@@ -48,7 +48,8 @@ import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/accou
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { prepareCurrentE2eePrivateLabelForAccount, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { executeAdmittedHomeDomainAction } from '@/app/api/routes/actions/executeAdmittedHomeDomainAction';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
@@ -276,7 +277,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             target: { kind: "account" as const, account }, credentialIncarnation: credential.id };
         const resource = await db.teamCredentialResource.create({ data: {
             teamId: team.id, custodianAccountId: custodian.id, displayName: "Reconciled Connected Account",
-            disclosureCeiling: "direct_allowed", sessionUsePolicy: "team_visibility_required",
+            disclosureCeiling: "direct_allowed", sessionUsePolicy: "personal_allowed",
             allMembersDeliveryMode: "direct", sourceBindingJson: JSON.stringify(source),
         } });
         const sourceMember = { kind: "connected_account" as const, service: account.service, connectedAccountId: account.accountId };
@@ -315,9 +316,23 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         } });
         await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "edit",
             canApprovePermissions: false, effectiveAt: new Date() } });
+        const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            metadata: "{}", active: true, accessClass: "full", installationId: crypto.randomUUID(),
+            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+        } });
+        await db.machineGrant.create({ data: { principalKind: "account", machineId: worker.id, accountId: recipient.id,
+            accessLevel: "view", accessClass: "full", createdByAccountId: custodian.id } });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const slot = { kind: "connected_service_purpose", purpose } as const;
+        const selection = { teamId: team.id, resourceRevision: resource.revision,
+            use: { resourceId: resource.id, slot, disclosedMember: account } };
         const app = createAuthenticatedTestApp();
         app.addHook("onRequest", async (request: FastifyRequest) => {
             request.headers["x-test-user-id"] = request.headers.authorization === "Bearer custodian" ? custodian.id : recipient.id;
+            request.authTokenEpoch = request.headers.authorization === "Bearer custodian" ? custodian.tokenEpoch : recipient.tokenEpoch;
+            if (request.headers.authorization === "Bearer other-computer") {
+                request.authOtherComputer = { v: 1, machineId: worker.id };
+            }
         });
         registerTeamCredentialResourceRoutes(app);
         registerQualifiedConnectedAccountCredentialRoutesV4(app);
@@ -337,6 +352,23 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             const client = createRequesterTeamCredentialDirectMaterialClient({
                 credentials: { token: "recipient", encryption: identities[1]!.encryption }, serverHttpBaseUrl: serverUrl,
                 readAccountEncryptionMode: async () => "e2ee" });
+            async function signedStart(parentSessionId?: string, expiresAt = Date.now() + 60_000, requester = recipient) {
+                const requestId = crypto.randomUUID();
+                const machineId = worker.id;
+                const target = parentSessionId ? { kind: "session" as const, sessionId: parentSessionId } : { kind: "machine" as const, machineId };
+                const authorization = await auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId, accountId: requester.id, authentication: { kind: "account", tokenEpoch: requester.tokenEpoch },
+                    actionId: EXECUTION_RUN_START_ACTION_ID_V1, machineId, target, requestId, requestEnvelopeDigest: "a".repeat(43),
+                    requesterRunTeamCredential: { selection, expiresAt },
+                });
+                return {
+                    teamId: team.id, ...selection.use,
+                    consumer: { kind: "execution_run" as const, executionRunId: deriveExecutionRunIdFromActionRequestId(requestId),
+                        workerMachineId: machineId },
+                    requesterRunStart: { token: authorization.token, installationId: authorization.binding.installationId },
+                };
+            }
+            await expect(signedStart(undefined, undefined, custodian)).rejects.toMatchObject({ code: "credential_scope_denied" });
             const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: account.service.localId, title: "Source",
                 authentication: { defaultModeId: "api-key", modes: [{ id: "api-key", kind: "manual", fields: [],
                     outcomeReconciliation: "none", directExport: { contractVersion: TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 } }] } });
@@ -419,6 +451,30 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     disclosedMember: account });
                 expect(opened.ok, JSON.stringify(opened)).toBe(true);
                 expect(opened).toMatchObject({ payload: { material: { credential: { values: { token: value } } } } });
+                const detached = await signedStart();
+                const attached = await signedStart(session.id);
+                for (const start of [detached, attached, detached]) {
+                    const material = await client.open(start);
+                    expect(material.ok, material.ok ? undefined : JSON.stringify(material)).toBe(true);
+                    expect(material).toMatchObject({ payload: { material: { credential: { values: { token: value } } } } });
+                }
+                for (const wrong of [
+                    { ...attached, resourceId: crypto.randomUUID() },
+                    { ...attached, slot: { ...slot, purpose: { ...purpose, purpose: "another-purpose" } } },
+                    { ...attached, disclosedMember: { ...account, accountId: "another-account" } },
+                    { ...attached, consumer: { ...attached.consumer, workerMachineId: crypto.randomUUID() } },
+                    { ...attached, consumer: { ...attached.consumer, executionRunId: detached.consumer.executionRunId } },
+                    { ...attached, requesterRunStart: { ...attached.requesterRunStart, installationId: crypto.randomUUID() } },
+                    await signedStart(session.id, Date.now() - 1),
+                ]) {
+                    await expect(client.open(wrong)).resolves.toEqual({ ok: false, reason: "access_removed" });
+                }
+                for (const token of ["custodian", "other-computer"]) {
+                    const caller = createRequesterTeamCredentialDirectMaterialClient({
+                        credentials: { token, encryption: identities[1]!.encryption }, serverHttpBaseUrl: serverUrl,
+                        readAccountEncryptionMode: async () => "e2ee" });
+                    await expect(caller.open(attached)).resolves.toEqual({ ok: false, reason: "access_removed" });
+                }
             }
             for (const unavailable of [
                 { encryption: null, mode: "e2ee" as const },
@@ -431,6 +487,9 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     consumer: { kind: "session", sessionId: session.id }, slot: { kind: "connected_service_purpose", purpose },
                     disclosedMember: account })).resolves.toEqual({ ok: false, reason: "recipient_binding_changed" });
             }
+            const startBeforeRemoval = await signedStart(session.id);
+            await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: recipient.id } });
+            await expect(client.open(startBeforeRemoval)).resolves.toMatchObject({ ok: false });
         } finally {
             await app.close();
         }

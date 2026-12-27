@@ -7,6 +7,7 @@ import type {
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { t } from '@/text';
@@ -20,6 +21,7 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { SessionModelNativeSourceLabelContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { SessionAuthoringChipDescriptorTrigger, type SessionAuthoringChipHostTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionConnectedServices } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
+import { composeConnectedServiceTeamCredentialBindingIntents } from '@/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { getConnectedServicesAuthActionChipPlacement } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -43,7 +45,7 @@ import type { SessionAuthoringConnectedServicesContext } from './sessionAuthorin
 type SetupAccounts = SessionSetupBodyV1['connectedAccounts'];
 type AuthoredAccountsField = Readonly<{
     value: ConnectedServiceBindingsV2 | null | undefined;
-    onChange: (value: ConnectedServiceBindingsV2 | null) => void;
+    onChange: (value: ConnectedServiceBindingsV2 | null, teamBindings?: readonly SessionTeamCredentialBindingIntentV1[]) => void;
     setupAccounts?: never;
 }> | Readonly<{
     value?: never;
@@ -207,8 +209,13 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
     React.useEffect(() => {
         if (!pendingUserEditRef.current) return;
         pendingUserEditRef.current = false;
-        onChange?.(connectedServicesBindingsPayload);
-    }, [connectedServicesBindingsPayload, onChange]);
+        const teamBindings = agentIdentity && connectedServicesBindingsPayload && teamCredentialResources.length > 0
+            ? composeConnectedServiceTeamCredentialBindingIntents({
+                consumer: agentIdentity, declarations: connectedAccounts,
+                bindings: connectedServicesBindingsPayload, resources: teamCredentialResources,
+            }) : undefined;
+        onChange?.(connectedServicesBindingsPayload, teamBindings);
+    }, [agentIdentity, connectedAccounts, connectedServicesBindingsPayload, onChange, teamCredentialResources]);
 
     return { connectedServicesAuthChip, nativeSourceLabel };
 }

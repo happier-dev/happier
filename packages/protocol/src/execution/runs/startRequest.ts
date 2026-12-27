@@ -21,6 +21,7 @@ import {
 import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
+import { SessionTeamCredentialBindingIntentsV1Schema } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { CodingPromptBehaviorOverridesV1Schema } from '../../prompts/codingPromptBehaviorV1.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
@@ -559,6 +560,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
    * the run does not start when the daemon cannot resolve + materialize the selected auth.
    */
   connectedServices: zMini.optional(zMini.nullable(ConnectedServiceBindingsV2IngressSchema)),
+  teamCredentialBindings: zMini.optional(lazyZodSchema(() => SessionTeamCredentialBindingIntentsV1Schema)),
   /**
    * Bare per-service default tokens (RO-F5): serviceIds asking for their STORED account default. Set by
    * the action boundary alongside `connectedServices` so the run-start owner resolves each named

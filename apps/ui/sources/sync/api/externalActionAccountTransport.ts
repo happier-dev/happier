@@ -24,7 +24,7 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
-    projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
+    projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
     loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -1024,6 +1024,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let input: ReturnType<typeof projectNativeJsonValueForTransport>;
     try { input = projectNativeJsonValueForTransport(params.input); }
     catch { return failure('invalid_parameters'); }
+    const requestedParent = readRecord(input).sessionId;
+    const runTeamSelection = foreignGuest && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        ? readRequesterRunTeamCredentialSelectionV1(input, binding.target.kind === 'session'
+            ? binding.target.sessionId : typeof requestedParent === 'string' ? requestedParent : undefined)
+        : null;
+    if (runTeamSelection && (!custody?.installationPublicKey || params.authority !== 'present_user' || params.pluginInvocation
+        || params.invocation?.caller.kind !== 'host' || params.invocation.surface !== 'ui'
+        || params.invocation.authority !== 'present_user' || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
     const kept = params.sentRequest?.sent;
     const resent = kept && sameStrictJsonValue(kept.binding, binding) && sameStrictJsonValue(kept.input, input) ? kept : undefined;
     if (params.sentRequest && !resent) params.sentRequest.sent = undefined;
@@ -1316,6 +1324,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 requesterDisclosure: params.workflowRequesterDisclosure,
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
+            ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
             ...(params.startsWithoutSignIn || plainRecapMove ? { startsWithoutSignIn: true as const } : {}),
@@ -1380,6 +1389,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
         }
+        if (!sameStrictJsonValue(root.requesterRunTeamCredential?.selection ?? null, runTeamSelection)) return failure('admission_unavailable');
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
@@ -1387,6 +1397,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
         let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
+        if (runTeamSelection) {
+            if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
+            const teamMaterial = createUiTeamDirectMaterialClient({ request: account.request, accountMode: root.accountEncryptionMode,
+                readOwnerMaterial: async () => (await resolveActionAccountOwnerCrypto(
+                    account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true })).material });
+            const opened = await teamMaterial.open({ teamId: runTeamSelection.teamId, ...runTeamSelection.use,
+                consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
+                    workerMachineId: root.machineId },
+                requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
+                ...(params.signal ? { signal: params.signal } : {}) });
+            account.assertCurrent();
+            if (!opened.ok) return failure('operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason));
+            runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: { selection: runTeamSelection, payload: opened.payload } };
+        }
         let startRecipient: InstallationRecipientV1 | undefined;
         // This device read its own Account mode; the signed start was already refused if the Home named another one.
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
@@ -1416,9 +1440,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         reviewRunKey = key;
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
-                    const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                    runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
-                        { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                    if (!runTeamSelection) {
+                        const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                    }
                     if (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runInput.sessionId == null && !root.workflowActionOrigin) {
                         const startContentOmissions = await prepareRestrictedRunStartContentOmissionsV1(runInput, root.machineId, {
                             ...createUiStartPromptPorts(account, params.signal),

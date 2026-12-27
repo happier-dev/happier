@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { reloadConfiguration } from '@/configuration';
@@ -13,6 +13,9 @@ import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/work
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
+import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { RunTeamConnectedAccountV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 let directory: string;
 beforeEach(() => {
@@ -24,6 +27,52 @@ afterEach(() => {
   vi.unstubAllEnvs();
   reloadConfiguration();
   rmSync(directory, { recursive: true, force: true });
+});
+
+describe("the Team account a guest's start brought for a Run in their Session", () => {
+  const requestId = 'team-start';
+  const runId = deriveExecutionRunIdFromActionRequestId(requestId);
+  const slot = { kind: 'connected_service_purpose' as const,
+    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'model_upstream_api_key' } };
+  const disclosedMember = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'team-account' };
+  const account = RunTeamConnectedAccountV1Schema.parse({
+    selection: { teamId: 'team', resourceRevision: 1, parentSessionId: 'session', use: { resourceId: 'shared', disclosedMember, slot } },
+    payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'home', teamId: 'team', resourceRevision: 1,
+      resourceId: 'shared', recipientAccountId: 'account-b', sourceVersion: `csr_${'a'.repeat(22)}`,
+      sourceMember: { kind: 'connected_account', service: disclosedMember.service, connectedAccountId: disclosedMember.accountId },
+      material: { kind: 'qualified_connected_account', authenticationModeId: 'api-key', configuration: null,
+        credential: { v: 1, values: { token: 'synthetic-team-key' } } } } });
+  const brings = { requestId, requesterAccountId: 'account-b', expiresAt: Date.now() + 60_000, account };
+
+  async function prepareAccounts() {
+    const tracked = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242, processStartTimeMs: 1,
+      startedBy: 'daemon' as const, happySessionId: 'session' };
+    await retainExecutionRunState({ ...run('running'), runId, sessionId: 'session' });
+    const identity = await createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+      externalActionAccountId: 'owner', trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), isCurrent: () => true,
+      getApiMachineForSessions: () => null })({ runnerPid: 4242, runId, selectedDirectTeamAccount: true });
+    if (!identity || !('identity' in identity)) throw new Error('The Run was not captured');
+    const answer = identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+      source: 'team_resource', deliveryMode: 'direct', resourceId: 'shared', disclosedMember } } });
+    return answer?.ok === true && answer.runTeamCredentials?.length === 1;
+  }
+
+  it('waits for the Run that prepares its accounts after the start has answered, and is handed over once', async () => {
+    await withPendingRunTeamAccount(brings, async () => ({ runId }));
+    expect(await prepareAccounts()).toBe(true);
+    expect(await prepareAccounts()).toBe(false);
+  });
+
+  it.each([
+    ['the start was refused', brings, async () => ({ ok: false })],
+    ['the start failed', brings, async () => { throw new Error('The Run could not start'); }],
+    ['the signed choice has expired', { ...brings, expiresAt: 1 }, async () => ({ runId })],
+    ['it came for somebody else', { ...brings, requesterAccountId: 'someone-else' }, async () => ({ runId })],
+    ['it came for another Session', { ...brings, account: { ...account, selection: { ...account.selection, parentSessionId: 'other' } } }, async () => ({ runId })],
+  ])('is gone when %s', async (_why, input, start) => {
+    await withPendingRunTeamAccount<unknown>(input, start).catch(() => undefined);
+    expect(await prepareAccounts()).toBe(false);
+  });
 });
 
 const run = (status: ExecutionRunState['status']): ExecutionRunState => ({ runId: 'run-b', callId: 'call', sidechainId: 'side', depth: 0,

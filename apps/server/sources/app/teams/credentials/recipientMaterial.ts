@@ -548,6 +548,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             admittedReviewedChildActionId?: string;
             /** From `readTeamCredentialActionDeclaration`, read before this transaction's Account lock. */
             preparedDeclaration: CurrentPluginDeclarationV1 | null }>;
+        expectedResourceRevision?: number;
         sessionAuthentication: SessionAccessAuthentication;
         authentication: TeamOperationAuthenticationContext;
     }>,
@@ -597,6 +598,7 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
                 ? { kind: input.consumer.kind, resourceId: input.resourceId }
                 : { ...input.consumer, resourceId: input.resourceId },
         accountId: input.recipientAccountId,
+        expectedResourceRevision: input.expectedResourceRevision,
         slot: input.slot,
         deliveryMode: "direct",
         authentication: input.sessionAuthentication,

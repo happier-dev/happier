@@ -8,6 +8,7 @@ import { requestsExternalSessionCloudAccountV1 } from '../sessions/external/sour
 import { AdmittedSessionBrowserPolicyV1Schema } from '../sessions/access/sessionBrowserAccessV1.js';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurationActionIdsV1.js';
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
+import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
@@ -21,7 +22,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -1851,6 +1852,14 @@ export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restricte
   return binding.restrictedTarget ? 'restricted' : 'full';
 }
 
+export const RequesterRunTeamCredentialSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  teamId: TeamCredentialResourceRefV1Schema.shape.teamId,
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  use: TeamCredentialConnectedServiceDirectMaterialUseV1Schema,
+  parentSessionId: z.optional(ExternalActionTargetIdV1Schema),
+}));
+export type RequesterRunTeamCredentialSelectionV1 = z.infer<typeof RequesterRunTeamCredentialSelectionV1Schema>;
+
 const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     browserSessionPolicy: z.optional(AdmittedSessionBrowserPolicyV1Schema),
     serverIdentityId: ExternalActionServerPrincipalIdV1Schema,
@@ -1952,6 +1961,10 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
     /** Home authenticated a present person for this original Session input. */
     verifiedPresentSessionInput: z.optional(z.literal(true)),
+    requesterRunTeamCredential: z.optional(z.strictObject({
+      selection: RequesterRunTeamCredentialSelectionV1Schema,
+      expiresAt: z.number().check(z.int(), z.positive()),
+    })),
     /** Home authenticated a present person for the first input of this exact Start, or their API key (`startedByApiTokenId`). */
     verifiedPresentSessionSpawnCreationTag: z.optional(SessionCreationTagV1Schema),
     /** Home saw the person themself at their own terminal: for their exact database admission, or to open a Session. */
@@ -1994,6 +2007,15 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
+  if (value.requesterRunTeamCredential && (value.custodianAccountId === value.accountId
+    || value.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+    || !('authentication' in value) || value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
+    || (value.target.kind !== 'machine' && value.target.kind !== 'session')
+    || (value.target.kind === 'machine' && value.target.machineId !== value.machineId)
+    || (value.target.kind === 'session' && value.requesterRunTeamCredential.selection.parentSessionId !== undefined
+      && value.requesterRunTeamCredential.selection.parentSessionId !== value.target.sessionId))) {
+    context.addIssue({ code: 'custom', path: ['requesterRunTeamCredential'], message: 'A Team account choice requires an original Run start' });
+  }
   if (value.sealsRequesterSignIn && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['sealsRequesterSignIn'], message: 'Only a sealed foreign Session start carries a sign-in' });
   }
@@ -2020,7 +2042,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
   }
   const placesFullForeignRun = startsEncryptedForeignRunV1(value)
-    || value.fullRequesterStart && value.accountEncryptionMode === 'plain' && isKeptRunContinuationActionIdV1(value.actionId);
+    || value.fullRequesterStart && value.accountEncryptionMode === 'plain'
+      && (value.requesterRunTeamCredential !== undefined || isKeptRunContinuationActionIdV1(value.actionId));
   if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
     // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
     || value.fullRequesterStart && !placesFullForeignRun && value.authentication.kind !== 'account'
@@ -2679,6 +2702,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+  requesterRunTeamCredential: z.ZodMiniOptional<typeof RequesterRunTeamCredentialSelectionV1Schema>;
   movesSessionId: z.ZodMiniOptional<typeof ExternalActionTargetIdV1Schema>;
   enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
   armedActionKey: z.ZodMiniOptional<typeof ArmedActionKeyV1Schema>;
@@ -2713,6 +2737,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+  requesterRunTeamCredential: z.optional(RequesterRunTeamCredentialSelectionV1Schema),
   /** The person's own Session this encrypted start moves to that Machine. */
   movesSessionId: z.optional(ExternalActionTargetIdV1Schema),
   enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),

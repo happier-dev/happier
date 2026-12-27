@@ -39,7 +39,12 @@ function outOfScope(): PluginError {
 export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
   grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   registry: TRegistry;
-  teamCredentials?: readonly RestrictedDaemonSessionTeamGrant[];
+  teamCredentials?: readonly Readonly<{
+    pick: Pick<RestrictedDaemonSessionTeamGrant['pick'], 'resourceId' | 'slot'>;
+    disclosedMember: RestrictedDaemonSessionTeamGrant['disclosedMember'];
+    content: RestrictedDaemonSessionTeamGrant['content'];
+  }>[];
+  teamCredentialConsumer?: 'execution_run';
   reloadController: Readonly<{
     acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
     isRuntimeRegistryCurrent(registry: TRegistry): boolean;
@@ -101,7 +106,7 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
     },
     materializeAccount: createConnectedAccountPurposeMaterializer(established),
     async materializeTeamDirect(materialize) {
-      const grant = materialize.consumer.kind === 'session' ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
+      const grant = materialize.consumer.kind === (input.teamCredentialConsumer ?? 'session') ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
         pick.resourceId === materialize.origin.resourceId && pick.slot.kind === 'connected_service_purpose'
         && qualifiedPurposeKey(pick.slot.purpose) === qualifiedPurposeKey(materialize.origin.purpose)
         && sameQualifiedConnectedAccountRef(disclosedMember, materialize.origin.disclosedMember)) : undefined;

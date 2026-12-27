@@ -267,7 +267,10 @@ export function createUiExecutionRunActionDeps(
             return { ok: true as const, exactMachineId: machineId };
         }),
         executionRunStart: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
+            const teamRunMachineId = request.teamCredentialBindings?.length && account
+                ? resolveExactExecutionRunMachineId(sessionId, opts) : null;
             if (sessionId === null || request.intent === 'side_question' || opts.surface === 'voice' && request.intent === 'voice_agent'
+                || account && teamRunMachineId && isUiAccountActionForeignMachine(account, teamRunMachineId)
                 || request.intent === 'review' && await bringsReviewKey(sessionId, opts)
                 || await bringsAccount(sessionId, request, opts)) {
                 const { launchOrigin, ...input } = request;

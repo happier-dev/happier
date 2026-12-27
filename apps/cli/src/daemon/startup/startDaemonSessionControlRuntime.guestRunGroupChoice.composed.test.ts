@@ -15,6 +15,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { ApiClient } from '@/api/api';
@@ -58,9 +59,18 @@ const serverId = 'home';
 const machineId = 'machine';
 const homeUrl = 'https://guest-run.invalid';
 const signIn = (accountId: string) => ({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null });
+const teamAccount = { service: { pluginId: service.pluginId, localId: 'anthropic' }, accountId: 'team-account' };
+const teamSelection = {
+  teamId: 'team', resourceRevision: 1,
+  use: { resourceId: 'shared-credential', disclosedMember: teamAccount, slot: {
+    kind: 'connected_service_purpose' as const,
+    purpose: { consumer: { pluginId: service.pluginId, localId: 'claude' }, purpose: 'model_upstream_api_key' },
+  } },
+};
 
 /** An encrypted guest's start: their device seals its request, this computer opens it, and the Run keeps what came with it. */
 async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
+  team?: true;
   installation: NonNullable<Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>>['installation']> }>) {
   const { installation, happyHomeDir } = input;
   const attribution = { serverId, accountId: 'guest', machineId, installationId: installation.installationId };
@@ -76,9 +86,19 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: { custodianAccountId: 'owner',
       accountId: 'guest', admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
       serverIdentityId: 'fixture-home', machineId, installationId: installation.installationId, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
-      requestId, requestEnvelopeDigest: 'a'.repeat(43), target, fullRequesterStart: true } }),
-    runSignIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{ account: { service, accountId: 'work' },
-      content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: revision, payload: { v: 1, values: { accessToken: 'lent' } } } }] }),
+      requestId, requestEnvelopeDigest: 'a'.repeat(43), target, fullRequesterStart: true,
+      ...(input.team ? { requesterRunTeamCredential: { selection: teamSelection, expiresAt: Date.now() + 60_000 } } : {}) } }),
+    runSignIns: WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, ...(input.team ? {
+      accounts: [], teamConnectedAccount: { selection: teamSelection, payload: {
+        v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'fixture-home',
+        teamId: teamSelection.teamId, resourceRevision: teamSelection.resourceRevision, resourceId: teamSelection.use.resourceId,
+        recipientAccountId: 'guest', sourceVersion: revision,
+        sourceMember: { kind: 'connected_account', service: teamAccount.service, connectedAccountId: teamAccount.accountId },
+        material: { kind: 'qualified_connected_account', authenticationModeId: 'api-key',
+          configuration: null, credential: { v: 1, values: { token: 'synthetic-team-key' } } },
+      } },
+    } : { accounts: [{ account: { service, accountId: 'work' },
+      content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: revision, payload: { v: 1, values: { accessToken: 'lent' } } } }] }) }),
     transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
     ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
   const opened = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose, machineId, serverId, requesterSessionCustodyServerId: serverId,
@@ -98,7 +118,7 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
 
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
-  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string }>) {
+  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true }>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-choice-'));
   const groupReads: string[] = [];
   const accountOf = (authorization: unknown) => String(authorization) === `Bearer ${signIn('guest').token}` ? 'guest' as const : 'owner' as const;
@@ -147,7 +167,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
   const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
     runtimeOptions: { pluginIds: ['happier.agent.claude'], connectedAccounts: purposes.owner } });
   const registry = new ConnectedServiceRuntimeRegistry();
-  const runId = 'guest-background-run';
+  const runId = encryptedStart?.team ? deriveExecutionRunIdFromActionRequestId('start') : 'guest-background-run';
   let lost: typeof accessLost;
   const guestHere = () => {
     if (lost === 'not known') throw new Error('fixture_home_unreachable');
@@ -184,7 +204,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       savedSecretOperationContext: { readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
     if (encryptedStart) {
-      encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home') });
+      encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home'), team: encryptedStart.team });
       bootstrap = encryptedRun.bootstrap;
     }
     await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
@@ -193,8 +213,12 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     const routes = listener.routes as Routes;
     const materialized = await routes.materializeConnectedServicesForExecutionRun!({ activationId: randomUUID(), runId, runnerPid: process.pid,
       agentId: 'claude', cwd: directory, connectedServices: { v: 2, bindingsByServiceId: {
-        [serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
-          : { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } } } });
+        ...(encryptedStart?.team ? {
+          [`${teamAccount.service.pluginId}/${teamAccount.service.localId}`]: {
+            source: 'team_resource', deliveryMode: 'direct', resourceId: encryptedStart.chooses, disclosedMember: teamAccount,
+          },
+        } : { [serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
+          : { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } }) } } });
     if (encryptedStart) return { result: materialized, groupReads };
     if (!materialized.ok) throw new Error(JSON.stringify(materialized));
     groupReads.length = 0;
@@ -235,4 +259,11 @@ it("opens the account an encrypted guest lent for their background Run on somebo
   const start = async (chooses: string) => (await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, { chooses })).result;
   expect(await start('work')).toMatchObject({ ok: true });
   expect(await start('backup')).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/"backup".*this Run/), failureCause: { code: 'connected_account_not_lent' } });
+}, 120_000);
+
+it("materializes the Team account an encrypted guest lent to their detached Run", async () => {
+  const materialize = async (chooses: string) => (await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined,
+    { chooses, team: true })).result;
+  expect(await materialize(teamSelection.use.resourceId)).toMatchObject({ ok: true, env: { ANTHROPIC_API_KEY: 'synthetic-team-key' } });
+  expect(await materialize('unselected-credential')).toMatchObject({ ok: false, failureCause: { code: 'connected_account_not_lent' } });
 }, 120_000);

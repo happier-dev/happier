@@ -1,5 +1,7 @@
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/externalActionApi.js';
+import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
@@ -104,6 +106,17 @@ export function selectRunStartEnvironmentV1(environments: WorkflowRunSignInsV1['
   return Array.isArray(environments) ? environments.find(value => sameStrictJsonValue(value.selection, selection)) : undefined;
 }
 
+export const RunTeamConnectedAccountV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: RequesterRunTeamCredentialSelectionV1Schema,
+  payload: TeamCredentialDirectMaterialPayloadV1Schema,
+}).check(z.superRefine(({ selection, payload }, ctx) => {
+  if (selection.teamId !== payload.teamId || selection.use.resourceId !== payload.resourceId
+    || selection.resourceRevision !== payload.resourceRevision) {
+    ctx.addIssue({ code: 'custom', path: ['payload'], message: 'Shared credential differs from the selected resource' });
+  }
+})));
+export type RunTeamConnectedAccountV1 = z.infer<typeof RunTeamConnectedAccountV1Schema>;
+
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
  * each Agent they name. No device is there when a step starts, so they are kept with the Run key until the Run ends.
@@ -120,6 +133,7 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
       z.strictObject({ refusal: refusalSchema, label: z.optional(z.string()) }),
     ]),
   })),
+  teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
   /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */

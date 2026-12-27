@@ -333,11 +333,23 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         profileId: start.launchProfileId, secretReferenceOverlay: start.secretReferenceOverlay,
       })
       : canLend && resume && readAdmittedResumeContext(sessionId, opts) && Array.isArray(environments) && environments.length === 1 ? environments[0] : undefined;
-    if (!requester.reviewRunKey && !startEnvironment) return await run();
+    const target = opts?.externalActionTarget;
+    const machineTargetedHere = target?.kind === 'machine' && target.machineId === binding.machineId
+      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
+      && binding.installationId === params.externalActionMachineInstallationId && requester.credentials.token === params.token;
+    const teamConnectedAccount = start && binding.requesterRunTeamCredential?.selection.parentSessionId === sessionId
+      && (machineTargetedHere || isAdmittedForSessionHere(sessionId, opts)) && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
+      ? requester.runSignIns?.teamConnectedAccount : undefined;
+    const expiresAt = binding.requesterRunTeamCredential?.expiresAt;
+    const startRun = teamConnectedAccount && expiresAt !== undefined && opts?.actionRequestId
+      ? async () => (await import('@/daemon/connectedServices/runs/pendingRunTeamAccount')).withPendingRunTeamAccount({
+        requestId: opts.actionRequestId!, requesterAccountId: binding.accountId, expiresAt, account: teamConnectedAccount }, run)
+      : run;
+    if (!requester.reviewRunKey && !startEnvironment) return await startRun();
     if (!params.serverId || !opts?.actionRequestId) throw new Error('requester_session_custody_unavailable');
     const { withRunStartHandoverForSession } = await import('@/daemon/sessionEncryption/reviewRunKeyHandover');
     return await withRunStartHandoverForSession({ serverId: params.serverId, sessionId, requestId: opts.actionRequestId,
-      requesterAccountId: binding.accountId, reviewRunKey: requester.reviewRunKey, startEnvironment }, run);
+      requesterAccountId: binding.accountId, reviewRunKey: requester.reviewRunKey, startEnvironment }, startRun);
   };
 
   /** The Session's process ended with the Run, or the Session was stopped. Resuming a Run or starting a Review's next one starts it, as a message does. */

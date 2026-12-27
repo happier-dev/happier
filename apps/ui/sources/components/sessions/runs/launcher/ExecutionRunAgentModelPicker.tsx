@@ -130,8 +130,9 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     const anchorRef = React.useRef(null);
     const chipRenderContext = React.useMemo(() => ({ chipStyle: () => null, iconColor: theme.colors.text.secondary, showLabel: true,
         textStyle: null, countTextStyle: null, chipAnchorRef: anchorRef, popoverAnchorRef: anchorRef }), [theme.colors.text.secondary]);
-    const selectAccount = React.useCallback((value: SessionModelPickerProps['connectedServices']) => {
-        setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value }));
+    const selectAccount: NonNullable<React.ComponentProps<typeof SessionAuthoringConnectedServicesField>['onChange']> = React.useCallback((value, teamBindings) => {
+        setSelection(previous => ({ ...clearExecutionRunChildSelection(previous), connectedServices: value,
+            ...(teamBindings?.length ? { teamCredentialBindings: teamBindings } : {}) }));
     }, [setSelection]);
     const models = (
         <>
@@ -159,7 +160,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
     return <View style={styles.panel}>
         {catalog?.connectedAccounts.length ? <SessionAuthoringConnectedServicesField agentId={props.choice.agentId} agentIdentity={catalog.identity}
             nativeAgentTargetKey={props.choice.targetKey} connectedAccounts={catalog.connectedAccounts}
-            context={{ serverId: props.serverId }} value={connectedServices}
+            context={{ serverId: props.serverId, machineId: props.machineId }} value={connectedServices}
             onChange={selectAccount} chipRenderContext={chipRenderContext} trigger="select" testID="execution-run-native-account">
             {models}
         </SessionAuthoringConnectedServicesField> : models}

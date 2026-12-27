@@ -112,7 +112,7 @@ import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/pr
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
   projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
-  projectSessionSentSecretsV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
+  projectSessionSentSecretsV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, readRequesterRunTeamCredentialSelectionV1,
   type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -1503,6 +1503,10 @@ async function prepareOriginalAccountAction(
   }
   const claims = decodeJwtPayload(input.credentials.token);
   const provenance = readAuthTokenProvenance(claims, { allowLegacyHome: input.installedWorkflow !== undefined });
+  const kind = provenance?.provenance.kind;
+  const invocationAuthority = resolveInvocationAuthority({ credential: kind ?? 'none', surface: 'rpc' });
+  const automationCeiling = invocationAuthority === 'account_automation' || input.authority === 'account_automation'
+    || input.invocation?.authority === 'account_automation';
   const publisherAccountId = readAccountIdFromToken(input.credentials.token);
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
   if (input.target.kind === 'session') {
@@ -1738,7 +1742,6 @@ async function prepareOriginalAccountAction(
   }
   const extras = claims && typeof claims.extras === 'object' && claims.extras !== null && !Array.isArray(claims.extras)
     ? claims.extras as Readonly<Record<string, unknown>> : {};
-  const kind = provenance?.provenance.kind;
   const authentication = ExternalActionSignedAuthenticationV1Schema.safeParse(workflowBinding && 'authentication' in workflowBinding
     ? workflowBinding.authentication : { kind,
       tokenEpoch: claims?.tokenEpoch ?? extras.tokenEpoch ?? (workflow && provenance?.legacy ? 0 : undefined),
@@ -1746,9 +1749,6 @@ async function prepareOriginalAccountAction(
   if (!publisherAccountId || !accountId || !authentication.success
     || !((kind === 'account' && provenance?.provenance.authority === 'present_user')
       || (kind === 'terminal' && provenance?.provenance.authority === 'account_automation'))) return fail('admission_unavailable', 'dispatch.requester_authentication');
-  const invocationAuthority = resolveInvocationAuthority({ credential: kind, surface: 'rpc' });
-  const automationCeiling = invocationAuthority === 'account_automation' || input.authority === 'account_automation'
-    || input.invocation?.authority === 'account_automation';
   const headers = { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
     ...(automationCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) };
   // A person at their own terminal lifts their Stop wherever the Session runs. A Resume without a Stop keeps the automation floor.
@@ -1931,12 +1931,18 @@ async function prepareOriginalAccountAction(
   // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
   const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
   const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : continuedDiscussionId;
+  const requestedParent = readRecord(input.input).sessionId;
+  const requesterRunTeamCredential = foreign && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+      && !workflow && !automationCeiling && !input.startsWithoutSignIn
+    ? readRequesterRunTeamCredentialSelectionV1(input.input, input.target.kind === 'session'
+      ? input.target.sessionId : typeof requestedParent === 'string' ? requestedParent : undefined)
+    : null;
   // Nor can it open this person's accounts, so the one a Run inside their Session uses goes along.
   const bringsAccount = foreign && !workflow && mode.mode === 'e2ee' && input.foreignTargetOnly === 'run_content'
     && startsSessionRunOnPersonsAccountV1(input.actionId, input.input);
   const resumesRun = foreign && !workflow && input.foreignTargetOnly === 'run_content'
     && isKeptRunContinuationActionIdV1(input.actionId) && readRecord(input.input).resume === true;
-  if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount && !resumesRun) return null;
+  if (input.foreignTargetOnly === 'run_content' && !reviewRun && !bringsAccount && !resumesRun && !requesterRunTeamCredential) return null;
   // Writing into a Review takes this Account's own key; a paired or limited sign-in doesn't hold it.
   if ((encryptedForeignReview || reviewRun) && !hasResourceContentRoot(input.credentials.encryption)) return ACCOUNT_KEY_NOT_HERE;
   if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
@@ -2210,7 +2216,8 @@ async function prepareOriginalAccountAction(
   const originalSessionInput = !workflow && !pendingSessionResume && !sessionPresetAcquisition
     && !input.managedContinuation && !spawnChild
     && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1);
-  const originalInputMintCeiling = automationCeiling ? 'account_automation' : originalSessionInput || opensAsPerson ? null : undefined;
+  const originalInputMintCeiling = automationCeiling ? 'account_automation'
+    : originalSessionInput || opensAsPerson || requesterRunTeamCredential ? null : undefined;
   if (input.executeOnRequester) {
     const minted = await phase('mint_authorization', () => mintExternalActionExecutionAuthorization({
       actionId, envelope, machineId: input.target.machineId,
@@ -2367,6 +2374,7 @@ async function prepareOriginalAccountAction(
       ...(restrictedSpawnBeforeActionSelection !== undefined ? { restrictedSpawnBeforeActionSelection } : {}),
       ...(spawnInstallation && input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
       ...(input.managedContinuation ? { managedContinuation: input.managedContinuation } : {}),
+      ...(requesterRunTeamCredential ? { requesterRunTeamCredential } : {}),
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),
@@ -2385,6 +2393,7 @@ async function prepareOriginalAccountAction(
       : 'authentication' in root && root.authentication.kind === authentication.data.kind
         && root.authentication.tokenEpoch === authentication.data.tokenEpoch;
     if (!matchesRequester || root.accountId !== accountId
+      || !sameStrictJsonValue(root.requesterRunTeamCredential?.selection, requesterRunTeamCredential ?? undefined)
       || (transportMaterial && !plainDeploymentRead && root.custodianAccountId === root.accountId && !isRestrictedDeploymentCarrierCodecV1(root))
       || root.serverIdentityId !== input.serverIdentityId || root.machineId !== destinationId
       || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
@@ -2466,7 +2475,7 @@ async function prepareOriginalAccountAction(
     if (encryptedForeignRun) {
       if (!startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
       try {
-        if (!resumesRun) {
+        if (!resumesRun && !requesterRunTeamCredential) {
           // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
           const { readBackgroundRunSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
           runSignIns = await phase('lent_connected_accounts', () => readBackgroundRunSignIns({ credentials: input.credentials,
@@ -2518,6 +2527,25 @@ async function prepareOriginalAccountAction(
           }
         }
         if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
+      } catch (error) { return projectRequesterSealFailure(error, input.signal); }
+    }
+    if (requesterRunTeamCredential) {
+      if (root.restrictedTarget || signedAuthorization.managedFiniteWake) return fail('requester_account_material_unavailable');
+      try {
+        const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
+        const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,
+          serverHttpBaseUrl: homeUrl, readAccountEncryptionMode: async () => mode.mode });
+        const opened = await phase('run_team_connected_account', () => teamMaterial.open({
+          teamId: requesterRunTeamCredential.teamId, ...requesterRunTeamCredential.use,
+          consumer: { kind: 'execution_run', executionRunId: deriveExecutionRunIdFromActionRequestId(root.requestId),
+            workerMachineId: root.machineId },
+          requesterRunStart: { token: signedAuthorization.token, installationId: root.installationId },
+          ...(input.signal ? { signal: input.signal } : {}),
+        }));
+        if (!opened.ok) return fail('operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason));
+        if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
+        runSignIns = { defaultsByAgentTargetKey: {}, accounts: [], ...runSignIns,
+          teamConnectedAccount: { selection: requesterRunTeamCredential, payload: opened.payload } };
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
     if (encryptedRestrictedSpawn && installationRecipient) {

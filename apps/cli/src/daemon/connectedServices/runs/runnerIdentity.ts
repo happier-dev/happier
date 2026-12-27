@@ -10,6 +10,7 @@ import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessio
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
 import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession } from '../sessionGrants/lentConnectedAccounts';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
+import { takePendingRunTeamAccount } from './pendingRunTeamAccount';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
 
@@ -36,7 +37,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
   getApiMachineForSessions(): ApiMachineClient | null;
   isCurrent(): boolean;
 }>): CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'] {
-  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome }) => {
+  return async ({ runnerPid, expectedParentSessionId, runId, controllerOccurrenceId, requesterHome, selectedDirectTeamAccount }) => {
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
     if ('failureCause' in retained) return retained;
     const record = retained.record;
@@ -68,7 +69,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         return Object.freeze({ identity: params, parentSessionId: null,
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(heldRun ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(heldRun.birth.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
-            : requester?.bootstrap.settingsWithheld && !requester.workflowRunId
+            : requester && !requester.workflowRunId && (requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
               ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });
       }
@@ -92,9 +93,16 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const othersRun = runRequester !== undefined && ![readSessionAccountId(tracked), params.externalActionAccountId]
       .some(accountId => accountId !== undefined && accountId === runRequester?.requester.accountId);
     const sessionAccountId = readSessionAccountId(tracked);
+    const requesterAccountId = runRequester?.requester.accountId ?? record?.requesterWorkAttributionV1?.accountId;
+    const runTeamAccount = selectedDirectTeamAccount && record?.state.status === 'running'
+      && requesterAccountId && requesterAccountId !== params.externalActionAccountId && runId
+      ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
+      : undefined;
     return Object.freeze({ identity: tracked, parentSessionId,
       ...(!othersRun && sessionAccountId && tracked.lentRunOwnAgents ? { broughtAgents: { accountId: sessionAccountId, agents: [...tracked.lentRunOwnAgents] } } : {}),
-      ...(othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
+      ...(runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({
+        defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: runTeamAccount,
+      }) } : othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
         ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),
       isCurrent: () => {
         const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);

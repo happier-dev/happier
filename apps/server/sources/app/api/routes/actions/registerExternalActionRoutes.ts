@@ -10,6 +10,8 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -1207,6 +1209,14 @@ export function registerExternalActionRoutes(
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const signIn = 'authentication' in principal ? principal.authentication.kind : undefined;
+            const runTeamSelection = body.data.requesterRunTeamCredential;
+            if (runTeamSelection && (actionId.data !== EXECUTION_RUN_START_ACTION_ID_V1
+                || !body.data.envelope.requestId || (target.kind !== 'machine' && target.kind !== 'session')
+                || requestPrincipal !== principal || !signIn || !isVerifiedPresentPersonRequest(request)
+                || request.authOtherComputer || body.data.startsWithoutSignIn || body.data.executionAuthorization
+                || body.data.sessionActionOrigin || body.data.sessionActionSource || body.data.workflowActionOrigin)) {
+                return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
+            }
             // On the computer it was made for, and on no other, a sign-in for work there starts a Session as the person's own does.
             const startSignIn = request.authOtherComputer !== undefined && request.authOtherComputer.machineId === receivingMachineId
                 ? 'account' as const : signIn;
@@ -1230,7 +1240,7 @@ export function registerExternalActionRoutes(
                     ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
                 // An Agent's call from inside a Session seals nothing for that computer, so it stays refused.
                 : directMachineRoot && !body.data.sessionActionOrigin && signIn !== undefined
-                    && (requesterMode?.mode === 'e2ee' || continuesRun && requesterMode?.mode === 'plain')
+                    && (requesterMode?.mode === 'e2ee' || (continuesRun || runTeamSelection) && requesterMode?.mode === 'plain')
                     && isBackgroundRunRequestV1(actionId.data)
                     && (!continuesRun || !body.data.sessionActionSource
                         && (signIn === 'account' && principal.authority === 'present_user'
@@ -1400,6 +1410,10 @@ export function registerExternalActionRoutes(
                         ? { admittedMachineTeamIds: admission.admittedTeamIds } : {}),
                     ...(admission.sessionPresetAcquisition ? { sessionPresetAcquisition: admission.sessionPresetAcquisition } : {}),
                     actionId: actionId.data,
+                    ...(runTeamSelection ? { requesterRunTeamCredential: {
+                        selection: runTeamSelection,
+                        expiresAt: Date.now() + DEFAULT_SPAWN_INITIAL_INPUT_ADMISSION_TIMEOUT_MS,
+                    } } : {}),
                     ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}),
                     requestId: body.data.envelope.requestId ?? randomUUID(),
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.data.envelope),

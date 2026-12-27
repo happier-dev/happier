@@ -45,6 +45,7 @@ export type ExecutionRunChildSelection = 'agentDefault' | PersonalSessionModelRe
 function clearChildConfiguration(input: Record<string, unknown>): Record<string, unknown> {
     const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _team, teamCredentialSessionBindingConsent: _consent,
         connectedServices: _connected, connectedServicesDefaultServiceIds: _defaults, connectedServicesByBackendTargetKey: _byTarget,
+        teamCredentialBindings: _teamBindings,
         childSelection: _child, sessionConfigOptionOverrides: _options, ...rest } = input;
     return rest;
 }

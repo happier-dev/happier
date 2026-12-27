@@ -41,6 +41,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
   nativeCredentialSpawnChild?: ExternalActionExecutionAuthorizationRequestV1['nativeCredentialSpawnChild'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+  requesterRunTeamCredential?: ExternalActionExecutionAuthorizationRequestV1['requesterRunTeamCredential'];
   enrolledWorkflowRunStep?: ExternalActionExecutionAuthorizationRequestV1['enrolledWorkflowRunStep'];
   armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
@@ -61,6 +62,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
         ...(input.nativeCredentialSpawnChild ? { nativeCredentialSpawnChild: input.nativeCredentialSpawnChild } : {}),
         ...(input.restrictedSpawnBeforeActionSelection !== undefined
           ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
+        ...(input.requesterRunTeamCredential ? { requesterRunTeamCredential: input.requesterRunTeamCredential } : {}),
         ...(input.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: input.enrolledWorkflowRunStep } : {}),
         ...(input.armedActionKey ? { armedActionKey: input.armedActionKey } : {}),
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),

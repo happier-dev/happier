@@ -15,6 +15,22 @@ const choice = {
 const conversation = { sessionId: 'session_1', text: 'Inspect this', localInputId: 'input_1' };
 
 describe('resolveRowlessExecutionRunStartOptions', () => {
+    it.each(['session_1', null])('keeps the selected Team account on first Send for parent %s', (sessionId) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const connectedServices = { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'team_resource', resourceId: 'resource-team',
+                deliveryMode: 'direct', disclosedMember: { service, accountId: 'shared-codex' } },
+        } };
+        const teamCredentialBindings = [{ v: 1, teamId: 'team-1', resourceId: 'resource-team',
+            expectedResourceRevision: 7, deliveryMode: 'direct',
+            slot: { kind: 'connected_service_purpose', purpose: { consumer: choice.backendTarget.identity, purpose: 'primary' } },
+        }];
+        expect(resolveRowlessExecutionRunStartOptions({
+            conversation: { ...conversation, sessionId },
+            choice, input: { permissionMode: 'read_only', connectedServices, teamCredentialBindings },
+        })).toMatchObject({ ok: true, options: { connectedServices, teamCredentialBindings } });
+    });
+
     it.each(['native', null])('preserves explicit native connected-service choice %s instead of inheriting', (connectedServices) => {
         expect(resolveRowlessExecutionRunStartOptions({
             conversation,

@@ -12,6 +12,7 @@ import type { ServerFetch } from '@/sync/http/client';
  */
 export function createUiTeamDirectMaterialClient(input: Readonly<{
     request: ServerFetch;
+    accountMode?: 'plain' | 'e2ee';
     readOwnerMaterial(): Promise<AccountScopedContentCryptoMaterial>;
 }>) {
     return createTeamCredentialDirectMaterialClient({
@@ -33,6 +34,7 @@ export function createUiTeamDirectMaterialClient(input: Readonly<{
             return { ok: true, ...ready };
         },
         async readRecipientEncryptionMaterial(_signal, format) {
+            if (input.accountMode === 'plain') return { mode: 'plain' };
             const material = await input.readOwnerMaterial();
             if (format !== 'encrypted-other') {
                 return material.type === 'contentRoot' ? { mode: 'e2ee_unavailable' }

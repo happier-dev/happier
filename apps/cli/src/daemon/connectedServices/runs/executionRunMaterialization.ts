@@ -41,6 +41,7 @@ import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registr
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
 import { readRetainedRunStateForConnectedServices, type RetainedRunStateReadFailure } from './runnerIdentity';
 import { LentConnectedAccountsRefusedError, type ReadLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
+import { parseConnectedServiceBindingSelections } from '../parseConnectedServicesBindings';
 import { readRequesterHomeWithinActionLifetime } from '../../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceCredentialRevisionV1Schema, type ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
@@ -239,6 +240,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         controllerOccurrenceId?: string;
         /** Only a home is prepared; no Account custody follows from this identity. */
         requesterHome?: true;
+        selectedDirectTeamAccount?: true;
     }>) => ExecutionRunRunnerIdentityResult | Promise<ExecutionRunRunnerIdentityResult>;
     acquireAgentPurposeContributions: (input: Readonly<{
         agentId: CatalogAgentId;
@@ -970,6 +972,8 @@ export function createExecutionRunConnectedServicesBridge(
                 runId: input.runId,
                 ...(input.controllerOccurrenceId ? { controllerOccurrenceId: input.controllerOccurrenceId } : {}),
                 ...(input.requesterHome ? { requesterHome: true as const } : {}),
+                ...(parseConnectedServiceBindingSelections(input.connectedServices).some(selection =>
+                    selection.kind === 'team_resource' && selection.deliveryMode === 'direct') ? { selectedDirectTeamAccount: true as const } : {}),
             });
             if (runner && 'failureCause' in runner) return runStateUnavailable(runner);
             if (!runner || !runner.isCurrent()) {

@@ -513,7 +513,8 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>
-    signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string'))),
+    signIns.teamConnectedAccount === undefined
+    && (signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string')))),
   /** Presets selected by this start's steps, opened on the requester's device. */
   launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
   /** Custom Action policies chosen for this Run and opened on the requester's device. */
@@ -592,8 +593,18 @@ z.refine(({ authorization: { binding }, workflowReplaySourceKey, workflowRunBirt
   || workflowRunBirth !== undefined && binding.workflowRequesterConfirmation !== undefined
     && binding.accountId !== binding.custodianAccountId
     && workflowReplaySourceKey.runId !== binding.workflowRequesterConfirmation.runId),
-z.refine(({ authorization, purpose, runSignIns, reviewRunKey }) =>
-  !runSignIns && !reviewRunKey || purpose.kind === 'external_action' && startsEncryptedForeignRunV1(authorization.binding)),
+z.refine(({ authorization: { binding }, purpose, runSignIns, reviewRunKey }) => {
+  const selected = runSignIns?.teamConnectedAccount;
+  const allowsGuestSignIns = purpose.kind === 'external_action' && startsEncryptedForeignRunV1(binding);
+  if (reviewRunKey && !allowsGuestSignIns) return false;
+  if (purpose.kind === 'external_action' && binding.requesterRunTeamCredential) {
+    return selected !== undefined && sameStrictJsonValue(selected.selection, binding.requesterRunTeamCredential.selection)
+      && selected.payload.recipientAccountId === binding.accountId && selected.payload.homeServerIdentityId === binding.serverIdentityId
+      && runSignIns?.accounts.length === 0 && Object.keys(runSignIns.defaultsByAgentTargetKey).length === 0
+      && !runSignIns.pools?.length;
+  }
+  return !selected && (!runSignIns || allowsGuestSignIns);
+}),
 z.refine(admitsWorkspaceSyncRowsV1),
 z.refine(({ authorization: { binding }, purpose, secretAnswer }) => !secretAnswer || purpose.kind === 'external_action'
   && binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && binding.accountId !== binding.custodianAccountId),

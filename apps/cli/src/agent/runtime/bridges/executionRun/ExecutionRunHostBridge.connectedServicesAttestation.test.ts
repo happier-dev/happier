@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema, type SessionExecutionRunBrokerAuthorityResponseV1 } from '@happier-dev/protocol';
 
 import { findCatalogEntry } from '@/agent/catalog/registry';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
@@ -64,9 +64,12 @@ afterAll(() => {
 });
 
 describe('Execution Run direct Team connected-service material', () => {
-  it('attests the Run\'s own resolved selection to the Home during its own materialization', async () => {
+  it.each([
+    { kind: 'Workflow', sessionId: null, workflowRunId: 'review-workflow-run' },
+    { kind: 'detached', sessionId: null },
+    { kind: 'attached', sessionId: 'own-session' },
+  ])('attests the $kind Run’s selected Team account during materialization', async ({ sessionId, workflowRunId }) => {
     const runtime = createTestExecutionRunHostRuntime({ onWaitForTurnCompletion: async () => {} });
-    const workflowRunId = 'review-workflow-run';
     boundaries.resolveBackendEngineAdapterResolution.mockResolvedValue({
       backendId: 'codex',
       agentId: 'codex',
@@ -92,6 +95,12 @@ describe('Execution Run direct Team connected-service material', () => {
       diagnostics: [],
     });
 
+    const directUse = {
+      resourceId: 'resource-direct',
+      slot: { kind: 'connected_service_purpose', purpose: { consumer: CODEX_AGENT, purpose: 'primary' } },
+      disclosedMember: DISCLOSED_MEMBER,
+    } as const;
+
     let bridge!: InstanceType<typeof ExecutionRunHostBridge>;
     const homeQueries: SessionExecutionRunBrokerAuthorityResponseV1[] = [];
     const materialization = Promise.withResolvers<void>();
@@ -103,14 +112,7 @@ describe('Execution Run direct Team connected-service material', () => {
         v: 1,
         executionRunId: request.runId,
         expectedOccurrenceId: null,
-        expectedDirectMaterialUse: {
-          resourceId: 'resource-direct',
-          slot: {
-            kind: 'connected_service_purpose',
-            purpose: { consumer: CODEX_AGENT, purpose: 'primary' },
-          },
-          disclosedMember: DISCLOSED_MEMBER,
-        },
+        expectedDirectMaterialUse: directUse,
       }));
       materialization.resolve();
       return {
@@ -142,18 +144,27 @@ describe('Execution Run direct Team connected-service material', () => {
       parentProvider: 'codex' as never,
       cwd,
       sendAcp: async () => {},
+      runtimeAccountId: 'own-account',
       getNowMs: () => 1_700_000_000_000,
     });
     try {
-      const started = await bridge.start({
-        sessionId: null,
-        workflowRunId,
+      const request = ExecutionRunStartRequestSchema.parse({
         intent: 'agent',
+        instructions: 'Open the selected Team account.',
+        modelId: 'default',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' as never },
         permissionMode: 'default',
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
+        teamCredentialBindings: [{
+          v: 1,
+          teamId: 'test-team',
+          slot: directUse.slot,
+          resourceId: directUse.resourceId,
+          expectedResourceRevision: 1,
+          deliveryMode: 'direct',
+        }],
         connectedServices: {
           v: 2,
           bindingsByServiceId: {
@@ -166,6 +177,7 @@ describe('Execution Run direct Team connected-service material', () => {
           },
         },
       });
+      const started = await bridge.start({ ...request, sessionId, ...(workflowRunId ? { workflowRunId } : {}) });
       await Promise.race([
         materialization.promise,
         bridge.waitForTerminal(started.runId).then(() => {
@@ -175,8 +187,8 @@ describe('Execution Run direct Team connected-service material', () => {
       ]);
       expect(homeQueries).toEqual([expect.objectContaining({
         status: 'current',
-        parentSessionId: null,
-        workflowRunId,
+        parentSessionId: sessionId,
+        ...(workflowRunId ? { workflowRunId } : {}),
       })]);
     } finally {
       try {
