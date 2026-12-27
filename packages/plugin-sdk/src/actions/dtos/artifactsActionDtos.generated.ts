@@ -249,6 +249,7 @@ export type ArtifactsActionResultById = {
             seq: number;
             createdAt: number;
             updatedAt: number;
+            kindHint?: null | string | undefined;
             ownerAccountId?: string | undefined;
             owner?: ActionDtoShape_7329bd0273040256;
             ownerDisplayName?: null | string | undefined;

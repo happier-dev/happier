@@ -931,7 +931,7 @@ export type TeamsActionResultById = {
         } | {
             status: 'available';
             count: number;
-            kind: 'credentials' | 'discussions' | 'machinePools' | 'machinePresets' | 'machines' | 'otherArtifacts' | 'projectDocuments' | 'projectSources' | 'prompts' | 'reviews' | 'savedSecrets' | 'sessions' | 'workflows';
+            kind: 'approvalProfiles' | 'botTemplates' | 'credentials' | 'crews' | 'designs' | 'discussions' | 'documents' | 'machinePools' | 'machinePresets' | 'machines' | 'otherArtifacts' | 'presets' | 'projectDocuments' | 'projectSources' | 'prompts' | 'reviews' | 'roles' | 'savedSecrets' | 'sessions' | 'workflows';
         } | {
             status: 'unavailable';
             count: null;
@@ -942,7 +942,7 @@ export type TeamsActionResultById = {
             status: 'unavailable';
             count: null;
             reason: string;
-            kind: 'credentials' | 'discussions' | 'machinePools' | 'machinePresets' | 'machines' | 'otherArtifacts' | 'projectDocuments' | 'projectSources' | 'prompts' | 'reviews' | 'savedSecrets' | 'sessions' | 'workflows';
+            kind: 'approvalProfiles' | 'botTemplates' | 'credentials' | 'crews' | 'designs' | 'discussions' | 'documents' | 'machinePools' | 'machinePresets' | 'machines' | 'otherArtifacts' | 'presets' | 'projectDocuments' | 'projectSources' | 'prompts' | 'reviews' | 'roles' | 'savedSecrets' | 'sessions' | 'workflows';
         })[];
     };
     readonly "teams.create": ActionDtoShape_61e9d33ceee3a76f;

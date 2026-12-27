@@ -113,7 +113,7 @@ export type LaunchProfilesActionInputById = {
     };
     readonly "launch_profiles.enabled.set": {
         id: string;
-        expectedRevision: number;
+        expectedRevision: 'absent' | number;
         enabled: boolean;
     } | {
         subject: ActionDtoShape_9fba3d65240a2a88;
