@@ -54,7 +54,6 @@ import { buildRuntimeAuthRecoveryKey } from '../connectedServices/runtimeAuth/ru
 export { isSupersededRuntimeAuthFailure, settleSupersedingRuntimeAuthGenerationForSource } from '@/daemon/connectedServices/runtimeAuth/supersedingGeneration';
 import { persistSessionConnectedServiceBindings, repairMissingConnectedServiceMaterializationIdentityForSpawn } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { buildManualSwitchRestartDiagnostic, toConnectedServiceAuthSwitchDiagnosticError, attachConnectedServiceAuthSwitchDiagnostics, logConnectedServiceAuthSwitchResult, connectedServiceAuthGroupGenerationApplyFailure } from '@/daemon/connectedServices/sessionAuthSwitch/diagnostics';
-import { rehydrateConnectedServiceRuntimeIdentityForSessionReport, recordRuntimeAccountIdentityFromVerification } from '@/daemon/connectedServices/runtimeAuth/rehydration';
 import { normalizeOptionalString, normalizeRuntimeAuthApplyReason, normalizeNullableGeneration, normalizeSwitchTarget } from '@/daemon/connectedServices/sessionAuthSwitch/targets';
 import { matchesCurrentQuotaObservationCredential } from '@/daemon/connectedServices/quotas/proof/quotaProbeFreshProof';
 
@@ -7146,21 +7145,7 @@ export async function startDaemonSessionControlRuntime(
               },
               recoverAfterRuntimeAuthSwitch:
                 createSelectionPostSwitchRecoveryHandler(),
-              verifyProviderAccountAdoption: async (verificationInput) => {
-                const result =
-                  await verifySessionConnectedServiceAccountAdoption(
-                    verificationInput,
-                  );
-                recordRuntimeAccountIdentityFromVerification({
-                  quotaCoordinator: accountContext
-                    ? (accountContext.connectedServiceQuotasCoordinator ?? null)
-                    : params.getConnectedServiceQuotasCoordinator(),
-                  verificationInput,
-                  result,
-                  observedAtMs: Date.now(),
-                });
-                return result;
-              },
+              verifyProviderAccountAdoption: verifySessionConnectedServiceAccountAdoption,
               hotApply: async (input) => {
                 await holdInput?.();
                 return await hotApply(input);
@@ -9951,18 +9936,11 @@ export async function startDaemonSessionControlRuntime(
                 recovery: result,
               });
             try {
-              await quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout({
+              await quotaCoordinator.applyCommittedRuntimeUsageLimitGeneration({
                 sourceSessionId: input.sessionId,
                 serviceId,
                 groupId: input.classification.groupId,
                 exhaustedProfileId: input.classification.profileId,
-                sourceProviderAccountId:
-                  input.classification.sourceProviderAccountId ?? null,
-                sourceAccountLabel:
-                  input.classification.sourceAccountLabel ?? null,
-                sourceGroupGeneration:
-                  input.classification.groupGeneration ?? null,
-                resetAtMs: input.classification.resetsAtMs,
                 ...(committedGeneration
                   ? {
                       committedGeneration:
@@ -9975,7 +9953,7 @@ export async function startDaemonSessionControlRuntime(
               });
             } catch (error) {
               logger.debug(
-                '[DAEMON RUN] Failed to fan out connected-service runtime usage-limit exhaustion (non-fatal)',
+                '[DAEMON RUN] Failed to apply committed connected-service generation (non-fatal)',
                 error,
               );
             }
@@ -14679,22 +14657,16 @@ export async function startDaemonSessionControlRuntime(
               );
             });
           }
-          void rehydrateConnectedServiceRuntimeIdentityForSessionReport({
-            credentials: params.credentials,
-            quotaCoordinator: params.getConnectedServiceQuotasCoordinator(),
-            sessionId: normalizedSessionId,
-            tracked: tracked ?? null,
-          }).catch((error) => {
-            logger.debug(
-              '[DAEMON RUN] Failed to rehydrate connected-service runtime identity after session report',
-              {
-                sessionId: normalizedSessionId,
-                error: serializeAxiosErrorForLog(error),
-              },
-            );
-          });
           const currentTarget =
             connectedServiceRuntimeRegistry.getBySessionId(normalizedSessionId);
+          if (tracked && currentTarget?.activeBindings.length) {
+            void params.getConnectedServiceQuotasCoordinator()?.flushInBandQuotaPersistence(0).catch((error) => {
+              logger.debug(
+                '[DAEMON RUN] Failed to flush quota persistence after session report',
+                { sessionId: normalizedSessionId, error: serializeAxiosErrorForLog(error) },
+              );
+            });
+          }
           if (!currentTarget) return;
           await scheduleRuntimeTargetGenerationReconciliation(
             currentTarget,
@@ -17256,21 +17228,7 @@ export async function startDaemonSessionControlRuntime(
                 }),
               recoverAfterRuntimeAuthSwitch:
                 createSelectionPostSwitchRecoveryHandler(),
-              verifyProviderAccountAdoption: async (verificationInput) => {
-                const result =
-                  await verifySessionConnectedServiceAccountAdoption(
-                    verificationInput,
-                  );
-                recordRuntimeAccountIdentityFromVerification({
-                  quotaCoordinator: accountContext
-                    ? (accountContext.connectedServiceQuotasCoordinator ?? null)
-                    : params.getConnectedServiceQuotasCoordinator(),
-                  verificationInput,
-                  result,
-                  observedAtMs: Date.now(),
-                });
-                return result;
-              },
+              verifyProviderAccountAdoption: verifySessionConnectedServiceAccountAdoption,
               hotApply: createSessionConnectedServiceAuthHotApply({
                 runtimeRegistry: connectedServiceRuntimeRegistry,
                 validateGroupMutationCurrentness: (currentness) =>

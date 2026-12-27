@@ -13780,11 +13780,9 @@ The daemon quota coordinator retains the latest in-band observation through retr
 failures using the shared scheduler's backoff; it has no implicit pending-age or
 retry-count cutoff. `HAPPIER_CONNECTED_SERVICES_QUOTA_IN_BAND_MAX_CONSECUTIVE_FAILURES`
 opts into a retry budget. Non-retryable failures retain same-material suppression.
-Same-account fanout indexes exact identity by the session binding lifecycle and
-group generation, not a guessed age. Production fanout re-probes live identity;
-an exact account mismatch always vetoes an indexed candidate.
-The persisted-identity fallback uses the canonical session and qualified credential
-readers without a shorter local deadline; unavailable or unfenced proof stays suppressed.
+After a usage-limit switch commits, the daemon quota coordinator sends that
+generation to the existing generation consumer for live Sessions bound to the
+same Connected Account Pool. The consumer owns adoption and acknowledgement.
 
 In 0.3 development source, refresh and quota coordinators share the purpose-binding
 runtime's credential-free qualified-account inventory. The root daemon retains this

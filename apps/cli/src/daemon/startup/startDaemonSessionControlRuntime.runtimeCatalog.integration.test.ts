@@ -23942,138 +23942,6 @@ describe('startDaemonSessionControlRuntime', () => {
         await vi.waitFor(() => expect(readPoolProjection).toHaveBeenCalledTimes(1));
     });
 
-    it('rehydrates exact connected-service runtime identity after a reported session reconnects', async () => {
-        vi.mocked(callSessionRpc).mockResolvedValueOnce({
-            ok: true,
-            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-            identity: {
-                strategy: 'provider_account_id',
-                proofStrength: 'exact',
-                providerAccountId: 'acct-live',
-                accountLabel: 'live@example.com',
-            },
-            runtime: {
-                profileId: 'runtime-primary',
-                groupId: 'codex-main',
-                generation: 12,
-                inProviderTurn: false,
-                safeToProbe: true,
-            },
-        });
-        fetchSessionByIdMock.mockResolvedValue({
-            id: 'sess-runtime-reconnect',
-            metadata: '{}',
-            metadataVersion: 1,
-            encryptionMode: 'plain',
-        } as never);
-        const quotaCoordinator = {
-            recordRuntimeAccountIdentityFromSnapshot: vi.fn(),
-            invalidateRuntimeAccountIdentityForSession: vi.fn(),
-            flushInBandQuotaPersistence: vi.fn(async () => {}),
-        };
-        const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
-            [
-                legacyPidSessionTrackingKey(9191),
-                {
-                    trackingKey: legacyPidSessionTrackingKey(9191), startedBy: 'daemon',
-                    happySessionId: 'sess-runtime-reconnect',
-                    pid: 9191,
-                    spawnOptions: {
-                        directory: '/tmp/project',
-                        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-                        connectedServices: {
-                            v: 1,
-                            bindingsByServiceId: {
-                                'openai-codex': {
-                                    source: 'connected',
-                                    selection: 'group',
-                                    groupId: 'codex-main',
-                                    profileId: 'fallback',
-                                },
-                            },
-                        } satisfies ConnectedServiceBindingsV1,
-                        environmentVariables: {
-                            HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
-                                kind: 'group',
-                                serviceId: 'openai-codex',
-                                groupId: 'codex-main',
-                                activeProfileId: 'stale-primary',
-                                fallbackProfileId: 'fallback',
-                                generation: 7,
-                            }]),
-                        },
-                    },
-                },
-            ],
-        ]);
-
-        await startDaemonSessionControlRuntime({
-            machineId: 'machine-1',
-            credentials: {
-                token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
-            },
-            api: {} as never,
-            connectedServicesMaterializationBaseDir: '/tmp/connected-services',
-            getConnectedServiceRefreshCoordinator: () => null,
-            getConnectedServiceQuotasCoordinator: () => quotaCoordinator as never,
-            trackedSessionsByKey,
-            spawnAwaiterByKey: new Map(),
-            spawnResultResolverByKey: new Map(),
-            spawnWebhookTimeoutByKey: new Map(),
-            getApiMachineForSessions: () => null,
-            spawnResourceCleanupByKey: new Map(),
-            sessionAttachCleanupByKey: new Map(),
-            connectedServicesRestartRequestedSessions: new Set(),
-            beforeShutdown: vi.fn(),
-            onHappySessionWebhook: vi.fn(),
-            requestShutdown: vi.fn(),
-            processEnv: {},
-        });
-
-        const controlServerInput = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
-        controlServerInput?.onHappySessionWebhook('sess-runtime-reconnect', {
-            path: '/tmp/project',
-            host: 'host-1',
-            homeDir: '/tmp/home',
-            happyHomeDir: '/tmp/happier-test-home',
-            happyLibDir: '/tmp/happier-lib',
-            happyToolsDir: '/tmp/happier-tools',
-            hostPid: 9191,
-            startedBy: 'daemon',
-        });
-
-        await vi.waitFor(() => {
-            expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
-                sessionId: 'sess-runtime-reconnect',
-                method: `${'sess-runtime-reconnect'}:${SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_READ_RUNTIME_IDENTITY}`,
-                request: {
-                    serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-                    reason: 'diagnostic',
-                    requireExactProof: true,
-                    expected: {
-                        groupId: 'codex-main',
-                        profileId: 'stale-primary',
-                        generation: 7,
-                    },
-                },
-            }));
-        });
-        expect(quotaCoordinator.recordRuntimeAccountIdentityFromSnapshot).toHaveBeenCalledWith({
-            sessionId: 'sess-runtime-reconnect',
-            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
-            groupId: 'codex-main',
-            profileId: 'runtime-primary',
-            providerAccountId: 'acct-live',
-            accountLabel: 'live@example.com',
-            observedAtMs: expect.any(Number),
-            source: 'runtime_identity_probe',
-            proofStrength: 'exact',
-            groupGeneration: 12,
-        });
-        expect(quotaCoordinator.flushInBandQuotaPersistence).toHaveBeenCalledWith(0);
-    });
-
     it('prepares a missing connected-service materialization identity without treating pre-materialization continuity as proof', async () => {
         vi.mocked(executeSpawnSessionRequest).mockClear();
         fetchSessionByIdCompatMock.mockClear();
@@ -24801,11 +24669,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         fetchSessionByIdCompatMock.mockClear();
         const quotaCoordinator = {
-            recordRuntimeUsageLimitExhaustionAndFanout: vi.fn(async () => ({
-                status: 'recorded' as const,
-                fanoutCandidates: 0,
-                fanoutRequests: 0,
-            })),
+            applyCommittedRuntimeUsageLimitGeneration: vi.fn(async () => 0),
         };
         fetchSessionByIdCompatMock.mockResolvedValue({
             id: 'sess-runtime-inactive',
@@ -25074,15 +24938,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 source: 'structured_provider_error',
             },
         });
-        expect(quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout).toHaveBeenCalledWith(expect.objectContaining({
+        expect(quotaCoordinator.applyCommittedRuntimeUsageLimitGeneration).toHaveBeenCalledWith(expect.objectContaining({
             sourceSessionId: 'sess-runtime-inactive',
             serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             groupId: 'codex-main',
             exhaustedProfileId: 'primary',
-            sourceProviderAccountId: 'acct-source',
-            sourceAccountLabel: 'source@example.test',
-            sourceGroupGeneration: 42,
-            resetAtMs: null,
             sourceRequiresConvergence: true,
             committedGeneration: expect.objectContaining({
                 provenance: 'hard_limit',
@@ -25095,7 +24955,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             }),
         }));
-        quotaCoordinator.recordRuntimeUsageLimitExhaustionAndFanout.mockRejectedValueOnce(new Error('fanout unavailable'));
+        quotaCoordinator.applyCommittedRuntimeUsageLimitGeneration.mockRejectedValueOnce(new Error('fanout unavailable'));
         await expect(controlServerInput?.handleConnectedServiceRuntimeAuthFailure?.({
             sessionId: 'sess-runtime-inactive',
             switchesThisTurn: 0,

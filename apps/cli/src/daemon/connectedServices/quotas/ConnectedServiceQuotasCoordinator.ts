@@ -118,26 +118,7 @@ import {
   type ConnectedAccountStatusConsentContext,
 } from '../consent/connectedAccountStatusConsent';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { RuntimeAccountIdentityIndex } from './identity/RuntimeAccountIdentityIndex';
 import { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS, resolveConnectedServiceQuotasDaemonOptions } from './resolveConnectedServiceQuotasDaemonOptions';
-import { resolveSessionsSharingProviderAccount } from './identity/resolveSessionsSharingProviderAccount';
-import {
-  normalizeConnectedServiceSameAccountFanoutStrategy,
-  type ConnectedServiceSameAccountFanoutStrategy,
-} from './identity/providerFanoutStrategy';
-import {
-  resolveRuntimeAccountIdentityFanoutMatch,
-  type RuntimeIdentityFanoutSuppressionDiagnostic,
-} from './identity/resolveRuntimeAccountIdentityFanoutMatch';
-import { persistedSessionAccountIdentityMatchesFailingAccount } from './identity/resolvePersistedMaterializationIdentityFanoutMatch';
-import type {
-  PersistedSessionAccountIdentityReader,
-  RuntimeAccountIdentityEntry,
-  RuntimeAccountIdentityFanoutProbeResult,
-  RuntimeAccountIdentityFanoutReader,
-  RuntimeAccountIdentityRecordInput,
-  RuntimeAccountIdentityRecordResult,
-} from './identity/runtimeAccountIdentityTypes';
 import {
   resolveQuotaProbeFreshProof,
   type QuotaProbeAppliedIdentity,
@@ -145,7 +126,6 @@ import {
 } from './proof/quotaProbeFreshProof';
 import {
   ConnectedServiceRuntimeRegistry,
-  type ConnectedServiceRuntimeQuotaTarget,
   type ConnectedServiceRuntimeTarget,
 } from '../runtimeRegistry/registry';
 import {
@@ -440,8 +420,6 @@ export type ConnectedServiceQuotaRecoveryCreditConsumeResult =
       receipt?: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1;
     }>;
 
-type SpawnTarget = ConnectedServiceRuntimeQuotaTarget;
-
 type ActiveConnectedServiceBinding = Readonly<{
   serviceId: ConnectedAccountServiceKey;
   profileId: string;
@@ -457,10 +435,6 @@ type ActiveGroupQuotaSwitchTarget = Readonly<{
 }>;
 type ConnectedServiceQuotaGroupContext = Readonly<{
   groupId: string;
-  groupGeneration: number | null;
-}>;
-type ActiveSameAccountFanoutCandidate = ActiveGroupQuotaSwitchTarget & Readonly<{
-  agentId?: string;
   groupGeneration: number | null;
 }>;
 type GroupSwitchTargetEligibility =
@@ -500,14 +474,6 @@ export type ConnectedServiceQuotaCoordinatorDiagnostic = Readonly<{
   decisionTrace?: unknown;
   targetCount?: number;
   allowedTargetCount?: number;
-  expectedProviderAccountId?: string | null;
-  actualProviderAccountId?: string | null;
-  expectedProfileId?: string;
-  actualProfileId?: string | null;
-  expectedGroupId?: string;
-  actualGroupId?: string | null;
-  expectedGroupGeneration?: number | null;
-  actualGroupGeneration?: number | null;
 }>;
 type QuotaAccountStorage = Readonly<{
   admitted: Awaited<ReturnType<typeof resolveCliAccountContentStorageForIdentity>>;
@@ -555,19 +521,6 @@ export type ConsumeCommittedAuthGroupGeneration = (input: Readonly<{
   }>>;
   executionAuthority: 'runtime_recovery';
 }>) => Promise<Readonly<{ outcome: ConnectedServiceAuthGroupGenerationConsumptionOutcome }>>;
-type SameAccountFanoutCandidateIdentity = Readonly<{
-  candidate: ActiveSameAccountFanoutCandidate;
-  accountLabel: string | null;
-  observedProfileId: string;
-}>;
-type SameAccountFanoutStrategyResolver = (
-  input: Readonly<{
-    agentId?: string | null;
-    serviceId: ConnectedAccountServiceKey;
-    sourceSessionId: string;
-    groupId: string;
-  }>,
-) => ConnectedServiceSameAccountFanoutStrategy | Promise<ConnectedServiceSameAccountFanoutStrategy>;
 type PredictiveSwitchGuardResult =
   | Readonly<{ status: 'allow' }>
   | Readonly<{ status: 'suppress' | 'fold'; reason: string }>;
@@ -809,12 +762,8 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly authGroupSwitchCoordinator: AuthGroupSwitchCoordinator | null;
   private readonly consumeCommittedAuthGroupGeneration: ConsumeCommittedAuthGroupGeneration | null;
   private readonly predictiveSwitchGuard: ConnectedServiceQuotaPredictiveSwitchGuard | null;
-  private readonly sameAccountFanoutStrategyResolver: SameAccountFanoutStrategyResolver;
   private readonly groupSwitchCheckMinIntervalMs: number;
   private readonly groupSwitchCheckJitterMs: number;
-  private readonly sameAccountFanoutMinIntervalMs: number;
-  private readonly readRuntimeAccountIdentityForFanout: RuntimeAccountIdentityFanoutReader | null;
-  private readonly readPersistedSessionAccountIdentity: PersistedSessionAccountIdentityReader | null;
   private readonly quotaWorkGate: DaemonServerWorkGate | null;
   private readonly recordDiagnostic: ((event: ConnectedServiceQuotaCoordinatorDiagnostic) => void) | null;
   private readonly serverWorkScheduler: DaemonServerWorkScheduler;
@@ -835,7 +784,6 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly qualifiedHealth: Pick<ConnectedServiceRefreshCoordinator,
     'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
     & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential'>> | null;
-  private readonly runtimeAccountIdentities: RuntimeAccountIdentityIndex;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
   private readonly readAccountSettings: () => unknown;
   private readonly quotaConsentFactsByServiceKey = new Map<string, QualifiedQuotaConsentFacts>();
@@ -855,7 +803,6 @@ export class ConnectedServiceQuotasCoordinator {
   }>>();
   private qualifiedGroupContextInvalidationRevision = 0;
   private readonly groupSwitchCheckAtByKey = new Map<string, number>();
-  private readonly sameAccountFanoutAtByKey = new Map<string, { firstResetAtMs: number | null; lastFanoutAtMs: number }[]>();
   private readonly quotaLifecycleStateByGroupKey = new Map<string, ConnectedServiceAuthGroupQuotaLifecycleState>();
   private readonly onQuotaLifecycleTransition: ConnectedServiceQuotaLifecycleListener | null;
   private readonly readUsageQuotaNotifications: (() => UsageQuotaNotificationsV1 | undefined) | undefined;
@@ -900,15 +847,6 @@ export class ConnectedServiceQuotasCoordinator {
     authGroupSwitchCoordinator?: AuthGroupSwitchCoordinator | null;
     consumeCommittedAuthGroupGeneration?: ConsumeCommittedAuthGroupGeneration | null;
     predictiveSwitchGuard?: ConnectedServiceQuotaPredictiveSwitchGuard | null;
-    sameAccountFanoutStrategyResolver?: SameAccountFanoutStrategyResolver;
-    readRuntimeAccountIdentityForFanout?: RuntimeAccountIdentityFanoutReader | null;
-    /**
-     * Durable same-account fanout fallback proof source. When the live probe is UNAVAILABLE or INEXACT
-     * (never on a VERIFIED mismatch), the candidate's persisted materialization identity can supply the
-     * fanout proof — surviving the daemon restart that wipes the in-memory runtime identity index.
-     */
-    readPersistedSessionAccountIdentity?: PersistedSessionAccountIdentityReader | null;
-    sameAccountFanoutMinIntervalMs?: number;
     groupSwitchCheckMinIntervalMs?: number;
     groupSwitchCheckJitterMs?: number;
     quotaWorkGate?: DaemonServerWorkGate | null;
@@ -957,10 +895,6 @@ export class ConnectedServiceQuotasCoordinator {
     this.authGroupSwitchCoordinator = params.authGroupSwitchCoordinator ?? null;
     this.consumeCommittedAuthGroupGeneration = params.consumeCommittedAuthGroupGeneration ?? null;
     this.predictiveSwitchGuard = params.predictiveSwitchGuard ?? null;
-    this.sameAccountFanoutStrategyResolver = params.sameAccountFanoutStrategyResolver
-      ?? (() => 'none');
-    this.readRuntimeAccountIdentityForFanout = params.readRuntimeAccountIdentityForFanout ?? null;
-    this.readPersistedSessionAccountIdentity = params.readPersistedSessionAccountIdentity ?? null;
     this.groupSwitchCheckMinIntervalMs =
       typeof params.groupSwitchCheckMinIntervalMs === 'number' && Number.isFinite(params.groupSwitchCheckMinIntervalMs)
         ? Math.max(0, Math.trunc(params.groupSwitchCheckMinIntervalMs))
@@ -969,15 +903,10 @@ export class ConnectedServiceQuotasCoordinator {
       typeof params.groupSwitchCheckJitterMs === 'number' && Number.isFinite(params.groupSwitchCheckJitterMs)
         ? Math.max(0, Math.trunc(params.groupSwitchCheckJitterMs))
         : 5_000;
-    this.sameAccountFanoutMinIntervalMs =
-      typeof params.sameAccountFanoutMinIntervalMs === 'number' && Number.isFinite(params.sameAccountFanoutMinIntervalMs)
-        ? Math.max(0, Math.trunc(params.sameAccountFanoutMinIntervalMs))
-        : 60_000;
     this.quotaWorkGate = params.quotaWorkGate ?? null;
     this.recordDiagnostic = params.recordDiagnostic ?? ((event) => {
       logger.infoFile('[DAEMON RUN] Connected-service quota diagnostic', event);
     });
-    this.runtimeAccountIdentities = new RuntimeAccountIdentityIndex();
     this.quotaPersistenceServerScope = String(params.quotaPersistenceServerScope ?? 'active-server').trim() || 'active-server';
     this.quotaPersistenceAccountScope =
       params.quotaPersistenceAccountScope === undefined
@@ -1069,9 +998,6 @@ export class ConnectedServiceQuotasCoordinator {
     if (!Number.isFinite(pid) || pid <= 0) return;
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
     const agentId = typeof params.agentId === 'string' ? params.agentId.trim() : '';
-    if (sessionId) {
-      this.runtimeAccountIdentities.invalidateSession(sessionId);
-    }
     this.runtimeRegistry.registerTarget({
       pid,
       ...(sessionId ? { sessionId } : {}),
@@ -1094,27 +1020,17 @@ export class ConnectedServiceQuotasCoordinator {
     if (!Number.isFinite(pid) || pid <= 0) return;
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
     if (!sessionId) return;
-    const previousSessionId = params.soleSessionOfProcess === true ? this.runtimeRegistry.getByPid(pid)?.sessionId : undefined;
-    const adopted = this.runtimeRegistry.adoptSessionId({
+    this.runtimeRegistry.adoptSessionId({
       pid,
       sessionId,
       ...(params.spawnTrackingKey ? { spawnTrackingKey: params.spawnTrackingKey } : {}),
       ...(params.soleSessionOfProcess === true ? { soleSessionOfProcess: true } : {}),
     });
-    if (!adopted) return;
-    if (previousSessionId && previousSessionId !== sessionId) {
-      this.runtimeAccountIdentities.invalidateSession(previousSessionId);
-    }
-    this.runtimeAccountIdentities.invalidateSession(sessionId);
   }
 
   public unregisterPid(pidRaw: number): void {
     const pid = Math.trunc(Number(pidRaw));
     if (!Number.isFinite(pid) || pid <= 0) return;
-    const target = this.runtimeRegistry.getByPid(pid);
-    if (target?.sessionId) {
-      this.runtimeAccountIdentities.invalidateSession(target.sessionId);
-    }
     this.runtimeRegistry.unregisterPid(pid);
   }
 
@@ -1896,441 +1812,8 @@ export class ConnectedServiceQuotasCoordinator {
     return Math.trunc(normalized * capped);
   }
 
-  private findSpawnTargetForSession(sessionIdRaw: string): SpawnTarget | null {
-    const sessionId = typeof sessionIdRaw === 'string' ? sessionIdRaw.trim() : '';
-    if (!sessionId) return null;
-    for (const target of this.runtimeRegistry.listQuotaTargets()) {
-      if (target.sessionId === sessionId) return target;
-    }
-    return null;
-  }
-
-  private async resolveSameAccountFanoutStrategy(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-  }>): Promise<ConnectedServiceSameAccountFanoutStrategy> {
-    const sourceTarget = this.findSpawnTargetForSession(input.sourceSessionId);
-    return normalizeConnectedServiceSameAccountFanoutStrategy(await this.sameAccountFanoutStrategyResolver({
-      agentId: sourceTarget?.agentId ?? null,
-      serviceId: input.serviceId,
-      sourceSessionId: input.sourceSessionId,
-      groupId: input.groupId,
-    }));
-  }
-
-  private resolveGroupGenerationForSession(input: Readonly<{
-    sessionId: string;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-  }>): number | null {
-    const target = this.findSpawnTargetForSession(input.sessionId);
-    if (!target) return null;
-    const binding = target.activeBindings.find((candidate) => (
-      candidate.serviceId === input.serviceId && candidate.groupId === input.groupId
-    ));
-    return normalizeNullableGeneration(binding?.groupGeneration);
-  }
-
-  private buildCurrentGroupGenerationBySessionId(input: Readonly<{
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-  }>): Map<string, number | null> {
-    const generations = new Map<string, number | null>();
-    for (const target of this.runtimeRegistry.listQuotaTargets()) {
-      const sessionId = typeof target.sessionId === 'string' ? target.sessionId.trim() : '';
-      if (!sessionId) continue;
-      const binding = target.activeBindings.find((candidate) => (
-        candidate.serviceId === input.serviceId && candidate.groupId === input.groupId
-      ));
-      generations.set(sessionId, normalizeNullableGeneration(binding?.groupGeneration));
-    }
-    return generations;
-  }
-
-  private hasActiveSpawnTargetForIdentity(entry: RuntimeAccountIdentityEntry): boolean {
-    const target = this.findSpawnTargetForSession(entry.sessionId);
-    if (!target) return false;
-    const bindings = extractActiveBindings(target);
-    return bindings.some((binding) => activeBindingMatchesRuntimeIdentity(binding, entry));
-  }
-
-  private buildSameAccountFanoutCandidateFromIdentity(
-    entry: RuntimeAccountIdentityEntry,
-    groupId: string,
-  ): SameAccountFanoutCandidateIdentity | null {
-    if (!this.hasActiveSpawnTargetForIdentity(entry)) return null;
-    const target = this.findSpawnTargetForSession(entry.sessionId);
-    return {
-      candidate: {
-        sessionId: entry.sessionId,
-        serviceId: entry.serviceId,
-        groupId: entry.groupId ?? groupId,
-        activeProfileId: entry.profileId,
-        groupGeneration: entry.groupGeneration,
-        ...(target?.agentId ? { agentId: target.agentId } : {}),
-      },
-      accountLabel: entry.accountLabel,
-      observedProfileId: entry.profileId,
-    };
-  }
-
-  private recordSameAccountFanoutDiagnostic(
-    reason: string,
-    event: ConnectedServiceQuotaCoordinatorDiagnostic['event'] = 'quota_work_suppressed',
-    retryAfterMs?: number,
-    diagnostic?: RuntimeIdentityFanoutSuppressionDiagnostic,
-    decisionTrace?: unknown,
-  ): void {
-    this.recordDiagnostic?.({
-      event,
-      phase: 'same_account_fanout',
-      reason,
-      ...(decisionTrace === undefined ? {} : { decisionTrace }),
-      ...(diagnostic?.sessionId ? { sessionId: diagnostic.sessionId } : {}),
-      ...(diagnostic?.expectedProviderAccountId === undefined
-        ? {}
-        : { expectedProviderAccountId: diagnostic.expectedProviderAccountId }),
-      ...(diagnostic?.actualProviderAccountId === undefined
-        ? {}
-        : { actualProviderAccountId: diagnostic.actualProviderAccountId }),
-      ...(diagnostic?.expectedProfileId === undefined ? {} : { expectedProfileId: diagnostic.expectedProfileId }),
-      ...(diagnostic?.actualProfileId === undefined ? {} : { actualProfileId: diagnostic.actualProfileId }),
-      ...(diagnostic?.expectedGroupId === undefined ? {} : { expectedGroupId: diagnostic.expectedGroupId }),
-      ...(diagnostic?.actualGroupId === undefined ? {} : { actualGroupId: diagnostic.actualGroupId }),
-      ...(diagnostic?.expectedGroupGeneration === undefined
-        ? {}
-        : { expectedGroupGeneration: normalizeNullableGeneration(diagnostic.expectedGroupGeneration) }),
-      ...(diagnostic?.actualGroupGeneration === undefined
-        ? {}
-        : { actualGroupGeneration: normalizeNullableGeneration(diagnostic.actualGroupGeneration) }),
-      ...(typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)
-        ? { retryAfterMs: Math.max(0, Math.trunc(retryAfterMs)) }
-        : {}),
-    });
-  }
-
-  private listActiveSameGroupFanoutCandidates(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-  }>): ActiveSameAccountFanoutCandidate[] {
-    const candidates: ActiveSameAccountFanoutCandidate[] = [];
-    for (const target of this.runtimeRegistry.listQuotaTargets()) {
-      const sessionId = readNonEmptyString(target.sessionId);
-      if (!sessionId || sessionId === input.sourceSessionId) continue;
-      const binding = target.activeBindings.find((candidate) => (
-        candidate.serviceId === input.serviceId && candidate.groupId === input.groupId
-      ));
-      if (!binding) continue;
-      const activeProfileId = readNonEmptyString(binding.profileId);
-      if (!activeProfileId) continue;
-      candidates.push({
-        sessionId,
-        serviceId: input.serviceId,
-        groupId: input.groupId,
-        activeProfileId,
-        ...(target.agentId ? { agentId: target.agentId } : {}),
-        groupGeneration: normalizeNullableGeneration(binding.groupGeneration),
-      });
-    }
-    return candidates.sort((left, right) => left.sessionId.localeCompare(right.sessionId));
-  }
-
-  private probeDiagnosticReason(result: Exclude<RuntimeAccountIdentityFanoutProbeResult, Readonly<{ status: 'exact' }>>): string {
-    const explicit = readNonEmptyString(result.reason);
-    if (explicit) return explicit;
-    switch (result.status) {
-      case 'generation_mismatch':
-        return 'same_account_fanout_candidate_stale_generation';
-      case 'inexact':
-        return 'same_account_fanout_runtime_identity_probe_inexact';
-      case 'failed':
-        return 'same_account_fanout_runtime_identity_probe_failed';
-      case 'missing':
-      case 'unavailable':
-        return 'same_account_fanout_no_live_identity';
-    }
-  }
-
-  /**
-   * Diagnostic trace for a dual-source suppression: BOTH the live runtime-identity probe and the
-   * durable persisted-materialization-identity fallback failed to prove same-account membership.
-   * Only recorded when a persisted reader is configured (otherwise only the probe was tried).
-   */
-  private buildDualProofFanoutDecisionTrace(): unknown {
-    if (!this.readPersistedSessionAccountIdentity) return undefined;
-    return {
-      proofSource: 'runtime_identity_probe',
-      proofSourcesTried: ['runtime_identity_probe', 'persisted_materialization_identity'] as const,
-    };
-  }
-
-  /**
-   * Durable same-account fanout fallback (`provider_account_id` strategy / codex): when the live
-   * runtime-identity probe cannot VERIFY a sibling's account (unavailable/inexact — never a verified
-   * mismatch), prove same-account membership from the candidate's PERSISTED materialization identity +
-   * persisted credential provider-account id. On a match the retained entry is recorded into the
-   * runtime identity index so the (cold, post-restart) index re-warms, and the sibling is routed to
-   * the switch. Returns null when no durable proof is available.
-   */
-  private async attemptColdPersistedFanoutFallback(input: Readonly<{
-    candidate: ActiveSameAccountFanoutCandidate;
-    strategy: ConnectedServiceSameAccountFanoutStrategy;
-    providerAccountId?: string | null;
-  }>): Promise<SameAccountFanoutCandidateIdentity | null> {
-    if (input.strategy !== 'provider_account_id') return null;
-    const providerAccountId = readNonEmptyString(input.providerAccountId);
-    if (!providerAccountId) return null;
-    const reader = this.readPersistedSessionAccountIdentity;
-    if (!reader) return null;
-    let identity: Awaited<ReturnType<PersistedSessionAccountIdentityReader>>;
-    try {
-      identity = await reader({
-        sessionId: input.candidate.sessionId,
-        serviceId: input.candidate.serviceId,
-        groupId: input.candidate.groupId,
-        profileId: input.candidate.activeProfileId,
-        expectedGroupGeneration: input.candidate.groupGeneration,
-      });
-    } catch {
-      return null;
-    }
-    if (!identity) return null;
-    const matched = persistedSessionAccountIdentityMatchesFailingAccount({
-      identity,
-      serviceId: input.candidate.serviceId,
-      groupId: input.candidate.groupId,
-      providerAccountId,
-      candidate: {
-        serviceId: input.candidate.serviceId,
-        groupId: input.candidate.groupId,
-        groupGeneration: input.candidate.groupGeneration,
-      },
-    });
-    if (!matched) return null;
-    const retained: RuntimeAccountIdentityRecordInput = {
-      sessionId: input.candidate.sessionId,
-      serviceId: input.candidate.serviceId,
-      groupId: input.candidate.groupId,
-      profileId: input.candidate.activeProfileId,
-      providerAccountId,
-      accountLabel: null,
-      observedAtMs: this.now(),
-      source: 'persisted_materialization_identity',
-      proofStrength: 'exact',
-      groupGeneration: input.candidate.groupGeneration,
-    };
-    this.runtimeAccountIdentities.record(retained);
-    this.recordSameAccountFanoutDiagnostic(
-      'same_account_fanout_retained_via_persisted_materialization_identity',
-      'quota_work_deferred',
-      undefined,
-      {
-        sessionId: input.candidate.sessionId,
-        expectedProviderAccountId: providerAccountId,
-        expectedProfileId: input.candidate.activeProfileId,
-        expectedGroupId: input.candidate.groupId,
-        expectedGroupGeneration: input.candidate.groupGeneration,
-      },
-      { proofSource: 'persisted_materialization_identity' },
-    );
-    return {
-      candidate: input.candidate,
-      accountLabel: null,
-      observedProfileId: input.candidate.activeProfileId,
-    };
-  }
-
-  private async probeSameAccountFanoutCandidate(input: Readonly<{
-    candidate: ActiveSameAccountFanoutCandidate;
-    strategy: ConnectedServiceSameAccountFanoutStrategy;
-    providerAccountId?: string | null;
-  }>): Promise<SameAccountFanoutCandidateIdentity | null> {
-    const reader = this.readRuntimeAccountIdentityForFanout;
-    if (!reader) {
-      this.recordSameAccountFanoutDiagnostic('same_account_fanout_no_live_identity');
-      return null;
-    }
-    this.recordSameAccountFanoutDiagnostic('same_account_fanout_identity_index_cold');
-    let result: RuntimeAccountIdentityFanoutProbeResult;
-    try {
-      result = await reader({
-        sessionId: input.candidate.sessionId,
-        agentId: input.candidate.agentId ?? null,
-        serviceId: input.candidate.serviceId,
-        groupId: input.candidate.groupId,
-        expectedProfileId: input.candidate.activeProfileId,
-        expectedGroupGeneration: input.candidate.groupGeneration,
-        reason: 'same_provider_account_exhausted',
-      });
-    } catch {
-      // The live probe threw (unavailable) — NOT a verified mismatch, so the durable persisted
-      // materialization identity may still prove same-account membership.
-      const fallback = await this.attemptColdPersistedFanoutFallback(input);
-      if (fallback) return fallback;
-      this.recordSameAccountFanoutDiagnostic(
-        'same_account_fanout_runtime_identity_probe_failed',
-        'quota_work_suppressed',
-        undefined,
-        undefined,
-        this.buildDualProofFanoutDecisionTrace(),
-      );
-      return null;
-    }
-    if (result.status !== 'exact') {
-      // Unverifiable probe (unavailable/inexact/missing/failed/generation_mismatch) — never a VERIFIED
-      // account mismatch (that only comes from an `exact` probe below and is an authoritative veto).
-      // Attempt the durable persisted-identity fallback before suppressing.
-      const fallback = await this.attemptColdPersistedFanoutFallback(input);
-      if (fallback) return fallback;
-      this.recordSameAccountFanoutDiagnostic(
-        this.probeDiagnosticReason(result),
-        'quota_work_suppressed',
-        undefined,
-        undefined,
-        this.buildDualProofFanoutDecisionTrace(),
-      );
-      return null;
-    }
-
-    const match = resolveRuntimeAccountIdentityFanoutMatch({
-      strategy: input.strategy,
-      providerAccountId: input.providerAccountId,
-      candidate: {
-        sessionId: input.candidate.sessionId,
-        serviceId: input.candidate.serviceId,
-        groupId: input.candidate.groupId,
-        profileId: input.candidate.activeProfileId,
-        groupGeneration: input.candidate.groupGeneration,
-      },
-      result,
-      observedAtMs: this.now(),
-    });
-    if (match.status === 'suppressed') {
-      this.recordSameAccountFanoutDiagnostic(match.reason, 'quota_work_suppressed', undefined, match.diagnostic);
-      return null;
-    }
-    if (input.strategy === 'provider_account_id') {
-      this.runtimeAccountIdentities.record(match.entry);
-    }
-    return {
-      candidate: input.candidate,
-      accountLabel: match.accountLabel,
-      observedProfileId: match.observedProfileId,
-    };
-  }
-
-  private async resolveSameAccountFanoutCandidates(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    strategy: ConnectedServiceSameAccountFanoutStrategy;
-    providerAccountId?: string | null;
-    sourceGroupGeneration?: number | null;
-  }>): Promise<SameAccountFanoutCandidateIdentity[]> {
-    const currentGroupGenerationBySessionId = this.buildCurrentGroupGenerationBySessionId({
-      serviceId: input.serviceId,
-      groupId: input.groupId,
-    });
-    const indexedCandidates = input.strategy === 'provider_account_id'
-      ? resolveSessionsSharingProviderAccount(this.runtimeAccountIdentities, {
-        serviceId: input.serviceId,
-        groupId: input.groupId,
-        providerAccountId: input.providerAccountId ?? '',
-        excludeSessionId: input.sourceSessionId,
-        currentGroupGenerationBySessionId,
-      }).filter((entry) => this.hasActiveSpawnTargetForIdentity(entry))
-      : [];
-    const indexedSessionIds = new Set(indexedCandidates.map((entry) => entry.sessionId));
-    const activeCandidates = this.listActiveSameGroupFanoutCandidates({
-      sourceSessionId: input.sourceSessionId,
-      serviceId: input.serviceId,
-      groupId: input.groupId,
-    }).filter((candidate) => {
-      if (indexedSessionIds.has(candidate.sessionId)) return false;
-      if (input.strategy !== 'shared_group_auth_surface') return true;
-      const sourceGeneration = normalizeNullableGeneration(input.sourceGroupGeneration)
-        ?? currentGroupGenerationBySessionId.get(input.sourceSessionId)
-        ?? null;
-      const candidateGeneration = normalizeNullableGeneration(candidate.groupGeneration);
-      const reason = sourceGeneration === null || candidateGeneration === null
-        ? 'registry_binding_missing_group_generation'
-        : candidateGeneration !== sourceGeneration ? 'registry_binding_group_generation_mismatch' : null;
-      if (!reason) return true;
-      this.recordSameAccountFanoutDiagnostic(reason, 'quota_work_suppressed', undefined, {
-        sessionId: candidate.sessionId,
-        expectedProfileId: candidate.activeProfileId,
-        actualProfileId: candidate.activeProfileId,
-        expectedGroupId: input.groupId,
-        actualGroupId: candidate.groupId,
-        expectedGroupGeneration: sourceGeneration,
-        actualGroupGeneration: candidateGeneration,
-      });
-      return false;
-    });
-    if (activeCandidates.length === 0 && indexedCandidates.length === 0) {
-      this.recordSameAccountFanoutDiagnostic('same_account_fanout_no_matching_sessions');
-      return [];
-    }
-
-    const matches: SameAccountFanoutCandidateIdentity[] = [];
-    for (const indexed of indexedCandidates) {
-      const candidate = this.buildSameAccountFanoutCandidateFromIdentity(indexed, input.groupId);
-      if (!candidate) continue;
-      if (!this.readRuntimeAccountIdentityForFanout) {
-        matches.push(candidate);
-        continue;
-      }
-      const probed = await this.probeSameAccountFanoutCandidate({
-        candidate: candidate.candidate,
-        strategy: input.strategy,
-        providerAccountId: input.providerAccountId,
-      });
-      if (probed) matches.push(probed);
-    }
-    if (!this.readRuntimeAccountIdentityForFanout && matches.length > 0) {
-      return matches;
-    }
-    for (const candidate of activeCandidates) {
-      const probed = await this.probeSameAccountFanoutCandidate({
-        candidate,
-        strategy: input.strategy,
-        providerAccountId: input.providerAccountId,
-      });
-      if (probed) matches.push(probed);
-    }
-    if (matches.length === 0) {
-      this.recordSameAccountFanoutDiagnostic('same_account_fanout_no_matching_sessions');
-    }
-    return matches;
-  }
-
-  private shouldCoalesceSameAccountFanout(input: Readonly<{
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    providerAccountId: string;
-    resetAtMs: number | null;
-    now: number;
-  }>): boolean {
-    const key = JSON.stringify([input.serviceId, input.groupId.trim(), input.providerAccountId]);
-    const windows = this.sameAccountFanoutAtByKey.get(key) ?? [];
-    const retained = windows.find(window => sameProviderAccountUsageResetClock(window.firstResetAtMs, input.resetAtMs));
-    if (retained) {
-      if (input.now - retained.lastFanoutAtMs < this.sameAccountFanoutMinIntervalMs) {
-        this.recordDiagnostic?.({
-          event: 'quota_work_suppressed',
-          phase: 'same_account_fanout',
-          reason: 'same_provider_account_exhaustion_coalesced',
-        });
-        return true;
-      }
-      retained.lastFanoutAtMs = input.now;
-    } else {
-      windows.push({ firstResetAtMs: input.resetAtMs, lastFanoutAtMs: input.now });
-      this.sameAccountFanoutAtByKey.set(key, windows);
-    }
-    return false;
+  private recordSameAccountFanoutDiagnostic(reason: string): void {
+    this.recordDiagnostic?.({ event: 'quota_work_suppressed', phase: 'same_account_fanout', reason });
   }
 
   private checkQuotaWorkGate(phase: QuotaWorkPhase): DaemonServerWorkGateResult {
@@ -2346,124 +1829,6 @@ export class ConnectedServiceQuotasCoordinator {
         : {}),
     });
     return result;
-  }
-
-  public recordRuntimeAccountIdentityFromSnapshot(
-    input: RuntimeAccountIdentityRecordInput,
-  ): RuntimeAccountIdentityRecordResult {
-    // Identity index entries are keyed by the canonical qualified service key: every consumer
-    // (fanout lookup, spawn-target binding match, persisted reconciliation) projects ingress
-    // through the canonical key, so a released scalar ingress must be canonicalized here at the
-    // single record owner instead of storing a second, scalar-keyed identity family.
-    const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(
-      input.serviceId,
-    );
-    return this.runtimeAccountIdentities.record({
-      ...input,
-      serviceId: service
-        ? buildQualifiedPluginContributionKey(service)
-        : input.serviceId,
-    });
-  }
-
-  public invalidateRuntimeAccountIdentityForSession(sessionId: string): void {
-    this.runtimeAccountIdentities.invalidateSession(sessionId);
-  }
-
-  public async recordAccountExhaustionAndFanout(input: Readonly<{
-    sourceSessionId: string;
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    exhaustedProfileId: string;
-    providerAccountId?: string | null;
-    sourceGroupGeneration?: number | null;
-    resetAtMs: number | null;
-    reason: 'usage_limit';
-    committedGeneration?: ConnectedServiceAuthGroupCommittedGenerationFact | null;
-    sourceRequiresConvergence?: boolean;
-    resolvedFanoutStrategy?: ConnectedServiceSameAccountFanoutStrategy;
-  }>): Promise<Readonly<{
-    status: 'recorded';
-    fanoutCandidates: number;
-    fanoutRequests: number;
-  }>> {
-    const authGroupSwitchCoordinator = this.authGroupSwitchCoordinator;
-    if (!authGroupSwitchCoordinator) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: 0 };
-    }
-    const sourceSessionId = typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim() : '';
-    const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId);
-    const groupId = typeof input.groupId === 'string' ? input.groupId.trim() : '';
-    const providerAccountId = typeof input.providerAccountId === 'string' ? input.providerAccountId.trim() : '';
-    if (!serviceId || !sourceSessionId || !groupId) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: 0 };
-    }
-    const committedGeneration = input.committedGeneration ?? null;
-    if (
-      committedGeneration?.decisionCommittedTarget.serviceId !== serviceId
-      || committedGeneration.decisionCommittedTarget.groupId !== groupId
-    ) {
-      this.recordSameAccountFanoutDiagnostic('hard_limit_committed_generation_missing');
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: 0 };
-    }
-    const generationTargets = this.listCommittedGenerationTargetsForGroup({
-      serviceId,
-      groupId,
-      sourceSessionId,
-      sourceProfileId: input.exhaustedProfileId,
-      includeSource: input.sourceRequiresConvergence !== false,
-    });
-    const applyCommittedGeneration = async (): Promise<number> => await this.applyCommittedAuthGroupGeneration({
-      committedGeneration,
-      reason: 'same_provider_account_exhausted',
-      targets: generationTargets,
-    });
-    const strategy = input.resolvedFanoutStrategy ?? await this.resolveSameAccountFanoutStrategy({
-      sourceSessionId,
-      serviceId,
-      groupId,
-    });
-    if (strategy === 'none') {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: await applyCommittedGeneration() };
-    }
-    if (strategy === 'provider_account_id' && !providerAccountId) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: await applyCommittedGeneration() };
-    }
-
-    const candidates = await this.resolveSameAccountFanoutCandidates({
-      sourceSessionId,
-      serviceId,
-      groupId,
-      strategy,
-      providerAccountId,
-      sourceGroupGeneration: input.sourceGroupGeneration,
-    });
-    if (candidates.length === 0) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: await applyCommittedGeneration() };
-    }
-
-    const now = Math.max(0, Math.trunc(this.now()));
-    if (this.shouldCoalesceSameAccountFanout({
-      serviceId,
-      groupId,
-      providerAccountId: strategy === 'provider_account_id'
-        ? providerAccountId
-        : `shared_group_auth_surface:${groupId}`,
-      resetAtMs: input.resetAtMs,
-      now,
-    })) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: await applyCommittedGeneration() };
-    }
-
-    for (const { candidate } of candidates) {
-      this.runtimeAccountIdentities.invalidateSession(candidate.sessionId);
-    }
-    const fanoutRequests = await applyCommittedGeneration();
-    return {
-      status: 'recorded',
-      fanoutCandidates: candidates.length,
-      fanoutRequests,
-    };
   }
 
   private listCommittedGenerationTargetsForGroup(input: Readonly<{
@@ -2628,98 +1993,40 @@ export class ConnectedServiceQuotasCoordinator {
     return 0;
   }
 
-  public async recordRuntimeUsageLimitExhaustionAndFanout(input: Readonly<{
+  public async applyCommittedRuntimeUsageLimitGeneration(input: Readonly<{
     sourceSessionId: string;
     serviceId: ConnectedAccountServiceKey;
     groupId: string | null;
     exhaustedProfileId: string | null;
-    resetAtMs: number | null;
-    sourceProviderAccountId?: string | null;
-    sourceAccountLabel?: string | null;
-    sourceGroupGeneration?: number | null;
     committedGeneration?: ConnectedServiceAuthGroupCommittedGenerationFact | null;
     sourceRequiresConvergence?: boolean;
-  }>): Promise<Readonly<{
-    status: 'recorded';
-    fanoutCandidates: number;
-    fanoutRequests: number;
-  }>> {
-    const sourceSessionId = typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim() : '';
+  }>): Promise<number> {
+    if (!this.authGroupSwitchCoordinator) return 0;
+    const sourceSessionId = input.sourceSessionId.trim();
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(input.serviceId);
-    const groupId = typeof input.groupId === 'string' ? input.groupId.trim() : '';
-    const exhaustedProfileId = typeof input.exhaustedProfileId === 'string' ? input.exhaustedProfileId.trim() : '';
-    if (!serviceId || !sourceSessionId || !groupId || !exhaustedProfileId) {
-      return { status: 'recorded', fanoutCandidates: 0, fanoutRequests: 0 };
+    const groupId = input.groupId?.trim();
+    const sourceProfileId = input.exhaustedProfileId?.trim();
+    if (!serviceId || !sourceSessionId || !groupId || !sourceProfileId) return 0;
+
+    const committedGeneration = input.committedGeneration;
+    if (
+      committedGeneration?.decisionCommittedTarget.serviceId !== serviceId
+      || committedGeneration.decisionCommittedTarget.groupId !== groupId
+    ) {
+      this.recordSameAccountFanoutDiagnostic('hard_limit_committed_generation_missing');
+      return 0;
     }
 
-    const strategy = await this.resolveSameAccountFanoutStrategy({
-      sourceSessionId,
-      serviceId,
-      groupId,
-    });
-    if (strategy === 'shared_group_auth_surface') {
-      return await this.recordAccountExhaustionAndFanout({
+    return await this.applyCommittedAuthGroupGeneration({
+      committedGeneration,
+      reason: 'same_provider_account_exhausted',
+      targets: this.listCommittedGenerationTargetsForGroup({
+        serviceId,
+        groupId,
         sourceSessionId,
-        serviceId,
-        groupId,
-        exhaustedProfileId,
-        sourceGroupGeneration: input.sourceGroupGeneration,
-        providerAccountId: '',
-        resetAtMs: input.resetAtMs,
-        reason: 'usage_limit',
-        committedGeneration: input.committedGeneration,
-        sourceRequiresConvergence: input.sourceRequiresConvergence,
-        resolvedFanoutStrategy: strategy,
-      });
-    }
-
-    const sourceProviderAccountId = typeof input.sourceProviderAccountId === 'string'
-      ? input.sourceProviderAccountId.trim()
-      : '';
-    if (!sourceProviderAccountId) {
-      return await this.recordAccountExhaustionAndFanout({
-        sourceSessionId,
-        serviceId,
-        groupId,
-        exhaustedProfileId,
-        resetAtMs: input.resetAtMs,
-        reason: 'usage_limit',
-        committedGeneration: input.committedGeneration,
-        sourceRequiresConvergence: input.sourceRequiresConvergence,
-        resolvedFanoutStrategy: strategy,
-      });
-    }
-    const sourceGroupGeneration = normalizeNullableGeneration(input.sourceGroupGeneration)
-      ?? this.resolveGroupGenerationForSession({
-        sessionId: sourceSessionId,
-        serviceId,
-        groupId,
-      });
-    this.runtimeAccountIdentities.record({
-      sessionId: sourceSessionId,
-      serviceId,
-      groupId,
-      profileId: exhaustedProfileId,
-      providerAccountId: sourceProviderAccountId,
-      accountLabel: typeof input.sourceAccountLabel === 'string' && input.sourceAccountLabel.trim()
-        ? input.sourceAccountLabel.trim()
-        : null,
-      observedAtMs: Math.max(0, Math.trunc(this.now())),
-      source: 'runtime_auth_failure_report',
-      proofStrength: 'exact',
-      groupGeneration: sourceGroupGeneration,
-    });
-    return await this.recordAccountExhaustionAndFanout({
-      sourceSessionId,
-      serviceId,
-      groupId,
-      exhaustedProfileId,
-      providerAccountId: sourceProviderAccountId,
-      resetAtMs: input.resetAtMs,
-      reason: 'usage_limit',
-      committedGeneration: input.committedGeneration,
-      sourceRequiresConvergence: input.sourceRequiresConvergence,
-      resolvedFanoutStrategy: strategy,
+        sourceProfileId,
+        includeSource: input.sourceRequiresConvergence !== false,
+      }),
     });
   }
 
@@ -3348,8 +2655,6 @@ export class ConnectedServiceQuotasCoordinator {
   public disposeInBandQuotaPersistence(): void {
     this.inBandQuotaPersistenceScheduler.dispose();
     this.qualifiedQuotaScheduleByKey.clear();
-    this.runtimeAccountIdentities.clear();
-    this.sameAccountFanoutAtByKey.clear();
   }
 
   private async flushInBandQuotaPersistencePayload(payload: InBandQuotaPersistencePayload): Promise<void> {

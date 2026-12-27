@@ -721,7 +721,7 @@ describe('startDaemonRuntimeBootstrap', () => {
     });
   });
 
-  it.each(['exact', 'legacy_unfenced', 'delayed_session', 'delayed_credential', 'failed_session'] as const)('admits only exact persisted fanout proof without a guessed local cutoff (%s)', async (scenario) => {
+  it('dispatches the committed Pool generation without reading sibling account proof', async () => {
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
@@ -729,24 +729,28 @@ describe('startDaemonRuntimeBootstrap', () => {
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
       ref: { service, accountId: 'work' },
       authenticationModeId: 'oauth',
-      revisionSemantics: scenario === 'legacy_unfenced' ? 'legacy_unfenced' : 'revisioned',
-      credentialRevision: scenario === 'legacy_unfenced' ? null : 'csr_0123456789ABCDEFGHJKMNPQRS',
+      revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       configurationRevision: null,
       content: sealQualifiedConnectedAccountContentEnvelope({
         kind: 'credential', accountMode: 'plain',
-        payload: { v: 1, values: { accessToken: 'access', refreshToken: 'refresh', providerAccountId: 'provider-account' } },
+        payload: { v: 1, values: { accessToken: 'access', refreshToken: 'refresh', providerAccountId: 'different-account' } },
         randomBytes,
       }),
-      metadata: { scopes: [], providerIdentity: { accountId: 'provider-account' } },
+      metadata: { scopes: [], providerIdentity: { accountId: 'different-account' } },
     });
+    const sessionRead = Promise.withResolvers<'sibling proof requested'>();
+    const releaseSession = Promise.withResolvers<void>();
     sessionsHttp.fetchSessionByIdCompat.mockImplementation(async () => {
-      if (scenario === 'failed_session') throw new Error('session HTTP unavailable');
-      if (scenario === 'delayed_session') await new Promise((resolve) => setTimeout(resolve, 3_000));
+      sessionRead.resolve('sibling proof requested');
+      await releaseSession.promise;
       return createSessionNotificationContextFixture('session-1');
     });
-    qualifiedConnectedAccountApi.readCredential.mockImplementation(async () => {
-      if (scenario === 'delayed_credential') await new Promise((resolve) => setTimeout(resolve, 3_000));
-      return snapshot;
+    qualifiedConnectedAccountApi.readCredential.mockResolvedValue(snapshot);
+    const dispatched = Promise.withResolvers<'generation dispatched'>();
+    const consumeCommittedAuthGroupGeneration = vi.fn(async () => {
+      dispatched.resolve('generation dispatched');
+      return { acknowledgeable: true, outcome: 'adopted_current' as const, appliedSessionCount: 1 };
     });
     const result = await startDaemonRuntimeBootstrap({
       nativeAccountSettingsReady: Promise.resolve(true),
@@ -780,6 +784,7 @@ describe('startDaemonRuntimeBootstrap', () => {
       connectedServicesRestartRequestedSessions: new Set(),
       trackedSessionsByKey: new Map(),
       ...createQualifiedV4RuntimeFixture(),
+      consumeCommittedAuthGroupGeneration,
       connectedServiceAuthGroupPreTurnSwitchCoordinator: {
         ...healthSwitchContext,
         switchBeforeTurn: vi.fn(async () => ({
@@ -804,33 +809,63 @@ describe('startDaemonRuntimeBootstrap', () => {
         fallbackProfileId: 'backup', generation: 1,
       }]) },
     });
+    coordinator.registerSpawnTarget({
+      pid: 124, sessionId: 'other-pool', agentId: 'codex',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'openai-codex': { source: 'connected', selection: 'group', groupId: 'other' },
+      } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+        kind: 'group', serviceId: 'openai-codex', groupId: 'other', activeProfileId: 'work',
+        fallbackProfileId: 'backup', generation: 1,
+      }]) },
+    });
+    coordinator.registerSpawnTarget({
+      pid: 125, sessionId: 'source', agentId: 'codex',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'openai-codex': { source: 'connected', selection: 'group', groupId: 'team' },
+      } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+        kind: 'group', serviceId: 'openai-codex', groupId: 'team', activeProfileId: 'work',
+        fallbackProfileId: 'backup', generation: 1,
+      }]) },
+    });
     // Account HTTP currentness is unavailable at the live transport boundary; internal
     // identity matching and the persisted credential resolver remain real.
     const currentnessRead = vi.spyOn(await import('@/api/client/connectedServiceCredentialApi'), 'fetchAccountEncryptionCurrentness')
       .mockRejectedValue(new Error('live session transport unavailable'));
-    vi.useFakeTimers();
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const committedGeneration = buildConnectedServiceAuthGroupCommittedGenerationFact({
+      decisionId: 'usage-limit', provenance: 'hard_limit',
+      decisionCommittedTarget: { serviceId, groupId: 'team', profileId: 'backup', generation: 2 },
+    });
+    const recovery = coordinator.applyCommittedRuntimeUsageLimitGeneration({
+      sourceSessionId: 'source', serviceId, groupId: 'team', exhaustedProfileId: 'work',
+      sourceRequiresConvergence: false,
+      committedGeneration,
+    });
     try {
-      const serviceId = 'happier.agent.codex/openai-codex';
-      const fanout = coordinator.recordAccountExhaustionAndFanout({
-        sourceSessionId: 'source', serviceId, groupId: 'team', exhaustedProfileId: 'work',
-        providerAccountId: 'provider-account', resetAtMs: null, reason: 'usage_limit',
-        resolvedFanoutStrategy: 'provider_account_id', sourceRequiresConvergence: false,
-        committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
-          decisionId: 'persisted-proof-test', provenance: 'hard_limit',
-          decisionCommittedTarget: { serviceId, groupId: 'team', profileId: 'backup', generation: 2 },
-        }),
-      });
-      await vi.advanceTimersByTimeAsync(3_000);
-      await expect(fanout).resolves.toMatchObject({
-        status: 'recorded', fanoutCandidates: scenario === 'exact' || scenario.startsWith('delayed_') ? 1 : 0,
-      });
+      expect(await Promise.race([
+        dispatched.promise,
+        sessionRead.promise,
+        recovery.then(() => 'recovery finished without dispatch'),
+      ])).toBe('generation dispatched');
+      await recovery;
+      expect(consumeCommittedAuthGroupGeneration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        committedGeneration,
+        sessions: [{ sessionId: 'session-1', activity: 'live', fromProfileId: 'work' }],
+      }));
+      expect(sessionsHttp.fetchSessionByIdCompat).not.toHaveBeenCalled();
+      expect(currentnessRead).not.toHaveBeenCalled();
+      expect(qualifiedConnectedAccountApi.readCredential).not.toHaveBeenCalled();
     } finally {
+      releaseSession.resolve();
+      await recovery;
       currentnessRead.mockRestore();
       coordinator.disposeInBandQuotaPersistence();
     }
   });
 
-  it('wires exact live runtime identity reader into connected-service quota fanout', async () => {
+  it('shares the daemon Account usage store with the quota coordinator', async () => {
     stubQuotaFeatureHttp(true);
     vi.stubEnv('HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED', 'false');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'false');
@@ -883,9 +918,6 @@ describe('startDaemonRuntimeBootstrap', () => {
 
     expect(logger.warn.mock.calls).toEqual([]);
     expect(result.connectedServiceQuotasCoordinator).not.toBeNull();
-    expect((result.connectedServiceQuotasCoordinator as unknown as {
-      readRuntimeAccountIdentityForFanout?: unknown;
-    }).readRuntimeAccountIdentityForFanout).toEqual(expect.any(Function));
     expect((result.connectedServiceQuotasCoordinator as unknown as {
       accountUsageStore?: unknown;
     }).accountUsageStore).toBe(providerAccountUsageStore);

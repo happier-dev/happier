@@ -73,13 +73,11 @@ import type { DaemonSessionMutationCustody } from '../connectedServices/usageLim
 import { resolveConnectedServiceQuotasDaemonOptions } from '../connectedServices/quotas/resolveConnectedServiceQuotasDaemonOptions';
 import { resolveConnectedServicesQuotasDaemonEnabled } from '../connectedServices/quotas/resolveConnectedServicesQuotasDaemonEnabled';
 import { startConnectedServiceQuotasLoop } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
-import { createConnectedServiceRuntimeIdentityFanoutReader } from '../connectedServices/quotas/identity/readConnectedServiceRuntimeIdentityForQuotaFanout';
 import {
   resolveConnectedServiceCredentialResolutions,
 } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
 import { computeConnectedServiceAccessTokenFingerprint } from '../connectedServices/refresh/credentialFreshness/tokenFingerprint';
 import { readConnectedServiceCredentialProviderAccountId } from '../connectedServices/shared/connectedServiceCredentialRecord';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { applyConnectedServiceRefreshToSessions } from './connectedServiceRefreshSessionNotifications';
@@ -1059,53 +1057,6 @@ export async function startDaemonConnectedServiceRuntime(
       authGroupSwitchCoordinator: params.connectedServiceAuthGroupPreTurnSwitchCoordinator,
       consumeCommittedAuthGroupGeneration: params.consumeCommittedAuthGroupGeneration ?? null,
       predictiveSwitchGuard: params.connectedServicePredictiveSwitchGuard ?? null,
-      sameAccountFanoutStrategyResolver: async ({ agentId }) => {
-        const catalogAgentId = typeof agentId === 'string' && agentId.trim()
-          ? agentId.trim() as CatalogAgentId
-          : null;
-        // The host already requires an exact runtime/persisted account-identity
-        // proof before fanout. That proof, not an Agent-authored strategy flag,
-        // is the authority for applying same-account quota state.
-        return catalogAgentId ? 'provider_account_id' : 'none';
-      },
-      readRuntimeAccountIdentityForFanout: createConnectedServiceRuntimeIdentityFanoutReader({
-        credentials: params.credentials,
-      }),
-      // Durable same-account fanout fallback (codex): when the live runtime-identity probe cannot
-      // verify a sibling's account, prove it from PERSISTED artifacts that survive daemon restarts —
-      // the session's persisted metadata (canonical session read proves durability) plus the persisted
-      // profile's credential provider-account id (canonical resolver). The canonical transports
-      // own their request lifetimes; the quota fanout owner suppresses candidates on read failure.
-      readPersistedSessionAccountIdentity: async (input) => {
-        const token = typeof params.credentials.token === 'string' ? params.credentials.token.trim() : '';
-        if (!token) return null;
-        // Require durable evidence the session persists (canonical session read) before trusting a
-        // persisted-identity fanout proof; do NOT introduce a second metadata reader.
-        const persistedSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId: input.sessionId });
-        if (!persistedSession) return null;
-        // The native credential projection takes a scalar binding and delegates to the current
-        // qualified credential reader. Only its binding/map lookup uses the scalar id; the
-        // returned proof keeps the qualified identity.
-        const legacyServiceId = resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(input.serviceId);
-        if (!legacyServiceId) return null;
-        const byServiceId = await resolveConnectedServiceCredentialResolutions({
-          credentials: params.credentials,
-          api: params.api,
-          bindings: [{ serviceId: legacyServiceId, profileId: input.profileId }],
-        });
-        const resolution = byServiceId.get(legacyServiceId) ?? null;
-        if (resolution?.revisionSemantics !== 'revisioned') return null;
-        const record = resolution.record;
-        const providerAccountId = readConnectedServiceCredentialProviderAccountId(record);
-        if (!providerAccountId) return null;
-        return {
-          providerAccountId,
-          serviceId: input.serviceId,
-          groupId: input.groupId,
-          profileId: input.profileId,
-          groupGeneration: input.expectedGroupGeneration,
-        };
-      },
       now: () => Date.now(),
       randomBytes: (length) => randomBytes(length),
       }),
