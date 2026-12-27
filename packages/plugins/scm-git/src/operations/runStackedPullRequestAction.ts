@@ -16,11 +16,11 @@ import type {
   ScmRemoteResponse,
   ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
-import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome } from '@happier-dev/plugin-sdk/scm';
+import { SCM_OPERATION_ERROR_CODES, normalizeScmOperationOutcome, resolveScmReviewBranchPushTarget } from '@happier-dev/plugin-sdk/scm';
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
-import { readFollowedReviewBranch, resolvePullRequestHeadBranch } from '../reviewBranch.js';
+import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { gitBranchCreate } from './branchOperations.js';
 import { gitCommitCreate } from './commitOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
@@ -179,7 +179,7 @@ export function createGitRunStackedPullRequestAction(
                 ? await readSnapshot({ context })
                 : null;
             // A review folder's commits belong to the branch it follows; a pull request into that branch has no source.
-            if (requestedBaseBranch && preflightSnapshot && readFollowedReviewBranch(preflightSnapshot)
+            if (requestedBaseBranch && preflightSnapshot && resolveScmReviewBranchPushTarget(preflightSnapshot)
                 && resolvePullRequestHeadBranch(preflightSnapshot, requestedHeadBranch) === requestedBaseBranch) {
                 const message = 'Create a feature branch before opening a pull request into the branch this review follows';
                 append({ kind: 'action_failed', message });

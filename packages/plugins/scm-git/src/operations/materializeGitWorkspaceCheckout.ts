@@ -11,6 +11,7 @@ import {
     hasForbiddenGitRefName,
     normalizeScmBranchSourceRef,
     normalizeWorktreeDisplayName,
+    reviewBranchNameFor,
     SCM_OPERATION_ERROR_CODES,
     type ScmOperationErrorCode,
     type ScmTransportIdentityV1,
@@ -29,7 +30,6 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
 import { trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
-import { reviewBranchNameFor } from '../reviewBranch.js';
 import { buildWorktreeTargetPath } from './worktreeName.js';
 import {
     GIT_WORKTREE_NAME_ATTEMPT_LIMIT,

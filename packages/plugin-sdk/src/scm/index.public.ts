@@ -19,6 +19,7 @@ export { SCM_COMMIT_MESSAGE_MAX_LENGTH } from './projections.js';
 export { SCM_COMMIT_PATCH_MAX_COUNT } from './projections.js';
 export { SCM_COMMIT_PATCH_MAX_LENGTH } from './projections.js';
 export { SCM_OPERATION_ERROR_CODES } from './projections.js';
+export { resolveScmReviewBranchPushTarget, reviewBranchNameFor } from './projections.js';
 export { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from './projections.js';
 export type { ScmBranchCheckoutRequest } from './projections.js';
 export type { ScmBranchCheckoutResponse } from './projections.js';

@@ -11,6 +11,9 @@ import { gitRemoteFetch, gitRemotePull, gitRemotePush } from './remoteOperations
 import { gitRemotePublish } from './publishOperations.js';
 import { getGitSnapshot } from '../repository.js';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { ScmRemoteRequestSchema, ScmStatusSnapshotRequestSchema } from '@happier-dev/protocol/scm';
+import { prepareScmApproval } from '../../../../protocol/src/actions/specs/scmApproval.js';
 
 const execFile = promisify(execFileCallback);
 async function git(cwd: string, ...args: string[]) {
@@ -101,6 +104,52 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
             expect(await git(writer, 'ls-remote', 'origin', 'refs/heads/lost-publish')).not.toBe('');
         });
     });
+    it.each([
+        { local: 'review/feature/auth', tracked: 'feature/auth', remote: 'origin' },
+        { local: 'review/feature/auth', tracked: 'feature/auth', remote: 'team/origin' },
+        { local: 'feature/auth', tracked: 'feature/auth', remote: 'origin' },
+        { local: 'untracked', tracked: null, remote: 'origin' },
+        { local: 'review/main', tracked: 'main', remote: 'origin' },
+    ])('reads the spoken push for $local on $remote and only updates the named remote ref', async ({ local, tracked, remote }) => {
+        await withRepository(async ({ cwd, context }) => {
+            if (remote !== 'origin') await git(cwd, 'remote', 'rename', 'origin', remote);
+            if (tracked && tracked !== 'main') await git(cwd, 'push', remote, `HEAD:refs/heads/${tracked}`);
+            await git(cwd, 'remote', 'set-head', remote, '--auto');
+            await git(cwd, 'checkout', '-b', local);
+            if (tracked) await git(cwd, 'branch', `--set-upstream-to=${remote}/${tracked}`);
+            const before = await git(cwd, 'ls-remote', '--heads', remote);
+            await git(cwd, 'commit', '--allow-empty', '-m', 'local change');
+            const head = await git(cwd, 'rev-parse', 'HEAD');
+            const spec = getActionSpec('scm.remote.push');
+            const prepared = await prepareScmApproval({
+                deps: { scmActionExecute: ({ input }) => {
+                    const request = ScmStatusSnapshotRequestSchema.parse(input);
+                    return runWithRealGitScmRuntime(() => getGitSnapshot({ context, request }));
+                } },
+                spec, input: { cwd }, context: { surface: 'voice' },
+            });
+
+            if (!tracked || tracked === 'main') {
+                expect(prepared).toMatchObject({ ok: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+                expect(await git(cwd, 'ls-remote', '--heads', remote)).toBe(before);
+                return;
+            }
+
+            expect(prepared).toMatchObject({ input: { remote, branch: tracked } });
+            if (!prepared || 'ok' in prepared) throw new Error('Push was not prepared');
+            const summary = spec.approvalPresentation?.summary;
+            expect(typeof summary === 'function' && summary(prepared.input, { scmRepository: prepared.repository }))
+                .toBe(`Push your commits in reader to ${remote}/${tracked}.`);
+            const { cwd: _cwd, ...input } = spec.inputSchema.parse(prepared.input);
+            const request = ScmRemoteRequestSchema.parse(input);
+            const result = await runWithRealGitScmRuntime(() => gitRemotePush({ context, request }));
+            expect(result).toMatchObject({ success: true, outcome: { effect: { remote, branch: tracked } } });
+            expect(await git(cwd, 'ls-remote', '--heads', remote)).toBe(
+                before.split('\n').map(line => line.endsWith(`\trefs/heads/${tracked}`) ? `${head}\trefs/heads/${tracked}` : line).join('\n'),
+            );
+        });
+    });
+
     // A review of a branch the person has checked out works on review/<name>, which follows <name> on the service.
     it.each([
         ['Push', { kind: 'push', request: {} }],
@@ -125,6 +174,17 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
             const review: ScmBackendContext = { ...context, cwd: folder, detection: { ...context.detection, rootPath: folder } };
             const ahead = async () => (await runWithRealGitScmRuntime(() => getGitSnapshot({ context: review }))).snapshot?.branch.ahead;
             expect(await ahead()).toBe(1);
+            if (kind === 'publish') {
+                const spec = getActionSpec('scm.remote.publish');
+                const prepared = await prepareScmApproval({
+                    deps: { scmActionExecute: ({ input }) => runWithRealGitScmRuntime(() =>
+                        getGitSnapshot({ context: review, request: ScmStatusSnapshotRequestSchema.parse(input) })) },
+                    spec, input: { cwd: folder }, context: { surface: 'voice' },
+                });
+                const summary = spec.approvalPresentation?.summary;
+                if (!prepared || 'ok' in prepared || typeof summary !== 'function') throw new Error('Publish was not prepared');
+                expect(summary(prepared.input, { scmRepository: prepared.repository })).toBe('Publish feature/auth in review to origin.');
+            }
 
             const response = await runWithRealGitScmRuntime(() => kind === 'publish' ? gitRemotePublish({ context: review, request })
                 : gitRemotePush({ context: review, request: kind === 'lease'

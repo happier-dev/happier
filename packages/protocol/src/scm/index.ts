@@ -826,6 +826,28 @@ export function readScmUpstreamTarget(branch: Readonly<{
   return branch?.upstreamTarget ?? parseScmUpstreamRef(branch?.upstream);
 }
 
+/** Local branch name used when a review follows a source branch checked out elsewhere. */
+export function reviewBranchNameFor(sourceBranch: string): string {
+  return `review/${sourceBranch}`;
+}
+
+/** Where the review's HEAD belongs when the request names no other destination. */
+export function resolveScmReviewBranchPushTarget(
+  snapshot: Pick<ScmWorkingSnapshot, 'repo' | 'branch'>,
+  request: Pick<ScmRemoteRequest, 'remote' | 'branch' | 'pushMode'> = {},
+): Readonly<{ remote: string; branch: string }> | null {
+  const { detached, head } = snapshot.branch;
+  const followed = readScmUpstreamTarget(snapshot.branch);
+  // A person's branch may track a differently named branch by choice. Only review/<name>
+  // stands for its followed branch, and reviews never implicitly push to the default branch.
+  if (detached || !followed?.branch || head !== reviewBranchNameFor(followed.branch)
+    || followed.branch === snapshot.repo.defaultBranch) return null;
+  if (request.pushMode === 'force_with_lease' || (request.remote && request.remote !== followed.remote)) return null;
+  const named = request.branch?.replace(/^refs\/heads\//, '');
+  return !named || named === followed.branch || named === head
+    ? { remote: followed.remote, branch: followed.branch } : null;
+}
+
 export function inferScmRemoteTarget(input: {
   upstream: string | null | undefined;
   upstreamTarget?: Readonly<{ remote: string; branch: string }>;

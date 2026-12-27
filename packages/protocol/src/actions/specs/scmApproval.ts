@@ -1,5 +1,5 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import { isDirectoryLikeScmPath, readScmUpstreamTarget, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
+import { isDirectoryLikeScmPath, readScmUpstreamTarget, resolveScmReviewBranchPushTarget, SCM_OPERATION_ERROR_CODES, ScmStatusSnapshotResponseSchema, type ScmSnapshotDetail, type ScmWorkingSnapshot } from '../../scm/index.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 import type { ActionSpec } from './definition.js';
 import { checkoutName } from './filesystemApprovalPresentation.js';
@@ -116,7 +116,14 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
     return refuse(SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, remotes.length
       ? `Name the remote: ${remotes.map(entry => entry.name).join(', ')}.` : 'This repository has no remote.');
   }
-  if (question === 'publishes') return { input: { ...operands, remote }, repository };
+  const review = resolveScmReviewBranchPushTarget(snapshot, {
+    remote: typeof operands.remote === 'string' ? operands.remote : undefined,
+    branch: typeof operands.branch === 'string' ? operands.branch : undefined,
+    pushMode: operands.pushMode === 'force_with_lease' ? 'force_with_lease' : undefined,
+  });
+  // A review folder publishes to the branch it follows, so that name is said.
+  if (question === 'publishes') return { input: { ...operands, remote }, repository: review ? { ...repository, branch: review.branch } : repository };
+  if (review) return { input: { ...operands, ...review }, repository };
   if (operands.remote === undefined && operands.branch === undefined && tracked?.branch !== head) {
     return refuse(SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED,
       'This branch has no branch of the same name on a remote yet. Publish it, or name the remote and the branch.');

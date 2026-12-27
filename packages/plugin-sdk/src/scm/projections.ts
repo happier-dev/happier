@@ -1426,5 +1426,6 @@ export type ScmReviewWorkspaceCurrentness =
 
 export { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 export { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
+export { resolveScmReviewBranchPushTarget, reviewBranchNameFor } from '@happier-dev/protocol/scm';
 export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from '@happier-dev/protocol/scm';
 export type { ScmSuggestionV1 } from '@happier-dev/protocol/scm';
