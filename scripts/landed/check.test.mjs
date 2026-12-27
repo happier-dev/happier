@@ -737,29 +737,50 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
 });
 
-test('runs slow core journeys with their own configuration', async t => {
+test('runs fast and slow core journeys with their own configurations', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
-  write('packages/tests/package.json', '{"name":"@happier-dev/tests"}');
+  write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: {
+    'test:core:fast': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.fast.config.ts',
+    'test:core:slow': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts',
+  } }));
   write('packages/tests/vitest.config.ts', "export default { test: { exclude: ['**/*'] } };");
-  write('packages/tests/vitest.core.slow.config.ts', 'export default {};');
+  write('packages/tests/vitest.core.slow.config.ts', "export default { test: { include: ['suites/core-e2e/**/*'] } };");
+  write('packages/tests/vitest.core.fast.config.ts', "export default { test: { include: ['suites/core-layer/**/*'] } };");
+  write('packages/tests/suites/core-layer/example.composed.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
   write('packages/tests/suites/core-e2e/example.slow.e2e.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
-  commit('test: add a Stack test and a slow journey', 'TWO');
-  const { ran, sha } = await tests();
-  assert.equal(ran['packages/tests/suites/core-e2e/example.slow.e2e.test.ts'], sha);
+  commit('test: add fast and slow core journeys', 'TWO');
+  const { ran, sha, page } = await tests();
+  assert.equal(ran['packages/tests/suites/core-e2e/example.slow.e2e.test.ts'], sha, page);
+  assert.equal(ran['packages/tests/suites/core-layer/example.composed.test.ts'], sha, page);
 });
 
-test('a test that was red the first time it ran here is nobody\'s, the page tells its error and the last landing in the code beside it', async t => {
-  const { write, commit, file, tests } = await repositoryWithTests(t);
+test('first-look rows give the last test Lane or the adjacent product Lane as a contact', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const own = 'packages/a/src/old.integration.test.ts';
+  const fallback = 'packages/a/src/other.integration.test.ts';
   file('old.integration', "it('is one', () => expect(value).toBe(2));");
-  commit('test: add one that does not run yet', 'TWO');
+  file('other.integration', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add tests that do not run yet', 'TWO');
   await tests();
+  file('old.integration', "// Explain the first test.\nit('is one', () => expect(value).toBe(2));");
+  commit('test: explain the first test', 'THREE');
+  file('other.integration', "// Explain the other test.\nit('is one', () => expect(value).toBe(2));");
+  commit('test: explain the other test', '');
   write('packages/a/vitest.config.ts', 'export default {};\n');
-  file('old.integration', "// Only a comment.\nit('is one', () => expect(value).toBe(2));");
-  commit('test: explain it', 'THREE');
-  const { failures, page } = await tests();
-  assert.equal(Object.keys(failures).length, 1);
-  assert.doesNotMatch(page, /THREE/u);
-  assert.match(page, /red the first time they ran here \(1 files\)\n[^\n]*\n\n- packages\/a\/src\/old[^\n]*: is one: AssertionError[^\n]* <- [0-9a-f]+ feat: start \[ONE\]\n/u);
+  commit('test: include both tests', 'FOUR');
+
+  const { row } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  for (const { failures, page } of [await tests(), await tests()]) {
+    const rows = Object.values(failures).map(failure => row(failure).split('\t'));
+    assert.equal(rows.length, 2);
+    const forFile = file => rows.find(([text]) => text.startsWith(file)).slice(1);
+    assert.deepEqual(forFile(own).filter((_, i) => i !== 1), ['first look', 'THREE']);
+    assert.match(forFile(own)[1], /test: explain the first test .*contact/u);
+    assert.deepEqual(forFile(fallback).filter((_, i) => i !== 1), ['first look', 'ONE']);
+    assert.match(forFile(fallback)[1], /feat: start .*contact/u);
+    assert.match(page, /Tests that were red the first time they ran here \(2 files\)/u);
+    assert.doesNotMatch(page, /Open by Lane|New at this revision/u);
+  }
 });
 
 test('a start file that no longer loads is a failure of the change since it last loaded', async t => {

@@ -8,9 +8,11 @@ import { pathToFileURL } from 'node:url';
 /** Whether no case of a file ran. A file that failed to load has no cases and counts as failed, not here. */
 export const noneRan = states => !states.some(state => state === 'passed' || state === 'failed');
 
-/** The setups a package names for the tests its usual setup leaves out, in the order it runs them. */
-export const integrationSetups = packageJson => [...(JSON.parse(packageJson).scripts?.['test:integration:local'] ?? '')
-  .matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup);
+/** The setups named by a package's test script, in the order it runs them. */
+export const testScriptSetups = script => [...(script ?? '').matchAll(/(?:-c|--config)[ =](\S+)/gu)]
+  .map(([, setup]) => setup);
+
+export const integrationSetups = packageJson => testScriptSetups(JSON.parse(packageJson).scripts?.['test:integration:local']);
 
 /** What was asked for and did not run, one line each. */
 export function notRun({ names, pattern, files, setups = () => [] }) {

@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { integrationSetups, noneRan } from './namedTests.mjs';
+import { integrationSetups, noneRan, testScriptSetups } from './namedTests.mjs';
 import { writeOwnLine } from './ownLine.mjs';
 import { isIntegrationTestFile } from '../../apps/stack/scripts/utils/test/test_paths.mjs';
 
@@ -474,12 +474,32 @@ export async function tests({ entry, sha, tell }) {
     if (!named.has(folder)) named.set(folder, known.has(`${folder}/vitest.config.ts`) ? integrationSetups(git('show', `${sha}:${folder}/package.json`)) : []);
     return named.get(folder);
   };
-  const kindOf = file => NODE_TEST.test(file) ? 'node' : /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : /^packages\/tests\/suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u.test(file) ? 'slow' : 'usual';
+  const testPackage = 'packages/tests';
+  const testManifest = `${testPackage}/package.json`;
+  const testScripts = chosen.some(file => packageOf(file) === testPackage) && git('ls-tree', sha, '--', testManifest)
+    ? JSON.parse(git('show', `${sha}:${testManifest}`)).scripts : {};
+  const configuredSuites = [
+    [/^suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u, 'core:slow', 'slow'],
+    [/^(?:suites\/(?:core-e2e|core-layer|contracts|runtime-unification)|src\/testkit)\//u, 'core:fast', 'core'],
+    [/^suites\/agents\//u, 'agents', 'agents'],
+    [/^suites\/stress\//u, 'stress', 'stress'],
+  ].map(([files, script, kind]) => ({ files, kind, setups: testScriptSetups(testScripts?.[`test:${script}`]) }));
+  const kindOf = file => {
+    if (NODE_TEST.test(file)) return 'node';
+    if (/^apps\/server\/.*\.dbcontract\./u.test(file)) return 'database';
+    const folder = packageOf(file);
+    if (file.includes('.integration.') && setupsOf(folder).length) return 'integration';
+    if (folder === testPackage) {
+      const suite = configuredSuites.find(({ files, setups }) => setups.length && files.test(posix.relative(folder, file)));
+      if (suite) return suite.kind;
+    }
+    return 'usual';
+  };
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
   const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
     const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
-    const setups = kind === 'integration' ? setupsOf(folder) : kind === 'slow' ? ['vitest.core.slow.config.ts'] : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
+    const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const size = kind === 'usual' || kind === 'node' ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
@@ -599,17 +619,32 @@ export function compare(entry, { failures, keep }, sha, name, read) {
   const events = [];
   const ranges = new Map();
   // Few tests ran before this tool, so most that are red at first have long been. The last landing beside them is a place to ask.
+  const history = (...paths) => {
+    const [shaOfChange, subject, lane] = git('log', '-1', '--no-merges',
+      '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', sha, '--', ...paths).trim().split('\x02');
+    return { sha: shaOfChange, subject, lane };
+  };
   const beside = new Map();
+  const firstRuns = new Map();
   const firstRun = file => {
-    const folder = posix.dirname(file);
-    if (!beside.has(folder)) beside.set(folder, git('log', '-1', '--no-merges', '--format=%h %s [%(trailers:key=Lane,valueonly,separator=%x2C)]', sha, '--', `:(glob)${folder}/*`, ...['test', 'spec', 'testkit', 'integration'].map(kind => `:(exclude,glob)${folder}/*.${kind}.*`)).trim());
-    return { why: 'red the first time it ran here', before: true, beside: beside.get(folder) };
+    if (firstRuns.has(file)) return firstRuns.get(file);
+    const own = history(file);
+    let contact = own.lane ? { ...own, why: 'last changed this test, contact only' } : undefined;
+    if (!contact) {
+      const folder = posix.dirname(file);
+      if (!beside.has(folder)) beside.set(folder, history(`:(glob)${folder}/*`, ...['test', 'spec', 'testkit', 'integration'].map(kind => `:(exclude,glob)${folder}/*.${kind}.*`)));
+      const product = beside.get(folder);
+      if (product.sha) contact = { ...product, why: 'last changed code beside this test, contact only' };
+    }
+    const result = { why: 'red the first time it ran here', ...contact, before: true, beside: '' };
+    firstRuns.set(file, result);
+    return result;
   };
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
   for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
     // The check of the file's own package takes over what another one came upon first.
     if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
-    if (!ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
+    if ((from || name !== 'tests') && !ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
     entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from),
       by: !from && name === 'tests' ? firstRun(file) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
@@ -788,8 +823,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => count(b, 0) - count(a, 0) || count(b, 1) - count(a, 1)).map(lane => `| ${lane} | ${told(lane, 0)} | ${told(lane, 1)} |`));
   byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
   const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.beside !== undefined), ({ file }) => file)];
-  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'Most have been red for long. The commit is the last landing in the code of the same folder, not proof.', '',
-    ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.beside || 'no code in the same folder'}`));
+  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'The last change to the test or nearby code gives a contact. The cause of the failure is unknown.', '',
+    ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.sha ? by(commit) : commit.beside || 'no code in the same folder'}`));
   const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && commit.beside === undefined), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   const others = Object.values(state.types?.failures ?? {}).filter(failure => borrowed(state.types, failure));
