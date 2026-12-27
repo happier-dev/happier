@@ -187,6 +187,7 @@ import * as daemonControlHttp from '../controlHttp';
 import { createRunnerAgentSessionRuntimeBootstrap, createRunnerAgentSessionRuntimeSource } from '@/agent/runtime/session/process/runnerAgentSessionRuntimeSource';
 import { authorizeResolvedAgentNativeExecLaunchForHost, issueAgentNativeLaunchQualifierForHost } from '@/plugins/runtime/invocation/services/exec';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
@@ -1895,13 +1896,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
-  it('seeds an already committed managed replay-fork before entering its runner launch', async () => {
+  it.each(['plain', 'e2ee'] as const)('seeds a managed replay-fork from %s owner metadata before runner launch', async mode => {
     const directories = createManagedSessionDirectories();
-    const source = await directories.materializeForFreshSpawn({ sessionCreationTag: 'replay-source' });
+    const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: `replay-source-${mode}` });
+    const source = await directories.materializeForFreshSpawn({ sessionCreationTag: sourceTag });
     await directories.bind({ allocationId: source.allocationId, sessionId: 'replay-source' });
     await writeFile(join(source.directory, 'retained.txt'), 'fork workspace contents');
-    const sessionId = 'creplayseed000000000000001';
-    const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'session.fork:replay-source', creationKey: 'seeded-child' });
+    const sessionId = mode === 'plain' ? 'creplayseed000000000000001' : 'creplayseed000000000000002';
+    const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'session.fork:replay-source', creationKey: `seeded-child-${mode}` });
     const target = directories.prepareForCreation({ sessionCreationTag });
     let reachedRunnerLaunch = false;
     const prepared = params('alpha', async () => {
@@ -1924,17 +1926,39 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const row = V2SessionByIdResponseSchema.parse({ session: { ...createSessionNotificationContextFixture(sessionId),
       encryptionMode: 'plain', metadataLayoutVersion: 1, machineId: 'df38-machine', share: null,
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState } }).session;
+    const secret = new Uint8Array(32).fill(7);
+    const sourceCredentials: StoredCredentials = { token: `replay-source-${mode}`,
+      encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
+    const sourceFields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+      credentials: sourceCredentials, accountEncryptionMode: mode,
+      ...(mode === 'plain' ? { storedContentMode: 'plain' as const }
+        : { storedContentMode: 'e2ee' as const, encryptionKey: secret, encryptionVariant: 'legacy' as const }),
+      agentState: null, metadata: { path: source.directory, machineId: 'df38-machine',
+        sessionDirectoryV1: { v: 1, kind: 'managed' },
+        sessionCreationCorrespondenceV1: { ...correspondence, sessionCreationTag: sourceTag } },
+    });
+    const sourceRow = V2SessionByIdResponseSchema.parse({ session: { ...createSessionNotificationContextFixture('replay-source'),
+      encryptionMode: mode, metadataLayoutVersion: sourceFields.metadataLayoutVersion, machineId: null, share: null,
+      metadata: sourceFields.sharedMetadata.ciphertext, ownerMetadata: sourceFields.ownerMetadata, agentState: sourceFields.agentState } }).session;
     const originalGet = vi.mocked(axios.get).getMockImplementation();
     const reads = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname === `/v2/sessions/${sessionId}`) return homeResponse({ session: row });
+      const { pathname } = new URL(String(url));
+      if (pathname === `/v2/sessions/${sessionId}`) return homeResponse({ session: row });
+      if (pathname === '/v2/sessions/replay-source') return homeResponse({ session: sourceRow });
+      if (pathname === '/v1/account/encryption/currentness' && AxiosHeaders.from(options?.headers).get('authorization') === `Bearer ${sourceCredentials.token}`) {
+        return homeResponse(createAccountEncryptionCurrentnessFixture({ mode }));
+      }
       if (originalGet) return await originalGet(url, options);
       throw new Error('Missing replay-fork Home read boundary');
     });
     try {
+      const sourceAuthority = await resolveReplaySourceContextAuthority({ credentials: sourceCredentials, sourceSessionId: 'replay-source' });
       const result = await executeSpawnSessionRequest({ ...prepared, options: { ...prepared.options,
         directory: target.directory, directoryKind: 'managed', existingSessionId: sessionId,
         sessionCreationTag, freshSessionCreation: true,
-        managedDirectorySeed: { sourceSessionId: 'replay-source', sourceSessionCreationTag: 'replay-source', sourcePath: source.directory },
+        ...(sourceAuthority.status === 'owned' && sourceAuthority.sourceMachineId === 'df38-machine'
+          ? { managedDirectorySeed: sourceAuthority.managedDirectorySeed } : {}),
       } });
       expect(await directories.listRecords()).toEqual(expect.arrayContaining([
         expect.objectContaining({ allocationId: target.allocationId, sessionId, sessionCreationTag }),

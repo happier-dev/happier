@@ -1588,10 +1588,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ? { type: 'error', code: 'permission_denied', retryable: false, failureCause }
             : { type: 'error', code: 'spawn_failed', retryable: true, failureCause };
         }
-        if (sourceAuthority.status !== 'owned') {
-          return sourceAuthority.status === 'not_owned'
-            ? { type: 'error', code: 'permission_denied', retryable: false }
-            : { type: 'error', code: 'spawn_failed', retryable: true };
+        if (sourceAuthority.status === 'not_owned') {
+          return { type: 'error', code: 'permission_denied', retryable: false };
+        }
+        if (sourceAuthority.status === 'unavailable') {
+          if (sourceAuthority.sourceKeyUnavailable) return { type: 'error', code: 'session_data_key_unavailable', retryable: false };
+          return { type: 'error', code: 'spawn_failed', retryable: true,
+            ...(sourceAuthority.launchError ? { launchError: sourceAuthority.launchError } : {}) };
         }
         const sameMachine = sourceAuthority.sourceMachineId === executionTarget.machineId;
         if (directory.kind === 'managed' && sourceAuthority.managedSource && (

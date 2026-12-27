@@ -1,10 +1,13 @@
 import type { StoredCredentials } from '@/persistence';
-import { currentCustodyOpensSessionKey, tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
+import { currentCustodyOpensSessionKey, tryDecryptSessionMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 
 /**
  * The source-context creation flow is Account-owned, unlike ordinary Replay
@@ -16,7 +19,7 @@ import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract'
 export type ReplaySourceContextAuthority =
   | Readonly<{ status: 'owned'; sourceMachineId: string | null; /** An encrypted source whose key this sign-in can't open. */ sourceKeyUnavailable?: true; managedSource?: true; managedDirectorySeed?: SpawnSessionOptions['managedDirectorySeed'] }>
   | Readonly<{ status: 'not_owned' }>
-  | Readonly<{ status: 'unavailable' }>;
+  | Readonly<{ status: 'unavailable'; sourceKeyUnavailable?: true; launchError?: SessionSpawnLaunchErrorV1 }>;
 
 function readNonBlankString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -46,11 +49,25 @@ export async function resolveReplaySourceContextAuthority(params: Readonly<{
   if (accessRole === 'unavailable') return { status: 'unavailable' };
   if (accessRole !== 'owner') return { status: 'not_owned' };
 
+  const { credentials } = params;
+  const legacyLayout = readSessionMetadataLayoutVersion(rawSession.metadataLayoutVersion) === 0;
+  const metadata = legacyLayout
+    ? tryDecryptSessionMetadata({ credentials, rawSession })
+    : tryDecryptSessionOwnerMetadataView({
+      credentials, rawSession,
+      accountEncryptionMode: (await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token })).mode,
+    });
+  const sourceKeyUnavailable = rawSession.encryptionMode !== 'plain' && !currentCustodyOpensSessionKey(credentials, rawSession);
+  if (!legacyLayout && !metadata) {
+    return sourceKeyUnavailable
+      ? { status: 'unavailable', sourceKeyUnavailable: true }
+      : { status: 'unavailable', launchError: {
+        kind: 'launch_error',
+        code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        message: 'Unable to read source Session owner metadata',
+      } };
+  }
   const rawMachineId = readNonBlankString(rawSession.machineId);
-  const metadata = tryDecryptSessionMetadata({
-    credentials: params.credentials,
-    rawSession,
-  });
   const metadataMachineId = readNonBlankString(metadata?.machineId);
   const sourceMachineId = rawMachineId && metadataMachineId && rawMachineId !== metadataMachineId
     ? null
@@ -62,8 +79,7 @@ export async function resolveReplaySourceContextAuthority(params: Readonly<{
   const managedSource = readSessionDirectoryKind(metadata) === 'managed';
   return {
     status: 'owned', sourceMachineId,
-    ...(rawSession.encryptionMode !== 'plain' && !currentCustodyOpensSessionKey(params.credentials, rawSession)
-      ? { sourceKeyUnavailable: true as const } : {}),
+    ...(sourceKeyUnavailable ? { sourceKeyUnavailable: true as const } : {}),
     ...(managedSource ? { managedSource: true as const } : {}),
     ...(sourceMachineId && sourcePath && managedSource ? {
       managedDirectorySeed: {

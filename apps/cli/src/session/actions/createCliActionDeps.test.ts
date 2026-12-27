@@ -2839,9 +2839,25 @@ describe('createCliActionDeps hook dispatch', () => {
       source: { encryptionMode: 'plain', metadata: '{}' }, seed: { status: 'unavailable', reason: 'seed_budget_too_small' },
       expected: { type: 'error', code: 'spawn_failed', retryable: true, launchError: expect.objectContaining({
         kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST }) } },
+    { label: 'a source with unavailable owner metadata',
+      source: { encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: null },
+      seed: { status: 'seeded', seedDraft: 'Source dialog', dialog: [], summaryText: null, sourceCutoffSeqInclusive: 12,
+        referencedSessionMediaWorkspacePaths: [] },
+      expected: { type: 'error', code: 'spawn_failed', retryable: true, launchError: expect.objectContaining({
+        kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, message: expect.any(String) }) } },
   ])('names why $label cannot continue in a new Session', async ({ source, seed, expected }) => {
+    const defaultGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.spyOn(axios, 'get').mockImplementation((url, options) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+      ? Promise.resolve({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) })
+      : defaultGet(url, options));
     fetchSessionByIdCompat.mockResolvedValue({ share: null, machineId: 'machine-exact', ...source });
     resolveReplaySeedDraft.mockResolvedValue(seed);
+    createSpawnedSession.mockResolvedValue({
+      disposition: 'created',
+      sessionId: 'must-not-exist',
+      organizationPlacement: { folderId: null, tagIds: [] },
+      initialInput: { status: 'notRequested' },
+    });
     const creationKey = SessionCreationKeyV1Schema.parse('continue-unreadable-source');
     const deps = createCliActionDeps({
       token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
