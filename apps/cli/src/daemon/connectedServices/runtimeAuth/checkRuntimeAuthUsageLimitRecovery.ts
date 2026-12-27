@@ -11,7 +11,7 @@ export async function checkRuntimeAuthUsageLimitRecovery(input: Readonly<{
   const current = scheduler?.readForSession(input.sessionId).find(intent => intent.attemptId === input.attemptId);
   if (!scheduler || !current) return { ok: false, errorCode: 'session_usage_limit_recovery_control_inactive' };
   const result = await scheduler.wake({
-    sessionId: input.sessionId, attemptId: input.attemptId, reason: 'manual',
+    sessionId: input.sessionId, attemptId: input.attemptId, reason: input.waitAgain ? 'manual' : 'resume',
     ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
     ...(input.waitAgain ? { waitAgain: true } : {}),
   });

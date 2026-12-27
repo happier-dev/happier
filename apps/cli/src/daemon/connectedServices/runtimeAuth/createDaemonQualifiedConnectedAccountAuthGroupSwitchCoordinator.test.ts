@@ -1,3 +1,4 @@
+import '@/testkit/async/mockNodeTimers';
 import {
     QualifiedConnectedAccountGroupV4Schema,
     QualifiedConnectedAccountGroupActiveAccountV4Schema,
@@ -19,6 +20,10 @@ import { applyConnectedAccountRequestAuthRecovery } from '../requestAuth/Connect
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from './createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { createProviderAccountUsageStore } from '../accountUsage/store';
+import { readQuotaRecoveryTrigger } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
+import { readRuntimeAuthUsageLimitFailureAtMs, RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
+import { checkRuntimeAuthUsageLimitRecovery } from './checkRuntimeAuthUsageLimitRecovery';
+import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { acknowledgeConnectedServiceLaunchGeneration } from '../resolveConnectedServiceAuthForLaunch';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 
@@ -578,6 +583,206 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         await expect(coordinator.switchAfterClassifiedFailure({ serviceId: service, groupId: 'fallbacks', observedProfileId: 'primary', reason: 'auth_expired' }))
             .resolves.toMatchObject({ status: 'no_eligible_member' });
         expect(effects).toEqual([]);
+    });
+
+    it.each(['stop', 'credit', 'resume', 'new message', 'later turn', 'dated reset', 'dated reset with readable usage'] as const)('keeps vendor requests bounded while recovering pool usage limits ($0)', async (wake) => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const accountUsageStore = createProviderAccountUsageStore();
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const groupId = 'fallbacks';
+        const sessionId = 'pool-session';
+        let currentGroup = group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 });
+        const coordinator = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+            token: 'server-token', nowMs: Date.now, accountUsageStore,
+            api: {
+                readGroup: async () => currentGroup,
+                listAccounts: async () => accounts(),
+                setActiveAccount: async ({ mutation }) => {
+                    if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned account');
+                    return currentGroup = { ...currentGroup, activeConnectedAccountId: mutation.connectedAccountId,
+                        generation: currentGroup.generation + 1 };
+                },
+                updateRuntimeState: async ({ patch }) => {
+                    const { memberStates } = QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema.parse(patch).runtimeState;
+                    const members = currentGroup.members.map(member => {
+                        if (!isOwnedQualifiedConnectedAccountGroupMemberV4(member)) return member;
+                        const change = memberStates.find(change =>
+                            'connectedAccountId' in change && change.connectedAccountId === member.connectedAccountId);
+                        return change ? { ...member, state: change.state } : member;
+                    });
+                    return currentGroup = { ...currentGroup, members, runtimeStateRevision: currentGroup.runtimeStateRevision + 1 };
+                },
+            },
+            applyGeneration: async ({ activeProfileId, generation }) => ({
+                ok: true, mode: 'hot_apply',
+                materializedTargetByServiceId: activeProfileId ? {
+                    [serviceId]: {
+                        serviceId,
+                        groupId,
+                        profileId: activeProfileId,
+                        generation,
+                        credentialRevision: activeProfileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision,
+                    },
+                } : {},
+            }),
+        });
+        const attempts: string[] = [];
+        const notices: string[] = [];
+        const vendorResetAtMs = Date.now() + 60_000;
+        let creditRestored = false;
+        const datedReset = wake === 'dated reset' || wake === 'dated reset with readable usage';
+        let backupHasCredit = wake === 'later turn';
+        let answers = 0;
+        let providerProof: ReturnType<RuntimeAuthRecoveryScheduler['markProviderOutcomeProofByIdentity']> | undefined;
+        const request = (profileId: string): ConnectedServiceRuntimeFailureClassification | null => {
+            attempts.push(profileId);
+            if (profileId === 'primary' ? creditRestored : backupHasCredit) {
+                answers += 1;
+                return null;
+            }
+            return {
+                kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, groupId, profileId,
+                resetsAtMs: datedReset && profileId === 'primary' ? vendorResetAtMs : null,
+                retryAfterMs: null, quotaScope: 'account', providerLimitId: 'weekly',
+                action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+                runtimeIssueFingerprint: `usage-limit:example:turn-${attempts.length}:${Date.now()}:no-reset`,
+            };
+        };
+        const recover = async (failure: ConnectedServiceRuntimeFailureClassification, retry = false) => {
+            const result = await coordinator.switchAfterClassifiedFailure({
+                serviceId: service, groupId, sessionId, reason: failure.kind, observedProfileId: failure.profileId,
+                providerLimitId: failure.providerLimitId, quotaScope: failure.quotaScope, resetsAtMs: failure.resetsAtMs,
+                replayedFailureObservedAtMs: failure.replayedFailureObservedAtMs, allowCurrentProfileRetry: retry,
+                usageLimitRecoveryStartedAtMs: failure.usageLimitRecoveryStartedAtMs,
+                allowUnprovenUsageLimitRetry: failure.allowUnprovenUsageLimitRetry,
+            });
+            if (result.status === 'switched' || result.status === 'observed_generation') {
+                const profileId = result.activeProfileId;
+                if (!profileId) throw new Error('Expected the pool to adopt an account');
+                // The continuation request crosses the vendor boundary after the daemon adopts the target.
+                setTimeout(async () => {
+                    const refusal = request(profileId);
+                    if (refusal) {
+                        await recoverAfterRequest(refusal, true);
+                    } else {
+                        providerProof = scheduler.markProviderOutcomeProofByIdentity({
+                            sessionId, serviceId, groupId, profileId, groupGeneration: currentGroup.generation,
+                            credentialRevision: profileId === 'primary' ? primaryCredentialRevision : backupCredentialRevision,
+                            proofKind: 'provider_activity', observedAtMs: Date.now(),
+                        });
+                        await providerProof;
+                    }
+                }, 1);
+            }
+            return { status: 'switch_attempted', result };
+        };
+        const recoverAfterRequest = async (failure: ConnectedServiceRuntimeFailureClassification, usageLimitContinuation = false) => {
+            const intake = await scheduler.beginClassifiedFailure({
+                reportId: `pool-report-${attempts.length}`, sessionId, classification: failure, resumePromptMode: 'standard',
+                usageLimitContinuation,
+            });
+            if (intake.status !== 'scheduled') throw new Error('Expected intake to admit a new failure');
+            const result = await recover({
+                ...failure, usageLimitRecoveryStartedAtMs: intake.armedAtMs,
+                replayedFailureObservedAtMs: readRuntimeAuthUsageLimitFailureAtMs(failure.runtimeIssueFingerprint),
+            });
+            const settlement = { sessionId, serviceId, groupId, profileId: failure.profileId,
+                expectedAttemptId: intake.attemptId, result, classificationFailureKind: failure.kind, classificationResetsAtMs: failure.resetsAtMs };
+            await scheduler.settleResultByKey(settlement);
+            if (result.result.status === 'switched' || result.result.status === 'observed_generation') {
+                await scheduler.markAwaitingProviderOutcomeProofByKey(settlement);
+            }
+        };
+        const scheduler = new RuntimeAuthRecoveryScheduler({
+            nowMs: Date.now, recover: ({ classification }) => recover(classification, true),
+        });
+        try {
+            const initialRefusal = request('primary');
+            if (!initialRefusal) throw new Error('Expected the initial request to be refused');
+            await recoverAfterRequest(initialRefusal);
+            if (datedReset) {
+                await vi.advanceTimersByTimeAsync(59_999);
+                expect(attempts).toEqual(['primary', 'backup']);
+                await vi.advanceTimersByTimeAsync(2);
+                expect(attempts).toEqual(['primary', 'backup', 'primary']);
+                await vi.advanceTimersByTimeAsync(180_000);
+                expect(attempts).toHaveLength(3);
+                expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+                if (wake === 'dated reset') return;
+            } else {
+                await vi.advanceTimersByTimeAsync(1);
+            }
+            if (wake === 'later turn') {
+                expect(attempts).toEqual(['primary', 'backup']);
+                expect(answers).toBe(1);
+                await providerProof;
+                expect(scheduler.read(sessionId)).toMatchObject({ status: 'recovered' });
+                await vi.advanceTimersByTimeAsync(3 * 24 * 60 * 60_000);
+                backupHasCredit = false;
+                const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account');
+                if (!refusal) throw new Error('Expected the active account to refuse the later turn');
+                await recoverAfterRequest(refusal);
+                await vi.advanceTimersByTimeAsync(180_000);
+                expect(attempts).toEqual(['primary', 'backup', 'backup', 'primary']);
+                return;
+            }
+            await scheduler.drainPendingVisibleEvents(async event => { notices.push(event.transition); });
+            await vi.advanceTimersByTimeAsync(180_000);
+            await scheduler.drainPendingVisibleEvents(async event => { notices.push(event.transition); });
+            expect(attempts).toEqual(datedReset ? ['primary', 'backup', 'primary'] : ['primary', 'backup']);
+            if (!datedReset) expect(notices).toEqual(['scheduled']);
+            expect(scheduler.read(sessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: null });
+
+            if (wake === 'resume' || wake === 'new message') {
+                const waiting = scheduler.read(sessionId);
+                if (!waiting?.attemptId) throw new Error('Expected the interrupted message to be waiting');
+                if (wake === 'resume') {
+                    await checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: waiting.attemptId });
+                } else {
+                    const refusal = request(currentGroup.activeConnectedAccountId ?? 'no account');
+                    if (!refusal) throw new Error('Expected the new message to be refused');
+                    await recoverAfterRequest(refusal);
+                }
+                await vi.advanceTimersByTimeAsync(180_000);
+                expect(attempts.slice(2).sort()).toEqual(['backup', 'primary']);
+                return;
+            }
+
+            if (wake === 'stop') await scheduler.cancel({ sessionId });
+            creditRestored = true;
+            const source = { serviceId, profileId: 'primary', bindingKind: 'group_member' as const, groupId, groupGeneration: currentGroup.generation };
+            const quotaChecks: Promise<void>[] = [];
+            const unsubscribe = accountUsageStore.subscribeToAdvancedSnapshots((previous, snapshot) => {
+                const matchesAllowance = readQuotaRecoveryTrigger(previous, snapshot, Date.now());
+                if (matchesAllowance && accountUsageStore.resolveBySource(source)?.recordId === snapshot.recordId) {
+                    quotaChecks.push(scheduler.wakeMatchingQuotaRecoveries({
+                        fetchedAtMs: snapshot.fetchedAtMs,
+                        matches: intent => matchesAllowance(intent.classification.providerLimitId ?? null),
+                        owns: async id => id === sessionId,
+                    }));
+                }
+            });
+            const recordKey = { providerId: 'example', accountSubjectId: 'primary', subjectKind: 'subscription' as const, quotaScope: 'account' as const };
+            accountUsageStore.recordSnapshot({
+                v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+                providerId: 'example', accountSubject: { kind: 'providerSubject', id: 'primary' },
+                observedAtMs: Date.now(), fetchedAtMs: Date.now(), staleAfterMs: 60_000,
+                source: 'runtimeSignal', confidence: 'confirmed', state: 'loaded_data',
+                meters: [{ meterId: 'weekly', label: 'Weekly', used: 50, limit: 100, unit: 'credits', utilizationPct: 50,
+                    remainingPct: 50, resetsAt: null, status: 'ok', details: { limitCategory: 'usage_limit', providerLimitId: 'weekly' } }],
+            }, { sources: [source], live: true });
+            unsubscribe();
+            expect(quotaChecks).toHaveLength(1);
+            await Promise.all(quotaChecks);
+            await vi.advanceTimersByTimeAsync(180_000);
+            expect(attempts).toEqual(wake === 'stop' ? ['primary', 'backup']
+                : datedReset ? ['primary', 'backup', 'primary', 'primary'] : ['primary', 'backup', 'primary']);
+            expect(answers).toBe(wake === 'stop' ? 0 : 1);
+        } finally {
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
     });
 
     it('uses canonical qualified account-usage evidence before choosing a group fallback', async () => {

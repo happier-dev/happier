@@ -240,14 +240,22 @@ function resolveSnapshotEligibilityBlocker(
 function resolveQuotaRuntimeExhaustion(
   state: ConnectedServiceAuthGroupMemberRuntimeState | null,
   nowMs: number,
-): number | null {
+  usageLimitRecoveryStartedAtMs: number | undefined,
+): number | null | undefined {
   const quotaExhaustedUntilMs = numberOrNull(state?.quotaExhaustedUntilMs);
+  const lastObservedAtMs = numberOrNull(state?.lastObservedAtMs);
+  // An undated refusal (including an elapsed reset the vendor rejected again) belongs to this recovery.
+  if (usageLimitRecoveryStartedAtMs !== undefined && state?.lastFailureKind === 'usage_limit'
+    && lastObservedAtMs !== null && lastObservedAtMs >= usageLimitRecoveryStartedAtMs
+    && (quotaExhaustedUntilMs === null || quotaExhaustedUntilMs <= lastObservedAtMs)) {
+    return null;
+  }
   const rateLimitedUntilMs = numberOrNull(state?.rateLimitedUntilMs);
   const retryAtMs = Math.max(
     quotaExhaustedUntilMs ?? -Infinity,
     rateLimitedUntilMs ?? -Infinity,
   );
-  return Number.isFinite(retryAtMs) && retryAtMs > nowMs ? retryAtMs : null;
+  return Number.isFinite(retryAtMs) && retryAtMs > nowMs ? retryAtMs : undefined;
 }
 
 /** The refusals after which selection leaves an account alone for a while. */
@@ -265,7 +273,7 @@ function resolveRecentLimiterRetry(params: Readonly<{
   const state = params.state;
   if (!state) return null;
   const lastFailureKind = state.lastFailureKind;
-  if (!isConnectedServiceAuthGroupLimiterFailureKind(lastFailureKind)) return null;
+  if (lastFailureKind !== 'rate_limit' && lastFailureKind !== 'capacity') return null;
   const lastObservedAtMs = numberOrNull(state.lastObservedAtMs);
   if (lastObservedAtMs === null) return null;
   const retryAtMs = lastObservedAtMs + params.policy.cooldownMs;
@@ -429,7 +437,7 @@ function resolveQuotaSnapshotExhaustionRetryAtMs(
   const nextReset = meterResets.find((value) => value > nowMs);
   if (nextReset !== undefined) return nextReset;
   // The account's own reset can belong to a limit this pool did not pick. A fresh reading that is
-  // still used up after a picked limit's reset names that reset, so the wait asks again soon.
+  // still used up after a picked limit's reset still names that reset.
   if (selectedProviderLimitIds(policy)) return state ? meterResets.at(-1) ?? null : null;
   return numberOrNull(state?.providerResetsAtMs);
 }
@@ -716,6 +724,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
   allowCurrentProfileRetry?: boolean;
   unavailableProfileIds?: ReadonlySet<string>;
   exhaustedForRequestProfileIds?: ReadonlySet<string>;
+  usageLimitRecoveryStartedAtMs?: number;
   requireFreshQuotaEvidence?: boolean;
   quotaProbeIsAdvisory?: boolean;
   quotaProbeDeferredUntilMsByProfileId?: ReadonlyMap<string, number>;
@@ -781,7 +790,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
     }
     if (!params.allowCurrentProfileRetry && params.activeProfileId === member.profileId) {
       const retryAtMs = params.reason === 'usage_limit' || params.reason === 'rate_limit'
-        ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs) : null;
+        ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs) : null;
       exclude('current_active', retryAtMs ?? undefined);
       continue;
     }
@@ -830,11 +839,11 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
         continue;
       }
     }
-    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs);
-    if (persistedQuotaRetryAtMs !== null || params.exhaustedForRequestProfileIds?.has(member.profileId)) {
-      const confirmedReset = persistedQuotaRetryAtMs !== null && (effectiveState?.lastFailureKind === 'usage_limit'
+    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
+    if (persistedQuotaRetryAtMs !== undefined || params.exhaustedForRequestProfileIds?.has(member.profileId)) {
+      const confirmedReset = typeof persistedQuotaRetryAtMs === 'number' && (effectiveState?.lastFailureKind === 'usage_limit'
         || effectiveState?.lastFailureKind === 'rate_limit') ? effectiveState.providerResetsAtMs : undefined;
-      exclude('quota_exhausted', persistedQuotaRetryAtMs, confirmedReset);
+      exclude('quota_exhausted', persistedQuotaRetryAtMs ?? null, confirmedReset);
       continue;
     }
 

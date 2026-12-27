@@ -74,7 +74,8 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
   const quotaRetryAtMs = numberOrNull(state.quotaExhaustedUntilMs);
   const hasRateBlocker = numberOrNull(state.rateLimitedUntilMs) !== null;
   // Judge a probe at capture. An observation made during cooldown may still reflect the prior allowance.
-  const capturedDuringCooldown = lastObservedAtMs !== null && lastObservedAtMs <= params.nowMs
+  const capturedDuringCooldown = quotaRetryAtMs !== null
+    && lastObservedAtMs !== null && lastObservedAtMs <= params.nowMs
     && quotaSnapshot.capturedAtMs < lastObservedAtMs + params.policy.cooldownMs;
   // The stored window describes the latest failure and only identifies a usage window for a usage failure.
   const failureLimitId = lastFailureWasUsage ? state.lastFailureProviderLimitId?.trim() : null;

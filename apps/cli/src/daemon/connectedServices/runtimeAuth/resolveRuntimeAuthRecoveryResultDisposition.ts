@@ -41,7 +41,7 @@ export type RuntimeAuthRecoveryResultDisposition =
     | Readonly<{ kind: 'temporary_retry_handoff'; status: 'temporary_retry_armed' | 'temporary_retry_unavailable'; ready: boolean }>
     | Readonly<{
         kind: 'durable_wait';
-        nextRetryAtMs: number;
+        nextRetryAtMs: number | null;
         reason: 'no_eligible_member' | 'quota_proof_unavailable' | 'awaiting_limit_reset';
     }>
     | Readonly<{ kind: 'terminal'; reason: string; nextRetryAtMs?: number; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
@@ -58,20 +58,9 @@ export function resolveEarliestFutureWaitCandidateMs(
 
 function readExcludedMemberRetryAtMsCandidates(
     switchResult: Readonly<Record<string, unknown>>,
-    nowMs: number,
 ): ReadonlyArray<number | null> {
     if (!Array.isArray(switchResult.excluded)) return [];
-    return switchResult.excluded.map((entry) => {
-        if (!isRecord(entry)) return null;
-        const retryAtMs = readNonNegativeNumber(entry.retryAtMs);
-        if (entry.reason !== 'quota_exhausted' || retryAtMs === null || retryAtMs > nowMs) return retryAtMs;
-        // Its reset has passed and the vendor still says used up, so its answer can change any moment.
-        // Ask again soon, and less often the longer it stays that way.
-        return nowMs + Math.min(
-            Math.max(nowMs - retryAtMs, GROUP_EXHAUSTED_WAIT_FLOOR_MS),
-            DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
-        );
-    });
+    return switchResult.excluded.map(entry => isRecord(entry) ? readNonNegativeNumber(entry.retryAtMs) : null);
 }
 
 function resolveActionRequiredWaitCandidateMs(input: Readonly<{
@@ -148,7 +137,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
         const switchEvidenceCandidate = resolveEarliestFutureWaitCandidateMs([
             readNonNegativeNumber(switchResult.retryAtMs),
             readNonNegativeNumber(switchResult.resetsAtMs),
-            ...readExcludedMemberRetryAtMsCandidates(switchResult, input.nowMs),
+            ...readExcludedMemberRetryAtMsCandidates(switchResult),
             // Retryable alternatives use the scheduler's bounded backoff, not the exhausted
             // account's weekly reset or a second retry owner.
             transientAlternative ? unknownQuotaRetryAtMs : null,
@@ -163,7 +152,8 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: Readonly<{
         return {
             kind: 'durable_wait',
             reason: 'no_eligible_member',
-            nextRetryAtMs: switchEvidenceCandidate ?? fallbackCandidate ?? unknownQuotaRetryAtMs,
+            nextRetryAtMs: switchEvidenceCandidate ?? fallbackCandidate
+                ?? (input.classificationFailureKind === 'usage_limit' ? null : unknownQuotaRetryAtMs),
         };
     }
     const actionRequiredCandidate = resolveActionRequiredWaitCandidateMs({

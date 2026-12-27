@@ -269,7 +269,7 @@ import type {
   RuntimeAuthRecoveryScheduleResult,
   RuntimeAuthRecoverySchedulerLike,
 } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
-import { buildRuntimeAuthRecoveryAttemptId } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthRecoveryAttemptId, readRuntimeAuthUsageLimitFailureAtMs } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { buildRuntimeAuthRecoveryKey } from './connectedServices/runtimeAuth/runtimeAuthRecoveryKey';
 import {
   ConnectedServiceDaemonAuthBridgeRefreshResultSchema,
@@ -648,6 +648,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
   classification: ConnectedServiceRuntimeFailureClassification;
   resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
   deferToScheduler?: boolean;
+  usageLimitContinuation?: true;
 }>): Promise<Readonly<{
   ok: true;
   created: boolean;
@@ -662,6 +663,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
       classification: input.classification,
       resumePromptMode: input.resumePromptMode,
       ...(input.deferToScheduler ? { deferToScheduler: true } : {}),
+      ...(input.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     });
     return { ok: true, created: true, recovery };
   } catch (error) {
@@ -736,6 +738,7 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification?: ConnectedServiceRuntimeFailureClassification;
   requestedSwitch?: true;
+  usageLimitContinuation?: true;
   /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
 }>) => Promise<
@@ -2602,6 +2605,7 @@ export function createDaemonControlApp({
       classification,
       resumePromptMode,
       ...(deferToScheduler ? { deferToScheduler: true } : {}),
+      ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     });
     if (!intake.ok) {
       const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
@@ -2655,7 +2659,11 @@ export function createDaemonControlApp({
         switchesThisTurn,
         interruptedOriginId: recoveryAttemptId ?? buildRuntimeAuthRecoveryKey(recoveryKey),
         resumePromptMode,
-        classification,
+        classification: classification.kind === 'usage_limit' && classification.groupId !== null ? {
+          ...classification,
+          usageLimitRecoveryStartedAtMs: intake.recovery?.status === 'scheduled' ? intake.recovery.armedAtMs : undefined,
+          replayedFailureObservedAtMs: readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),
+        } : classification,
         ...(sourceAuthorization ? { sourceAuthorization } : {}),
         ...(classification.rejectedInput && isCurrent ? { isCurrent } : {}),
         ...(body.requestedSwitch ? { requestedSwitch: true as const } : {}),
@@ -2772,6 +2780,7 @@ export function createDaemonControlApp({
         switchesThisTurn: z.optional(z.number().check(z.int(), z.nonnegative())),
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
         requestedSwitch: z.optional(z.literal(true)),
+        usageLimitContinuation: z.optional(z.literal(true)),
         modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
         classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,

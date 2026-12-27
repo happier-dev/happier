@@ -257,14 +257,14 @@ describe('a used-up account in a pool with hand-picked limits', () => {
     memberStatesByProfileId: new Map([['first', first], ['second', spent(5_000_000)]]),
   });
 
-  it('is asked again soon when it still reads used up after the reset of a picked limit', () => {
+  it('waits for the other member’s reset when the first still reads used up after its reset', () => {
     const { selected, excluded } = select(spent(99_500));
     expect(selected).toBeNull();
     expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 99_500 });
     expect(resolveRuntimeAuthRecoveryResultDisposition({ nowMs, classificationResetsAtMs: 99_500,
       classificationProfileId: 'first', classificationFailureKind: 'usage_limit',
       result: { status: 'no_eligible_member', groupExhausted: true, activeProfileId: 'first', generation: 1, excluded },
-    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: nowMs + 30_000 });
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 5_000_000 });
   });
 
   it('is free to use when that reading is older than its freshness and the reset has passed', () => {
@@ -925,34 +925,27 @@ describe('selectConnectedServiceAuthGroupCandidate', () => {
     expect(result.selected?.profileId).toBe('future-model');
   });
 
-  it('temporarily excludes recently observed usage-limit failures when no reset timestamp was available', () => {
-    const result = selectConnectedServiceAuthGroupCandidate({
-      nowMs: 1_000,
+  it('waits for evidence after an undated refusal and lets a new request try the account', () => {
+    const input = {
+      nowMs: 120_000,
       activeProfileId: 'active',
-      policy: { ...basePolicy, strategy: 'least_limited', cooldownMs: 500 },
+      policy: { ...basePolicy, strategy: 'priority' as const, cooldownMs: 500 },
       members: [
         member('recently-limited', 1, 1),
         member('healthy', 2, 2),
       ],
       memberStatesByProfileId: new Map([
-        // No fresh quota snapshot on the recently-limited member: a healthy snapshot captured AFTER
-        // the failure would (correctly) clear the recent-limiter blocker via
-        // reconcileMemberRuntimeStateWithFreshQuotaEvidence — this test pins the no-fresh-evidence
-        // exclusion window.
-        ['recently-limited', {
-          lastFailureKind: 'usage_limit',
-          lastObservedAtMs: 750,
-        }],
-        ['healthy', { quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs: 900, effectiveMeterId: 'daily', effectiveRemainingPercent: 30 } }],
+        ['recently-limited', { lastFailureKind: 'usage_limit' as const, lastObservedAtMs: 750 }],
       ]),
-    });
-
-    expect(result.selected?.profileId).toBe('healthy');
-    expect(result.excluded).toContainEqual({
+    };
+    const recovery = selectConnectedServiceAuthGroupCandidate({ ...input, reason: 'usage_limit', usageLimitRecoveryStartedAtMs: 750 });
+    expect(recovery.selected?.profileId).toBe('healthy');
+    expect(recovery.excluded).toContainEqual({
       profileId: 'recently-limited',
       reason: 'quota_exhausted',
-      retryAtMs: 1_250,
+      retryAtMs: null,
     });
+    expect(selectConnectedServiceAuthGroupCandidate(input).selected?.profileId).toBe('recently-limited');
   });
 
   it('honors provider reset timestamps as cooldown floors', () => {

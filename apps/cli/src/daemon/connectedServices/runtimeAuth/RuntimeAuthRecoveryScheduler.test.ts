@@ -1739,7 +1739,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
 
     expect(recover).toHaveBeenCalledWith({
       sessionId: 'sess_1',
-      classification: { ...classification, replayedFailureObservedAtMs: 1_000 },
+      classification: { ...classification, replayedFailureObservedAtMs: 1_000, usageLimitRecoveryStartedAtMs: 1_000 },
       resumePromptMode: 'standard',
       recoveryInvocationSource: 'scheduler_retry',
       signal: expect.any(AbortSignal),

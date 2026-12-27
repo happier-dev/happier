@@ -3,6 +3,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
@@ -824,6 +825,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
         );
         const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
+        const usageLimitContinuation = isContinuationLocalId(runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId));
         const activeModel = params.readActiveModelSelection?.()
           ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
         const gatewayTurnFailed = issue.failureCause?.failureReason === 'unclassified_provider_error'
@@ -834,6 +836,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
+              ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
             }, { timeoutMs: null });
           } catch {
             logger.warn('[connected-services] Failed-turn report for the model source could not complete');
@@ -846,6 +849,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId: params.session.sessionId,
             classification,
+            ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
           });
           if (shouldExit) return;
           if (report.report === null) {

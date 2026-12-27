@@ -793,6 +793,7 @@ import { resolveProviderAccountUsageSourceProfile } from '../connectedServices/a
 import { createConnectedServiceSessionAuthSwitchCore } from '../connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { shouldCommitAutomaticGroupApplySessionEvent } from '../connectedServices/runtimeAuth/automaticGroupApplySessionEvents';
 import {
+  readRuntimeAuthUsageLimitFailureAtMs,
   type RuntimeAuthRecoveryScheduler,
   type RuntimeAuthRecoveryDiagnostic,
   type RuntimeAuthRecoveryVisibleEventDelivery,
@@ -9746,7 +9747,10 @@ export async function startDaemonSessionControlRuntime(
               ?.settings.sessionPendingQueueDeliveryTiming,
             recoveryKind: input.classification.kind,
             ...(input.recoveryInvocationSource === 'scheduler_retry' || continuationRecovery ? { runtimeAuthRecovery: {
-              armedAtMs: continuationRecovery?.armedAtMs ?? Number.NaN,
+              armedAtMs: continuationRecovery && input.classification.kind === 'usage_limit'
+                ? Math.max(continuationRecovery.armedAtMs,
+                    readRuntimeAuthUsageLimitFailureAtMs(input.classification.runtimeIssueFingerprint) ?? 0)
+                : continuationRecovery?.armedAtMs ?? Number.NaN,
               isCurrent: () => runtimeAuthRecoveryScheduler.readForSession(input.sessionId).some(intent =>
                 (intent.attemptId ?? buildRuntimeAuthRecoveryKey(intent)) === interruptedOriginId
                 && (intent.status === 'waiting' || intent.status === 'checking' || intent.status === 'resumed_awaiting_proof')),

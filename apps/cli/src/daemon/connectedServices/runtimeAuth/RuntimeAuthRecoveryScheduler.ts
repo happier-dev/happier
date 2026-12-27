@@ -9,7 +9,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 
-import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { readUsageLimitIssueFailureIdentity, sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { buildConnectedServiceUxDiagnostic } from '../diagnostics/connectedServiceUxDiagnostics';
 import {
@@ -131,6 +131,7 @@ export type RuntimeAuthRecoveryScheduleResult =
   | Readonly<{
       status: 'scheduled';
       retryable: true;
+      armedAtMs?: number;
       nextRetryAtMs: number;
       attemptCount: number;
       maxAttempts: number;
@@ -156,6 +157,7 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     classification: ConnectedServiceRuntimeFailureClassification;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     deferToScheduler?: boolean;
+    usageLimitContinuation?: boolean;
   }>): Promise<RuntimeAuthRecoveryScheduleResult>;
   enqueueHandlerFailure(input: Readonly<{
     reportId?: string;
@@ -801,6 +803,15 @@ function isApplicableRuntimeAuthRecoveryProof(
     );
 }
 
+/** The issue clock names the refusal; the arm clock can belong to an earlier turn in the same recovery. */
+export function readRuntimeAuthUsageLimitFailureAtMs(fingerprint: string | null | undefined): number | undefined {
+  if (!fingerprint) return undefined;
+  const failureIdentity = readUsageLimitIssueFailureIdentity(fingerprint);
+  if (failureIdentity === fingerprint) return undefined;
+  const occurredAtMs = Number(failureIdentity.slice(failureIdentity.lastIndexOf(':') + 1));
+  return Number.isSafeInteger(occurredAtMs) ? occurredAtMs : undefined;
+}
+
 function isPendingRuntimeAuthRecoveryStatus(status: RuntimeAuthRecoveryStatus): boolean {
   return status === 'waiting'
     || status === 'checking'
@@ -1158,7 +1169,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 requestedResumePromptMode: this.#requestedResumePromptModeByKey.get(this.#keyForIntent(intent)) })
             : await deps.recover({
                 sessionId: intent.sessionId,
-                classification: { ...intent.classification, replayedFailureObservedAtMs: intent.armedAtMs },
+                classification: {
+                  ...intent.classification,
+                  replayedFailureObservedAtMs: (intent.classification.kind === 'usage_limit'
+                    ? readRuntimeAuthUsageLimitFailureAtMs(intent.classification.runtimeIssueFingerprint) : undefined) ?? intent.armedAtMs,
+                  ...(intent.classification.kind === 'usage_limit' && intent.groupId !== null ? {
+                    usageLimitRecoveryStartedAtMs: intent.armedAtMs,
+                    ...(context.reason === 'resume_pool' ? { allowUnprovenUsageLimitRetry: true } : {}),
+                  } : {}),
+                },
                 resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
                   ? intent.resumePromptMode
                   : 'standard',
@@ -1201,19 +1220,24 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             };
           }
           if (disposition?.kind === 'durable_wait') {
-            return {
-              status: 'wait' as const,
+            const waiting = {
+              ...intent,
+              status: 'waiting' as const,
+              attemptCount: Math.max(0, intent.attemptCount - 1),
               nextRetryAtMs: disposition.nextRetryAtMs,
               lastError: disposition.reason,
-              intent: {
-                ...intent,
-                status: 'waiting',
-                attemptCount: Math.max(0, intent.attemptCount - 1),
-                nextRetryAtMs: disposition.nextRetryAtMs,
-                lastError: disposition.reason,
-                terminalReason: null,
-              },
+              terminalReason: null,
             };
+            if (disposition.nextRetryAtMs === null) {
+              return {
+                status: 'pending' as const,
+                wakeResult: { status: 'waiting' },
+                intent: intent.lastSettledTransition === 'scheduled' && intent.nextRetryAtMs === null
+                  && intent.lastError === disposition.reason ? waiting : withRuntimeAuthWaitPresentation(waiting),
+              };
+            }
+            return { status: 'wait' as const, nextRetryAtMs: disposition.nextRetryAtMs,
+              lastError: disposition.reason, intent: waiting };
           }
           if (disposition?.kind === 'local_completion') {
             const pendingTarget = readPendingProofTarget(result);
@@ -1477,6 +1501,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     classification: ConnectedServiceRuntimeFailureClassification;
     resumePromptMode?: 'standard' | 'off' | 'custom';
     deferToScheduler?: boolean;
+    usageLimitContinuation?: boolean;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
     // The old member's reset does not govern a retry on its proven adopted successor.
     const retryAfterMs = input.deferToScheduler ? undefined : resolveClassifiedFailureRetryAfterMs({
@@ -1499,6 +1524,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       reportId: input.reportId,
       transition: input.deferToScheduler ? 'scheduled' : 'working',
       projectVisibleEvent: input.deferToScheduler === true,
+      usageLimitContinuation: input.usageLimitContinuation,
     });
   }
 
@@ -1861,8 +1887,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }
 
   /**
-   * Ends usage-limit waits before their deadline. A person who turned continuing off keeps the wait.
-   * Without a deadline the first attempt still runs, so nothing may start it a second time.
+   * A real change can wake a settled usage-limit wait. The first in-band attempt retains custody until it settles.
    */
   async #wakeUsageLimitWaits(input: Readonly<{
     sessionIds: readonly string[];
@@ -1873,7 +1898,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }>): Promise<void> {
     const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'waiting'
       && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off'
-      && intent.nextRetryAtMs !== null && input.eligible(intent);
+      && (intent.lastSettledTransition === 'scheduled' || intent.nextRetryAtMs !== null) && input.eligible(intent);
     const wakes = [];
     const read = this.#readSessionSnapshot(input.sessionIds);
     for (const sessionId of input.sessionIds) {
@@ -1915,7 +1940,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   }
 
   async wake(input: Readonly<{
-    sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom'; waitAgain?: boolean;
+    sessionId: string; reason: 'timer' | 'manual' | 'resume'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom'; waitAgain?: boolean;
   }>): Promise<Readonly<{ status: string }>> {
     if (input.waitAgain && input.attemptId !== undefined) await this.#reopenCancelledUsageLimitWait(input.sessionId, input.attemptId);
     const intents = this.#readForSession(input.sessionId);
@@ -1923,7 +1948,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       ? intents.find((candidate) => candidate.attemptId === input.attemptId && isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? null
       : intents.find((candidate) => isPendingRuntimeAuthRecoveryStatus(candidate.status)) ?? intents[0] ?? null;
     if (input.attemptId !== undefined && !intent) return { status: 'inactive' };
-    if (intent && input.resumePromptMode !== undefined) {
+    const retryPool = input.reason === 'resume' && intent?.classification.kind === 'usage_limit' && intent.groupId !== null;
+    if (intent && (retryPool || input.resumePromptMode !== undefined)) {
       const expectedAttemptId = intent.attemptId;
       intent = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
         sessionId: this.#keyForIntent(intent), schedule: false,
@@ -1933,7 +1959,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return { intent: value, result: null };
           }
           if (current.status !== 'waiting' || !context.unclaimed) return { intent: value, result: current };
-          const updated = { ...current, resumePromptMode: input.resumePromptMode };
+          const updated = {
+            ...current,
+            ...(input.resumePromptMode !== undefined ? { resumePromptMode: input.resumePromptMode } : {}),
+            ...(retryPool ? { armedAtMs: this.#nowMs() } : {}),
+          };
           return { intent: updated, result: updated };
         },
       });
@@ -1943,7 +1973,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     if (input.resumePromptMode !== undefined) this.#requestedResumePromptModeByKey.set(key, input.resumePromptMode);
     const result = await this.#scheduler.wake({
       sessionId: key,
-      reason: input.reason,
+      reason: retryPool ? 'resume_pool' : input.reason === 'resume' ? 'manual' : input.reason,
       ...(input.attemptId !== undefined ? {
         expectedCurrent: (current: RuntimeAuthRecoveryIntent) => current.attemptId === input.attemptId,
       } : {}),
@@ -2376,6 +2406,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     transition: RuntimeAuthRecoveryTransition;
     projectVisibleEvent: boolean;
     expectedAttemptId?: string;
+    usageLimitContinuation?: boolean;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
     if (!classification) {
@@ -2462,6 +2493,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       groupId,
       recoveryKey,
     });
+    const poolUsageLimit = classification.kind === 'usage_limit' && groupId !== null;
+    const precedingRecovery = poolUsageLimit && input.usageLimitContinuation
+      ? this.#readForSession(input.sessionId).find(intent =>
+          intent.serviceId === classification.serviceId && intent.groupId === groupId
+          && intent.classification.kind === 'usage_limit'
+          && (intent.status === 'checking'
+            || (intent.status === 'waiting' && intent.lastSettledTransition === 'working')
+            || (intent.status === 'resumed_awaiting_proof' && intent.pendingTargetProfileId === profileId)))
+      : undefined;
     const nextRetryAtMs = resolveInitialRetryAtMs({
       nowMs,
       baseBackoffMs: this.#baseBackoffMs,
@@ -2504,7 +2544,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         ? input.resumePromptMode
         : 'standard',
       status: 'waiting',
-      armedAtMs: nowMs,
+      armedAtMs: precedingRecovery?.armedAtMs
+        ?? (poolUsageLimit ? readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint) : undefined) ?? nowMs,
       failurePhase: input.failurePhase,
       failureReason: input.failureReason ?? input.terminalReason ?? (
         input.failurePhase === 'handler' ? 'handler_transient_failure' : 'apply_transient_failure'
@@ -2593,6 +2634,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return {
       status: 'scheduled',
       retryable: true,
+      armedAtMs: persistedIntent.armedAtMs,
       nextRetryAtMs: persistedIntent.nextRetryAtMs ?? nextRetryAtMs,
       attemptCount: persistedIntent.attemptCount,
       maxAttempts: persistedIntent.maxAttempts,

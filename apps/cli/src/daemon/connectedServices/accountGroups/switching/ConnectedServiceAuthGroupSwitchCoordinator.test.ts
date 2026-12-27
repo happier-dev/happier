@@ -1393,6 +1393,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
       clock += 1_000;
       return await coordinator.switchAfterClassifiedFailure({
         serviceId: 'openai-codex', groupId: 'main', observedProfileId: active, reason: 'usage_limit',
+        usageLimitRecoveryStartedAtMs: 1_001_000,
         expectedFailureSource: { profileId: active, credentialRevision: failedCredentialRevision, groupGeneration: generation },
       });
     };

@@ -36,6 +36,9 @@ export type ConnectedServiceRuntimeFailureClassification =
     runtimeIssueFingerprint?: string | null;
     /** Original observation time carried by the durable retry, including manual wakes. */
     replayedFailureObservedAtMs?: number;
+    /** Daemon-owned bounds for probing accounts on the interrupted message. */
+    usageLimitRecoveryStartedAtMs?: number;
+    allowUnprovenUsageLimitRetry?: boolean;
     /** Declared provider output needs the selected member's quota confirmation. */
     pendingQuotaScope?: 'account';
     /** Exact durable Pending refusal supplied by the Session host. */

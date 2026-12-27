@@ -4,8 +4,8 @@ import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS, resolveRuntimeAuthRecoveryResu
 describe('runtime auth quota wait disposition', () => {
   it.each([
     { activeProfileId: 'primary', expected: 500_000 },
-    { activeProfileId: 'backup', expected: 31_000 },
-    { activeProfileId: null, expected: 31_000 },
+    { activeProfileId: 'backup', expected: null },
+    { activeProfileId: null, expected: null },
     { activeProfileId: undefined, expected: 500_000 },
   ])('scopes classification resets to the observed current member ($activeProfileId)', ({ activeProfileId, expected }) => {
     expect(resolveRuntimeAuthRecoveryResultDisposition({ result: { status: 'no_eligible_member', groupExhausted: true,
@@ -53,22 +53,17 @@ describe('runtime auth quota wait disposition', () => {
       classificationResetsAtMs: null, classificationFailureKind: 'rate_limit', nowMs: 1_000 }))
       .not.toMatchObject({ kind: 'durable_wait' });
   });
-  // A vendor can go on answering "used up" for a moment after the reset it announced.
-  it.each([
-    { sinceReset: 500, nextTryIn: 30_000 },
-    { sinceReset: 120_000, nextTryIn: 120_000 },
-    { sinceReset: 86_400_000, nextTryIn: DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS },
-  ])('looks again soon at an account still used up $sinceReset ms after its reset', ({ sinceReset, nextTryIn }) => {
+  it('only schedules a future vendor reset when an account still refuses after its reset', () => {
+    const sinceReset = 500;
     const nowMs = 100_000_000;
-    const retryAt = (otherResetAtMs: number) => resolveRuntimeAuthRecoveryResultDisposition({
+    const retryAt = (otherResetAtMs: number | null) => resolveRuntimeAuthRecoveryResultDisposition({
       result: { status: 'no_eligible_member', groupExhausted: true, activeProfileId: 'first', generation: 4,
         retryAtMs: nowMs - sinceReset, excluded: [
           { profileId: 'first', reason: 'quota_exhausted', retryAtMs: nowMs - sinceReset },
           { profileId: 'second', reason: 'quota_exhausted', retryAtMs: otherResetAtMs }] },
       classificationProfileId: 'first', classificationFailureKind: 'usage_limit',
       classificationResetsAtMs: nowMs - sinceReset, nowMs });
-    expect(retryAt(nowMs + 4_800_000)).toEqual({
-      kind: 'durable_wait', reason: 'no_eligible_member', nextRetryAtMs: nowMs + nextTryIn });
+    expect(retryAt(null)).toEqual({ kind: 'durable_wait', reason: 'no_eligible_member', nextRetryAtMs: null });
     expect(retryAt(nowMs + 5_000)).toMatchObject({ nextRetryAtMs: nowMs + 5_000 });
   });
   it('refuses instead of waiting when no pool member can serve the refused model', () => {

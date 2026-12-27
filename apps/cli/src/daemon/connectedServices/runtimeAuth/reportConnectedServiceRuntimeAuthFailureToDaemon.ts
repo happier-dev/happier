@@ -27,6 +27,7 @@ type RuntimeAuthFailureNotifyBody = Readonly<{
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification: unknown;
   requestedSwitch?: true;
+  usageLimitContinuation?: true;
 }>;
 
 type RuntimeAuthFailureNotifyOptions = Readonly<{
@@ -141,6 +142,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
   resumePromptMode?: unknown;
   classification: unknown;
   requestedSwitch?: true;
+  usageLimitContinuation?: true;
   notify?: RuntimeAuthFailureNotify;
   logger?: RuntimeAuthFailureLogger;
   logPrefix?: string;
@@ -168,6 +170,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
     ...(resumePromptMode ? { resumePromptMode } : {}),
     classification: sanitizedClassification,
     ...(input.requestedSwitch ? { requestedSwitch: true as const } : {}),
+    ...(input.usageLimitContinuation ? { usageLimitContinuation: true as const } : {}),
   };
 
   async function performReport(): Promise<ConnectedServiceRuntimeAuthFailureDaemonReport> {

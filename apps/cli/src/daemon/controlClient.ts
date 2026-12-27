@@ -442,6 +442,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     classification?: unknown;
     modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
     requestedSwitch?: true;
+    usageLimitContinuation?: true;
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
@@ -451,6 +452,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     switchesThisTurn: body.switchesThisTurn ?? 0,
     ...(body.resumePromptMode ? { resumePromptMode: body.resumePromptMode } : {}),
     ...(body.requestedSwitch ? { requestedSwitch: true } : {}),
+    ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
     ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : { classification: body.classification }),
   }, options);
 }

@@ -736,6 +736,7 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   result: ConnectedServiceAuthGroupSwitchResult;
   /** The owner's request or the Session's own due wait. */
   startsEndedSession?: boolean;
+  allowUnprovenUsageLimitRetry?: boolean;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<void> {
   // The message these send starts an ended Session; a late failure report doesn't.
@@ -743,7 +744,8 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   if (!input.continueAfterRuntimeAuthSwitch) return;
   const observedUsableReplacement = input.result.status === 'observed_generation'
     && (
-      hasUsableQuotaRecovery(input.result)
+      input.allowUnprovenUsageLimitRetry === true
+      || hasUsableQuotaRecovery(input.result)
       || normalizeNullableProfileId(input.result.activeProfileId) !== input.failedProfileId
       || (
         input.result.credentialRevision !== null
@@ -903,6 +905,8 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
         reason: input.classification.kind, retryAfterMs: input.classification.retryAfterMs,
         resetsAtMs: input.classification.resetsAtMs, limitCategory: input.classification.limitCategory,
         replayedFailureObservedAtMs: input.classification.replayedFailureObservedAtMs,
+        usageLimitRecoveryStartedAtMs: input.classification.usageLimitRecoveryStartedAtMs,
+        allowUnprovenUsageLimitRetry: input.classification.allowUnprovenUsageLimitRetry,
         quotaScope: input.classification.quotaScope, providerLimitId: input.classification.providerLimitId,
         planType: input.classification.planType,
       } }),
@@ -925,7 +929,8 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   }
   await maybeContinueAfterRuntimeGroupGeneration({ ...input, startsEndedSession: true, serviceId: input.selection.serviceId, groupId: input.selection.groupId,
     result, failedProfileId: normalizeNullableProfileId(input.classification.profileId),
-    failedCredentialRevision: input.classification.expectedCredentialRevision ?? null });
+    failedCredentialRevision: input.classification.expectedCredentialRevision ?? null,
+    allowUnprovenUsageLimitRetry: input.classification.allowUnprovenUsageLimitRetry });
   return { status: 'switch_attempted', result };
 }
 
@@ -1341,6 +1346,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       failedCredentialRevision: classification.expectedCredentialRevision ?? null,
       result: result.result,
       startsEndedSession: input.requestedSwitch === true || input.recoveryInvocationSource === 'scheduler_retry',
+      allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,
       // An unqualified inactive-profile report never restarts the runner, so it must not arm a
       // continuation that assumes the runner moved.
       continueAfterRuntimeAuthSwitch: unqualifiedInactiveFailure

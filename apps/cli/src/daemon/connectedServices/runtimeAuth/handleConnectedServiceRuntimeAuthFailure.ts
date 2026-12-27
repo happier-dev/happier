@@ -370,6 +370,8 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         retryAfterMs: classification.retryAfterMs,
         resetsAtMs: classification.resetsAtMs,
         replayedFailureObservedAtMs: classification.replayedFailureObservedAtMs,
+        usageLimitRecoveryStartedAtMs: classification.usageLimitRecoveryStartedAtMs,
+        allowUnprovenUsageLimitRetry: classification.allowUnprovenUsageLimitRetry,
         limitCategory: classification.limitCategory,
         quotaScope: classification.quotaScope,
         providerLimitId: classification.providerLimitId,
@@ -435,6 +437,10 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
                 classificationFailureKind: input.classification.kind, classificationResetsAtMs: input.classification.resetsAtMs,
                 nowMs: input.nowMs() });
             if (disposition?.kind === 'durable_wait') {
+                if (disposition.nextRetryAtMs === null) {
+                    failureReason = disposition.reason;
+                    return false;
+                }
                 failureReason = 'runtime_recovery_cancelled';
                 const timing = { issueFingerprint: `runtime-wait:${input.classification.serviceId}:${input.classification.groupId}:${input.continuation.interruptedOriginId}`,
                     resetAtMs: disposition.nextRetryAtMs };
