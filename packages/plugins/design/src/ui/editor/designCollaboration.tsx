@@ -333,7 +333,7 @@ function DesignCommentPartView({
         const pack = resolvedPack && held?.kind === 'pack_asset' && held.packId === expression.packId && held.assetId === expression.assetId
             && held.version === expression.version && resolvedPack.expressionHost === expressionHost ? resolvedPack.value : null;
         const content = pack?.dataUrl
-            ? <img className="dce-expr-img" src={pack.dataUrl} alt={part.text} title={part.text} />
+            ? <img className={part.expressionItemType === 'emoji' ? 'dce-expr-img emoji' : 'dce-expr-img'} src={pack.dataUrl} alt={part.text} title={part.text} />
             : <span>{part.text}</span>;
         const openPack = includePackAction ? pack?.openPack : undefined;
         return openPack ? (
@@ -1177,6 +1177,9 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-react .quick .more{color:var(--dce-text2)}
 .dce-react .who-reacted{display:grid;gap:6px;margin:4px 0 0;padding:8px 8px 6px;border-top:1px solid var(--dce-divider);list-style:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-react .who-reacted li{display:flex;gap:8px}
+/* A picture can come without a size of its own (SVG), which leaves a sticker's button empty. */
+.dce-expr-img{display:block;width:72px;height:72px;object-fit:contain}
+.dce-expr-img.emoji{display:inline-block;width:1.4em;height:1.4em;vertical-align:-.3em}
 .dce-expr-suggestions{display:flex;flex-direction:column;flex:none;max-height:180px;margin:0 8px 8px;overflow-y:auto}
 .dce-thread .aud{display:flex;flex-direction:column;gap:6px;padding:4px 12px 10px}
 .dce-thread .aud p{display:flex;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
