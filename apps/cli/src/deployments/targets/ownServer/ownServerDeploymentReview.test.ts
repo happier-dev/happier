@@ -2,13 +2,42 @@ import { describe, expect, it } from 'vitest';
 import { createNativeRailpackComposeModel } from '@/daemon/local/services/launch/nativeComposeRailpack';
 import { nativeComposeSourceVariables } from '@/workspaces/projectSetup/nativeComposeInterpolation';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
-import { projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
+import { ownServerDeployRequiresConfirmation, projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentBackupConfigurationV1Schema, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentMachineReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 describe('own-server deployment review reference changes', () => {
+    it.each([
+        { name: 'first clean Deploy', first: true, direct: true },
+        { name: 'privileged service', privileged: true, direct: false },
+        { name: 'missing restart policy', missingRestart: true, direct: false },
+        { name: 'another build Machine', remote: true, direct: false },
+    ])('decides whether $name needs a question after native inspection', ({ first, privileged, remote, missingRestart, direct }) => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const link = environment.targetLinks[0]!.targetLink;
+        const machineId = environment.environment.controllerMachineId;
+        if (!machineId) throw new Error('Expected the control Machine');
+        const approved = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+            environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: link.id, targetLinkRevision: 1,
+            sourceIntent: receipt.content.sourceIntent, members: [{ machineId, installationId: 'installation-a' }],
+            bindings: [], images: [], manifestFingerprint: 'review-fixture', configInputDigests: [],
+            physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['app'], profiles: [] });
+        const inputBasis = approved;
+        const servingReceipt = first ? null : { ...receipt,
+            content: { ...receipt.content, ownServer: { approvedInputBasis: approved } } };
+        if (servingReceipt) link.activeDeploymentId = servingReceipt.deployment.id;
+        const review = projectOwnServerDeploymentReview({ machineId, environment, inputBasis, servingReceipt,
+            nativeReview: projectNativeComposeReview({ services: { app: { privileged: privileged ?? false, ...(missingRestart ? {} : { restart: 'unless-stopped' }) } } }, '/release', value => value),
+            target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+        expect(ownServerDeployRequiresConfirmation({
+            review, inputBasis,
+            hasPriorDeployment: !first, controllerMachineId: machineId, buildMachineId: remote ? 'another-machine' : machineId,
+        })).toBe(!direct);
+    });
+
     it('says nothing about variable use for a Railpack app, which receives every variable it is given', () => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

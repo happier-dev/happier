@@ -4554,6 +4554,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ?? (actionId === 'deployments.templates.instantiate' || actionId === 'deployments.environments.create' || ctx.presentUserApproval?.actionId === actionId
         ? ctx.approvedActionReplay?.deploymentReview : undefined);
     let deploymentReview: JsonValue | undefined = retainedDeploymentReview;
+    let preparedDeployConfirmation = existingAdmission?.defaultDeployUiConfirmation;
     let preparedHostReviewedChildren: HostReviewedChildrenPreparationV1 | undefined;
     let observePendingOperation = existingAdmission?.observePendingOperation;
     let machineSetupPlacement = existingAdmission?.machineSetupPlacement;
@@ -4627,6 +4628,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ctx = retainHostReviewedChildAdmissionV1(ctx, actionId, admittedInput, prepared.input) ?? ctx;
         admittedInput = prepared.input;
         deploymentReview = prepared.preview;
+        if ('defaultUiConfirmation' in prepared) preparedDeployConfirmation = prepared.defaultUiConfirmation;
         machineSetupPlacement = prepared.placement;
         if ('hostReviewedChildren' in prepared) preparedHostReviewedChildren = prepared.hostReviewedChildren;
         }
@@ -5404,7 +5406,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const nativeUiConsequence = hostOptions?.defaultUiConfirmationActionId === actionId
       && context?.surface === 'ui' && context?.authority === 'present_user';
-    let contextualUiConfirmation = nativeUiConsequence || visualAdmission?.expandsVisualAuthority || widgetMoveWidensAudience || widgetRemovalDeletesContent || homeRemovalDeletesContent ? true : undefined;
+    let contextualUiConfirmation = nativeUiConsequence || visualAdmission?.expandsVisualAuthority || widgetMoveWidensAudience || widgetRemovalDeletesContent || homeRemovalDeletesContent ? true : preparedDeployConfirmation;
     if (!existingAdmission && actionId === 'machines.access.grant.set'
       && (ctx.surface === 'ui' || isSignedCliMachineGrantReviewInvocationV1(actionId, ctx))
       && resolveHostStampedAuthority(ctx) === 'present_user' && deps.machineAccessAction) {
@@ -5939,6 +5941,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(memoryAdmission && options?.dispatchImmediately ? { memoryAdmissionAtExecution: true as const } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
+      ...(preparedDeployConfirmation === false ? { defaultDeployUiConfirmation: false as const } : {}),
       ...(machineSetupPlacement && options?.dispatchImmediately ? { machineSetupPlacement } : {}),
       ...(workflowRunId && options?.approvalReplay !== true && workflowApprovedOperationResolved
         ? { workflowApprovedOperationResolved: true as const, workflowApprovedOperation } : {}),
@@ -6462,6 +6465,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
         ...(memoryAdmission ? { memoryAdmissionAtExecution: true as const } : {}),
         ...(deploymentReview === undefined ? {} : { deploymentReview }),
+        ...(preparedDeployConfirmation === false ? { defaultDeployUiConfirmation: false as const } : {}),
         ...(machineSetupPlacement ? { machineSetupPlacement } : {}),
         ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
         ...(childPolicies ? { hostReviewedChildPolicies: childPolicies } : {}),

@@ -3813,13 +3813,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const reviewed = await target.review({ ...request, input: effectInput, content, environment,
                     ...(retainedRollbackReceipt ? { retainedRollbackReceipt } : {}),
                     ...(candidateEnvironmentContent ? { candidateEnvironmentContent } : {}) });
+                const reviewPolicy = {
+                    ...reviewedRecovery(reviewed.inputBasis),
+                    ...(reviewed.defaultUiConfirmation === false ? { defaultUiConfirmation: false as const } : {}),
+                };
                 const preview = promotionReview ? { deployment: reviewed.reviewedEffect, promotion: promotionReview }
                     : request.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1
                         ? normalizeStrictJsonValue({ ...readRecord(reviewed.reviewedEffect),
                             rollbackData: 'restoreBackupId' in request.input && request.input.restoreBackupId ? 'restoreBackup' : 'keep' })
                         : reviewed.reviewedEffect;
                 if (nativeCandidate.ownServer) {
-                    return { input: effectInput, preview, ...reviewedRecovery(reviewed.inputBasis) };
+                    return { input: effectInput, preview, ...reviewPolicy };
                 }
                 const reviewedContent = stripDurableDeploymentReceiptTextExcerpts({ ...content, ownServer: { approvedInputBasis: reviewed.inputBasis,
                     ...(sourceImageArchives === undefined ? {} : { imageArchives: sourceImageArchives }) } });
@@ -3835,7 +3839,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         authorizationHeaders: candidateArtifactAuthorization(request.context) }));
                     if (!updated.ok) return failure(updated.errorCode);
                     return { input: { ...effectInput, contentHeaderVersion: updated.revision.headerVersion,
-                        contentBodyVersion: updated.revision.bodyVersion }, preview, ...reviewedRecovery(reviewed.inputBasis) };
+                        contentBodyVersion: updated.revision.bodyVersion }, preview, ...reviewPolicy };
                 }
                 const owner = await readContentOwner();
                 const receiptOf = await readReceiptOf(metadata.environment, selectedLink.contentArtifactId, request.context);
@@ -3847,7 +3851,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     authorizationHeaders: candidateArtifactAuthorization(request.context) } }));
                 return { input: { ...effectInput, contentArtifactId: created.artifactId,
                     contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion },
-                    preview, ...reviewedRecovery(reviewed.inputBasis) };
+                    preview, ...reviewPolicy };
             } catch (error) { return failure(originalRequest.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         },
     };

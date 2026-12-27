@@ -52,7 +52,7 @@ import { createOwnServerNativeImageAcquisition, reviewOwnServerReceivingImageSta
 import { assertIrohServicePublications } from './privateServicePublication';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink, admitOwnServerDeploymentTargetSource,
     selectOwnServerRetainedServingSource } from './ownServerTargetAdmission';
-import { projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
+import { ownServerDeployRequiresConfirmation, projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
 import { captureOwnServerDeploymentStageLog, openOwnServerDeploymentStageLog, retainDeploymentStageLogAfterCandidateRemoval } from './stageLog';
 import { recordDeploymentSourceProgress } from './sourceOperationLog';
 import { createOwnServerSourceRetention, projectOwnServerUnsettledDeploymentIds } from './releaseRetention';
@@ -1261,7 +1261,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     archives: content.ownServer?.imageArchives });
             // The rendered address is the host's own; what the app got is known only from the serving release.
             const servingReferences = servingReceipt?.content.ownServer?.referenceAddresses;
-            return { inputBasis, runtimePlatform: native.platform, reviewedEffect: projectNativeJsonValueForTransport(projectOwnServerDeploymentReview({
+            const reviewedEffect = projectOwnServerDeploymentReview({
                 machineId: host.machineId, environment: snapshot.environment, inputBasis, servingReceipt,
                 ...(prepared.runtime.deferredTelemetryCollectorMachineId
                     ? { deferredTelemetryCollectorMachineId: prepared.runtime.deferredTelemetryCollectorMachineId } : {}),
@@ -1273,7 +1273,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 nativeReview: native.review, ...(services ? { selectedServices: services } : {}), ...(native.storage ? { storage: native.storage } : {}),
                 ...(receivingImageStagingDisk ? { receivingImageStagingDisk } : {}),
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },
-            })) };
+            });
+            const directDeploy = request.actionId === 'deployments.deploy'
+                && !ownServerDeployRequiresConfirmation({ review: reviewedEffect, inputBasis,
+                    hasPriorDeployment: activeDeploymentId !== undefined,
+                    controllerMachineId: current.environment.environment.controllerMachineId, buildMachineId: content.buildMachineId });
+            return { inputBasis, runtimePlatform: native.platform, reviewedEffect: projectNativeJsonValueForTransport(reviewedEffect),
+                ...(directDeploy ? { defaultUiConfirmation: false } : {}) };
         } finally {
             await settleCleanup('Deployment review project dispose', () => prepared.project.dispose());
             await settleCleanup('Deployment review source abort', () => prepared.source.abort());
@@ -1309,7 +1315,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 machineId: member.machineId, installationId: member.installationId })));
         if (!reviews.length) refuse('target_mismatch');
         const firstEffect = reviews[0].reviewedEffect;
-        return { runtimePlatform: reviews[0].runtimePlatform, inputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ ...reviews[0].inputBasis,
+        return { runtimePlatform: reviews[0].runtimePlatform,
+            ...(current.link.members.length === 1 && current.link.members[0].machineId === host.machineId
+                && reviews[0].defaultUiConfirmation === false ? { defaultUiConfirmation: false } : {}),
+            inputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ ...reviews[0].inputBasis,
             runtimeProjections: current.link.members.map((member, index) => projection(member.machineId, member.installationId, reviews[index])) }),
             reviewedEffect: projectNativeJsonValueForTransport({ ...(firstEffect !== null && typeof firstEffect === 'object'
                 && !Array.isArray(firstEffect) ? firstEffect : {}),

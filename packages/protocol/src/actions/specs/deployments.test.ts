@@ -922,7 +922,11 @@ describe('Deployment Action front door', () => {
     if (prepared) expect(persisted).toMatchObject({ actionArgs: reviewed, preview: { deploymentReview: { promotion: { artifact: 'image' } } } });
     else expect(persisted).toBeUndefined();
   });
-  it('retains the installed host reviewed Artifact before effect admission', async () => {
+  it.each([
+    { name: 'changed input', direct: false, ask: false, questions: 1 },
+    { name: 'clean inspection', direct: true, ask: false, questions: 0 },
+    { name: 'explicit Ask after a clean inspection', direct: true, ask: true, questions: 1 },
+  ])('counts Deploy questions for $name and dispatches the prepared Artifact', async ({ direct, ask, questions }) => {
     const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'deploy-a',
       targetLinkId: 'runtime', expectedTargetLinkRevision: 1, contentArtifactId: 'candidate',
       contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -933,7 +937,8 @@ describe('Deployment Action front door', () => {
     const executor = createActionExecutor({
       prepareDeploymentAction: async request => {
         expect(request.input).toEqual(input);
-        return { input: reviewed, preview: { summary: 'Deploy the reviewed image vector.' } };
+        return { input: reviewed, preview: { summary: 'Deploy the reviewed image vector.' },
+          ...(direct ? { defaultUiConfirmation: false as const } : {}) };
       },
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
       presentUserActionConfirmation: async request => {
@@ -947,9 +952,10 @@ describe('Deployment Action front door', () => {
           deploymentId: 'receipt-a', deploymentRevision: 2, state: 'succeeded' };
       },
     } as ActionExecutorDeps);
-    expect(await executor.execute('deployments.deploy', input, { surface: 'ui', authority: 'present_user', serverId: 'home' }))
-      .toMatchObject({ ok: true, result: { deploymentId: 'receipt-a' } });
-    expect(reviews).toEqual([reviewed]);
+    expect(await executor.execute('deployments.deploy', input, { surface: 'ui', authority: 'present_user', serverId: 'home',
+      actionsSettings: { v: 1, actions: ask ? { 'deployments.deploy': { approvalRequiredSurfaces: ['ui'] } } : {} },
+    })).toMatchObject({ ok: true, result: { deploymentId: 'receipt-a' } });
+    expect(reviews).toEqual(questions === 0 ? [] : [reviewed]);
     expect(dispatched).toEqual(reviewed);
   });
   it.each([

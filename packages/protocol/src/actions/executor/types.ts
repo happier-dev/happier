@@ -2910,6 +2910,8 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
   }>) => Promise<Readonly<{ input: DeploymentDeployInputV1 | DeploymentRollbackInputV1 | DeploymentPromoteInputV1;
     preview: import('../../json/strictJsonValue.js').JsonValue;
+    /** The native review found no new consequence to ask a person to accept. */
+    defaultUiConfirmation?: false;
     /** Actual demanded target roles selected with these same prepared candidate facts. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1 }> | ActionExecuteFailure
     | Readonly<{

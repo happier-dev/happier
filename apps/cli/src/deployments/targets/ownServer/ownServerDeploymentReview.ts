@@ -8,6 +8,25 @@ import { projectNativeComposeBuildSupport } from '@/daemon/local/services/launch
 import { resolveOwnServerPreMigrationBackupReview } from './backupDestination';
 import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 
+/** The inspection owner can waive the default question for a clean, local Deploy. */
+export function ownServerDeployRequiresConfirmation(input: Readonly<{
+    review: DeploymentMachineReviewV1;
+    inputBasis: OwnServerDeploymentInputBasisV1;
+    hasPriorDeployment: boolean;
+    controllerMachineId: string | null;
+    buildMachineId: string;
+}>): boolean {
+    const { review, inputBasis } = input;
+    if (review.inspection !== 'complete' || review.target.engine === 'unknown'
+        || review.target.requiresAwakeComputerAndDockerDesktop
+        || inputBasis.members.length !== 1 || inputBasis.members[0]?.machineId !== review.machineId
+        || input.controllerMachineId !== review.machineId || input.buildMachineId !== review.machineId
+        || review.risks.length || review.storage?.warnings.length || review.variableUseWarnings?.length
+        || review.referenceChanges?.length || review.stoppedServices?.length || review.deferredTelemetryCollectorMachineId
+        || review.buildStrategy?.unavailable || review.ownServer?.migration) return true;
+    return input.hasPriorDeployment;
+}
+
 /** Project admitted facts only. Never forward a stored document, binding source or secret value. */
 export function projectOwnServerDeploymentReview(input: Readonly<{
     machineId: string;
