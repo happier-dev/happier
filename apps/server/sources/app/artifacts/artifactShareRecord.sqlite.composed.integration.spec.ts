@@ -319,13 +319,15 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
             expect(await db.artifactKeyEnvelope.count({ where: { artifactId: plan, recipientAccountId: late.id } })).toBe(1);
             expect(await late.attempt("discussion.read", { discussionId: thread })).toMatchObject({ ok: false, errorCode: "discussion_not_found" });
 
-            // A Plain Document has no key, so only the people named with the comment get the key.
+            // Comments on a Plain Document are stored as it is, so everybody who can open it reads them without a key.
             const { id: plainOwner } = await db.account.create({ data: { encryptionMode: "plain" } });
             const plain = (value: object) => new Uint8Array(Buffer.from(encodePlainArtifactStoredContent(value), "base64"));
             const { id: open } = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: plainOwner, kind: deriveArtifactStoredKindV1({ kind: "markdown" }), headerVersion: 1, bodyVersion: 1,
                 header: plain({ kind: "markdown", title: "Plan" }), body: plain({ body: "Plan" }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64")) } });
             for (const accountId of [commenter.id, reader.accountId, added.id]) await grant(open, accountId, plainOwner);
-            expect(await readers(await comment(commenter, open, "plain", [{ kind: "account", accountId: reader.accountId }]))).toEqual([reader.accountId]);
+            const openThread = await comment(commenter, open, "plain", [{ kind: "account", accountId: reader.accountId }]);
+            expect(await readers(openThread)).toEqual([]);
+            expect(await added.run("discussion.read", { discussionId: openThread })).toMatchObject(said("Clearer?"));
         } finally {
             await app.close();
         }
