@@ -49,7 +49,7 @@ describe('memory guard episode on the incumbent minute sampler', () => {
   afterEach(async () => { vi.useRealTimers(); await rm(directory, { recursive: true, force: true }); });
 
   async function setup(kind: 'browser' | 'session' | 'service' = 'browser', initiallyEnabled = true, nativeLowMemorySignal?: boolean, sessionCount = 1, policyWork?: GuardPolicyWork, monitoringIntervalMs = 60_000, sharedSessionHost = false) {
-    let level: 'calm' | 'critical' | 'not_reported' = nativeLowMemorySignal === undefined ? 'critical' : 'not_reported';
+    let level: 'calm' | 'elevated' | 'critical' | 'not_reported' = nativeLowMemorySignal === undefined ? 'critical' : 'not_reported';
     let lowMemorySignal = nativeLowMemorySignal;
     const pressureSource = nativeLowMemorySignal === undefined ? 'events' as const : 'none' as const;
     let available = 100;
@@ -848,11 +848,14 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     } finally { await fixture.close(); }
   });
   it('frees memory when Windows itself reports it is out of memory, though more than a tenth of physical memory is free', async () => {
-    const fixture = await setup('session', true, true);
+    const fixture = await setup('browser', true, true);
     fixture.setAvailable(400);
     try {
-      for (let minute = 0; minute < 8; minute++) { await vi.advanceTimersByTimeAsync(60000); await fixture.drain(); }
-      expect(fixture.stoppedIds).toEqual(['s']);
+      fixture.setPolicy({ sustainMs: 120_000 });
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });
   it.each([
@@ -899,6 +902,23 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       expect((await fixture.activity.list({ range: 'today' })).entries).toEqual([
         expect.objectContaining({ kind: 'closed_browser', outcome: 'did_not_help', freedBytes: 0 })]);
       expect(fixture.runtime.readEpisode()).toBeUndefined();
+      expect(fixture.stops).toBe(1);
+    } finally { await fixture.close(); }
+  });
+  it('starts the sustain window at the first Elevated minute with scarce memory', async () => {
+    const fixture = await setup();
+    try {
+      fixture.setPolicy({ actAt: 'elevated', sustainMs: 120_000 });
+      fixture.setLevel('elevated');
+      fixture.setAvailable(600);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+
+      fixture.setAvailable(50);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
       expect(fixture.stops).toBe(1);
     } finally { await fixture.close(); }
   });
