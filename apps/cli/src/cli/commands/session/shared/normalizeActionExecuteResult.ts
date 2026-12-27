@@ -106,6 +106,8 @@ export function formatCliActionFailureText(
   const handoff = projectSessionHandoffFailureDetails(options?.actionId ?? '', {
     errorCode: projected.code, details: projected.details,
   });
+  const recovery = handoff && 'handoffRecovery' in handoff && handoff.handoffRecovery
+    ? 'Resume the Session on its original computer.' : null;
   const establishment = LocalServiceEstablishmentFailureV1Schema.safeParse(
     isRecord(projected.details) ? projected.details.establishmentFailure : undefined,
   );
@@ -125,7 +127,7 @@ export function formatCliActionFailureText(
     projected.effectAttempted === false ? 'No effect attempted' : null,
     projected.effectAttempted === true ? 'Effect attempted' : null,
   ].filter(part => part !== null).join('; ');
-  return diagnostics ? `${summary}\n${diagnostics}` : summary;
+  return [summary, diagnostics, recovery].filter(Boolean).join('\n');
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */

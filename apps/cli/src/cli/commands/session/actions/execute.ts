@@ -257,7 +257,7 @@ export async function cmdSessionActionsExecute(
       ? `Retry with --action-request-id ${effectiveActionRequestId} --resume-action-request.`
       : '';
     const { message, ...failureFields } = projected;
-    throw Object.assign(new Error(formatCliActionFailureText(message, failure, { suffix: retryHint })), failureFields);
+    throw Object.assign(new Error(formatCliActionFailureText(message, failure, { actionId, suffix: retryHint })), failureFields);
   }
 
   const successPayload = actionRes.result;

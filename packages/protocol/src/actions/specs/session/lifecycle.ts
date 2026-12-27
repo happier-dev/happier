@@ -156,8 +156,12 @@ export function projectSessionHandoffFailureDetails(
         failureCause: { ...cause, nativeErrorReason: cause.nativeErrorReason ?? authored.reason },
       }).data;
     }
+    default: {
+      // Whatever refused the move, a stopped source stays recoverable.
+      const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(failure.details).handoffRecovery);
+      return recovery.success ? { handoffRecovery: recovery.data } : undefined;
+    }
   }
-  return undefined;
 }
 
 export const SessionHandoffInputSchema = lazyZodSchema(() => SessionHandoffInputFieldsSchema.check(z.superRefine(refineSessionHandoffStateTransferV3)));

@@ -173,7 +173,11 @@ describe('ActionSpec-derived RPC registrar', () => {
         expect(module.unwrapActionResultForRpc('session.handoff', failure)).toEqual(isPublic ? failure : envelope);
         expect(module.unwrapActionResultForRpc('projects.script.run', failure)).toEqual(envelope);
         const wrongCode = { ...envelope, errorCode: 'handoff_failed' };
-        expect(module.unwrapActionResultForRpc('session.handoff', { ...failure, errorCode: wrongCode.errorCode })).toEqual(wrongCode);
+        expect(module.unwrapActionResultForRpc('session.handoff', { ...failure, errorCode: wrongCode.errorCode })).toEqual({
+            ...wrongCode,
+            // A stopped source stays recoverable whatever refused the move.
+            ...('handoffRecovery' in details ? { details: { handoffRecovery: details.handoffRecovery } } : {}),
+        });
     });
 
     it.each(handoffTargetImportDetailsCases)('projects a target import refusal with $label', ({ details, public: isPublic }) => {

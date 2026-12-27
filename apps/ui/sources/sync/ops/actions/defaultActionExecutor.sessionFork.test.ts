@@ -18,6 +18,9 @@ import { type ActionExecutorContext} from '@happier-dev/protocol/actions/executo
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { parseSocketRpcAuthorizationContext, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -942,6 +945,67 @@ describe('default Action executor Session lifecycle contracts', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { handoffId: 'linked-handoff' } });
     expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)[0]?.method)
       .toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+  });
+
+  it.each([
+    { when: 'late, with a successful source resume', stopped: true, resumeSucceeds: true },
+    { when: 'late, with a refused source resume', stopped: true, resumeSucceeds: false },
+    { when: 'early, before the source stops', stopped: false, resumeSucceeds: false },
+  ])('shows the destination Agent refusal $when', async ({ stopped, resumeSucceeds }) => {
+    const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
+    const { SessionHandoffProgressModal } = await import('@/components/sessions/handoff/SessionHandoffProgressModal');
+    const session = installSession();
+    const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
+    const refusal = {
+      ok: false as const, errorCode, error: 'The Agent is unavailable on the destination computer.',
+      failureCause: { phase: 'session_handoff.target_start', errorClass: 'Error', errorCode, httpStatus: null },
+    };
+    daemonAnswer = request => {
+      if (request.method === `machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`) {
+        if (stopped) installSession({ active: false });
+        const details = projectSessionHandoffFailureDetails(SESSION_HANDOFF_ACTION_ID_V1, {
+          ...refusal, ...(stopped ? { details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } } : {}),
+        });
+        return { ...refusal, ...(details ? { details } : {}) };
+      }
+      if (request.method === `machine_1:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`) {
+        if (!resumeSucceeds) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'Source refused resume' };
+        installSession({ active: true });
+        return { type: 'success', sessionId: session.id };
+      }
+      throw new Error(`Unexpected daemon request ${request.method}`);
+    };
+
+    const firstModal = vi.mocked(Modal.show).mock.calls.length;
+    const flow = runSessionHandoffPickerFlow({
+      execute: executor().execute, sessionId: session.id, sourceMachineId: 'machine_1', serverId, placement: 'session_info',
+    });
+    const shown = () => vi.mocked(Modal.show).mock.calls.slice(firstModal);
+    const picker = shown().find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
+    if (!picker?.props) throw new Error('Expected the Session handoff picker');
+    (picker.props as { onResolve: (value: SessionHandoffPickerResult) => void }).onResolve({ targetMachineId: 'machine_2' });
+
+    const result = await flow;
+    expect(result).toMatchObject(refusal);
+    expect(Modal.update).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ inlineErrorCode: errorCode }));
+    expect.soft(rpcRequests(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE)).toEqual(stopped ? [
+      expect.objectContaining({ method: `machine_1:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`,
+        params: expect.objectContaining({ type: 'resume-session', sessionId: session.id, directory: '/repo' }) }),
+    ] : []);
+
+    const progress = shown().find(([config]) => config.component === SessionHandoffProgressModal)?.[0];
+    if (!stopped || resumeSucceeds) {
+      expect(result).not.toHaveProperty('recovery');
+      expect(progress).toBeUndefined();
+      return;
+    }
+    expect(result).toMatchObject({ recovery: { kind: 'session_handoff_source_stopped' } });
+    if (!progress?.props) throw new Error('Expected the recovery progress dialog');
+    const update = vi.mocked(Modal.update).mock.calls.findLast(([, props]) => props && 'requestFailure' in props)?.[1];
+    const props = { ...progress.props, ...update } as React.ComponentProps<typeof SessionHandoffProgressModal>;
+    const screen = await renderScreen(React.createElement(SessionHandoffProgressModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }));
+    expect(screen.findByTestId('session-handoff-progress-resume')).not.toBeNull();
   });
 
   it('keeps target preflight refusal evidence from Home before starting a handoff', async () => {
