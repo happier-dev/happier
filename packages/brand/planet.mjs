@@ -299,7 +299,8 @@ export function shadePlanetDot(px, py, dx, dy, sample, into, minLight = -1) {
   const shadeClamped = shadeRaw < 0 ? 0 : shadeRaw > 1 ? 1 : shadeRaw;
   const gamma = sample.gamma;
   const shadeT = gamma === undefined || gamma === 1 ? shadeClamped : shadeClamped ** gamma;
-  const bg = palette.background;
+  // A logo plate shades toward its own deep end, not the page.
+  const bg = palette.plateShade ?? palette.background;
   cr = bg[0] + (cr - bg[0]) * shadeT;
   cg = bg[1] + (cg - bg[1]) * shadeT;
   cb = bg[2] + (cb - bg[2]) * shadeT;
@@ -436,7 +437,7 @@ export function shadePlanetDotDual(px, py, dx, dy, sample, palette2, into1, into
     c1g += (rose1[1] - c1g) * roseT;
     c1b += (rose1[2] - c1b) * roseT;
   }
-  const bg1 = palette1.background;
+  const bg1 = palette1.plateShade ?? palette1.background;
   c1r = bg1[0] + (c1r - bg1[0]) * shadeT;
   c1g = bg1[1] + (c1g - bg1[1]) * shadeT;
   c1b = bg1[2] + (c1b - bg1[2]) * shadeT;
