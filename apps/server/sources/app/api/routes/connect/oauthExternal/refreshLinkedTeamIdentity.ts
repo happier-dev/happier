@@ -1,3 +1,4 @@
+import { withPreparedIdentityConnection } from "@/app/auth/providers/accountIdentityLifecycle";
 import { Context } from "@/context";
 import { prepareExternalIdentityConnection } from "@/app/auth/providers/identity";
 import { acquireTeamOAuthAdmissionAccountsInTx } from "@/app/teams/memberships/teamOAuthAdmission";
@@ -18,9 +19,8 @@ export async function refreshLinkedTeamIdentity(input: Readonly<{
 }>): Promise<"refreshed" | "not-eligible"> {
     const { accountId, bindingInput } = input;
     const { binding } = bindingInput;
-    let prepared: Awaited<ReturnType<typeof prepareExternalIdentityConnection>>;
     try {
-        prepared = await prepareExternalIdentityConnection({
+        const prepared = await prepareExternalIdentityConnection({
             providerId: bindingInput.providerId,
             reference: binding?.provider,
             ctx: Context.create(accountId),
@@ -29,6 +29,15 @@ export async function refreshLinkedTeamIdentity(input: Readonly<{
             refreshToken: input.refreshToken,
             usernamePolicyEnv: bindingInput.env,
         });
+        await withPreparedIdentityConnection(prepared, () => inTx(async (tx) => {
+            await acquireTeamOAuthAdmissionAccountsInTx(tx, {
+                accountIds: [accountId], provider: binding?.provider,
+                connection: binding?.connection, admission: binding?.admission, intent: "exclusive",
+            });
+            await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
+            await prepared.connectInTx(tx);
+        }, { isolationLevel: "Serializable" /* The identity and its mapped Groups follow one current connection. */ }));
+        return "refreshed";
     } catch (error) {
         if (error instanceof Error && error.message === "not-eligible") {
             // Outside a Team the caller's own answer stands: the identity wasn't changed.
@@ -36,13 +45,4 @@ export async function refreshLinkedTeamIdentity(input: Readonly<{
         }
         throw error;
     }
-    await inTx(async (tx) => {
-        await acquireTeamOAuthAdmissionAccountsInTx(tx, {
-            accountIds: [accountId], provider: binding?.provider,
-            connection: binding?.connection, admission: binding?.admission, intent: "exclusive",
-        });
-        await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
-        await prepared.connectInTx(tx);
-    }, { isolationLevel: "Serializable" /* The identity and its mapped Groups follow one current connection. */ });
-    return "refreshed";
 }

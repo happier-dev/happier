@@ -1,3 +1,4 @@
+import { withPreparedIdentityConnection } from "@/app/auth/providers/accountIdentityLifecycle";
 import { createHash, randomUUID } from "node:crypto";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -499,7 +500,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     accessToken, refreshToken, preferredUsername: desiredUsername, usernamePolicyEnv: requestHomeEnv,
                     transferFromAccountId: oldAccountId,
                 });
-                replacementOutcome = await inTx(async (tx) => {
+                replacementOutcome = await withPreparedIdentityConnection(prepared, () => inTx(async (tx) => {
                     await acquireAccountLifecycleAdmissionInTx(tx,
                         { accountId: oldAccountId, additionalAccountIds: [replacementAccountId] });
                     await requireCurrentOAuthPendingRuntimeInTx(tx, bindingInput);
@@ -566,7 +567,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         authenticationEvidence,
                     });
                     return { status: "replaced" as const, token };
-                }, { isolationLevel: "Serializable" /* Provider reset composes replacement ownership, identity transfer and final-login admission. */ });
+                }, { isolationLevel: "Serializable" /* Provider reset composes replacement ownership, identity transfer and final-login admission. */ }));
             } catch (error) {
                 if (error instanceof ProviderResetAccountReplacementRejected) {
                     replacementOutcome = error.rejection;
@@ -644,7 +645,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 | Readonly<{ status: "written"; token: string }>
                 | null = null;
             try {
-                freshAccountWrite = await inTx(async (tx) => {
+                freshAccountWrite = await withPreparedIdentityConnection(preparedIdentityConnection, () => inTx(async (tx) => {
                     await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                         accountIds: [proposedAccountId], provider: parsedValue.securityBinding?.provider,
                         connection: parsedValue.securityBinding?.connection,
@@ -720,7 +721,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         authenticationEvidence,
                     });
                     return { status: "written" as const, token };
-                }, { isolationLevel: "Serializable" /* Fresh OAuth provisioning composes current provider policy, Team admission and directory writes. */ });
+                }, { isolationLevel: "Serializable" /* Fresh OAuth provisioning composes current provider policy, Team admission and directory writes. */ }));
             } catch (error) {
                 let recoveredEqualKeyRace = false;
                 if (isPrismaUniqueConstraintError(error) && contentKeyBinding) {
@@ -809,7 +810,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                     teamInvitationContinuation?: import("@happier-dev/protocol/teams").TeamInvitationPostAuthContinuationV1;
                 }>;
             try {
-                existingAccountWrite = await inTx(async (tx) => {
+                existingAccountWrite = await withPreparedIdentityConnection(preparedIdentityConnection, () => inTx(async (tx) => {
                     await acquireTeamOAuthAdmissionAccountsInTx(tx, {
                         accountIds: [existingAccount.id], provider: parsedValue.securityBinding?.provider,
                         connection: parsedValue.securityBinding?.connection,
@@ -930,7 +931,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                             ? { teamInvitationContinuation: claimedInvitation.continuation }
                             : {}),
                     };
-                }, { isolationLevel: "Serializable" /* OAuth identity linking and Team/directory admission depend on current provider and Account facts. */ });
+                }, { isolationLevel: "Serializable" /* OAuth identity linking and Team/directory admission depend on current provider and Account facts. */ }));
             } catch (error) {
                 if (error instanceof Error && error.message === "content_public_key_mismatch") {
                     return reply.code(409).send({ error: "content_public_key_mismatch" });

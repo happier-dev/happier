@@ -146,7 +146,21 @@ export async function preflightIdentityLink(intent: Pick<IdentityLinkIntent, 'ac
 /** Prepare outside the transaction; repeat collision checks at the actual mutation boundary. */
 export async function prepareIdentityLink(intent: IdentityLinkIntent): Promise<PreparedIdentityConnection> {
     await checkLink(db, intent);
-    return { connectInTx: (tx) => linkIdentityInTx(tx, intent) };
+    return {
+        connectInTx: (tx) => linkIdentityInTx(tx, intent),
+        discardUncommitted: intent.avatarBootstrap?.discardUncommitted,
+    };
+}
+
+export async function withPreparedIdentityConnection<T>(
+    prepared: PreparedIdentityConnection,
+    link: () => Promise<T>,
+): Promise<T> {
+    try {
+        return await link();
+    } finally {
+        await prepared.discardUncommitted?.();
+    }
 }
 
 export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Promise<void> {
@@ -154,7 +168,6 @@ export async function linkIdentityInTx(tx: Tx, intent: IdentityLinkIntent): Prom
         [intent.accountId, ...(intent.transferFromAccountId ? [intent.transferFromAccountId] : [])], "exclusive");
     const existing = await checkLink(tx, intent);
     if (existing?.providerUserId === intent.providerUserId && intent.sameSubject === 'unchanged') {
-        intent.avatarBootstrap?.discardAfterCommitInTx(tx);
         if (intent.token) {
             // The stored token may be missing or no longer accepted, so a refusal that rested on it is due for a check
             // with this one. Until the provider answers it stays a refusal, also for keys that only read this row.
