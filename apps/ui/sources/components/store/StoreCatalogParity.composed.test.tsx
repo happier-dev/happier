@@ -864,7 +864,7 @@ it('updates the copy a person already has from its listing, and asks before losi
     // Its listing then opens that copy instead of adding a second one, also when the listing is opened again.
     const { router } = await import('expo-router');
     expect(await press('1')).toContain(`${copy('capabilities.store.added')} · ${copy('capabilities.store.community.mine.versionLabel')}`);
-    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${first!.id}?serverId=${encodeURIComponent(fixture.home.id)}`);
     expect(await readBack()).toHaveLength(1);
 
     // Its row says so too, and offers no second one.
@@ -909,7 +909,7 @@ it('updates the copy a person already has from its listing, and asks before losi
     // Reopening a historical listing must leave the newer copy intact.
     expect(await press('1')).not.toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '2' }));
     expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
-    expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${first!.id}`);
+    expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${first!.id}?serverId=${encodeURIComponent(fixture.home.id)}`);
 
     const account = await captureLazyActionAccountContext(fixture.home.id);
     const held = await account.fetchArtifact(first!.id);
@@ -946,7 +946,7 @@ it('updates the copy a person already has from its listing, and asks before losi
         expect(await press('3')).toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }));
         await vi.waitFor(async () => expect(await readBack()).toEqual(both('Review everything.')));
         await press('3');
-        expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${earlier}`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${earlier}?serverId=${encodeURIComponent(fixture.home.id)}`);
 
         // Review named one copy: while that one isn't read yet nothing can be pressed, and another copy never stands in.
         vi.mocked(router.push).mockClear();
@@ -968,6 +968,177 @@ it('updates the copy a person already has from its listing, and asks before losi
         expect(router.push).not.toHaveBeenCalled();
         expect(fixture.boundary.list()).toHaveLength(3);
     } finally { router.setParams({ storeCopy: undefined }); }
+});
+
+it('opens an encrypted Prompt copy before and after each Store update and with an empty Artifact cache', async () => {
+    const { randomBytes } = await import('node:crypto');
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { createServedHomeAccountToken, installRealActionExecutorModuleLoader, serveActionHomes } =
+        await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { router } = await import('expo-router');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { EditPromptDocPage } = await import('@/app/(app)/settings/prompts/docs/[id]');
+    const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
+    const accountId = 'prompt-copy-owner';
+    const serverUrl = 'https://store-encrypted-prompt.test';
+    const sourceUrl = `${serverUrl}/v1/community-index/catalog.json`;
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const itemId = 'release-prompt';
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    const versions = ['Review the release.', 'Review the release notes.', 'Review everything.'];
+    let latest = 1;
+    const summary = (version: string) => ({ sourceId, kind: 'prompt', itemId, version, title: 'Release review' });
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } =
+        await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { createE2eeAccountScopedStorageFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } =
+        await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const serverIdentityId = 'srv_store_encrypted_prompt';
+    const secret = randomBytes(32);
+    const credentials = { token: createServedHomeAccountToken(accountId, true), secret: secret.toString('base64url') };
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId: serverIdentityId, secret });
+    const sealing = createE2eeAccountScopedStorageFixture(credentials);
+    const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1,
+        content: sealPromptLibraryContentV1({ ...sealing, record: key === 'registry-sources'
+            ? { key, value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+                format: 'happier-catalog', kinds: ['prompt'], enabled: true, addedAt: 1 }] } }
+            : emptyPromptLibraryRecordV1(key) }),
+    }));
+    const features = createRootLayoutFeaturesResponse();
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'e2ee' });
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl, serverIdentityId, accountId, accountMode: 'e2ee', currentAccount: true,
+            credentials, encryptionCurrentness: () => currentness }],
+        async route({ path, url, method, headers, body }) {
+            if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return Response.json(currentness);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json({ ...features, features: { ...features.features, communityIndex: { enabled: true } } });
+            }
+            if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                const keys = url.searchParams.get('keys')?.split(',');
+                return Response.json({ status: 'listed', rows: keys ? rows.filter(row => keys.includes(row.key)) : rows });
+            }
+            if (path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`)) {
+                const row = rows.find(({ key }) => path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`);
+                return Response.json(row ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' });
+            }
+            if (path === listingPath) return Response.json({ status: 'live', summary: summary(String(latest)),
+                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+                versions: versions.slice(0, latest).map((_, index) => ({ version: String(index + 1), changelog: null, createdAt: 1 })) });
+            if (path.startsWith(`${listingPath}/versions/`)) {
+                const version = path.slice(listingPath.length + '/versions/'.length);
+                return Response.json({ fetchedAt: 1, summary: summary(version),
+                    payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
+                        body: JSON.stringify({ v: 1, markdown: versions[Number(version) - 1], createdAtMs: 1, updatedAtMs: 1 }) } });
+            }
+            const init = { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
+            return await boundary.handle(path + url.search, init)
+                ?? createEmptyAccountBootstrapHttpResponse(path, init)
+                ?? undefined;
+        },
+    });
+    onTestFinished(async () => { router.setParams({ id: undefined, serverId: undefined }); await served.dispose(); await standardCleanup(); });
+    const serverId = served.homes.home!.id;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    // The test Home has no live socket. Read its inventory through the production Account reader.
+    const refreshInventory = async () => {
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const rows = await account.readArtifactHeaders(boundary.list().map(row => row.id), { fresh: true });
+            storage.getState().applyArtifacts(rows.flatMap(row => row.status === 'fulfilled' && row.value ? [row.value] : []),
+                storage.getState().artifacts, ['prompt_doc.v2']);
+        } finally { account.dispose(); }
+    };
+    const press = async (label: string, version = latest) => {
+        const screen = await renderScreen(<StoreListingBody
+            reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: String(version) }}
+            presentation="pane" onClose={() => {}} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(label);
+            expect(screen.findByTestId('store.prompt:primary')?.props.disabled).toBe(false);
+        });
+        vi.mocked(router.push).mockClear();
+        await screen.pressByTestIdAsync('store.prompt:primary');
+        await screen.unmount();
+        return vi.mocked(router.push).mock.lastCall?.[0];
+    };
+    await refreshInventory();
+    const reportUseFailure = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    onTestFinished(() => { reportUseFailure.mockRestore(); });
+    await press(t('common.use'));
+    await waitForHomeGovernance(() => {
+        expect(reportUseFailure).not.toHaveBeenCalled();
+        expect(boundary.list()).toHaveLength(1);
+    });
+    reportUseFailure.mockRestore();
+    const [created] = boundary.list();
+    expect(created).toMatchObject({ bodyVersion: 1, encryptionMode: 'e2ee' });
+    if (!created) throw new Error('Expected the copied Prompt');
+    await refreshInventory();
+
+    const reopen = async (expected: string, version = latest, cold = false) => {
+        const href = await press(t('common.open'), version);
+        if (typeof href !== 'string') throw new Error('Expected the Store to open a route');
+        const address = new URL(href, serverUrl);
+        expect(address.pathname).toBe(`/settings/prompts/docs/${created.id}`);
+        expect(address.searchParams.get('serverId')).toBe(serverId);
+        if (cold) {
+            storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+        }
+        const requestsBeforeOpen = served.httpRequests.length;
+        router.setParams({ id: address.pathname.split('/').at(-1), serverId: address.searchParams.get('serverId') ?? undefined });
+        const editor = await renderScreen(<EditPromptDocPage />);
+        try {
+            await waitForHomeGovernance(() => expect(editor.findByType(MarkdownCodeEditorField).props.value).toBe(expected));
+            if (cold) {
+                expect(served.httpRequests.slice(requestsBeforeOpen)).toContainEqual(expect.objectContaining({
+                    path: '/v1/artifacts/read',
+                    body: expect.objectContaining({ artifactIds: [created.id] }),
+                }));
+            }
+        } finally { await editor.unmount(); }
+        if (cold) await refreshInventory();
+    };
+    await reopen(versions[0]!);
+
+    latest = 2;
+    await press(t('common.update'));
+    await waitForHomeGovernance(() => expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 2 }]));
+    // The exact reader must see the commit even when the previous body was read in this process.
+    await reopen(versions[1]!);
+    await reopen(versions[1]!, 2, true);
+
+    const { updatePromptDoc } = await import('@/sync/ops/promptLibrary/promptDocs');
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const document = await account.readArtifactContent(created.id);
+        if (!document) throw new Error('Expected the current Prompt revision');
+        await updatePromptDoc({ artifactId: created.id, title: 'Release review', markdown: 'My checklist.',
+            expectedRevision: document.revision, serverId, expectedAccountId: accountId });
+    } finally { account.dispose(); }
+    expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 3 }]);
+
+    latest = 3;
+    const ask = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+    try {
+        await press(t('common.update'));
+        await waitForHomeGovernance(() => expect(ask).toHaveBeenCalledOnce());
+        await reopen('My checklist.', 2);
+        await reopen('My checklist.', 2, true);
+        ask.mockImplementation(async (_title, _message, buttons) => {
+            buttons?.find(button => button.style === 'destructive')?.onPress?.();
+        });
+        await press(t('common.update'));
+        await waitForHomeGovernance(() => expect(boundary.list()).toMatchObject([{ id: created.id, bodyVersion: 4 }]));
+    } finally { ask.mockRestore(); }
+    await reopen(versions[2]!);
+
+    await reopen(versions[2]!, 3, true);
 });
 
 it('recovers the exact reviewed copy after its inventory read fails', async () => {

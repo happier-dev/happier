@@ -61,6 +61,7 @@ import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
 import { HappyError } from '@/utils/errors/errors';
 import { openStoreWorkflowDraft, readStoreWorkflowSetup, STORE_WORKFLOW_SETUP_MESSAGE } from './community/storeWorkflowDraft';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useHeldStoreCopy } from './community/useHeldStoreCopy';
@@ -302,6 +303,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                     onPress: !content && heldCopy && opensHeldCopy ? async () => {
                         if (payload.kind === 'workflow') {
                             openRoute(createWorkflowDefinitionRoute(heldCopy.artifactId, recipient.serverId));
+                        } else if (payload.kind === 'prompt') {
+                            openRoute(promptCollectionItemHref('doc', heldCopy.artifactId, { serverId: recipient.serverId }) as Href);
                         } else if (editorArtifactKind) {
                             const lifetime = captureActiveServerAccountScopeLifetime();
                             const design = await import('@happier-dev/plugins-design');
