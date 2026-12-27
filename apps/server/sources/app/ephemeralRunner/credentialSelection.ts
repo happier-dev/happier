@@ -268,6 +268,14 @@ async function freezeSelection(input: Readonly<{
                 brokerMachineId: input.binding.brokerMachineId,
                 revision: input.binding.revision,
             })) return { v: 1, status: "unavailable", reason: "resource_changed" } as const;
+            const displayFacts = await readRunnerConsentDisplayFactsInTx({
+                tx,
+                homeServerIdentityId: row.homeServerIdentityId,
+                creatorAccountId: input.creatorAccountId,
+                teamId: input.request.selection.teamId,
+            });
+            if (!displayFacts) return { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
+
             const stored = StoredRunnerCredentialSelectionV1Schema.parse({
                 v: 1,
                 request: input.request,
@@ -278,15 +286,7 @@ async function freezeSelection(input: Readonly<{
                 data: { credentialSelection: stored },
                 select: { id: true },
             });
-            const displayFacts = await readRunnerConsentDisplayFactsInTx({
-                tx,
-                homeServerIdentityId: row.homeServerIdentityId,
-                creatorAccountId: input.creatorAccountId,
-                teamId: input.request.selection.teamId,
-            });
-            return displayFacts
-                ? { v: 1, status: "resolved", credentialSelectionBinding: stored.binding, displayFacts } as const
-                : { v: 1, status: "unavailable", reason: "activation_unavailable" } as const;
+            return { v: 1, status: "resolved", credentialSelectionBinding: stored.binding, displayFacts } as const;
         }, {
             // Freeze one coherent foreign Team/resource entitlement and broker selection.
             isolationLevel: "Serializable",

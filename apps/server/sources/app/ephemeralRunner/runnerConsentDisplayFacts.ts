@@ -48,7 +48,7 @@ export async function readRunnerConsentDisplayFactsInTx(input: Readonly<{
         requesterId: input.creatorAccountId,
         requesterName,
         teamId: input.teamId,
-        teamName: team.name,
+        teamName: team.name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "").trim() || input.teamId,
     });
     return parsed.success ? parsed.data : null;
 }

@@ -31,6 +31,7 @@ import { AutomationDefinitionCreateRequestSchema, projectSessionDisplayV1, sealS
 import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
+import { RunnerCredentialSelectionResolutionResponseV1Schema } from '@happier-dev/protocol/teams/credentials/runnerSelectionV1';
 import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
 import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
@@ -47,6 +48,7 @@ import { readDraftEphemeralRunnerActivation, readEphemeralRunnerActivation } fro
 import { registerEphemeralRunnerRoutes } from './routes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
+import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
 import { auth } from '@/app/auth/auth';
 import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
@@ -101,8 +103,9 @@ function readSessionDraft(params: Omit<ReadSessionDraftParams, 'authentication'>
     return readSessionDraftWithAuthentication({ ...params, authentication: presentUserAuthentication });
 }
 
-async function activationRouteApp(env: NodeJS.ProcessEnv = process.env) {
+async function activationRouteApp(env: NodeJS.ProcessEnv = process.env, forwardRpcForUser?: ForwardRpcForUser) {
     const app = Fastify({ logger: false });
+    if (forwardRpcForUser) app.decorate('forwardRpcForUser', forwardRpcForUser);
     app.register(rateLimit, { global: false });
     enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>();
@@ -345,6 +348,141 @@ describe('Runner activation and draft lifecycle', () => {
                 authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
             },
         }, automation.options)).toEqual({ status: 'authentication_evidence_unavailable' });
+    });
+
+    it('resolves the Team Vercel Gateway catalog model through Runner prelaunch', async () => {
+        const [
+            { mutateQualifiedConnectedServiceCredential },
+            { DaemonProviderModelProjectionRequestV1Schema },
+            { RPC_METHODS },
+            { createAdmittedPluginRuntimeFixture },
+            { createRuntimeProviderModelManagementServices },
+            { createConnectedAccountPurposeBindingOwner },
+            { createAgentProviderCatalogObservationService },
+            { createProviderProbeHttpClient },
+            { createProviderProbeScheduler },
+            { createProviderRedactionLease },
+        ] = await Promise.all([
+            import('@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository'),
+            import('@happier-dev/protocol/rpc/providers'),
+            import('@happier-dev/protocol/rpc'),
+            import('../../../../cli/src/plugins/testkit/admittedRuntime'),
+            import('../../../../cli/src/providers/modelManagement/runtimeServices'),
+            import('../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner'),
+            import('../../../../cli/src/providers/probe/agentCatalogObservation'),
+            import('../../../../cli/src/providers/probe/httpClient'),
+            import('../../../../cli/src/providers/probe/scheduler'),
+            import('../../../../cli/src/providers/spawn/redaction'),
+        ]);
+        const fixture = await activationFixture();
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { team, resource, brokerMachine } = await materializationCredentialFixture(custodian.id, fixture.request.activationId);
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: fixture.account.id, role: 'member' } });
+        const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'gateway-team' };
+        const token = 'synthetic-vercel-access-token';
+        expect(await mutateQualifiedConnectedServiceCredential({
+            accountId: custodian.id, ref: account, authenticationModeId: 'oauth', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: token } }, metadata: { kind: 'oauth', scopes: [] },
+        })).toMatchObject({ status: 'written' });
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: custodian.id } });
+        const connectedAccountTarget = { kind: 'account' as const, account };
+        const implementationIdentity = { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' };
+        const connectedAccountSourcePurpose = { consumer: implementationIdentity, purpose: 'model-inference' };
+        await db.teamCredentialResource.update({ where: { id: resource.id }, data: { sourceBindingJson: JSON.stringify({
+            v: 1, kind: 'connected_account', target: connectedAccountTarget, credentialIncarnation: credential.id,
+            providerPurpose: connectedAccountSourcePurpose,
+        }) } });
+        const application = { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity,
+            endpointTemplateId: 'vercel-responses', protocol: 'openai-responses' as const };
+        const created = await createEphemeralRunnerActivation({ creatorAccountId: fixture.account.id, request: fixture.request }, fixture.options);
+        if (created.status !== 'created') throw new Error('Activation setup failed');
+        const installationKey = tweetnacl.sign.keyPair();
+        const claim = signRunnerClaimV1({
+            payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey),
+            activationSecretKey: fixture.activationKey.secretKey,
+        });
+        expect(await claimEphemeralRunnerActivation({ activationId: fixture.request.activationId, claim }, fixture.options))
+            .toMatchObject({ status: 'claimed' });
+        expect(await storeRunnerEndpointFacts({ activationId: fixture.request.activationId, endpointFacts: signRunnerEndpointFactsV1({
+            payload: { v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts', claim: claim.payload,
+                content: { t: 'plain', v: { v: 1, directory: '/work/vercel', machine: {
+                    host: 'runner.example.test', platform: 'linux', happyCliVersion: '0.3.0',
+                    happyHomeDir: '/runner/home', homeDir: '/runner/home',
+                } } } },
+            activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+        }) }, fixture.options)).toMatchObject({ status: 'stored' });
+
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [implementationIdentity.pluginId] } });
+        const outsideCatalog = async (): Promise<never> => { throw new Error('Unexpected catalog fixture operation'); };
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const purposes = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: outsideCatalog, subscribe: () => ({ dispose() {} }) },
+            selectTarget: outsideCatalog, materializeAccount: outsideCatalog, projectTargetAccounts: outsideCatalog,
+            assertTargetAccountMaterializable: outsideCatalog, resolveCredentialRevision: async () => credentialRevision,
+            resolveTarget: async target => target.kind === 'account' && target.account.accountId === account.accountId
+                ? { account, displayName: 'Vercel Team', credentialKind: 'oauth' } : null,
+        });
+        const modelId = 'openai/gpt-5';
+        const observation = createAgentProviderCatalogObservationService({
+            readBindingObservation: purposes.readBindingObservation, activatePurposeBindings: purposes.activatePurposeBindings,
+            requestAuth: {
+                lookupRequestAuth: async () => ({ headers: { authorization: `Bearer ${token}` }, facts: {}, credentialContext: {
+                    account, credentialRevision, failingAccessTokenFingerprint: `sha256:${'a'.repeat(64)}`,
+                } }), refreshAfterAuthFailure: outsideCatalog,
+            },
+            createRedactionLease: createProviderRedactionLease,
+            scheduler: createProviderProbeScheduler(),
+            client: createProviderProbeHttpClient({
+                resolveAddresses: async () => ['93.184.216.34'],
+                transport: async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+                    body: Buffer.from(JSON.stringify({ data: [{ id: modelId, type: 'language', name: 'GPT-5', tags: ['tool-use'] }] })),
+                }),
+            }),
+        });
+        const models = createRuntimeProviderModelManagementServices({
+            machineId: brokerMachine.id, happyHomeDir: runtime.happyHomeDir, featureGate: { isEnabled: () => true },
+            acquireRuntimeLease: () => runtime.controller.acquireRuntimeRegistry({ resolveRuntimeRegistry: async () => runtime.registry }),
+            getAccountSettingsSnapshot: () => null, modelSettingsMutation: outsideCatalog,
+            resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+            observeConnectedAccountSourceModels: observation.observe,
+        });
+        const catalogRequest = { machineId: brokerMachine.id, agentTargetKey: application.agentTargetKey, application,
+            connectedAccountTarget, sourceCatalog: true as const };
+        const brokerCatalogs: Awaited<ReturnType<typeof models.projectModels>>[] = [];
+        const app = await activationRouteApp(process.env, async ({ userId, method, params }) => {
+            expect(userId).toBe(custodian.id);
+            expect(method).toBe(`${brokerMachine.id}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`);
+            const result = await models.projectModels(DaemonProviderModelProjectionRequestV1Schema.parse(params));
+            brokerCatalogs.push(result);
+            return { ok: true, result };
+        });
+        try {
+            const catalog = await models.projectModels({ ...catalogRequest, connectedAccountSourcePurpose });
+            expect(catalog).toMatchObject({ status: 'success', groups: [{ rows: [{ descriptor: { id: modelId } }] }] });
+            if (catalog.status !== 'success') throw new Error('Expected the qualified broker catalog');
+            const sourceRevision = catalog.groups[0]?.sourceRevision;
+            expect(sourceRevision).toEqual(expect.any(String));
+            const unqualified = await models.projectModels(catalogRequest);
+            expect(unqualified).toMatchObject({ status: 'error', error: { code: 'provider_incompatible_with_agent' } });
+
+            const response = await app.inject({
+                method: 'POST', url: `/v1/ephemeral-runners/activations/${fixture.request.activationId}/credential-selection`,
+                headers: { authorization: `Bearer ${await auth.createToken(fixture.account.id, undefined,
+                    { signIn: { none: 'vercel-prelaunch' }, kind: 'account', authority: 'present_user' })}` },
+                payload: {
+                    v: 1, selection: { kind: 'team_credential_provider_model', resourceId: resource.id, teamId: team.id,
+                        expectedResourceRevision: resource.revision, agentTargetKey: application.agentTargetKey, modelId, deliveryMode: 'brokered' },
+                    application, sourceRevision, plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            expect(brokerCatalogs).toEqual([catalog]);
+            expect(RunnerCredentialSelectionResolutionResponseV1Schema.parse(response.json())).toMatchObject({
+                status: 'resolved', credentialSelectionBinding: { resourceId: resource.id, application, sourceRevision },
+            });
+        } finally {
+            try { await app.close(); } finally { await runtime.dispose(); }
+        }
     });
 
     it('resolves an exact reviewed Provider model into the content-free resource binding and rechecks currentness after projection', async () => {
@@ -1947,7 +2085,7 @@ describe('Runner activation and draft lifecycle', () => {
         })).resolves.toEqual({ status: 'unavailable', reason: expectedReason });
     });
 
-    it.each(['plain', 'e2ee'] as const)('stores proof-bound %s endpoint facts and returns the same signed content only to the creator', async (mode) => {
+    it.each(['plain', 'e2ee'] as const)('stores proof-bound %s endpoint facts and consents with normalized Team display facts', async (mode) => {
         const recipientKey = tweetnacl.box.keyPair();
         const { account, request, options, activationKey, accountSigningKey } = await activationFixture(mode, recipientKey.publicKey);
         const created = await createEphemeralRunnerActivation({
@@ -1983,7 +2121,10 @@ describe('Runner activation and draft lifecycle', () => {
             activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
         });
         const payload = facts.payload;
-        const app = await activationRouteApp({ ...process.env, HAPPIER_SERVER_IDENTITY_ID: options.homeServerIdentityId });
+        const application = { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' as const };
+        const sourceRevision = 'source-revision-1';
+        const app = await activationRouteApp({ ...process.env, HAPPIER_SERVER_IDENTITY_ID: options.homeServerIdentityId },
+            async () => ({ ok: true, result: runnerOpenAiProviderProjection(application, sourceRevision) }));
         const factsUrl = `/v1/ephemeral-runners/activations/${request.activationId}/endpoint/facts`;
         const creatorHeaders = { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })}` };
         try {
@@ -2014,6 +2155,8 @@ describe('Runner activation and draft lifecycle', () => {
                 activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: corrected })).json()).toEqual({ status: 'stored', endpointFacts: corrected });
             const readinessResource = await materializationCredentialFixture(account.id, request.activationId);
+            const teamName = mode === 'plain' ? 'الفريق\u200f Alpha' : '\u200f';
+            await db.team.update({ where: { id: readinessResource.team.id }, data: { name: teamName } });
             const machineContentKeyBinding = mode === 'plain' ? null : signRunnerMachineContentKeyBindingV1({
                 payload: {
                     v: 1,
@@ -2041,8 +2184,8 @@ describe('Runner activation and draft lifecycle', () => {
                     resourceId: readinessResource.resource.id,
                     brokerMachineId: readinessResource.brokerMachine.id,
                     revision: readinessResource.resource.revision,
-                    application: { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' as const },
-                    sourceRevision: 'source-revision-1' },
+                    application,
+                    sourceRevision },
                 displayFacts: {
                     v: 1 as const,
                     homeId: request.homeServerIdentityId,
@@ -2050,7 +2193,7 @@ describe('Runner activation and draft lifecycle', () => {
                     requesterId: account.id,
                     requesterName: 'Alice Example',
                     teamId: readinessResource.team.id,
-                    teamName: readinessResource.team.name,
+                    teamName: mode === 'plain' ? 'الفريق Alpha' : readinessResource.team.id,
                 },
             };
             const selectionRequest = {
@@ -2068,24 +2211,22 @@ describe('Runner activation and draft lifecycle', () => {
                 sourceRevision: review.credentialSelectionBinding.sourceRevision,
                 plannedSession: { primaryTeamId: null, teamVisibilityTeamIds: [] },
             };
-            await expect(resolveRunnerCredentialSelection({
-                creatorAccountId: account.id,
-                activationId: request.activationId,
-                request: selectionRequest,
-                authentication: presentUserAuthentication,
-                signal: new AbortController().signal,
-                readCurrentPresence: async () => ({ state: 'known', machineIds: new Set<string>() }),
-                readPoolSourceEligibility: async () => { throw new Error('An exact broker placement selects no Pool member'); },
-                readProviderProjection: async () => runnerOpenAiProviderProjection(
-                    review.credentialSelectionBinding.application,
-                    review.credentialSelectionBinding.sourceRevision,
-                ),
-            })).resolves.toEqual({
+            const selectionResponse = await app.inject({
+                method: 'POST',
+                url: `/v1/ephemeral-runners/activations/${request.activationId}/credential-selection`,
+                headers: creatorHeaders,
+                payload: selectionRequest,
+            });
+            expect(selectionResponse.statusCode).toBe(200);
+            const selection = RunnerCredentialSelectionResolutionResponseV1Schema.parse(selectionResponse.json());
+            expect(selection).toEqual({
                 v: 1,
                 status: 'resolved',
                 credentialSelectionBinding: review.credentialSelectionBinding,
                 displayFacts: review.displayFacts,
             });
+            if (selection.status !== 'resolved') throw new Error('Expected the route to resolve the credential selection');
+            await expect(db.team.findUnique({ where: { id: readinessResource.team.id } })).resolves.toMatchObject({ name: teamName });
             const mismatchedAuthoringCommitment = encodeBase64(new Uint8Array(32).fill(44), 'base64url');
             await expect(storeRunnerActivationReview({
                 creatorAccountId: account.id,
@@ -2167,7 +2308,9 @@ describe('Runner activation and draft lifecycle', () => {
                     accountSignatureBase64Url: encodeBase64(new Uint8Array(64).fill(14), 'base64url'),
                 } : null },
             })).statusCode).toBe(400);
-            expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/review`, headers: creatorHeaders, payload: review })).json())
+            expect((await app.inject({ method: 'PUT', url: `/v1/ephemeral-runners/activations/${request.activationId}/review`, headers: creatorHeaders,
+                payload: { ...review, displayFacts: selection.displayFacts, credentialSelectionBinding: selection.credentialSelectionBinding },
+            })).json())
                 .toEqual({ status: 'stored', review });
             const consent = signRunnerConsentV1({ payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true,
                 claim: claim.payload, launchManifestCommitment: review.launchManifestCommitment },
