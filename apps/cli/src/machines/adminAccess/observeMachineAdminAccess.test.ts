@@ -138,7 +138,7 @@ describe('Machine administrator access native observation', () => {
 
   it('flags the withdrawn 94fbd95a4b Ask root grant as dropInInvalid without repairing it', async () => {
     const boundary = nativeBoundary();
-    const content = 'Defaults:happier targetpw, timestamp_timeout=0\n'
+    const content = 'Defaults>qa133admin targetpw, timestamp_timeout=0\n'
       + 'happier ALL=(qa133admin) PASSWD: ALL\n'
       + 'qa133admin ALL=(root) NOPASSWD: ALL\n';
     const observation = await observeMachineAdminAccess({ ...boundary.dependencies,

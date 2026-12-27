@@ -162,7 +162,7 @@ describe.runIf(process.platform !== 'win32')('administrator policy host reconcil
         expect(readPolicy).not.toHaveBeenCalled();
         expect(await readFile(resolveManagedSudoersPath('alice'), 'utf8')).toBe(policy.mode === 'preauthorized'
             ? 'alice ALL=(ALL:ALL) NOPASSWD: ALL\n'
-            : 'Defaults:alice targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
+            : 'Defaults>ops.admin targetpw, timestamp_timeout=0\nalice ALL=(ops.admin) PASSWD: ALL\n');
         expect(await readFile(MANAGED_SUDOERS_PATH, 'utf8')).toBe(existingGrant);
     });
 
