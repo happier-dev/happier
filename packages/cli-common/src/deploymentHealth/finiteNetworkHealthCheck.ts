@@ -67,6 +67,10 @@ function answerStrings(value: unknown): readonly string[] {
         .flatMap(key => typeof record[key] === 'string' ? [record[key]] : []);
 }
 
+function dnsNameForComparison(value: string): string {
+    return value.toLowerCase().replace(/\.$/u, '');
+}
+
 /** One native resolver request. Cancellation tears down this request's resolver,
  * never another source's DNS query. Missing/mismatch differs from unavailable DNS. */
 export async function readDnsHealthCheckV1(check: HealthCheckObservationBasisV1 & HealthCheckDnsConfigV1,
@@ -85,7 +89,10 @@ export async function readDnsAnswerHealthCheckV1(check: HealthCheckObservationBa
         const resolved = await context.resolveDns(check, context.signal);
         context.signal.throwIfAborted();
         answers = (Array.isArray(resolved) ? resolved : [resolved]).flatMap(answerStrings);
-        const matched = check.expectedAnswer === undefined || answers.includes(check.expectedAnswer);
+        const expected = check.expectedAnswer;
+        const matched = expected === undefined || (check.recordType === 'CNAME'
+            ? answers.some(answer => dnsNameForComparison(answer) === dnsNameForComparison(expected))
+            : answers.includes(expected));
         status = answers.length > 0 && matched ? 'up' : 'down';
         reason = answers.length === 0 ? 'dns_missing' : matched ? 'dns_matched' : 'dns_mismatch';
     } catch (error) {
