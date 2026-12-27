@@ -26,13 +26,15 @@ export function projectNpmArtifactRequest(
   request: InstallNpmRequest,
   exactOrigin?: string,
 ): Omit<NormalizeNpmArtifactRequestInput, 'profiles'> {
-  const origin = request.expectedMarketplaceListing?.registryOrigin ?? exactOrigin;
   const profileId = request.registryProfileId;
+  const registryOrigin = request.expectedMarketplaceListing?.registryOrigin ?? request.registryOrigin;
+  // An installed update keeps its admitted profile. A listing without one stays anonymous.
+  const origin = exactOrigin ?? (profileId ? undefined : request.expectedMarketplaceListing?.registryOrigin);
   return {
     packageName: request.packageName,
     ...(request.selector ? { selector: request.selector } : {}),
     ...(origin ? { exactRegistry: { origin, ...(profileId ? { profileId } : {}) } } : {
-      ...(request.registryOrigin ? { registryOrigin: request.registryOrigin } : {}),
+      ...(registryOrigin ? { registryOrigin } : {}),
       ...(profileId ? { explicitProfileId: profileId } : {}),
     }),
   };

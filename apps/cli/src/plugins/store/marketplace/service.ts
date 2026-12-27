@@ -64,7 +64,7 @@ export function resolveMarketplaceArtifactAccess(
   try {
     normalizeNpmArtifactRequest({
       packageName: distribution.packageName,
-      curatedExactOrigin: distribution.registryOrigin,
+      registryOrigin: distribution.registryOrigin,
       explicitProfileId: profileId,
       profiles: profiles.map((entry) => ({
         version: 1,
