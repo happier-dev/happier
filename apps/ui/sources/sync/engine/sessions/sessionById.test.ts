@@ -1175,6 +1175,7 @@ describe('fetchAndApplySessionById', () => {
     expect(result.ok).toBe(true);
     expect(result.metadataTupleMutationSnapshot).toEqual({
       mode: expectedMode,
+      encryptedSource: { sessionId: 's_layout0_owner', sessionDataKey: sessionDataKey() },
       metadataLayoutVersion: 0,
       metadataVersion: 4,
       metadataCiphertext: 'metadata-exact-layout0',

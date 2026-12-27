@@ -1,3 +1,4 @@
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
@@ -35,20 +36,27 @@ export async function readOwnSessionWakeEvidence({ credentials, sessionId, rawSe
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(rawSession.metadataLayoutVersion);
   // Account-made Session keys only exist from layout 1 on. In layout 0 anyone holding the key could have written the metadata.
   if (!crypto || !metadata || metadataLayoutVersion === 0 && opened.keyAuthorship === 'account'
-    || owner?.sessionId !== undefined && owner.sessionId !== sessionId) return null;
+    || owner?.sessionId !== undefined && owner.sessionId !== sessionId
+    // The Home could pair this Session with the key of another one, which more people may know.
+    || crypto.mode === 'e2ee' && !sessionKeyAgreesWithOwnerMetadataV1(owner, sessionId,
+      rawSession.dataEncryptionKey != null ? crypto.ctx.encryptionKey : null)) return null;
   const attach = await buildExistingSessionAttachContext({
     rawSession, credentials, ...(crypto.mode === 'e2ee' ? { sessionCrypto: crypto.ctx } : { accountEncryptionMode }),
     ...(owner ? { openedOwnerMetadata: owner } : {}),
   });
   if (!attach.ok) return null;
+  const canVerifyLocalNativeResume = crypto.mode === 'e2ee'
+    && (metadataLayoutVersion === 0 || (
+      accountEncryptionMode === 'e2ee'
+      && (crypto.ctx.encryptionVariant === 'legacy' || owner?.sessionKeyDigest !== undefined)
+    ));
   return {
     attach,
     // From layout 1 on, the Account seals the ids apart from the key, so they have to name this Session. Plain has no key.
     accountMadeSessionKey: crypto.mode === 'e2ee'
       && (crypto.ctx.encryptionVariant === 'legacy' || opened.keyAuthorship === 'account')
       && (metadataLayoutVersion === 0 || owner?.sessionId === sessionId),
-    // Only ids under one key with the messages say something about it: not from layout 1 on, and not in a Plain Session.
-    ...(crypto.mode === 'plain' || metadataLayoutVersion !== 0 ? {} : { verifyLocalNativeResume: async () => {
+    ...(canVerifyLocalNativeResume ? { verifyLocalNativeResume: async () => {
       const agent = resolveCatalogAgentId(resolveAgentIdFromSessionMetadata(metadata));
       const vendorResumeId = attach.linkedVendorResumeId ?? attach.vendorResumeId;
       const cwd = typeof metadata.path === 'string' ? resolveCanonicalAbsolutePath(metadata.path)?.path : undefined;
@@ -56,7 +64,7 @@ export async function readOwnSessionWakeEvidence({ credentials, sessionId, rawSe
       const matches = await readCurrentCatalogHook(agent, entry =>
         entry.verifyLocalResumeWorkspace?.({ vendorResumeId, cwd }) ?? false);
       return matches ? { vendorResumeId, cwd } : null;
-    } }),
+    } } : {}),
   };
 }
 

@@ -212,6 +212,8 @@ details; this list is the overview.
     and permission mode the Home showed it when the person pressed Send.
   - For an encrypted Session in metadata layout 0, where ids and messages share
     one key, the exact conversation in the Agent's local files also counts.
+    After conversion to layout 1, the Account-sealed metadata says which own data key the Session had, and that
+    conversation still counts. The key doesn't count as made by the Account.
 
   The App, the CLI and a full API token opened with the Account's key on this
   computer attach the proof, also to messages written offline. A 0.2 client,

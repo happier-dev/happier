@@ -1,4 +1,5 @@
 import type { AccountEncryptionMode } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import type { RecoverySelectedResealHistory } from '../../auth/recoveryHistoryV1.js';
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
@@ -23,6 +24,21 @@ import {
 
 // Crypto operations retain the incumbent entry point; portable schema consumers use the leaf.
 export * from './sessionMetadataSchemasV1.js';
+
+/** Ties a Session to its own data key inside metadata only its Account can seal. A Session without an own key is tied to none. */
+export function computeSessionKeyDigestV1(sessionId: string, sessionDataKey: Uint8Array | null): string {
+  return digestScopedSessionKey(sessionId, sessionDataKey ?? new Uint8Array());
+}
+
+/** False when the Account sealed that this Session has another key. Metadata from before the digest says nothing. */
+export function sessionKeyAgreesWithOwnerMetadataV1(
+  ownerMetadata: Pick<SessionOwnerMetadataV1, 'sessionKeyDigest'> | null | undefined,
+  sessionId: string,
+  sessionDataKey: Uint8Array | null,
+): boolean {
+  return ownerMetadata?.sessionKeyDigest === undefined
+    || ownerMetadata.sessionKeyDigest === computeSessionKeyDigestV1(sessionId, sessionDataKey);
+}
 
 export function sealSessionOwnerMetadataV1(params: Readonly<{
   material: AccountScopedContentCryptoMaterial;

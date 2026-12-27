@@ -60,6 +60,7 @@ export type SessionMetadataLegacyOwnerTupleMutationSnapshotV1<M, A> =
     metadataVersion: number;
     metadataCiphertext: string;
     ownerMetadata: null;
+    encryptedSource?: Readonly<{ sessionId: string; sessionDataKey: Uint8Array | null }>;
     agentStateVersion: number;
     agentStateCiphertext: string | null;
     value: SessionMetadataLegacyOwnerTupleMutationValueV1<M, A>;
@@ -442,7 +443,11 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
   current: SessionMetadataLegacyOwnerTupleMutationSnapshotV1<M, A>;
   mutation: SessionMetadataTupleMutationV1<M, A>;
   crypto: SessionMetadataTupleMutationCryptoV1;
-}>): Promise<PreparedOwnerMutation<M, A> | null> {
+  readCurrentness: () => Promise<SessionMetadataOwnerMigrationCurrentnessV1>;
+}>): Promise<Readonly<{
+  prepared: PreparedOwnerMutation<M, A>;
+  currentness: SessionMetadataOwnerMigrationCurrentnessV1;
+}> | null> {
   const { current, mutation, crypto } = params;
   assertReviewedMetadataRevision(current, mutation);
   const metadata = current.value.metadata;
@@ -479,28 +484,37 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
       createdOwnerMetadata.unsupportedFields,
     );
   }
+  const currentness = await params.readCurrentness();
+  const source = currentness.expectedAccountEncryptionMode === 'e2ee' ? current.encryptedSource : undefined;
+  let ownerMetadata = createdOwnerMetadata.ownerMetadata;
+  if (source) {
+    // Others may know a Session's own key, so such a Session isn't named: a name would read as made by the Account.
+    const { computeSessionKeyDigestV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+    ownerMetadata = { ...ownerMetadata, ...(source.sessionDataKey ? {} : { sessionId: source.sessionId }),
+      sessionKeyDigest: computeSessionKeyDigestV1(source.sessionId, source.sessionDataKey) };
+  }
   const sharedMetadata = projectSessionSharedMetadataV1({
     metadata,
     agentState,
     sourceMetadataLayoutVersion: 0,
   });
   const displayProjectionV1 = await prepareDisplayProjection({
-    sharedMetadata, ownerMetadata: createdOwnerMetadata.ownerMetadata,
+    sharedMetadata, ownerMetadata,
     sourceMetadataVersion: current.metadataVersion + 1, crypto,
     ...(mutation.kind === 'ensureDisplayProjection' ? { requireAvailableProof: true } : {}),
   });
   if (mutation.kind === 'ensureDisplayProjection' && !displayProjectionV1?.owner) {
     throw createTupleMutationError('Session display production requires shared and owner encoders', 'metadata_privacy_upgrade_required');
   }
-  return {
+  const prepared: PreparedOwnerMutation<M, A> = {
     mode: 'owner',
     value: {
       metadata: projectSessionOwnerCompatibilityViewV1({
         sharedMetadata,
-        ownerMetadata: createdOwnerMetadata.ownerMetadata,
+        ownerMetadata,
       }) as unknown as M,
       sharedMetadata,
-      ownerMetadata: createdOwnerMetadata.ownerMetadata,
+      ownerMetadata,
       agentState,
     },
     displayProjectionV1,
@@ -508,11 +522,12 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
       ? { displayProjectionV1Availability: { shared: true, owner: true } } : {}),
     sharedMetadataCiphertext: await crypto.encryptPayload(sharedMetadata),
     ownerMetadataEnvelope:
-      await crypto.encodeOwnerMetadata(createdOwnerMetadata.ownerMetadata),
+      await crypto.encodeOwnerMetadata(ownerMetadata),
     // The split doesn't touch the Agent state. Its stored bytes also hold facts this
     // client doesn't know, which its own reading would leave out.
     agentStateCiphertext: current.agentStateCiphertext,
   };
+  return { currentness, prepared };
 }
 
 async function buildOwnerMigrationPatchV1<M, A>(params: Readonly<{
@@ -749,9 +764,10 @@ async function prepareTupleMutation<M, A>(params: Readonly<{
     );
     if (ownerMetadataChanged) {
       // These facts are independent of the metadata an edit sees.
-      const { sessionId, sentSecrets, scopedInstallation } = ownerMetadata;
+      const { sessionId, sessionKeyDigest, sentSecrets, scopedInstallation } = ownerMetadata;
       const next = createdOwnerMetadata.ownerMetadata;
-      ownerMetadata = { ...next, ...(sessionId ? { sessionId } : {}), ...(sentSecrets ? { sentSecrets } : {}),
+      ownerMetadata = { ...next, ...(sessionId ? { sessionId } : {}),
+        ...(sessionKeyDigest ? { sessionKeyDigest } : {}), ...(sentSecrets ? { sentSecrets } : {}),
         ...(scopedInstallation && scopedInstallation.machineId === next.workspace?.machineId ? { scopedInstallation } : {}) };
     }
     const sentSecrets = typeof params.sentSecrets === 'function' ? params.sentSecrets(ownerMetadata.sentSecrets) : params.sentSecrets;
@@ -970,30 +986,29 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       if (params.mutation.kind === 'ensureDisplayProjection' && !ensureCurrentness) {
         throw createTupleMutationError('Session display owner currentness is unavailable', 'metadata_privacy_upgrade_required');
       }
-      const prepared = await prepareLegacyOwnerMigration({
+      const migration = await prepareLegacyOwnerMigration({
         current: source,
         // A pause commit carries the Bot marker and pause time together. An
         // earlier layout-only migration cannot publish either half of that edit.
         mutation: params.botPausedAt !== undefined ? { kind: 'ownerMigration' } : params.mutation,
         crypto: params.crypto,
+        readCurrentness: async () => {
+          params.assertCurrent?.();
+          const currentness = ensureCurrentness ?? await params.resolveOwnerMigrationCurrentness?.()
+            ?? params.ownerMigrationCurrentness;
+          if (!currentness) {
+            throw createTupleMutationError(
+              'Session metadata owner migration currentness is unavailable',
+              'metadata_privacy_upgrade_required',
+            );
+          }
+          return currentness;
+        },
       });
-      if (prepared === null) return source;
+      if (!migration) return source;
+      const { prepared, currentness } = migration;
       params.assertCurrent?.();
-      const ownerMigrationCurrentness =
-        ensureCurrentness ?? await params.resolveOwnerMigrationCurrentness?.()
-        ?? params.ownerMigrationCurrentness;
-      if (!ownerMigrationCurrentness) {
-        throw createTupleMutationError(
-          'Session metadata owner migration currentness is unavailable',
-          'metadata_privacy_upgrade_required',
-        );
-      }
-      params.assertCurrent?.();
-      const patch = await buildOwnerMigrationPatchV1({
-        current: source,
-        prepared,
-        currentness: ownerMigrationCurrentness,
-      });
+      const patch = await buildOwnerMigrationPatchV1({ current: source, prepared, currentness });
       let result: SessionMetadataTupleMutationCommitResultV1<M, A>;
       try {
         result = await params.commit(patch);

@@ -1237,8 +1237,12 @@ async function fetchAndApplySessionByIdWithHistory(
           ) {
             return null;
           }
+          const sourceKey = viewerRole === 'owner' && encryptionMode === 'e2ee'
+            ? hydration.sessionKeys.get(sessionId)
+            : undefined;
           return {
             mode: 'legacy_owner' as const,
+            ...(sourceKey !== undefined ? { encryptedSource: { sessionId, sessionDataKey: sourceKey } } : {}),
             metadataLayoutVersion: 0 as const,
             metadataVersion,
             metadataCiphertext: row.metadata,

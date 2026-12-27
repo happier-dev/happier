@@ -1,10 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import tweetnacl from 'tweetnacl';
 import { tmpdir } from 'node:os';
-import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveSessionAutoResumeAdmissionV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 
 import { sessionPendingRoutes } from '../../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -13,6 +19,17 @@ import { registerAccountEncryptionRoutes } from '../../../../../server/sources/a
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../../server/sources/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { encrypt } from '../../../../../cli/src/api/encryption';
+import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
+import { updateSessionMetadataWithRetry } from '../../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
+import { applyStartupMetadataUpdateToSession } from '../../../../../cli/src/agent/runtime/startupMetadataUpdate';
+import { applySessionOwnerRuntimeFacts } from '../../../../../cli/src/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { nameSessionAfterFirstMessage } from '../../../../../cli/src/agent/executionRuns/tasks/sessionTitle';
+import { requestInactiveSessionResume } from '../../../../../cli/src/session/services/requestInactiveSessionResume';
+import { fetchSessionByIdCompat } from '../../../../../cli/src/session/transport/http/sessionsHttp';
+import { openSessionForRead } from '../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { activatePendingInactiveSession } from '../../../../../cli/src/daemon/sessions/activatePendingInactiveSession';
 import { recoverPendingSessionActivations } from '../../../../../cli/src/daemon/sessions/pendingSessionActivationRecovery';
@@ -22,6 +39,7 @@ import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { sessionRename } from '@/sync/ops/sessions';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const homeId = 'srv_01234567890123456789012345678901';
@@ -116,3 +134,266 @@ it.each([
         restoreTransport();
     }
 });
+
+it('starts converted 0.2 Sessions from unattended resume and a waiting message', async () => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { fetchSessionByIdWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
+    const secret = randomBytes(32);
+    const encryption = await Encryption.create(secret);
+    const account = await db.account.create({ data: { encryptionMode: 'e2ee',
+        ...createSignedAccountContentBinding(encryption.contentDataKey, tweetnacl.sign.keyPair.fromSeed(secret)) } });
+    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const daemonToken = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+    const uiCredentials = { token, secret: secret.toString('base64url') };
+    const credentials = { token: daemonToken, encryption: { type: 'legacy' as const, secret } };
+    const machineId = randomUUID();
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    sessionRoutes(app);
+    sessionPendingRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    await app.ready();
+    onTestFinished(() => app.close());
+    const origin = `https://${account.id}.upgraded-wake.test`;
+    onTestFinished(installAxiosFastifyAdapter({ app, origin }));
+    const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+    onTestFinished(() => plugin.dispose());
+
+    const dir = await mkdtemp(join(tmpdir(), 'happier-upgraded-wake-'));
+    const cwd = join(dir, 'workspace');
+    const project = join(dir, 'projects', 'upgraded-wake');
+    await mkdir(project, { recursive: true });
+    await mkdir(cwd);
+    vi.stubEnv('CLAUDE_CONFIG_DIR', dir);
+    vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', dir);
+    onTestFinished(async () => {
+        vi.unstubAllEnvs();
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    const pendingId = 'waiting-before-upgrade';
+    async function seedReleasedSession(kind: 'dataKey' | 'legacy', waiting = false) {
+        const claudeSessionId = randomUUID();
+        const conversation = join(project, `${claudeSessionId}.jsonl`);
+        await writeFile(conversation,
+            JSON.stringify({ type: 'user', sessionId: claudeSessionId, cwd, message: { role: 'user', content: 'Continue' } }) + '\n');
+        const key = kind === 'legacy' ? secret : randomBytes(32);
+        const store = (value: object) => Buffer.from(encrypt(key, kind, value)).toString('base64');
+        const { id } = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: false, lastActiveAt: new Date(), encryptionMode: 'e2ee',
+            metadataLayoutVersion: 0,
+            metadata: store(createTestMetadata({ path: cwd, machineId, flavor: 'claude', claudeSessionId,
+                lifecycleState: 'running', permissionMode: 'default' })),
+            agentState: store({ controlledByUser: false, requests: {}, completedRequests: {} }),
+            ...(kind === 'dataKey' ? { dataKeyEnvelopes: { create: { recipientAccountId: account.id,
+                encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: encryption.contentDataKey, suite: 'legacy', purpose: 'session', randomBytes })) } } } : {}),
+            ...(waiting ? { pendingCount: 1, pendingVersion: 1, pendingActivationRequestId: pendingId,
+                pendingActivationRequestedAt: new Date(), pendingActivationStatus: 'waiting' } : {}),
+        } });
+        // The released queued row and its stored authorization predate input admission receipts.
+        if (waiting) await db.sessionPendingMessage.create({ data: { sessionId: id, localId: pendingId, messageRole: 'user',
+            status: 'queued', position: 1, requestedAction: { v: 1, kind: 'enqueue' }, authorAccountId: account.id,
+            content: { t: 'encrypted', c: store({ role: 'user', content: { type: 'text', text: 'Continue' },
+                meta: { sentFrom: 'web', permissionMode: 'default' } }) } } });
+        return { id, conversation, claudeSessionId, store };
+    }
+
+    const request = async (path: string, init?: RequestInit) => {
+        const method = init?.method === 'PATCH' ? 'PATCH' : init?.method === 'POST' ? 'POST' : 'GET';
+        const response = await app.inject({ method, url: path, headers: { authorization: `Bearer ${token}`,
+            'x-happier-account-stored-content-protocol': '2', ...(init?.body ? { 'content-type': 'application/json' } : {}) },
+            ...(init?.body ? { payload: String(init.body) } : {}) });
+        return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+    };
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId,
+        accountId: account.id, accountMode: 'e2ee', currentAccount: true, credentials: uiCredentials }],
+        route: async input => request(input.url.pathname + input.url.search,
+            { method: input.method, ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }) }) });
+    onTestFinished(() => homes.dispose());
+    const serverId = homes.homes.home!.id;
+    const openInApp = (sessionId: string) => fetchSessionByIdWithServerScope({ sessionId, serverId,
+        authority: { scope: { serverId, accountId: account.id }, request, release: async () => {},
+            context: { scope: 'scoped', targetServerId: serverId, targetAccountId: account.id, targetServerUrl: origin,
+                token, credentials: uiCredentials, encryption, timeoutMs: 30_000 } },
+        activeCredentials: uiCredentials, activeEncryption: encryption, sessionDataKeys: new Map(), activeRequest: request,
+        applySessions: () => {}, includeTurnsProjection: false, awaitDisplayProjectionMaintenance: true, log: { log: () => {} } });
+    const readForDaemon = async (sessionId: string) => {
+        const raw = await fetchSessionByIdCompat({ token: daemonToken, sessionId, reason: 'manual-recovery' });
+        if (!raw) throw new Error('Daemon could not read the upgraded Session');
+        return raw;
+    };
+    const openForDaemon = (rawSession: Awaited<ReturnType<typeof readForDaemon>>) =>
+        openSessionForRead({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+    async function resume(rawSession: Awaited<ReturnType<typeof readForDaemon>>, onLaunch?: NonNullable<Parameters<typeof requestInactiveSessionResume>[0]['spawnSession']>) {
+        const { id: sessionId } = rawSession;
+        const opened = await openForDaemon(rawSession);
+        expect(opened.crypto).not.toBeNull();
+        expect(opened.ownerMetadata).not.toBeNull();
+        const launches: string[] = [];
+        const outcome = await requestInactiveSessionResume({
+            credentials, sessionId, rawSession, metadata: opened.ownerMetadata!, requestId: randomUUID(),
+            executionAuthority: 'account_automation', unattendedStart: { accountEncryptionMode: 'e2ee' },
+            spawnSession: async options => {
+                launches.push(sessionId);
+                return onLaunch ? onLaunch(options) : { type: 'success', sessionId };
+            },
+        });
+        return { ok: outcome.ok, launches };
+    }
+    const edit = (rawSession: Awaited<ReturnType<typeof readForDaemon>>) => updateSessionMetadataWithRetry({
+        token, credentials: { ...credentials, token }, sessionId: rawSession.id, rawSession,
+        updater: metadata => ({ ...metadata, host: 'updated-computer' }),
+    });
+    const envelopeFor = (key: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        dataKey: key, recipientPublicKey: encryption.contentDataKey, suite: 'legacy', purpose: 'session', randomBytes,
+    })).toString('base64');
+
+    const seal = (ownerMetadata: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
+        ownerMetadata, material: { type: 'legacy', secret }, randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    });
+
+    await runWithServerHttpBaseUrl(origin, async () => {
+        for (const [kind, converter] of [['dataKey', 'App'], ['legacy', 'App'], ['dataKey', 'CLI']] as const) {
+            const { id: sessionId, conversation, claudeSessionId, store } = await seedReleasedSession(kind);
+            const before = await readForDaemon(sessionId);
+            if (converter === 'App') {
+                expect((await openInApp(sessionId)).displayProjectionMaintenance?.status).toBe('satisfied');
+            } else {
+                await edit(before);
+            }
+            const converted = await readForDaemon(sessionId);
+            expect(converted.metadataLayoutVersion).toBe(1);
+            expect(converted.dataEncryptionKey).toBe(before.dataEncryptionKey);
+            const convertedOwner = (await openForDaemon(converted)).rawOwnerMetadata;
+            expect(convertedOwner?.sessionId).toBe(kind === 'legacy' ? sessionId : undefined);
+            if (kind === 'legacy' || converter === 'CLI') {
+                expect.soft(await resume(converted)).toEqual({ ok: true, launches: [sessionId] });
+            }
+            if (kind === 'legacy') {
+                // Another Session's key beside this one's sealed metadata starts nothing.
+                const otherKey = randomBytes(32);
+                expect(await resume({ ...converted, agentState: null,
+                    metadata: Buffer.from(encrypt(otherKey, 'dataKey', (await openForDaemon(converted)).metadata)).toString('base64'),
+                    dataEncryptionKey: Buffer.from(await encryption.sealOwnResourceDataKey(otherKey, { custody: 'content-root', purpose: 'session' })).toString('base64'),
+                })).toEqual({ ok: false, launches: [] });
+                // Turning encryption off and on again removes the name. The local conversation still counts.
+                const { sessionId: _name, ...unnamed } = convertedOwner!;
+                const afterOffAndOn = { ...converted, ownerMetadata: seal(unnamed) };
+                expect(await resume(afterOffAndOn)).toEqual({ ok: true, launches: [sessionId] });
+                await unlink(conversation);
+                expect(await resume(afterOffAndOn)).toEqual({ ok: false, launches: [] });
+                continue;
+            }
+            if (converter === 'CLI') continue;
+
+            const resumedDirectory = join(dir, 'after-first-start');
+            const resumedClaudeId = randomUUID();
+            const resumedLog = join(project, `${resumedClaudeId}.jsonl`);
+            const title = 'Continue in the new conversation';
+            expect(await resume(converted, async options => {
+                expect(options).toMatchObject({ existingSessionId: sessionId, directory: cwd, resume: claudeSessionId });
+                // At the local child boundary, record the child coming up and exiting naturally.
+                await db.session.update({ where: { id: sessionId }, data: { active: true } });
+                const session = {
+                    updateMetadata: async (updater: Parameters<Parameters<typeof applyStartupMetadataUpdateToSession>[0]['session']['updateMetadata']>[0]) => {
+                        const rawSession = await readForDaemon(sessionId);
+                        await updateSessionMetadataWithRetry({ token, credentials: { ...credentials, token }, sessionId, rawSession,
+                            updater: metadata => updater(createTestMetadata(metadata)) });
+                    },
+                };
+                await mkdir(resumedDirectory);
+                await applyStartupMetadataUpdateToSession({ session, mode: 'attach', permissionModeOverride: null,
+                    attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+                    next: createTestMetadata({ path: resumedDirectory, machineId, flavor: 'claude' }) });
+                await session.updateMetadata(metadata => applySessionOwnerRuntimeFacts(metadata, {
+                    nativeResumeIdentity: { providerSessionId: resumedClaudeId },
+                }));
+                await nameSessionAfterFirstMessage({ session, userText: title, startedAt: Date.now() });
+                await writeFile(resumedLog, JSON.stringify({ type: 'user', sessionId: resumedClaudeId, cwd: resumedDirectory,
+                    message: { role: 'user', content: title } }) + '\n');
+                await unlink(conversation);
+                await session.updateMetadata(metadata => applySessionOwnerRuntimeFacts(metadata, { lifecycleExit: { stoppedAt: Date.now() } }));
+                await db.session.update({ where: { id: sessionId }, data: { active: false } });
+                return { type: 'success', sessionId };
+            })).toEqual({ ok: true, launches: [sessionId] });
+            const raw = await readForDaemon(sessionId);
+            const opened = await openForDaemon(raw);
+            const owner = opened.rawOwnerMetadata!;
+            expect(raw.active).toBe(false);
+            expect(opened.ownerMetadata).toMatchObject({ path: resumedDirectory, claudeSessionId: resumedClaudeId, lifecycleState: 'stopped' });
+            expect(readSessionTitleInMetadata(opened.ownerMetadata)).toBe(title);
+            expect(owner.sessionKeyDigest).toBe(convertedOwner?.sessionKeyDigest);
+            expect(owner.sessionKeyDigest).toBeTruthy();
+            const localId = 'waiting-after-first-start';
+            const queued = await request(`/v2/sessions/${sessionId}/pending`, { method: 'POST', body: JSON.stringify({
+                localId, messageRole: 'user', content: { t: 'encrypted', c: store({ role: 'user',
+                    content: { type: 'text', text: 'Start a second time' } }) },
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
+            }) });
+            expect(queued.status, await queued.text()).toBe(200);
+            const waiting = await readForDaemon(sessionId);
+            expect(waiting.pendingActivationAuthorization?.status).toBe('waiting');
+            const secondLaunches: Array<{ sessionId: string | undefined; directory: string; resume: string | undefined }> = [];
+            const second = await activatePendingInactiveSession({ credentials, machineId, sessionId, requestId: localId,
+                pendingVersion: waiting.pendingVersion!, spawnSessionForInternalResume: async options => {
+                    secondLaunches.push({ sessionId: options.existingSessionId, directory: options.directory, resume: options.resume });
+                    return { type: 'success', sessionId };
+                } });
+            expect(second).toEqual({ status: 'activated' });
+            expect(secondLaunches).toEqual([{ sessionId, directory: resumedDirectory, resume: resumedClaudeId }]);
+
+            if (opened.crypto?.mode !== 'e2ee') throw new Error('Expected the Session key');
+            const sessionKey = opened.crypto.ctx.encryptionKey;
+            const replacementKey = randomBytes(32);
+            const { sessionKeyDigest: _omitted, ...earlierLayoutOne } = owner;
+            for (const candidate of [
+                { ...raw, ownerMetadata: seal({ ...owner, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, replacementKey) }) },
+                { ...raw, ownerMetadata: seal({ ...owner, sessionId: randomUUID() }) },
+                { ...raw, ownerMetadata: seal({ ...owner,
+                    sessionKeyDigest: computeSessionKeyDigestV1(randomUUID(), sessionKey) }) },
+                { ...raw, ownerMetadata: seal(earlierLayoutOne) },
+                { ...raw, dataEncryptionKey: envelopeFor(replacementKey), agentState: null,
+                    metadata: Buffer.from(encrypt(replacementKey, 'dataKey', opened.metadata)).toString('base64') },
+            ]) {
+                expect(await resume(candidate)).toEqual({ ok: false, launches: [] });
+            }
+            await unlink(resumedLog);
+            expect(await resume(raw)).toEqual({ ok: false, launches: [] });
+        }
+
+        // A key the Account made elsewhere never makes a converted Session the Account's own. Only a local conversation starts it.
+        for (const envelopeAtConversion of ['own', 'other'] as const) {
+            const key = randomBytes(32);
+            const seal = (value: object) => Buffer.from(encrypt(key, 'dataKey', value)).toString('base64');
+            const own = Buffer.from(await encryption.sealOwnResourceDataKey(key, { custody: 'content-root', purpose: 'session' }));
+            const { id } = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), active: false, lastActiveAt: new Date(), encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+                metadata: seal(createTestMetadata({ path: cwd, machineId, flavor: 'claude', claudeSessionId: randomUUID(),
+                    lifecycleState: 'running', permissionMode: 'default' })),
+                agentState: seal({ controlledByUser: false, requests: {}, completedRequests: {} }),
+                dataKeyEnvelopes: { create: { recipientAccountId: account.id,
+                    encryptedDataKey: new Uint8Array(envelopeAtConversion === 'own' ? own : Buffer.from(envelopeFor(key), 'base64')) } },
+            } });
+            expect(await resume(await readForDaemon(id))).toEqual({ ok: false, launches: [] });
+            await openInApp(id);
+            const converted = await readForDaemon(id);
+            expect(converted.metadataLayoutVersion).toBe(1);
+            expect(await resume({ ...converted, dataEncryptionKey: own.toString('base64') })).toEqual({ ok: false, launches: [] });
+        }
+
+        const { id: sessionId } = await seedReleasedSession('dataKey', true);
+        expect((await openInApp(sessionId)).displayProjectionMaintenance?.status).toBe('deferred');
+        expect(await sessionRename(sessionId, 'After upgrade', { serverId })).toMatchObject({ success: true });
+        const raw = await readForDaemon(sessionId);
+        expect(raw.metadataLayoutVersion).toBe(1);
+        expect(raw.pendingActivationAuthorization?.status).toBe('waiting');
+        const launches: string[] = [];
+        const outcome = await activatePendingInactiveSession({
+            credentials, machineId, sessionId, requestId: pendingId, pendingVersion: raw.pendingVersion!,
+            spawnSessionForInternalResume: async () => { launches.push(sessionId); return { type: 'success', sessionId }; },
+        });
+        expect(outcome).toEqual({ status: 'activated' });
+        expect(launches).toEqual([sessionId]);
+    });
+}, 60_000);

@@ -406,6 +406,12 @@ function readLayout0WriterSnapshot(params: Readonly<{
     ownerMetadata: null,
     agentStateVersion,
     agentStateCiphertext,
+    ...(cryptoContext.mode === 'e2ee' && typeof params.rawSession.id === 'string' ? {
+      encryptedSource: {
+        sessionId: params.rawSession.id,
+        sessionDataKey: params.rawSession.dataEncryptionKey != null ? cryptoContext.ctx.encryptionKey : null,
+      },
+    } : {}),
     value: {
       metadata: metadataValue,
       agentState: agentState as AgentState | null,

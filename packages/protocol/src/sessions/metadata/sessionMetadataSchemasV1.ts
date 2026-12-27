@@ -1521,8 +1521,10 @@ export type SessionSentSecretsV1 = z.infer<typeof SessionSentSecretsV1Schema>;
 function createSessionOwnerMetadataV1Schema() {
   return z.strictObject({
     v: z.literal(SESSION_OWNER_METADATA_VERSION_V1),
-    // Only a writer that knows which Session it is creating can make this binding.
+    // Only a writer that knows which Session it is creating, or that converts one whose key is the Account's, can make this binding.
     sessionId: z.optional(asProtocolZod<string, string>(SessionIdSchema)),
+    // Which own data key the Session has. Without `sessionId` beside it, the Account doesn't say that it made that key.
+    sessionKeyDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     // The person's own device writes this at start, move or an inactive Provider pick.
     sentSecrets: z.optional(SessionSentSecretsV1Schema),
     scopedInstallation: z.optional(z.strictObject({

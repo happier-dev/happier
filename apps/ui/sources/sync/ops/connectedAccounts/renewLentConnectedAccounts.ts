@@ -5,6 +5,7 @@ import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Sc
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -96,7 +97,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
             credentials, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
                 readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
                     ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
-        if (!sessionDataKey) return null;
+        if (!sessionDataKey || !sessionKeyAgreesWithOwnerMetadataV1(session.start?.ownerMetadata, sessionId, sessionDataKey)) return null;
         return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(sessionDataKey) };
     };
     const encrypted = sealed && await readEncryptedSessionRecipient();
