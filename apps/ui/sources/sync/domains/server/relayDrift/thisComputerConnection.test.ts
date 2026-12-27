@@ -179,13 +179,15 @@ describe('projectThisComputerServiceRowsForApp — known sessions (A13-07)', () 
     const managed = (relayUrl: string) => ({ relayUrl, state: 'connected', appManaged: true, serviceTargetMode: 'pinned', actions: ['stop'] });
 
     it('carries the app Home\'s session count when the app can see it, and claims none for other Homes or when unseen', () => {
-        const status = { ...healthyDaemon, serviceRows: readThisComputerServiceRows([managed('https://relay.example.test'), managed('https://company.example.test')]), serviceRowsComplete: true };
+        const activeRelayUrl = 'https://relay.example.test/a';
+        const status = { ...healthyDaemon, daemonServerUrl: activeRelayUrl,
+            serviceRows: readThisComputerServiceRows([managed(activeRelayUrl), managed('https://relay.example.test/b')]), serviceRowsComplete: true };
         const seen = projectThisComputerServiceRowsForApp({
-            status, activeRelayUrl: 'https://relay.example.test', activeLocalRelayUrl: null, appAccountId: 'acct_app', appHomeActiveSessionCount: 0,
+            status, activeRelayUrl, activeLocalRelayUrl: null, appAccountId: 'acct_app', appHomeActiveSessionCount: 0,
         });
         expect(seen.status === 'listed' && seen.rows.map((row) => row.activeSessionCount)).toEqual([0, undefined]);
         const unseen = projectThisComputerServiceRowsForApp({
-            status, activeRelayUrl: 'https://relay.example.test', activeLocalRelayUrl: null, appAccountId: 'acct_app', appHomeActiveSessionCount: null,
+            status, activeRelayUrl, activeLocalRelayUrl: null, appAccountId: 'acct_app', appHomeActiveSessionCount: null,
         });
         expect(unseen.status === 'listed' && unseen.rows.every((row) => !('activeSessionCount' in row))).toBe(true);
     });

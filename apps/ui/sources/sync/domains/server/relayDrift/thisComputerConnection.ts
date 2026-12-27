@@ -5,6 +5,7 @@ import { t } from '@/text';
 import {
     classifyRelayDrift,
     isDaemonOnActiveRelay,
+    readDaemonStatusAlternateRelayUrl,
     resolveThisComputerServiceState,
     type RelayDriftStatus,
     type ThisComputerServiceState,
@@ -19,6 +20,7 @@ export type ThisComputerDaemonFacts = Readonly<{
     daemonRunning?: boolean;
     needsAuth?: boolean;
     daemonServerUrl?: string | null;
+    daemonComparableKey?: string | null;
     daemonAlternateRelayUrls?: readonly (string | null | undefined)[];
     daemonAccountId?: string | null;
     /** Readable label of the account the relay validated for the daemon, when the CLI reports one. */
@@ -58,11 +60,15 @@ export function resolveThisComputerConnection(params: Readonly<{
         return null;
     }
 
+    const daemonAlternateRelayUrls = [
+        ...(daemon.daemonAlternateRelayUrls ?? []),
+        readDaemonStatusAlternateRelayUrl(daemon),
+    ];
     const classification = classifyRelayDrift({
         activeRelayUrl,
         activeLocalRelayUrl: params.activeLocalRelayUrl,
         daemonRelayUrl: daemon.daemonServerUrl,
-        daemonAlternateRelayUrls: daemon.daemonAlternateRelayUrls,
+        daemonAlternateRelayUrls,
         daemonAccountId: daemon.daemonAccountId,
         appAccountId: params.appAccountId,
         daemonNeedsAuth: daemon.needsAuth,
@@ -77,7 +83,7 @@ export function resolveThisComputerConnection(params: Readonly<{
         activeRelayUrl,
         activeLocalRelayUrl: params.activeLocalRelayUrl,
         daemonRelayUrl: daemonServerUrl,
-        daemonAlternateRelayUrls: daemon.daemonAlternateRelayUrls,
+        daemonAlternateRelayUrls,
     }) === true && Boolean(daemon.daemonAccountId?.trim()) && daemon.daemonAccountId?.trim() === params.appAccountId?.trim();
     return {
         status: classification.status,

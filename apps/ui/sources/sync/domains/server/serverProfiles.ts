@@ -11,6 +11,7 @@ import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from 
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
 import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
+import { createRelayOriginComparableKey } from './relayDrift/relayDriftModel';
 import { readWebServerUrlOverrideFromLocation } from './url/webServerUrlOverride';
 import { sanitizeServerUrlForShareableLink } from './url/shareableServerUrl';
 import { readConfiguredServerUrlEnv, readConfiguredServerUrlEnvRaw } from './readConfiguredServerUrlEnv';
@@ -1733,6 +1734,8 @@ function buildActiveSnapshotFromState(
             : null;
         const connectionDescriptor = selected.homeConnectionDescriptor && resolveHomeCarrierDescriptor(selected);
         const canonicalUrl = selected.canonicalServerUrl ?? selected.serverUrl;
+        const isBareOriginOfSelectedHome = sameOriginUrl !== null && sameOriginUrl === window.location.origin
+            && createRelayOriginComparableKey(sameOriginUrl) === createRelayOriginComparableKey(canonicalUrl);
         const selectedAddress = projectHomeRuntimeOrigin(selected, entryOrigin);
         const connectionAddress = selectedAddress.runtimeOrigin ?? canonicalUrl;
         const provesAddress = connectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
@@ -1743,7 +1746,7 @@ function buildActiveSnapshotFromState(
             ...(connectionAddress !== canonicalUrl ? { selectedConnectionAddress: connectionAddress } : {}),
             activeShareableServerUrl: selected.shareableServerUrl ?? null,
             activeShareableServerUrlValidatedAgainstServerUrl: selected.shareableServerUrlValidatedAgainstServerUrl ?? null,
-            activeLocalRelayUrl: sameOriginUrl && comparableUrlKey(sameOriginUrl) !== comparableUrlKey(selected.serverUrl)
+            activeLocalRelayUrl: sameOriginUrl && !isBareOriginOfSelectedHome && comparableUrlKey(sameOriginUrl) !== comparableUrlKey(selected.serverUrl)
                 ? sameOriginUrl
                 : null,
             isSelectionExplicit,

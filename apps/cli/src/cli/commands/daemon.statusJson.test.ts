@@ -203,6 +203,29 @@ describe('happier daemon status --json', () => {
     }
   }, 60_000);
 
+  it('includes the Home path in the lightweight signed-out status key', async () => {
+    const [{ createEnvKeyScope }, { withTempDir }] = await Promise.all([
+      import('@/testkit/env/envScope'),
+      import('@/testkit/fs/tempDir'),
+    ]);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL']);
+    const output = captureStdoutJsonOutput<{ server?: { comparableKey?: string } }>();
+    try {
+      await withTempDir('happier-status-home-path-', async homeDir => {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: 'gateway-home',
+          HAPPIER_SERVER_URL: 'https://gateway.example.test/a', HAPPIER_PUBLIC_SERVER_URL: 'https://gateway.example.test/a' });
+        vi.spyOn(process, 'exit').mockImplementation((code => { throw new Error(`exit:${code ?? 0}`); }) as typeof process.exit);
+        const { handleDaemonCliCommand } = await import('./daemon');
+        await expect(handleDaemonCliCommand({ args: ['daemon', 'status', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:0');
+      });
+      expect(readDaemonStatusSnapshotMock).not.toHaveBeenCalled();
+      expect(output.json().server?.comparableKey).toBe('https://gateway.example.test/a');
+    } finally {
+      output.restore();
+      env.restore();
+    }
+  });
+
   it('prints stable JSON for daemon status across all configured servers', async () => {
     listDaemonStatusesForAllKnownServersMock.mockResolvedValueOnce([
       {

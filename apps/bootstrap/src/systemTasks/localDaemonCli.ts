@@ -2,6 +2,7 @@ import { systemTasks } from '@happier-dev/cli-common';
 import type { FirstPartyAcquisitionOptions } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { HappierService } from '@happier-dev/cli-common/happierRuntime';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
+import { createRelayUrlComparableKeySafe } from '@happier-dev/protocol/server/relayDrift';
 import {
   createLocalHappierJsonExecutor,
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
@@ -156,7 +157,7 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
   const record = parsed as {
     daemon?: { running?: unknown; serviceManaged?: unknown; startedWithCliVersion?: unknown };
     service?: { installed?: unknown; autostart?: unknown };
-    server?: { serverUrl?: unknown; comparableKey?: unknown };
+    server?: { serverUrl?: unknown; publicServerUrl?: unknown; comparableKey?: unknown };
     auth?: {
       needsAuth?: unknown;
       machineId?: unknown;
@@ -166,6 +167,9 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
     };
   };
 
+  const daemonServerUrl = typeof record.server?.serverUrl === 'string' ? record.server.serverUrl.trim() || null : null;
+  const publicServerUrl = typeof record.server?.publicServerUrl === 'string' ? record.server.publicServerUrl : null;
+  const reportedComparableKey = typeof record.server?.comparableKey === 'string' ? record.server.comparableKey : null;
   return {
     serviceAutostart: record.service?.autostart === 'at-login' || record.service?.autostart === 'on-demand' ? record.service.autostart : null,
     serviceTargetMode: selectedService?.verification === 'verified' ? selectedService.targetMode ?? null : null,
@@ -177,12 +181,11 @@ function parseDaemonStatus(parsed: unknown, selectedService: HappierService | nu
     machineId: typeof record.auth?.machineId === 'string' && record.auth.machineId.trim()
       ? record.auth.machineId.trim()
       : null,
-    daemonServerUrl: typeof record.server?.serverUrl === 'string' && record.server.serverUrl.trim()
-      ? record.server.serverUrl.trim()
-      : null,
-    daemonComparableKey: typeof record.server?.comparableKey === 'string' && record.server.comparableKey.trim()
-      ? record.server.comparableKey.trim()
-      : null,
+    daemonServerUrl,
+    // Older CLIs reported only the origin in comparableKey, even when the URL carried a path.
+    daemonComparableKey: createRelayUrlComparableKeySafe(publicServerUrl)
+      ?? createRelayUrlComparableKeySafe(daemonServerUrl)
+      ?? createRelayUrlComparableKeySafe(reportedComparableKey),
     daemonAccountId: typeof record.auth?.accountId === 'string' && record.auth.accountId.trim()
       ? record.auth.accountId.trim()
       : null,

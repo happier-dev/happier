@@ -23,7 +23,7 @@ import {
     confirmThisComputerAccountMove,
     isThisComputerAccountMove,
 } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
-import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { isDaemonOnActiveRelay, readDaemonStatusAlternateRelayUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { useLocalRelayRuntimeControl } from '@/components/settings/server/localControl/useLocalRelayRuntimeControl';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
@@ -369,7 +369,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
             const urlMatches = isDaemonOnActiveRelay({
                 activeRelayUrl: localUrl,
                 daemonRelayUrl: daemonStatus.daemonServerUrl,
-                daemonAlternateRelayUrls: [daemonStatus.daemonComparableKey],
+                daemonAlternateRelayUrls: [readDaemonStatusAlternateRelayUrl(daemonStatus)],
             }) === true;
             let accountMatches: boolean | null = null;
             if (urlMatches && daemonStatus.daemonAccountId) {
@@ -675,9 +675,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
         // same owner every other surface describing this computer uses.
         const appAccount = appAccountRef.current;
         const connectionFor = (status: LocalDaemonStatus | null) => resolveThisComputerConnection({
-            daemon: status
-                ? { ...status, daemonAlternateRelayUrls: [status.daemonComparableKey] }
-                : null,
+            daemon: status,
             activeRelayUrl: localUrl,
             activeLocalRelayUrl: localUrl,
             appAccountId: expectedAccountId,

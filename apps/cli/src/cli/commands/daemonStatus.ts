@@ -41,8 +41,8 @@ async function tryReadLightweightDaemonStatusSnapshot(): Promise<unknown | null>
   let comparableKey: string | null = null;
   if (rawComparableInput) {
     try {
-      const { createServerUrlComparableKey } = await import('@happier-dev/protocol/server/urls/serverUrlComparableKey');
-      comparableKey = createServerUrlComparableKey(rawComparableInput);
+      const { createServerAddressComparableKey } = await import('@happier-dev/protocol/server/urls/serverUrlComparableKey');
+      comparableKey = createServerAddressComparableKey(rawComparableInput);
     } catch {
       comparableKey = null;
     }

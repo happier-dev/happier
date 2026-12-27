@@ -545,6 +545,36 @@ describe('useRelayDriftBanner', () => {
         expect(banner).toBeNull();
     });
 
+    it.each(['local status', 'Doctor snapshot'] as const)('shows drift for a daemon at the App origin when the active Home has a path (%s)', async (source) => {
+        const { useRelayDriftBanner } = await import('./useRelayDriftBanner');
+        const origin = 'https://gateway.example.test';
+        browser.reconfigureUrl(`${origin}/a`);
+        state.activeServerSnapshot = { ...state.activeServerSnapshot, serverUrl: `${origin}/a` };
+        if (source === 'local status') {
+            localDaemonControlState.status = {
+                serviceInstalled: true, daemonRunning: true, needsAuth: false,
+                machineId: 'machine-1', daemonServerUrl: origin, daemonAccountId: 'acct_1',
+            };
+        } else {
+            state.cachedDoctorSnapshot = {
+                cachedAt: 1,
+                snapshot: {
+                    capturedAt: '2026-03-29T00:00:00.000Z',
+                    server: { activeServerId: 'server-a', serverUrl: origin, publicServerUrl: origin, webappUrl: origin },
+                    accountId: 'acct_1',
+                    settings: { activeServerId: 'server-a', servers: [], knownAccountIds: ['acct_1'] },
+                },
+            };
+        }
+        let banner: RelayDriftBanner | null = null;
+        function Probe() {
+            banner = useRelayDriftBanner();
+            return null;
+        }
+        await renderScreen(React.createElement(Probe));
+        expect(banner).toMatchObject({ kind: 'warning', title: 'machine.thisComputer.title.daemon_url_mismatch' });
+    });
+
     it('dispatches the relay repair system task when the action is pressed', async () => {
         const { useRelayDriftBanner } = await import('./useRelayDriftBanner');
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');

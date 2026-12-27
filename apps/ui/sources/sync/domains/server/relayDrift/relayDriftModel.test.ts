@@ -6,7 +6,7 @@ describe('classifyRelayDrift', () => {
     it('treats localhost variants as the same relay identity', () => {
         expect(classifyRelayDrift({
             activeRelayUrl: 'http://localhost:3012/app',
-            daemonRelayUrl: 'http://127.0.0.1:3012/api',
+            daemonRelayUrl: 'http://127.0.0.1:3012/app/',
             daemonAccountId: 'acct_1',
         })).toMatchObject({
             status: 'aligned',
@@ -17,11 +17,20 @@ describe('classifyRelayDrift', () => {
         expect(classifyRelayDrift({
             activeRelayUrl: 'https://relay.example.test/app',
             daemonRelayUrl: 'http://127.0.0.1:3012/api',
-            daemonAlternateRelayUrls: ['https://relay.example.test'],
+            daemonAlternateRelayUrls: ['https://relay.example.test/app'],
             daemonAccountId: 'acct_1',
         })).toMatchObject({
             status: 'aligned',
         });
+    });
+
+    it('accepts the declared local URL of a Home on a shared gateway', () => {
+        expect(classifyRelayDrift({
+            activeRelayUrl: 'https://relay.example.test/app',
+            activeLocalRelayUrl: 'http://localhost:3012/api',
+            daemonRelayUrl: 'http://127.0.0.1:3012/api/',
+            daemonAccountId: 'acct_1',
+        })).toMatchObject({ status: 'aligned' });
     });
 
     it('flags daemon relay URL drift by comparable key', () => {
@@ -53,7 +62,7 @@ describe('classifyRelayDrift', () => {
     it('flags daemon auth drift when the relay matches but the daemon is not paired', () => {
         expect(classifyRelayDrift({
             activeRelayUrl: 'https://relay-a.example.test/path',
-            daemonRelayUrl: 'https://relay-a.example.test/api',
+            daemonRelayUrl: 'https://relay-a.example.test/path',
             daemonAccountId: null,
         })).toMatchObject({
             status: 'daemon_needs_auth',
@@ -66,7 +75,7 @@ describe('classifyRelayDrift', () => {
     it('flags daemon_not_installed when readiness data says the service is missing', () => {
         expect(classifyRelayDrift({
             activeRelayUrl: 'https://relay-a.example.test/path',
-            daemonRelayUrl: 'https://relay-a.example.test/api',
+            daemonRelayUrl: 'https://relay-a.example.test/path',
             daemonAccountId: 'acct_1',
             daemonServiceInstalled: false,
         })).toMatchObject({
@@ -80,7 +89,7 @@ describe('classifyRelayDrift', () => {
     it('flags daemon_not_running when readiness data says the service exists but the daemon is down', () => {
         expect(classifyRelayDrift({
             activeRelayUrl: 'https://relay-a.example.test/path',
-            daemonRelayUrl: 'https://relay-a.example.test/api',
+            daemonRelayUrl: 'https://relay-a.example.test/path',
             daemonAccountId: 'acct_1',
             daemonServiceInstalled: true,
             daemonRunning: false,

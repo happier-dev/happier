@@ -46,7 +46,7 @@ vi.mock('@/configuration', async (importOriginal) => {
         activeServerId: 'cloud',
         serverUrl: 'http://127.0.0.1:53288',
         apiServerUrl: 'http://127.0.0.1:53288',
-        publicServerUrl: 'http://127.0.0.1:53288',
+        publicServerUrl: 'https://gateway.example.test/a',
         webappUrl: 'http://127.0.0.1:19364',
     } };
 });
@@ -64,6 +64,11 @@ vi.mock('@/daemon/service/cli', () => ({
 }));
 
 describe('readDaemonStatusSnapshot', () => {
+    it('includes the public Home path in the status key', async () => {
+        const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
+        expect((await readDaemonStatusSnapshot()).server.comparableKey).toBe('https://gateway.example.test/a');
+    });
+
     it('reports the daemon route and its published certificate reason without probing a Home', async () => {
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
         for (const homeRoute of [

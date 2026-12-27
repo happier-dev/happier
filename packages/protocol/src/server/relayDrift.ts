@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey } from './urls/serverUrlComparableKey.js';
+import { createServerAddressComparableKey } from './urls/serverUrlComparableKey.js';
 
 export type RelayDriftRepairAction = Readonly<{
     kind: 'connectBackgroundServiceToActiveRelay';
@@ -24,7 +24,7 @@ export function createRelayUrlComparableKeySafe(rawUrl: string | null | undefine
     const value = String(rawUrl ?? '').trim();
     if (!value) return null;
     try {
-        return createServerUrlComparableKey(value);
+        return createServerAddressComparableKey(value);
     } catch {
         return null;
     }

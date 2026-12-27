@@ -1,8 +1,9 @@
-import { isDaemonOfAnotherAccount, isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { isDaemonOfAnotherAccount, isDaemonOnActiveRelay, readDaemonStatusAlternateRelayUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
 
 export function computeThisComputerMismatches(params: Readonly<{
     activeRelayUrl: string | null;
     activeLocalRelayUrl: string | null;
+    daemonServerUrl?: string | null;
     daemonComparableKey: string | null;
     daemonAccountId: string | null;
     uiAccountId: string | null;
@@ -18,7 +19,8 @@ export function computeThisComputerMismatches(params: Readonly<{
     const serverMismatch = isDaemonOnActiveRelay({
         activeRelayUrl: params.activeRelayUrl,
         activeLocalRelayUrl: params.activeLocalRelayUrl,
-        daemonRelayUrl: params.daemonComparableKey,
+        daemonRelayUrl: params.daemonServerUrl,
+        daemonAlternateRelayUrls: [readDaemonStatusAlternateRelayUrl(params)],
     }) === false;
 
     const accountMismatch = isDaemonOfAnotherAccount({

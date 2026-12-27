@@ -1,4 +1,4 @@
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import type { DoctorSnapshot } from '@happier-dev/protocol';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
@@ -24,7 +24,7 @@ function resolveComparableKey(rawUrl: string): string | null {
     return null;
   }
   try {
-    return createServerUrlComparableKey(value);
+    return createServerAddressComparableKey(value);
   } catch {
     return null;
   }

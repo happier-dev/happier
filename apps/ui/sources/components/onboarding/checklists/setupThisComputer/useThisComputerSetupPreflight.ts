@@ -67,6 +67,7 @@ export function useThisComputerSetupPreflight(options: Readonly<{ runner?: Syste
             activeLocalRelayUrl: typeof activeServerSnapshot.activeLocalRelayUrl === 'string' && activeServerSnapshot.activeLocalRelayUrl.trim().length > 0
                 ? activeServerSnapshot.activeLocalRelayUrl.trim()
                 : null,
+            daemonServerUrl: daemon.status?.daemonServerUrl,
             daemonComparableKey: typeof daemon.status?.daemonComparableKey === 'string' && daemon.status.daemonComparableKey.trim().length > 0
                 ? daemon.status.daemonComparableKey.trim()
                 : null,

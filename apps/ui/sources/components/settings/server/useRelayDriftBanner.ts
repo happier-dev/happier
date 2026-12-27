@@ -9,7 +9,7 @@ import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machine
 import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { useMachineAdministrationTargetSelection } from '@/sync/domains/machines/administration/useTargetSelection';
 import { t } from '@/text';
-import { createRelayUrlComparableKeySafe, resolveKnownRelayEquivalentUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
+import { createRelayOriginComparableKey, createRelayUrlComparableKeySafe, resolveKnownRelayEquivalentUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { resolveThisComputerConnection, type ThisComputerDaemonFacts } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import type { RelayDriftBanner } from './relayDriftTypes';
@@ -98,14 +98,16 @@ function resolveDoctorLocalRelayCandidate(params: Readonly<{
         return knownPair;
     }
 
-    const appSameOriginRelayKey = createRelayUrlComparableKeySafe(readAppSameOriginRelayUrl());
+    const appOriginKey = createRelayOriginComparableKey(readAppSameOriginRelayUrl());
+    const activeOriginKey = createRelayOriginComparableKey(params.activeRelayUrl);
+    if (!appOriginKey || appOriginKey === activeOriginKey || doctorPublicRelayKey) {
+        return null;
+    }
     const candidates = [doctorServer.serverUrl, doctorServer.webappUrl];
     for (const candidate of candidates) {
         const normalizedCandidate = typeof candidate === 'string' ? candidate.trim() : '';
         if (!normalizedCandidate) continue;
-        const candidateKey = createRelayUrlComparableKeySafe(normalizedCandidate);
-        if (!candidateKey || candidateKey === activeRelayKey) continue;
-        if (!doctorPublicRelayKey && appSameOriginRelayKey && appSameOriginRelayKey === candidateKey) {
+        if (createRelayOriginComparableKey(normalizedCandidate) === appOriginKey) {
             return normalizedCandidate;
         }
     }
@@ -179,7 +181,7 @@ export function useRelayDriftBannerFromLocalControl(
             return null;
         }
 
-        if (createRelayUrlComparableKeySafe(appSameOriginRelayUrl) === createRelayUrlComparableKeySafe(activeServerSnapshot.serverUrl)) {
+        if (createRelayOriginComparableKey(appSameOriginRelayUrl) === createRelayOriginComparableKey(activeServerSnapshot.serverUrl)) {
             return null;
         }
 
