@@ -100,6 +100,7 @@ afterEach(() => {
 async function loadClient(params?: Readonly<{
     retireOnRequest?: boolean;
     serverProtocolVersion?: number | null;
+    addressed?: boolean;
 }>) {
     vi.resetModules();
     let current = true;
@@ -122,8 +123,9 @@ async function loadClient(params?: Readonly<{
         });
     });
     const releaseAuthority = vi.fn(async () => undefined);
+    const focusedScope = { serverId: 'server-a', accountId: 'account-a' };
     const lifetime = {
-        scope: { serverId: 'server-a', accountId: 'account-a' },
+        scope: params?.addressed ? { serverId: 'server-b', accountId: 'account-b' } : focusedScope,
         isCurrent: () => current,
         onRetire: (callback: () => void) => {
             retireCallbacks.add(callback);
@@ -136,7 +138,7 @@ async function loadClient(params?: Readonly<{
     };
 
     vi.doMock('@/sync/domains/scope/activeServerAccountScope', () => ({
-        captureActiveServerAccountScopeLifetime: () => lifetime,
+        captureActiveServerAccountScopeLifetime: () => params?.addressed ? { ...lifetime, scope: focusedScope } : lifetime,
     }));
     vi.doMock('@/sync/domains/server/serverRuntime', () => ({
         getActiveServerHomeCarrier: () => null,
@@ -150,9 +152,9 @@ async function loadClient(params?: Readonly<{
         apiSocket: { request: vi.fn() },
     }));
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
-        captureServerRequestAuthorityForServerAccountScope: async () => ({
-            scope: lifetime.scope,
-            context: { token: 'account-token', targetServerUrl: 'https://server.example' },
+        captureServerRequestAuthorityForServerAccountScope: async ({ scope }: { scope: typeof focusedScope }) => ({
+            scope,
+            context: { token: 'account-token', targetServerUrl: scope.serverId === 'server-b' ? 'https://addressed.example' : 'https://server.example' },
             request: transport,
             release: releaseAuthority,
         }),
@@ -172,9 +174,17 @@ async function loadClient(params?: Readonly<{
                 declarationTransport: 'http-header-and-socket-auth-v1',
             },
         });
+        if (params?.addressed) {
+            recordAccountStoredContentServerRequirements({
+                serverUrl: 'https://addressed.example',
+                requirements: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 3,
+                    declarationTransport: 'http-header-and-socket-auth-v1' },
+            });
+        }
     }
     return {
         ...client,
+        lifetime,
         transport,
         releaseAuthority,
         retire: () => { current = false; },
@@ -201,6 +211,34 @@ describe('queryActivePluginCollectionUiQuery', () => {
             ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
         )).toBe(String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION));
         expect(releaseAuthority).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads the bound Home through a focus change and aborts when its credential retires', async () => {
+        const client = await loadClient({ addressed: true, serverProtocolVersion: 2 });
+        const addressedResponse = { ...response, rows: response.rows.map(row => ({
+            ...row, fields: { ...row.fields, title: 'Addressed Home task' },
+        })) };
+        client.transport.mockImplementationOnce(async () => {
+            client.advanceGeneration();
+            return Response.json(addressedResponse);
+        });
+        const pager = client.createActivePluginCollectionUiQueryPager({ descriptor, request }, {
+            accountLifetime: client.lifetime,
+        });
+        try {
+            await pager.refresh();
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: addressedResponse.rows });
+
+            client.transport.mockImplementationOnce(async () => {
+                client.retireScope();
+                return Response.json(response);
+            });
+            await pager.refresh();
+            expect(client.transport.mock.calls.at(-1)?.[1].signal?.aborted).toBe(true);
+            expect(pager.getSnapshot()).toEqual({ status: 'idle', rows: [], hasMore: false });
+        } finally {
+            pager.dispose();
+        }
     });
 
     it('opens private logical fields in the current Account and strips the transport envelope', async () => {

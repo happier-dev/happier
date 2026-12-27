@@ -116,7 +116,7 @@ type CapturedActivePluginCollectionUiQuery = Readonly<{
     input: ActivePluginCollectionUiQueryInput;
     request: PluginCollectionUiQueryRequestV1;
     lifetime: ActiveServerAccountScopeLifetime;
-    serverSnapshot: ReturnType<typeof getActiveServerSnapshot>;
+    serverSnapshot: ReturnType<typeof getActiveServerSnapshot> | null;
     signal?: AbortSignal;
 }>;
 
@@ -131,7 +131,8 @@ function assertLifetimeCurrent(lifetime: ActiveServerAccountScopeLifetime): void
     }
 }
 
-function assertServerGenerationCurrent(snapshot: ReturnType<typeof getActiveServerSnapshot>): void {
+function assertServerGenerationCurrent(snapshot: CapturedActivePluginCollectionUiQuery['serverSnapshot']): void {
+    if (!snapshot) return;
     const current = getActiveServerSnapshot();
     if (current.serverId !== snapshot.serverId || current.generation !== snapshot.generation) {
         throw new Error('Active server generation changed while querying plugin collection data.');
@@ -178,8 +179,8 @@ function captureActivePluginCollectionUiQuery(
         throw new Error('No active Account scope is available for plugin collection data.');
     }
     assertLifetimeCurrent(lifetime);
-    const serverSnapshot = getActiveServerSnapshot();
-    if (serverSnapshot.serverId !== lifetime.scope.serverId) {
+    const serverSnapshot = binding ? null : getActiveServerSnapshot();
+    if (serverSnapshot && serverSnapshot.serverId !== lifetime.scope.serverId) {
         throw new Error('Active server does not match the active Account scope.');
     }
     return {
@@ -330,18 +331,6 @@ async function executeCapturedActivePluginCollectionUiQuery(
             return outcome;
         } finally { commitReadBasis?.(); }
     }
-    const compatibility = resolveAccountStoredContentCompatibilityHeaders(
-        { 'Content-Type': 'application/json' },
-        {
-            serverUrl: captured.serverSnapshot.serverUrl,
-            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-        },
-    );
-    if (compatibility.status === 'unavailable') {
-        commitReadBasis?.();
-        return { status: 'unavailable', reason: compatibility.reason };
-    }
-
     const controller = new AbortController();
     const abort = () => controller.abort();
     const retirement = captured.lifetime.onRetire(abort);
@@ -356,6 +345,11 @@ async function executeCapturedActivePluginCollectionUiQuery(
         });
         assertLifetimeCurrent(captured.lifetime);
         assertServerGenerationCurrent(captured.serverSnapshot);
+        const compatibility = resolveAccountStoredContentCompatibilityHeaders({ 'Content-Type': 'application/json' }, {
+            serverUrl: authority.context.targetServerUrl,
+            declaration: PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+        });
+        if (compatibility.status === 'unavailable') return compatibility;
 
         const response = await readPluginCollectionHttpResponse({
             authority,
