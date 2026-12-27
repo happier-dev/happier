@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { FeaturesResponse } from '@happier-dev/protocol';
 
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
 import { createRpcCallError } from '../runtime/rpcErrors';
 
 let policyConsulted = false;
@@ -26,7 +28,7 @@ const getReadyServerFeaturesSpy = vi.fn(async (_params: unknown): Promise<Featur
         capabilities: {},
     } as FeaturesResponse;
 });
-const resolvePreferredServerIdForSessionIdSpy = vi.fn((_sessionId: string) => 'server-1');
+const resolvePreferredServerIdForSessionIdSpy = vi.fn((_sessionId: string) => getActiveServerSnapshot().serverId);
 const readMachineTargetForSessionSpy = vi.fn();
 const canUseSessionRpcSpy = vi.fn();
 const shouldFallbackToSessionRpcSpy = vi.fn();
@@ -189,18 +191,20 @@ describe('sessionWriteFile', () => {
         machineRPCSpy.mockRejectedValueOnce(
             createRpcCallError({ error: 'Method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }),
         );
-        sessionRpcWithServerScopeSpy.mockResolvedValueOnce({
-            success: false,
-            error: 'Method not found',
-            errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
-        });
+        machineRpcWithServerScopeSpy.mockRejectedValueOnce(
+            createRpcCallError({ error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }),
+        );
 
         const res = await sessionWriteFile('s1', 'src/a.ts', 'hello');
-        expect(res.success).toBe(false);
-        if (res.success) throw new Error('Expected sessionWriteFile to fail');
-        expect(res.errorCode).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+        expect(res).toEqual({
+            success: false,
+            error: 'Method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
         expect(getReadyServerFeaturesSpy).toHaveBeenCalled();
-        expect(machineRPCSpy).toHaveBeenCalled();
+        expect(machineRPCSpy).toHaveBeenCalledTimes(1);
+        expect(machineRpcWithServerScopeSpy).toHaveBeenCalledTimes(1);
+        expect(sessionRpcWithServerScopeSpy).not.toHaveBeenCalled();
     });
 
     it('returns a stable failure response when the RPC returns an unsupported shape', async () => {
