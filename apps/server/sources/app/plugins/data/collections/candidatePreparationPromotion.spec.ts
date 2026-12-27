@@ -25,11 +25,13 @@ describe("candidate preparation promotion row adapter", () => {
             },
             candidateIdentity: "candidate",
             rowCount: 2,
+            sqlitePromotionTime: 1798387200000n,
         })).resolves.toBe(true);
 
         expect(executeRawUnsafe).toHaveBeenCalledTimes(1);
         expect(executeRawUnsafe).toHaveBeenCalledWith(
             expect.stringContaining('FROM "PluginCollectionCandidatePreparationStage"'),
+            1798387200000n,
             "account-1",
             "candidate",
             "target-contract",

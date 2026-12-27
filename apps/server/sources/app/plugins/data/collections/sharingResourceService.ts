@@ -11,7 +11,7 @@ import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/pl
 import type { Tx } from '@/storage/inTx';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { mergeResourceGrantArmPages, resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantPageAccessArms } from '@/app/teams/resourceGrantAccess';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
 import { admitCollectionRowsInTx, collectionAccessFactsSelect } from './sharingStorage';
 import { readOwedCollectionRecipientCensusesInTx, type CollectionRecipientRepairTarget } from './sharingRecipientCensus';
@@ -21,6 +21,7 @@ import { materializeDirectCollectionRow, prepareCurrentContractsForAccountsInTx,
 import { mutatePluginCollectionInTx } from './mutation';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { diagnosePluginCollectionReadRefusal } from './readRefusal';
+import { mergeCollectionRowPagesInTx } from './rowPageOrder';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
@@ -191,9 +192,14 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
         }
         const limit = request.query?.limit ?? request.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1;
         const includeBody = request.projection !== 'identity';
-        const candidates = await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId);
+        const declaredIndex = request.query !== undefined && request.query.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1;
+        const candidates = declaredIndex ? [] : await sharedCollectionCandidatesInTx(tx, actorAccountId, request.sharedWithTeamId);
         const pageWhere = { pluginId: request.pluginId, collectionId: request.collectionId, ...(request.cursor ? { id: { gt: request.cursor } } : {}) };
-        const indexPage = request.query && candidates.length > 0
+        // Declared indexes scope the rows in SQL after the selected Team admits the caller.
+        const canReadIndex = declaredIndex
+            ? !request.sharedWithTeamId || await resolveGrantableTeamForActorInTx(tx, { actorAccountId, teamId: request.sharedWithTeamId })
+            : candidates.length > 0;
+        const indexPage = request.query && canReadIndex
             ? await readSharedCollectionIndexPageInTx({ tx, actorAccountId, request, query: request.query, candidates })
             : null;
         // Several arms merge their page-sized keyset positions before one content read.
@@ -212,11 +218,7 @@ export async function listSharedCollectionResources(actorAccountId: string, requ
                     take: limit + 1,
                 }));
             }
-            positions = mergeResourceGrantArmPages(
-                armPages,
-                (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
-                limit + 1,
-            );
+            positions = await mergeCollectionRowPagesInTx(tx, armPages, 'asc', limit + 1);
         }
         const scope = positions === null ? candidates[0] : positions.length ? { id: { in: positions.map(row => row.id) } } : undefined;
         const rows = scope ? await tx.pluginCollectionRow.findMany({ where: { ...pageWhere, AND: [scope] },

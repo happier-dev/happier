@@ -24,6 +24,8 @@ import { mutatePluginCollection } from "./mutation";
 import { backfillPluginCollectionUsageTotalsInTx } from "./usageTotals";
 import { assertPluginCollectionUsageTotalsMatchRows } from "./usageTotals.testkit";
 import { getPluginCollection, queryPluginCollection } from "./uiQuery";
+import { listSharedCollectionResources } from "./sharingResourceService";
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from "@happier-dev/protocol/plugins/data/collectionQueryWireV1";
 import * as collectionContracts from "./contracts";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -1942,6 +1944,68 @@ describe("plugin Collection candidate preparation", () => {
             where: { accountId_pluginId: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID } },
             select: { desiredVersion: true, revision: true },
         })).resolves.toEqual({ desiredVersion: SOURCE_VERSION, revision: BigInt(0) });
+    });
+
+    it("pages every promoted row by recency for its owner and grantee", async () => {
+        const rowIds = ["task-a", "task-b", "task-c"];
+        const { target, service } = await prepareAvailabilityPromotionFixture({ rowIds });
+        const recipient = await db.account.create({ data: { encryptionMode: "plain" } });
+        const rows = await db.pluginCollectionRow.findMany({
+            where: { accountId: ACCOUNT_ID },
+            select: { id: true },
+        });
+        await db.pluginCollectionGrant.createMany({
+            data: rows.map(row => ({
+                rowDbId: row.id, principalKind: "account", accountId: recipient.id,
+                accessLevel: "view", createdByAccountId: ACCOUNT_ID,
+            })),
+        });
+        await service.setIntent({
+            accountId: ACCOUNT_ID,
+            input: {
+                pluginId: PLUGIN_ID, desiredVersion: TARGET_VERSION, enabled: true,
+                offlineUiHosting: "disabled", writableCollections: [target], expectedRevision: "0",
+            },
+        });
+
+        const request = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: target };
+        const selection = { order: "desc", limit: 1 } as const;
+        const readers = {
+            owner: async (cursor?: string) => {
+                const page = await queryPluginCollection({ accountId: ACCOUNT_ID, request: {
+                    ...request, ...selection, prefix: [], indexId: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, cursor,
+                } });
+                return { rows: page.rows, nextCursor: page.nextCursor };
+            },
+            grantee: async (cursor?: string) => {
+                const page = await listSharedCollectionResources(recipient.id, {
+                    ...request, query: { ...selection, prefix: [], index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, cursor },
+                });
+                return { rows: page.resources.map(resource => resource.row), nextCursor: page.nextCursor };
+            },
+        };
+        for (const [reader, pageFor] of Object.entries(readers)) {
+            const seen: string[] = [];
+            let cursor: string | undefined;
+            for (let pageIndex = 0; pageIndex < rowIds.length; pageIndex++) {
+                const page = await pageFor(cursor);
+                expect.soft(page.rows, reader).toEqual([expect.objectContaining({ revision: 2 })]);
+                seen.push(...page.rows.map(row => row.rowId));
+                cursor = page.nextCursor ?? undefined;
+                if (!cursor) break;
+            }
+            expect.soft(seen.sort(), reader).toEqual(rowIds);
+            expect.soft(cursor, reader).toBeUndefined();
+        }
+        const timestamps = await db.$queryRaw<Array<{ rowType: string; projectionType: string; sameInstant: bigint }>>`
+            SELECT typeof(r."updatedAt") AS "rowType", typeof(p."updatedAt") AS "projectionType",
+                r."updatedAt" = p."updatedAt" AS "sameInstant"
+            FROM "PluginCollectionRow" r JOIN "PluginCollectionProjection" p ON p."rowDbId" = r.id
+            WHERE r."accountId" = ${ACCOUNT_ID}
+        `;
+        expect(timestamps).toEqual(Array.from({ length: 9 }, () => ({
+            rowType: "integer", projectionType: "integer", sameInstant: 1n,
+        })));
     });
 
     it.each([5, 151])("promotes %i staged rows without repeating reads or writes per source page", async (rowCount) => {

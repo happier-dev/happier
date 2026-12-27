@@ -28,7 +28,6 @@ import {
     getPluginCollection,
     PluginCollectionReadOperationError,
     queryPluginCollection,
-    PluginCollectionUiQueryOperationError,
     queryPluginCollectionUiQuery,
     readCurrentPluginCollectionContract,
     readPluginCollectionPresence,
@@ -488,7 +487,7 @@ export function pluginDataRoutes(app: Fastify): void {
             });
             return await reply.serializer(JSON.stringify).send(result);
         } catch (error) {
-            if (error instanceof PluginCollectionUiQueryOperationError) {
+            if (error instanceof PluginCollectionReadOperationError) {
                 return await reply.code(statusForReadError(error.code)).send({ error: error.code });
             }
             throw error;

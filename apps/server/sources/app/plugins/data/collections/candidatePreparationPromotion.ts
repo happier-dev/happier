@@ -36,6 +36,7 @@ type CandidatePromotionRowUpdateInput = Readonly<{
     target: CandidatePromotionContract;
     candidateIdentity: string;
     rowCount: number;
+    sqlitePromotionTime?: bigint;
 }>;
 
 type CandidatePromotionMaterializedRow = Readonly<{
@@ -82,13 +83,18 @@ export async function applyCandidatePromotionRowUpdatesSetwiseInTx(
     const rows = `${quote("PluginCollectionRow")} AS r`;
     const stages = `${quote("PluginCollectionCandidatePreparationStage")} AS s`;
     const sourceRow = `${row("id")} = ${stage("sourceRowDbId")}`;
+    // The SQLite adapter binds Prisma DateTime values as integer epoch milliseconds.
+    const sqlitePromotionTime = input.provider === "sqlite"
+        ? input.sqlitePromotionTime ?? BigInt(Date.now())
+        : undefined;
+    const updatedAt = sqlitePromotionTime === undefined ? "CURRENT_TIMESTAMP" : parameter();
     const assignments = `
         ${destination("schemaVersion")} = ${stage("targetSchemaVersion")},
         ${destination("revision")} = ${row("revision")} + 1,
         ${destination("contractId")} = ${stage("targetContractId")},
         ${destination("contractDigest")} = ${stage("targetContractDigest")},
         ${destination("contentEnvelope")} = ${stage("targetContentEnvelope")},
-        ${destination("updatedAt")} = CURRENT_TIMESTAMP
+        ${destination("updatedAt")} = ${updatedAt}
     `;
     const update = mysql
         ? `UPDATE ${rows} INNER JOIN ${stages} ON ${sourceRow} SET ${assignments}`
@@ -108,7 +114,7 @@ export async function applyCandidatePromotionRowUpdatesSetwiseInTx(
             AND ${row("rowId")} = ${stage("rowId")}
             AND ${row("revision")} = ${stage("sourceRevision")}
             ${mysql ? "" : `AND ${sourceRow}`}
-    `, input.accountId, input.candidateIdentity, input.target.contractId, input.target.schemaVersion, input.target.contractDigest,
+    `, ...(sqlitePromotionTime === undefined ? [] : [sqlitePromotionTime]), input.accountId, input.candidateIdentity, input.target.contractId, input.target.schemaVersion, input.target.contractDigest,
     input.source.contractId, input.source.schemaVersion, input.source.contractDigest);
     return affectedRows === input.rowCount;
 }
@@ -241,6 +247,7 @@ export async function materializeCandidatePromotionSetwiseInTx(
         prepared: input.relations,
         maximumBatchRows: input.maximumBatchRows,
     });
+    const sqlitePromotionTime = provider === "sqlite" ? BigInt(Date.now()) : undefined;
     const applied = await applyCandidatePromotionRowUpdatesSetwiseInTx({
         tx: input.tx,
         provider,
@@ -249,6 +256,7 @@ export async function materializeCandidatePromotionSetwiseInTx(
         target: input.target,
         candidateIdentity: input.candidateIdentity,
         rowCount: input.rows.length,
+        sqlitePromotionTime,
     });
     if (!applied) return false;
     for (const chunk of portableQueryChunks({ values: sourceRowIds, bindingsPerValue: 1 })) {
@@ -257,10 +265,12 @@ export async function materializeCandidatePromotionSetwiseInTx(
         });
     }
     await insertPromotedRowsInTx({
-        tx: input.tx, provider, table: "PluginCollectionProjection", currentTimestampColumn: "updatedAt",
-        columns: ["rowDbId", "accountId", "pluginId", "collectionId", "rowId", "fieldId", "typedEncodedValue", "rowRevision"],
+        tx: input.tx, provider, table: "PluginCollectionProjection",
+        currentTimestampColumn: sqlitePromotionTime === undefined ? "updatedAt" : undefined,
+        columns: ["rowDbId", "accountId", "pluginId", "collectionId", "rowId", "fieldId", "typedEncodedValue", "rowRevision",
+            ...(sqlitePromotionTime === undefined ? [] : ["updatedAt"])],
         rows: projections.map(row => [row.rowDbId, row.accountId, row.pluginId, row.collectionId, row.rowId, row.fieldId,
-            row.typedEncodedValue, row.rowRevision]),
+            row.typedEncodedValue, row.rowRevision, ...(sqlitePromotionTime === undefined ? [] : [sqlitePromotionTime])]),
     });
     await insertPromotedRowsInTx({
         tx: input.tx, provider, table: "PluginCollectionIndexEntry",

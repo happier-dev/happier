@@ -10,7 +10,8 @@ import { PLUGIN_MANIFEST as CHANNELS_MANIFEST, collectionMigrations as channelsC
 import { CHANNEL_STATE_FIELD, CHANNEL_STATE_INDEX_ID } from '../../../../../../../../packages/plugins/channels/src/collections';
 import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
-import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingListResponseV1Schema,
+    PluginCollectionSharingResourceV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import tweetnacl from "tweetnacl";
@@ -1698,6 +1699,60 @@ describe("plugin collection UI query route", () => {
         });
     });
 
+    it("pages a Team's declared Collection index without fetching unrelated grant row IDs", async () => {
+        const owner = "collection-index-team-owner", member = "collection-index-team-member", outsider = "collection-index-team-outsider";
+        const rows = [
+            { rowId: "team-row", revision: 1, status: "open", title: "Team" },
+            { rowId: "group-row", revision: 1, status: "open", title: "Group" },
+        ] as const;
+        const { ref } = await seedCurrentCollectionAccount({ accountId: owner, rows });
+        const other = await seedCurrentCollectionAccount({ accountId: "collection-index-other-owner",
+            manifest: { ...COLLECTION_MANIFEST, id: "example.other-collection" }, rows });
+        for (const id of [member, outsider]) await createAccount({ id, mode: "plain", seq: 1 });
+        const team = await db.team.create({ data: { name: "Collection index Team" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member, role: "member" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Index group") } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true } });
+        const unrelatedRowIds = new Set<string>();
+        for (const target of [ref, other.ref]) {
+            const stored = await db.pluginCollectionRow.findMany({ where: { pluginId: target.pluginId }, select: { id: true, rowId: true } });
+            for (const row of stored) {
+                if (target === other.ref) unrelatedRowIds.add(row.id);
+                await db.pluginCollectionGrant.create({ data: { rowDbId: row.id, createdByAccountId: owner, accessLevel: "view",
+                    ...(row.rowId === "team-row" ? { principalKind: 'team', teamId: team.id }
+                        : { principalKind: 'group', teamGroupId: group.id }) } });
+            }
+        }
+
+        await withPluginDataApp(async app => {
+            const list = async (accountId: string, cursor?: string) => {
+                const response = await app.inject({ method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe,
+                    headers: { ...V3_HEADERS, "x-test-user-id": accountId }, payload: { pluginId: ref.pluginId,
+                        collectionId: ref.collectionId, readerContext: ref, sharedWithTeamId: team.id,
+                        query: { index: "by-status", prefix: ["open"], order: "asc", limit: 1, ...(cursor ? { cursor } : {}) } } });
+                expect(response.statusCode).toBe(200);
+                return response.json<{ resources: { rowId: string }[]; nextCursor: string | null }>();
+            };
+            let unrelatedReads = 0;
+            const restore = observeSqliteRequests({ after: ({ model, action }, result) => {
+                if (model !== "PluginCollectionGrant" || action !== "findMany" || !Array.isArray(result)) return;
+                for (const grant of result) {
+                    if (grant && unrelatedRowIds.has(grant.rowDbId)) unrelatedReads += 1;
+                }
+            } });
+            try {
+                const first = await list(member);
+                expect(first.resources).toHaveLength(1);
+                expect(first.nextCursor).toEqual(expect.any(String));
+                const last = await list(member, first.nextCursor!);
+                expect([...first.resources, ...last.resources].map(row => row.rowId).sort()).toEqual(["group-row", "team-row"]);
+                expect(last.nextCursor).toBeNull();
+                expect(await list(outsider)).toEqual({ resources: [], nextCursor: null });
+                expect(unrelatedReads).toBe(0);
+            } finally { restore(); }
+        });
+    });
+
     it("refuses editor relation changes identically for private and missing targets while preserving owner writes", async () => {
         const owner = "collection-relation-owner", recipient = "collection-relation-editor";
         const { projectRef, taskRef } = await seedReadyRelationCollectionAccount(owner);
@@ -2586,6 +2641,14 @@ describe("plugin collection UI query route", () => {
                     ...COLLECTION_MANIFEST.contributes.accountCollections[0],
                     schemaVersion: 2,
                     readableSchemaVersions: [1],
+                    schema: {
+                        ...COLLECTION_MANIFEST.contributes.accountCollections[0].schema,
+                        properties: {
+                            ...COLLECTION_MANIFEST.contributes.accountCollections[0].schema.properties,
+                            summary: { type: "string", maxLength: 256 },
+                        },
+                    },
+                    serverReadable: [...COLLECTION_MANIFEST.contributes.accountCollections[0].serverReadable, "summary"],
                     migrations: [{
                         id: "tasks-v1-to-v2",
                         fromSchemaVersion: 1,
@@ -2673,6 +2736,19 @@ describe("plugin collection UI query route", () => {
             })),
         ]);
 
+        const recipient = "account-collection-compatible-grantee";
+        await createAccount({ id: recipient, mode: "plain", seq: 0 });
+        const row = await db.pluginCollectionRow.findFirstOrThrow({ where: { accountId, rowId: "retained-task" } });
+        await db.pluginCollectionProjection.create({
+            data: {
+                rowDbId: row.id, accountId, pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, rowId: row.rowId,
+                fieldId: "summary", typedEncodedValue: JSON.stringify("Writer projection"), rowRevision: row.revision,
+            },
+        });
+        await db.pluginCollectionGrant.create({
+            data: { rowDbId: row.id, principalKind: "account", accountId: recipient, accessLevel: "view", createdByAccountId: accountId },
+        });
+
         await withAuthenticatedTestApp((app) => {
             enableMonitoring(app);
             app.addHook("onSend", async (request: { id: string }, reply: { header(name: string, value: string): unknown }) => {
@@ -2736,6 +2812,26 @@ describe("plugin collection UI query route", () => {
                 row: { rowId: "retained-task", projection: { status: "open", title: "Retained" } },
             });
 
+            const sharedBodyHeaders = { ...headers, "x-test-user-id": recipient };
+            const listRequest = { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, readerContext: retainedReaderRef };
+            const sharedGet = await app.inject({
+                method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get, headers: sharedBodyHeaders,
+                payload: { ...listRequest, ownerAccountId: accountId, rowId: "retained-task" },
+            });
+            const sharedList = await app.inject({
+                method: "POST", url: PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.sharedWithMe, headers: sharedBodyHeaders,
+                payload: listRequest,
+            });
+            expect.soft({ statusCode: sharedGet.statusCode, body: sharedGet.json() }).toMatchObject({ statusCode: 200 });
+            expect.soft({ statusCode: sharedList.statusCode, body: sharedList.json() }).toMatchObject({ statusCode: 200 });
+            if (sharedGet.statusCode === 200 && sharedList.statusCode === 200) {
+                const expected = { status: "open", title: "Retained" };
+                expect(PluginCollectionSharingResourceV1Schema.parse(sharedGet.json()).row.projection).toEqual(expected);
+                expect(PluginCollectionSharingListResponseV1Schema.parse(sharedList.json()).resources.map(
+                    resource => resource.row.projection,
+                )).toEqual([expected]);
+            }
+
             const staleMutation = await app.inject({
                 method: "POST",
                 url: "/v1/plugins/data/mutate",
@@ -2753,6 +2849,16 @@ describe("plugin collection UI query route", () => {
             expect(staleMutation.statusCode).toBe(409);
             expect(staleMutation.json()).toEqual({ error: "collection_writer_contract_unavailable" });
 
+            const staticUiQuery = {
+                pluginId: PLUGIN_ID, collectionId: COLLECTION_ID, uiQueryId: QUERY_ID, parameters: { status: "open" },
+            };
+            const supportedUiQuery = await app.inject({
+                method: "POST", url: "/v1/plugins/data/ui-query", headers,
+                payload: { ...staticUiQuery, readerContext: retainedReaderRef },
+            });
+            expect(supportedUiQuery.statusCode).toBe(200);
+            expect(PluginCollectionUiQueryTransportResultV1Schema.parse(supportedUiQuery.json()).rows).toHaveLength(1);
+
             // The logging sink is the external boundary; contract admission,
             // storage and the HTTP route remain real.
             const warnings = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
@@ -2767,6 +2873,7 @@ describe("plugin collection UI query route", () => {
                         readerContext: incompatibleRef, rowId: "retained-task" }],
                     ["/v1/plugins/data/query", { pluginId: PLUGIN_ID, collectionId: COLLECTION_ID,
                         readerContext: incompatibleRef, indexId: "by-status", order: "asc" }],
+                    ["/v1/plugins/data/ui-query", { ...staticUiQuery, readerContext: incompatibleRef }],
                 ] as const) {
                     warnings.mockClear();
                     const incompatible = await app.inject({ method: "POST", url, headers, payload });
@@ -2854,6 +2961,17 @@ describe("plugin collection UI query route", () => {
                 where: { accountId_pluginId: { accountId, pluginId: PLUGIN_ID } },
                 select: { writableCollections: true },
             })).toEqual({ writableCollections: [incompatibleRef] });
+
+            await db.accountPluginIntent.update({
+                where: { accountId_pluginId: { accountId, pluginId: PLUGIN_ID } },
+                data: { writableCollections: toPrismaJson([]) },
+            });
+            const missingWriter = await app.inject({
+                method: "POST", url: "/v1/plugins/data/ui-query", headers,
+                payload: { ...staticUiQuery, readerContext: retainedReaderRef },
+            });
+            expect(missingWriter.statusCode).toBe(404);
+            expect(missingWriter.json()).toEqual({ error: "collection_unavailable" });
         });
     });
 
