@@ -1366,6 +1366,52 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     );
   });
 
+  it('takes the next steer after releasing an undispatched seed fails', async () => {
+    const { session: fixture, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    setMetadataSnapshot({
+      replaySeedV1: { v: 1, seedText: 'SEED', sourceSessionId: 'parent', sourceCutoffSeqInclusive: 3, createdAtMs: 1 },
+    });
+    const releaseFailed = Promise.withResolvers<void>();
+    const session = {
+      ...fixture,
+      readDurableProviderInputAcceptanceV1: async () => 'not_accepted' as const,
+    };
+    const getAssociation = (metadata: unknown) =>
+      (metadata as { replaySeedV1?: { dispatchedToLocalId?: string } } | null)?.replaySeedV1?.dispatchedToLocalId;
+    session.updateMetadata.mockImplementation(async updater => {
+      const current = session.getMetadataSnapshot();
+      const projected = updater(current);
+      if (getAssociation(current) && !getAssociation(projected)) {
+        releaseFailed.resolve();
+        throw new Error('Home unavailable during release');
+      }
+      setMetadataSnapshot(projected);
+    });
+    const prepareHostContext = vi.fn()
+      .mockRejectedValueOnce(new Error('Cannot prepare steer'))
+      .mockResolvedValue(null);
+    const steerText = vi.fn(async (_text: string) => {});
+    registerPermissionModeMessageQueueBinding({
+      session: session as unknown as ApiSessionClient,
+      queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        prepareHostContext, steerText, registerProviderAcceptedEffect: () => undefined,
+      },
+    });
+
+    emitUserMessage({ content: { text: 'first steer' }, localId: 'first-steer', meta: {} });
+    await releaseFailed.promise;
+    expect(spyPush).toHaveBeenCalledWith(expect.objectContaining({ localId: 'first-steer' }), expect.anything());
+    expect(getAssociation(session.getMetadataSnapshot())).toBe('first-steer');
+    expect(steerText).not.toHaveBeenCalled();
+    emitUserMessage({ content: { text: 'next steer' }, localId: 'next-steer', meta: {} });
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledWith(
+      expect.stringContaining('SEED'), expect.objectContaining({ localId: 'next-steer' }),
+    ));
+  });
+
   it('blocks a further steer while an accepted seed retirement keeps failing, then steers without the seed once it succeeds', async () => {
     const { session, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
     const { queue, spyPush } = createQueue();

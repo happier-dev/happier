@@ -2161,7 +2161,7 @@ export async function runPermissionModePromptLoop(opts: {
         : null;
       if (awaitingPool || (preTurnFailure?.retryable && error !== null && typeof error === 'object'
         && 'status' in error && error.status === 'preparation_pending')) {
-        await releaseReplaySeedBeforeProviderDispatch();
+        await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
         // No native effect occurred. Keep this exact input in the existing loop
         // custody instead of durably blocking it and publishing a failed turn.
         // Each event or paced retry re-runs full preparation/currentness checks.
@@ -2297,7 +2297,8 @@ export async function runPermissionModePromptLoop(opts: {
         handledPreTurnFailure = !beganTurn;
       }
     } finally {
-      await releaseReplaySeedBeforeProviderDispatch();
+      // The seed owner reports release failure and retains the association for reconciliation.
+      await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
       try {
         if (beganTurn) {
           if (suppressFlushTurnFailure) {

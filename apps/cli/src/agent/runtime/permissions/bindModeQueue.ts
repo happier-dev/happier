@@ -772,9 +772,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               if (fitted) providerText = `${fitted}\n\n${text}`;
               else {
                 // A seed that never reached the provider must not be retired on acceptance.
-                await releaseUndispatchedReplaySeed?.();
+                const release = releaseUndispatchedReplaySeed;
                 releaseUndispatchedReplaySeed = null;
                 settleReplaySeedOnProviderAcceptance = null;
+                await release?.();
                 providerText = text;
               }
             }
@@ -906,7 +907,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           } finally {
             const release = releaseUndispatchedReplaySeed;
             releaseUndispatchedReplaySeed = null;
-            await release?.();
+            // The seed owner reports release failure and retains the association for reconciliation.
+            await release?.().catch(() => undefined);
           }
         };
         if (steer.runProviderInputDispatch) {

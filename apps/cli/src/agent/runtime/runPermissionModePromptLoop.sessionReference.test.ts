@@ -693,6 +693,8 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       attachments?: PermissionModeQueuedPrompt['attachments'];
       uploadWorkspace?: string;
       failAssociationRelease?: boolean;
+      resolveAgentCompositionBeforeDispatch?: Parameters<typeof runPermissionModePromptLoop>[0]['resolveAgentCompositionBeforeDispatch'];
+      nextPrompt?: string;
       onHarnessCreated?: (harness: Readonly<{
         runtime: ReturnType<typeof createRuntime>;
         session: ReturnType<typeof createMutableApiSessionClientFixture<PromptLoopMetadata>>;
@@ -779,6 +781,7 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
         permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
         runtime,
         ...(params.resolveComposerAttachmentForDispatch ? { resolveComposerAttachmentForDispatch: params.resolveComposerAttachmentForDispatch } : {}),
+        resolveAgentCompositionBeforeDispatch: params.resolveAgentCompositionBeforeDispatch,
         uploadWorkspace: params.uploadWorkspace,
         createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
         messageBuffer: new MessageBuffer(),
@@ -787,6 +790,10 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
         keepAlive: () => {},
         setThinking: () => {},
         sendReady: () => {
+          if (params.nextPrompt && runtime.sendTurnPrompt.mock.calls.length === 0) {
+            queue.push({ text: params.nextPrompt, localId: 'next-seeded-prompt' }, { permissionMode: 'default' });
+            return;
+          }
           shouldExit = true;
         },
         currentPermissionModeUpdatedAt: 0,
@@ -964,6 +971,18 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
 
       const seed = (session.__getMetadata() as { replaySeedV1?: { seedText?: string } } | null)?.replaySeedV1;
       expect(seed?.seedText?.length ?? 0).toBeGreaterThan(0);
+    });
+
+    it('takes the next prompt after releasing an undispatched seed fails', async () => {
+      const resolveAgentCompositionBeforeDispatch = vi.fn(async () => undefined)
+        .mockRejectedValueOnce(new Error('Cannot prepare the first prompt'));
+      const run = await runSeededPrompt({
+        withSessionReference: false, seedText: 'KEEP THE CONTEXT', failAssociationRelease: true,
+        nextPrompt: 'second message', resolveAgentCompositionBeforeDispatch,
+      });
+      expect(run.prompt).toContain('KEEP THE CONTEXT');
+      expect(run.prompt).toContain('second message');
+      expect(run.prompt).not.toContain(USER_TEXT);
     });
 
     it('does not send a plain prompt when its replay-seed association cannot be released', async () => {
