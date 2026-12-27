@@ -12,7 +12,6 @@ import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
 import { selectActiveBrowserView } from '@/sync/domains/browser/shell';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
@@ -39,17 +38,16 @@ export function BrowserTabGroupsPage(props: Readonly<{
     useDestinationPageTitle(t('browserPresence.tabGroups.title'));
     const presented = useLayoutPresentationActive();
     const viewed = useHostActivelyViewed();
-    const { bridge, automationAvailable, phase, failure, lastConnected, refresh, installHost } = useBrowserBridgeStatus({
+    const { bridge, automationAvailable, presentation, lastConnected } = useBrowserBridgeStatus({
         enabled: presented && viewed,
         machineId: props.machineId, serverId: props.serverId, sessionId: props.sessionId, executeAction: props.executeAction,
     });
-    const connected = bridge?.status === 'connected';
+    const connected = presentation.kind === 'connected';
     const groups = lastConnected?.groups ?? EMPTY_GROUPS;
     const seenAtMs = connected ? null : lastConnected?.atMs ?? null;
 
     return <ItemList testID="browser-tab-groups">
-        <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} phase={phase} machineName={props.machineName} groups={groups}
-            failureReason={failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }).reason : null} onRetry={refresh} onConnect={installHost}
+        <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} presentation={presentation} machineName={props.machineName} groups={groups}
             renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
                 seenAtMs={seenAtMs} />} />
     </ItemList>;

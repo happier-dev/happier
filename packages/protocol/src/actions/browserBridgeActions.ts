@@ -120,7 +120,7 @@ export const BrowserBridgeAttachTabResultV1Schema = lazyZodSchema(() => z.discri
   }),
   z.strictObject({
     status: z.literal('failed'),
-    errorCode: z.enum(['permission_denied', 'adapter_unavailable', 'user_revoked', 'tab_not_found', 'url_scheme_blocked']),
+    errorCode: z.enum(['permission_denied', 'adapter_unavailable', 'user_revoked', 'debugger_detached', 'tab_not_found', 'url_scheme_blocked']),
     message: z.string().check(z.trim(), z.minLength(1)),
   }),
 ]));

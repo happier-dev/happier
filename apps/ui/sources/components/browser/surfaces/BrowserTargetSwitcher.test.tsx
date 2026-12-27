@@ -21,6 +21,7 @@ const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => unde
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
 afterEach(() => { device.type = 'desktop'; navigation.navigateToSession.mockClear(); });
 
+const { presentBrowserBridgeStatus } = await import('../tabGroups/useBrowserBridgeStatus');
 const { BrowserTargetSwitcher } = await import('./BrowserTargetSwitcher');
 
 const group = { title: 'happier · Auth refactor', tabCount: 3, color: 'blue' as const };
@@ -59,8 +60,8 @@ describe('BrowserTargetSwitcher', () => {
 
   it('offers Connect Chrome instead of a browser it cannot reach', async () => {
     const onInstallHost = vi.fn();
-    const { screen, trigger } = await open({ extensionConnected: false, extensionAutomationAvailable: false, bridgeStatus: 'disconnected', onInstallHost });
-    expect(trigger).toContain(t('browserSurface.targetSwitcher.extensionDisconnected'));
+    const { screen, trigger } = await open({ extensionConnected: false, extensionAutomationAvailable: false, bridgePresentation: presentBrowserBridgeStatus('not_installed', null, onInstallHost) });
+    expect(trigger).toContain(t('browserSurface.targetSwitcher.installHostTitle'));
     expect(screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
     await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-install-host')!); });
     expect(onInstallHost).toHaveBeenCalledOnce();

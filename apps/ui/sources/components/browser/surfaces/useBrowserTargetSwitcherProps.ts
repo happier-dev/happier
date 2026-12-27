@@ -28,7 +28,7 @@ export function useBrowserTargetSwitcherProps(
     input: UseBrowserTargetSwitcherPropsInput,
 ): BrowserTargetSwitcherProps | null {
     const sessionId = input.sessionId?.trim() ?? '';
-    const { active, automationAvailable, bridge, installHost } = useBrowserBridgeStatus(input);
+    const { active, automationAvailable, bridge, presentation } = useBrowserBridgeStatus(input);
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>(input.initialTarget ?? 'managed');
     const handleSelectTarget = React.useCallback(
         (target: BrowserTargetChoice) => {
@@ -42,14 +42,13 @@ export function useBrowserTargetSwitcherProps(
         if (!active) return null;
         return {
             selectedTarget,
-            extensionConnected: bridge?.status === 'connected',
+            extensionConnected: presentation.kind === 'connected',
             extensionAutomationAvailable: automationAvailable,
-            bridgeStatus: bridge?.status ?? 'disconnected',
+            bridgePresentation: presentation,
             browserName: bridge?.browserName,
             group: bridge?.groups?.find((group) => group.sessionId === sessionId) ?? null,
             session: sessionId ? { id: sessionId, serverId: input.serverId?.trim() || null } : null,
             onSelectTarget: handleSelectTarget,
-            onInstallHost: installHost,
         };
-    }, [active, automationAvailable, bridge, handleSelectTarget, input.serverId, installHost, selectedTarget, sessionId]);
+    }, [active, automationAvailable, bridge, handleSelectTarget, input.serverId, presentation, selectedTarget, sessionId]);
 }

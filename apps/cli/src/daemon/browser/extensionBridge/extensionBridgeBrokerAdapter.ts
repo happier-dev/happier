@@ -262,30 +262,26 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     browserSessionId: string;
     viewId?: string;
     targetId: string;
+    attachmentId?: string;
     sessionId?: string;
     url?: string;
     platform?: BrowserPlatformV1;
   }>): Readonly<{ browserSessionId: string; viewId: string }> {
-    const named = { browserSessionId: tabInput.browserSessionId, viewId: tabInput.viewId?.trim() || `ext-view-${tabInput.targetId}` };
-    const namedBinding = viewsByKey.get(browserViewKey(named));
-    // Keep an existing view addressable when another tab requests the same name.
-    const nameInUse = namedBinding ? namedBinding.handle.targetId !== tabInput.targetId : input.ownsView?.(named);
-    const viewId = nameInUse ? `ext-view-${tabInput.targetId}` : named.viewId;
-    const identity = { browserSessionId: tabInput.browserSessionId, viewId };
-    const key = browserViewKey(identity);
-    const existing = viewsByKey.get(key);
-    if (existing && existing.handle.targetId === tabInput.targetId) {
-      if (tabInput.sessionId && existing.handle.sessionId !== tabInput.sessionId) {
-        bindView({ ...existing, handle: { targetId: tabInput.targetId, sessionId: tabInput.sessionId } });
-      }
-      return identity;
-    }
-    // Avoid duplicate bindings for the same targetId under another generated viewId
+    const browserSessionId = tabInput.browserSessionId;
     for (const bound of viewsByKey.values()) {
-      if (bound.handle.targetId === tabInput.targetId && bound.browserSessionId === tabInput.browserSessionId) {
-        return { browserSessionId: bound.browserSessionId, viewId: bound.viewId };
+      if (bound.handle.targetId !== tabInput.targetId || bound.browserSessionId !== browserSessionId) continue;
+      if (tabInput.sessionId && bound.handle.sessionId !== tabInput.sessionId) {
+        bindView({ ...bound, handle: { targetId: tabInput.targetId, sessionId: tabInput.sessionId } });
       }
+      return { browserSessionId, viewId: bound.viewId };
     }
+    const fallback = { browserSessionId, viewId: `ext-view-${tabInput.attachmentId ?? tabInput.targetId}` };
+    const named = { browserSessionId, viewId: tabInput.viewId?.trim() || fallback.viewId };
+    // A replay keeps the allocated alias even if the original name has since become free.
+    const identity = viewsByKey.has(browserViewKey(named)) || input.ownsView?.(named) || endedViews.has(browserViewKey(fallback))
+      ? fallback : named;
+    const { viewId } = identity;
+    const key = browserViewKey(identity);
     const url = BrowserHttpUrlV1Schema.safeParse(tabInput.url);
     bindView({
       browserSessionId: tabInput.browserSessionId,
@@ -317,6 +313,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         browserSessionId: event.browserSessionId,
         ...(event.viewId ? { viewId: event.viewId } : {}),
         targetId: event.targetId,
+        ...(event.attachmentId ? { attachmentId: event.attachmentId } : {}),
         ...(event.sessionId ? { sessionId: event.sessionId } : {}),
         ...(event.url ? { url: event.url } : {}),
       });
@@ -344,6 +341,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           browserSessionId: item.browserSessionId,
           ...(item.viewId ? { viewId: item.viewId } : {}),
           targetId: item.targetId,
+          ...(item.attachmentId ? { attachmentId: item.attachmentId } : {}),
           ...(item.sessionId ? { sessionId: item.sessionId } : {}),
           ...(item.url ? { url: item.url } : {}),
         });

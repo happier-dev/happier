@@ -1,3 +1,4 @@
+import { presentBrowserBridgeStatus } from '@/components/browser/tabGroups/useBrowserBridgeStatus';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -196,7 +197,7 @@ function TabGroupsSpecimen(props: Readonly<{ state: 'working' | 'paused' | 'skip
         { ...billing!, lastStep: { kind: 'scroll' as const, at: nowMs - 8 * 60_000 } },
     ];
     return <ItemList>
-        <BrowserTabGroupsView phase="ready" automationAvailable={!offline} machineName="MacBook Pro" groups={groups} onRetry={NOOP} onConnect={NOOP}
+        <BrowserTabGroupsView presentation={presentBrowserBridgeStatus(offline ? 'disconnected' : 'connected')} automationAvailable={!offline} machineName="MacBook Pro" groups={groups}
             bridge={{ status: offline ? 'disconnected' : 'connected', attachedTabCount: groups.length }}
             renderGroup={group => <TabGroupCardView group={group} seenAtMs={offline ? nowMs - 12 * 60_000 : null}
                 pictureUrl={group.browserSessionId === SESSION ? frameUrl : domainReferenceFrame(theme.dark)} onOpen={NOOP} />} />
@@ -345,7 +346,7 @@ function SpecimenShell(props: Readonly<{
             headerAccessory={props.chrome ? <BrowserTargetSwitcher selectedTarget="userBrowser" extensionConnected={props.chrome !== 'extension_disconnected'}
                 extensionAutomationAvailable={props.chrome !== 'extension_disconnected'}
                 group={TAB_GROUPS[0]} machineName="MacBook Pro" session={{ id: SESSION, title: 'Auth refactor' }}
-                onSelectTarget={NOOP} onInstallHost={NOOP} /> : null}
+                onSelectTarget={NOOP} bridgePresentation={presentBrowserBridgeStatus(props.chrome === 'extension_disconnected' ? 'not_installed' : 'connected', null, NOOP)} /> : null}
             browserRecording={{
                 state: recordingState,
                 recordingCapabilities: RECORDING_CAPABILITIES,

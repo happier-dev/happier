@@ -7,7 +7,6 @@ export { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
 export { BrowserSurfaceOpenButton } from './BrowserSurfaceOpenButton';
 export { BrowserTargetSwitcher } from './BrowserTargetSwitcher';
 export type {
-    BrowserBridgeConnectionStatus,
     BrowserTargetChoice,
     BrowserTargetSwitcherProps,
 } from './BrowserTargetSwitcher';

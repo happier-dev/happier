@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn() }));
@@ -91,8 +92,26 @@ describe('BrowserTabGroupsPage', () => {
     it('does not open a Machine read after the status owner refuses access for the Session', async () => {
         const { screen } = await renderPage([{ status: 'policy_disabled', attachedTabCount: 0 }]);
         try {
+            expect(screen.getTextContent()).toContain(t('session.collaboration.readiness.facts.policyDenied'));
+            expect(screen.findByTestId('browser-tab-groups-connect')).toBeNull();
             expect(machineRequest).not.toHaveBeenCalled();
             expect(stream.byGroup.size).toBe(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the Machine refusal and reloads groups when Retry is pressed', async () => {
+        const executeAction = vi.fn()
+            .mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'machine_offline' })
+            .mockResolvedValueOnce({ ok: true, result: connected([auth]) });
+        const screen = await renderScreen(<BrowserTabGroupsPage sessionId="session_auth" serverId="home_1" machineId="machine_1"
+            machineName="MacBook Pro" executeAction={executeAction} />);
+        try {
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(screen.getTextContent()).toContain(t('errors.daemonUnavailableBody'));
+            expect(screen.findByTestId('browser-tab-groups-connect')).toBeNull();
+            await screen.pressByTestIdAsync('browser-tab-groups-retry');
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(screen.findByTestId('browser-tab-group:session_auth')).not.toBeNull();
         } finally { await screen.unmount(); }
     });
 
@@ -216,9 +235,16 @@ describe('BrowserTabGroupsPage', () => {
         expect(skipped.screen.findByTestId('browser-tab-groups-skipped')).not.toBeNull();
         expect(skipped.screen.getTextContent()).toContain('1 tab skipped');
         await skipped.screen.unmount();
-        const away = await renderPage([{ status: 'not_installed', attachedTabCount: 0 }]);
-        await away.screen.pressByTestIdAsync('browser-tab-groups-connect');
-        expect(away.executeAction).toHaveBeenCalledWith('browser.bridge.installHost', { machineId: 'machine_1' }, expect.anything());
-        await away.screen.unmount();
+        const away = await renderPage([
+            { status: 'not_installed', attachedTabCount: 0 },
+            { status: 'disconnected', attachedTabCount: 0 },
+        ]);
+        try {
+            await away.screen.pressByTestIdAsync('browser-tab-groups-connect');
+            expect(away.executeAction).toHaveBeenCalledWith('browser.bridge.installHost', { machineId: 'machine_1' }, expect.anything());
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(away.screen.getTextContent()).toContain(t('browserPresence.tabGroups.offlineBody', { machine: 'MacBook Pro' }));
+            expect(away.screen.findByTestId('browser-tab-groups-connect')).toBeNull();
+        } finally { await away.screen.unmount(); }
     });
 });

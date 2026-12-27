@@ -160,14 +160,14 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(screen.getTextContent()).toContain('happier · Checkout · 1 tab · Chrome');
   });
 
-  it('exposes native host installation when disconnected/not_installed and re-reads status once after install', async () => {
+  it('exposes native host installation only before registration and guides the person to Chrome after install', async () => {
     let installed = false;
     const executeAction = vi.fn(async (actionId: string) => {
       if (actionId === 'browser.bridge.status') {
         return {
           ok: true as const,
           result: {
-            status: installed ? 'connected' : 'not_installed',
+            status: installed ? 'disconnected' : 'not_installed',
             attachedTabCount: 0,
           },
         };
@@ -217,6 +217,9 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
         expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
       );
     });
+    await act(async () => { await pressTestInstance(trigger!); });
+    expect(screen.getTextContent()).toContain(t('browserPresence.chromeEnd.offlineDetailUnnamed'));
+    expect(screen.findByTestId('browser-target-install-host')).toBeNull();
     // Status fetched once on mount + once after install = 2 status calls total
     expect(executeAction.mock.calls.filter(([id]) => id === 'browser.bridge.status')).toHaveLength(2);
   });

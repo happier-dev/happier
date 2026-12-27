@@ -24,33 +24,33 @@ import {
     readBrowserTabGroupStatus,
     type BrowserTabGroupStatus,
 } from './tabGroupPresentation';
-import type { BrowserBridgeStatus } from './useBrowserBridgeStatus';
+import type { BrowserBridgePresentation, BrowserBridgeStatus } from './useBrowserBridgeStatus';
 
 /** The page's one column (lab 1208): which Chrome this is, what needs the person, then a card for each tab group. */
 export function BrowserTabGroupsView(props: Readonly<{
     bridge: BrowserBridgeStatus | null;
     automationAvailable: boolean;
-    phase: 'loading' | 'ready' | 'failed';
+    presentation: BrowserBridgePresentation;
     machineName: string;
     /** The groups Chrome has, or while it is away the last ones it had. */
     groups: readonly BrowserBridgeTabGroupSummaryV1[];
     renderGroup: (group: BrowserBridgeTabGroupSummaryV1) => React.ReactNode;
-    /** Why the Machine could not say, when it gave a reason. */
-    failureReason?: string | null;
-    onRetry: () => void;
-    onConnect: () => void;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const { bridge, groups, machineName: machine } = props;
-    const offline = bridge?.status !== 'connected';
+    const { bridge, groups, machineName: machine, presentation } = props;
+    const offline = presentation.kind !== 'connected';
     const skipped = offline ? undefined : groups.flatMap(group => group.skippedTabs ?? [])[0];
-    const retry = { label: t('common.retry'), onPress: props.onRetry };
+    const recovery = presentation.recovery;
+    const action = recovery?.kind === 'install'
+        ? { label: presentation.label, onPress: recovery.onPress, testID: 'browser-tab-groups-connect' }
+        : recovery ? { label: t('common.retry'), onPress: recovery.onPress, testID: 'browser-tab-groups-retry' } : undefined;
 
     let body: React.ReactNode;
     if (groups.length > 0) {
         body = <>
-            {offline ? <AttentionBanner testID="browser-tab-groups-offline" placement="inline" title={t('browserPresence.tabGroups.offlineTitle')}
-                description={t('browserPresence.tabGroups.offlineLastSeen', { machine })} action={retry} /> : null}
+            {offline ? <AttentionBanner testID="browser-tab-groups-offline" placement="inline" title={presentation.label}
+                description={presentation.kind === 'disconnected' ? t('browserPresence.tabGroups.offlineLastSeen', { machine }) : presentation.reason}
+                action={action} /> : null}
             {skipped ? <AttentionBanner testID="browser-tab-groups-skipped" placement="inline" tone="danger"
                 title={t('browserPresence.tabGroups.skippedTitle', { tab: skipped.title })}
                 description={t(skipped.reason === 'browser_page'
@@ -61,18 +61,14 @@ export function BrowserTabGroupsView(props: Readonly<{
                 <Text style={styles.noteText}>{t('browserPresence.tabGroups.note')}</Text>
             </View>
         </>;
-    } else if (props.phase === 'loading') {
-        body = <SurfaceStateCard testID="browser-tab-groups-loading" kind="loading" title={t('common.loading')} />;
-    } else if (bridge === null) {
-        body = <SurfaceStateCard testID="browser-tab-groups-failed" kind="error"
-            title={t('browserPresence.tabGroups.loadFailed')} reason={props.failureReason ?? undefined} action={retry} />;
+    } else if (presentation.kind === 'loading') {
+        body = <SurfaceStateCard testID="browser-tab-groups-loading" kind="loading" title={presentation.label} />;
     } else if (offline) {
-        body = <SurfaceStateCard testID="browser-tab-groups-unavailable" kind="unavailable" iconName="browsers"
-            title={t('browserPresence.tabGroups.offlineTitle')} reason={t('browserPresence.tabGroups.offlineBody', { machine })}
-            // A Machine whose rules keep the person's browser out has nothing to connect.
-            action={bridge.status === 'policy_disabled' ? retry
-                : { label: t('browserSurface.targetSwitcher.installHostTitle'), onPress: props.onConnect, testID: 'browser-tab-groups-connect' }}
-            secondaryAction={bridge.status === 'policy_disabled' ? undefined : retry} />;
+        const failed = presentation.kind === 'failed';
+        body = <SurfaceStateCard testID={failed ? 'browser-tab-groups-failed' : 'browser-tab-groups-unavailable'}
+            kind={failed ? 'error' : 'unavailable'} iconName="browsers"
+            title={presentation.label} action={action}
+            reason={presentation.kind === 'disconnected' ? t('browserPresence.tabGroups.offlineBody', { machine }) : presentation.reason} />;
     } else {
         body = props.automationAvailable
             ? <SurfaceStateCard testID="browser-tab-groups-empty" kind="empty" iconName="browsers"
@@ -84,10 +80,7 @@ export function BrowserTabGroupsView(props: Readonly<{
         key: 'source',
         testID: 'browser-tab-groups-source',
         mark: <StatusDot color={offline ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />,
-        text: [
-            t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
-            offline ? t('browserSurface.targetSwitcher.extensionDisconnected') : null,
-        ].filter(Boolean).join(' · '),
+        text: t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
     }] : undefined;
 
     return <>

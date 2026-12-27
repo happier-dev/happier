@@ -314,7 +314,8 @@ export function createExtensionBridgeActionHandler(
         } catch (error) {
           if (error instanceof ExtensionBridgeTransportError) {
             const errorCode =
-              error.code === 'permission_denied' || error.code === 'user_revoked' || error.code === 'url_scheme_blocked'
+              error.code === 'permission_denied' || error.code === 'user_revoked'
+                || error.code === 'debugger_detached' || error.code === 'url_scheme_blocked'
                 ? error.code
                 : error.message.toLowerCase().includes('tab not found')
                   ? 'tab_not_found'

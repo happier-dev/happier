@@ -103,6 +103,7 @@ export function checkExtensionBridgeCustodyAccess(input: Readonly<{
 export type ExtensionBridgeTabLifecycleEvent = Readonly<{
   event: 'attached' | 'detached';
   targetId: string;
+  attachmentId?: string;
   sessionId?: string;
   browserSessionId?: string;
   viewId?: string;
@@ -113,6 +114,7 @@ export type ExtensionBridgeTabLifecycleEvent = Readonly<{
 
 export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
   targetId: string;
+  attachmentId?: string;
   sessionId?: string;
   browserSessionId?: string;
   viewId?: string;
@@ -411,6 +413,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
             ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
             ...(typeof entry.browserSessionId === 'string' ? { browserSessionId: entry.browserSessionId } : {}),
             ...(typeof entry.viewId === 'string' ? { viewId: entry.viewId } : {}),
+            ...(typeof entry.attachmentId === 'string' ? { attachmentId: entry.attachmentId } : {}),
             ...(typeof entry.url === 'string' ? { url: entry.url } : {}),
             ...(typeof entry.mine === 'boolean' ? { mine: entry.mine } : {}),
           });
@@ -497,6 +500,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
         ...(typeof message.browserSessionId === 'string' ? { browserSessionId: message.browserSessionId } : {}),
         ...(typeof message.viewId === 'string' ? { viewId: message.viewId } : {}),
+        ...(typeof message.attachmentId === 'string' ? { attachmentId: message.attachmentId } : {}),
         ...(typeof message.url === 'string' ? { url: message.url } : {}),
         ...(typeof message.mine === 'boolean' ? { mine: message.mine } : {}),
         ...(event === 'detached' ? { reason } : {}),

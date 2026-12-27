@@ -16,15 +16,15 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { browserProfileName } from '../profile/BrowserProfileStatus';
 import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
+import type { BrowserBridgePresentation } from '../tabGroups/useBrowserBridgeStatus';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
-export type BrowserBridgeConnectionStatus = 'connected' | 'disconnected' | 'not_installed' | 'policy_disabled';
 
 export type BrowserTargetSwitcherProps = Readonly<{
     selectedTarget: BrowserTargetChoice;
     extensionConnected: boolean;
     extensionAutomationAvailable: boolean;
-    bridgeStatus?: BrowserBridgeConnectionStatus;
+    bridgePresentation?: BrowserBridgePresentation;
     browserName?: string;
     /** The Session's own group in Chrome; null when the agent has not used the person's browser yet. */
     group?: Pick<BrowserBridgeTabGroupSummaryV1, 'title' | 'tabCount' | 'color'> | null;
@@ -34,7 +34,6 @@ export type BrowserTargetSwitcherProps = Readonly<{
     /** The profile the managed browser in view is using; without a page there, a new one starts clean. */
     managedProfile?: BrowserProfileV1 | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
-    onInstallHost?: () => void;
     testID?: string;
 }>;
 
@@ -46,7 +45,7 @@ const MENU_MAX_HEIGHT_PX = 420;
 function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): Readonly<{ title: string; tag: string }> {
     return choice === 'userBrowser' ? {
         title: t('browserSurface.targetSwitcher.userBrowserTitle'),
-        tag: t(props.extensionConnected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
+        tag: props.bridgePresentation?.label ?? t(props.extensionConnected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
     } : {
         title: t('browserSurface.targetSwitcher.managedTitle'),
         tag: props.managedProfile ? browserProfileName(props.managedProfile) : t('browserSurface.targetSwitcher.cleanProfile'),
@@ -57,7 +56,7 @@ function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcher
 function describeTarget(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): string | null {
     const machine = props.machineName?.trim();
     if (choice === 'managed') return [getTargetCopy(choice, props).tag, machine].filter(Boolean).join(' · ');
-    if (!props.extensionConnected) return null;
+    if (!props.extensionConnected) return props.bridgePresentation?.recovery?.kind === 'install' ? null : props.bridgePresentation?.reason ?? null;
     return [...(props.group
         ? [props.group.title, t('browserPresence.tabGroups.tabCount', { count: props.group.tabCount })]
         : [t('browserSurface.targetSwitcher.noGroupYet')]), props.browserName, machine].filter(Boolean).join(' · ');
@@ -108,6 +107,8 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
 
     const rootTestId = props.testID ?? 'browser-target-switcher';
     const isUserBrowser = props.selectedTarget === 'userBrowser';
+    const recovery = props.bridgePresentation?.recovery;
+    const install = recovery?.kind === 'install';
 
     return (
         <View style={styles.container} testID={rootTestId}>
@@ -210,28 +211,26 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                 );
                             })}
 
-                            {props.bridgeStatus !== 'policy_disabled' && !props.extensionConnected && props.onInstallHost ? (
+                            {recovery ? (
                                 <Pressable
                                     accessibilityRole="button"
                                     onPress={() => {
                                         setMenuOpen(false);
-                                        props.onInstallHost?.();
+                                        recovery.onPress();
                                     }}
                                     style={({ pressed }) => [
                                         styles.option,
                                         styles.optionDivider,
                                         pressed ? styles.pressed : null,
                                     ]}
-                                    testID="browser-target-install-host"
+                                    testID={install ? "browser-target-install-host" : "browser-target-retry"}
                                 >
                                     <View style={styles.optionIcon}>
-                                        <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />
+                                        <Icon name={install ? 'arrow-square-out' : 'arrow-clockwise'} size={16} color={theme.colors.text.secondary} />
                                     </View>
                                     <View style={styles.optionBody}>
-                                        <Text style={styles.optionTitle}>{t('browserSurface.targetSwitcher.installHostTitle')}</Text>
-                                        <Text style={styles.optionConsequence}>
-                                            {t('browserSurface.targetSwitcher.installHostConsequence')}
-                                        </Text>
+                                        <Text style={styles.optionTitle}>{install ? props.bridgePresentation?.label : t('common.retry')}</Text>
+                                        {install ? <Text style={styles.optionConsequence}>{props.bridgePresentation?.reason}</Text> : null}
                                     </View>
                                 </Pressable>
                             ) : null}

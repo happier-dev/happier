@@ -124,7 +124,7 @@ export function createExtensionController(chromeApi) {
   const clearPointerOverlay = pointer.clear;
   const showPointerOverlay = pointer.show;
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
-  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
+  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
   const pausedTabs = new Map();
   /**
@@ -622,12 +622,14 @@ export function createExtensionController(chromeApi) {
     }
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
+    const attachmentId = crypto.randomUUID();
     const record = {
       tabId,
       targetId,
+      attachmentId,
       sessionId,
       ownerSessionId,
-      viewId: (typeof viewId === 'string' && viewId.trim()) || `ext-view-${crypto.randomUUID()}`,
+      viewId: (typeof viewId === 'string' && viewId.trim()) || `ext-view-${attachmentId}`,
       ...(captureSessionId ? { captureSessionId } : {}),
       sessionLabel: sessionLabel || 'session',
       groupId,
@@ -684,6 +686,7 @@ export function createExtensionController(chromeApi) {
       targetId: record.targetId,
       sessionId: record.sessionId,
       browserSessionId: record.ownerSessionId,
+      ...(record.attachmentId ? { attachmentId: record.attachmentId } : {}),
       ...(record.viewId ? { viewId: record.viewId } : {}),
       mine: record.mine,
     };

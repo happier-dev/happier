@@ -1,3 +1,4 @@
+import { presentBrowserBridgeStatus } from '@/components/browser/tabGroups/useBrowserBridgeStatus';
 import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
@@ -185,7 +186,7 @@ export function BrowserWorkflowsSpecimen() {
                             selectedTarget={selectedTarget}
                             extensionConnected={true}
                             extensionAutomationAvailable={true}
-                            bridgeStatus="connected"
+                            bridgePresentation={presentBrowserBridgeStatus('connected')}
                             group={{ title: 'happier · Auth refactor', tabCount: 3, color: 'blue' }}
                             session={{ id: 'session_auth', title: 'Auth refactor' }}
                             machineName="MacBook Pro"
@@ -198,9 +199,8 @@ export function BrowserWorkflowsSpecimen() {
                             selectedTarget="managed"
                             extensionConnected={false}
                             extensionAutomationAvailable={false}
-                            bridgeStatus="not_installed"
+                            bridgePresentation={presentBrowserBridgeStatus('not_installed', null, NOOP)}
                             onSelectTarget={NOOP}
-                            onInstallHost={NOOP}
                             testID="dev-browser-switcher-disconnected"
                         />
                     </View>

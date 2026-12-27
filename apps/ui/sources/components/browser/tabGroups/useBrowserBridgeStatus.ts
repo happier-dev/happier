@@ -5,6 +5,8 @@ import { BrowserBridgeInstallHostResultV1Schema, BrowserBridgeStatusResultV1Sche
 import { watchBrowserBridgeStatusViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 export type BrowserBridgeActionExecutor = (
     actionId: ActionId,
@@ -13,6 +15,46 @@ export type BrowserBridgeActionExecutor = (
 ) => Promise<ActionExecuteResult | unknown>;
 
 export type BrowserBridgeStatus = NonNullable<ReturnType<typeof unwrapBridgeStatus>>;
+
+export type BrowserBridgePresentation = Readonly<{
+    kind: BrowserBridgeStatus['status'] | 'loading' | 'failed';
+    label: string;
+    reason?: string;
+    recovery?: Readonly<{ kind: 'install' | 'retry'; onPress: () => void }>;
+}>;
+
+export function presentBrowserBridgeStatus(
+    kind: BrowserBridgePresentation['kind'],
+    failure: ActionExecuteFailure | null = null,
+    installHost?: () => void,
+    retry?: () => void,
+): BrowserBridgePresentation {
+    switch (kind) {
+        case 'connected':
+            return { kind, label: t('browserSurface.targetSwitcher.signedIn') };
+        case 'loading':
+            return { kind, label: t('common.loading') };
+        case 'not_installed':
+            return {
+                kind, label: t('browserSurface.targetSwitcher.installHostTitle'),
+                reason: t('browserSurface.targetSwitcher.installHostConsequence'),
+                recovery: installHost ? { kind: 'install', onPress: installHost } : undefined,
+            };
+        case 'disconnected':
+            return {
+                kind, label: t('browserPresence.tabGroups.offlineTitle'),
+                reason: t('browserPresence.chromeEnd.offlineDetailUnnamed'),
+            };
+        case 'policy_disabled':
+            return { kind, label: t('session.collaboration.readiness.facts.policyDenied') };
+        case 'failed':
+            return {
+                kind, label: t('browserPresence.tabGroups.loadFailed'),
+                reason: failure ? presentActionExecutionFailure(failure, undefined, { closedCodesOnly: true }).reason : undefined,
+                recovery: retry ? { kind: 'retry', onPress: retry } : undefined,
+            };
+    }
+}
 
 type LastConnectedGroups = Readonly<{
     groups: NonNullable<BrowserBridgeStatus['groups']>;
@@ -49,12 +91,8 @@ export function useBrowserBridgeStatus(input: Readonly<{
     automationAvailable: boolean;
     /** The last answer; null before the first one and when the Machine could not answer. */
     bridge: BrowserBridgeStatus | null;
-    phase: 'loading' | 'ready' | 'failed';
-    /** The refusal behind `failed`, when the Action gave one. */
-    failure: ActionExecuteFailure | null;
+    presentation: BrowserBridgePresentation;
     lastConnected: LastConnectedGroups | null;
-    refresh: () => void;
-    installHost: () => void;
 }> {
     const machineId = input.machineId?.trim() ?? '';
     const serverId = input.serverId?.trim() ?? '';
@@ -156,14 +194,17 @@ export function useBrowserBridgeStatus(input: Readonly<{
     }, [actionContext, active, machineId, runAction]);
 
     const current = answer?.address === actionContext ? answer : null;
+    const kind = current?.bridge?.status ?? (current ? 'failed' : 'loading');
+    const failure = current?.failure ?? null;
+    const presentation = React.useMemo(
+        () => presentBrowserBridgeStatus(kind, failure, installHost, refresh),
+        [kind, failure, installHost, refresh],
+    );
     return {
         active,
-        automationAvailable: current?.bridge?.status === 'connected' && current.bridge.supportsCdpAutomation === true,
-        phase: current ? (current.bridge ? 'ready' : 'failed') : 'loading',
+        automationAvailable: kind === 'connected' && current?.bridge?.supportsCdpAutomation === true,
         bridge: current?.bridge ?? null,
-        failure: current?.failure ?? null,
+        presentation,
         lastConnected: current?.lastConnected ?? null,
-        refresh,
-        installHost,
     };
 }
