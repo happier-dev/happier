@@ -101,7 +101,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
     }, [browserMirrorsEnabled, input.enabled]);
 
     const pendingUrlWriteRef = React.useRef<null | Readonly<{ fromSig: string; toSig: string }>>(null);
-    const pendingPaneReconcileRef = React.useRef<null | Readonly<{ targetUrlSig: string }>>(null);
+    const pendingPaneReconcileRef = React.useRef<null | Readonly<{ targetUrlSig: string; additive: boolean }>>(null);
     const prevUrlSigRef = React.useRef<string | null>(null);
     const prevDerivedSigRef = React.useRef<string | null>(null);
     const prevScopeKeyRef = React.useRef<string | null>(null);
@@ -194,33 +194,40 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         }
 
         const pendingReconcile = pendingPaneReconcileRef.current;
+        let replaceAfterInitialReconcile = false;
         if (pendingReconcile) {
             // Once the URL changes away from what we were trying to reconcile, drop the pending state.
             if (urlSig !== pendingReconcile.targetUrlSig) {
                 pendingPaneReconcileRef.current = null;
-            } else if (derivedSig !== urlSig) {
-                // We recently reconciled pane state from the URL, but the scope state has not yet
-                // reflected the update. Do not immediately write derived state back into the URL;
-                // this prevents StrictMode double-invocation from clearing the user's deep-link.
-                return;
             } else {
+                // Initial hydration leaves unrequested panes open. Wait only for the requested
+                // panes before mirroring the complete layout back into the current history entry.
+                const reconciledSig = pendingReconcile.additive && input.urlState
+                    ? signatureFromSerialized(serializeToParamShape({
+                        rightTabId: input.urlState.rightTabId ? derivedState?.rightTabId : undefined,
+                        bottomTabId: input.urlState.bottomTabId ? derivedState?.bottomTabId : undefined,
+                        details: input.urlState.details ? derivedState?.details : undefined,
+                    }))
+                    : derivedSig;
+                // A StrictMode replay can run before the pane state reflects the URL.
+                if (reconciledSig !== urlSig) return;
                 pendingPaneReconcileRef.current = null;
+                replaceAfterInitialReconcile = pendingReconcile.additive;
             }
         }
 
         // Initial mount: if the URL includes pane params, apply them into pane state.
-        // Important: initial state application should be additive (open requested panes),
-        // not subtractive (closing panes the URL cannot represent, e.g. `scmReview`).
+        // Initial state application opens requested panes and preserves the existing layout.
         if (routeParamSyncEnabled && isFirstRun && input.urlState) {
             applySessionPaneUrlState(input.pane, input.urlState, scopeAddress);
-            pendingPaneReconcileRef.current = { targetUrlSig: urlSig };
+            pendingPaneReconcileRef.current = { targetUrlSig: urlSig, additive: true };
             return;
         }
 
         // Browser back/forward: URL changed without us writing it.
         if (routeParamSyncEnabled && prevUrlSig !== null && urlSig !== prevUrlSig) {
             reconcileSessionPaneScopeFromUrlState(input.pane, input.urlState, scopeAddress);
-            pendingPaneReconcileRef.current = { targetUrlSig: urlSig };
+            pendingPaneReconcileRef.current = { targetUrlSig: urlSig, additive: false };
             return;
         }
 
@@ -230,7 +237,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         if (browserMirrorsEnabled && !canWriteSessionPaneParamsForCurrentBrowserUrl(scopeKey)) return;
 
         // Pane state changed (or initial empty URL): serialize state back into the URL.
-        const shouldReplaceHistoryEntry = isFirstRun || pendingStoredStateWriteSigRef.current === derivedSig;
+        const shouldReplaceHistoryEntry = isFirstRun || replaceAfterInitialReconcile || pendingStoredStateWriteSigRef.current === derivedSig;
         if (shouldReplaceHistoryEntry) {
             pendingStoredStateWriteSigRef.current = null;
         } else if (browserMirrorsEnabled) {
@@ -242,6 +249,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
     }, [
         derivedParams,
         derivedSig,
+        derivedState,
         browserMirrorsEnabled,
         input.enabled,
         scopeKey,

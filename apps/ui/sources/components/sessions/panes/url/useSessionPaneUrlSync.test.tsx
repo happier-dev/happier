@@ -110,6 +110,52 @@ describe('phone pane URL synchronization with the real hook and provider', () =>
         }
     });
 
+    it('keeps the URL in sync after opening a working-tree review alongside Files', async () => {
+        const reviewLink = 'details=scmReview&comparison=workingTree&view=files';
+        const reviewState = parseSessionPaneUrlState(Object.fromEntries(new URLSearchParams(reviewLink)));
+        const browser = ensurePaneUrlSyncWindow();
+        const previousHref = browser.location.href;
+        const previousHistoryState = browser.history.state;
+        const pushState = vi.spyOn(browser.history, 'pushState').mockClear();
+        browser.location.href = `http://localhost:19364/session/pane-trap?${reviewLink}`;
+        browser.history.state = null;
+        function Wrapper(props: React.PropsWithChildren) {
+            return <AppPaneProvider>{props.children}</AppPaneProvider>;
+        }
+        const harness = await renderHook(({ enabled }: { enabled: boolean }) => {
+            const pane = useAppPaneScope(scopeId);
+            const [urlState, setUrlState] = React.useState(reviewState);
+            const setParams = React.useCallback((params: Record<string, string | undefined>) => {
+                setUrlState(parseSessionPaneUrlState(params));
+            }, []);
+            useSessionPaneUrlSync({
+                enabled, scopeKey: scopeId,
+                pane, scopeState: pane.scopeState, urlState, setParams,
+            });
+            return { pane, urlState };
+        }, { wrapper: Wrapper, initialProps: { enabled: false } });
+        try {
+            await act(async () => harness.getCurrent().pane.openRight({ tabId: 'files' }));
+            await harness.rerender({ enabled: true });
+            expect(deriveSessionPaneUrlStateFromScopeState(harness.getCurrent().pane.scopeState)).toEqual({
+                ...reviewState, rightTabId: 'files',
+            });
+            expect(pushState).not.toHaveBeenCalled();
+
+            await act(async () => harness.getCurrent().pane.closeDetails());
+            expect(harness.getCurrent().urlState).toEqual({ rightTabId: 'files' });
+            expect(pushState.mock.calls.map(([, , url]) => url)).toEqual([
+                'http://localhost:19364/session/pane-trap?right=files',
+            ]);
+        } finally {
+            await harness.unmount();
+            await flushDeferredSessionPaneHistoryStateWrite();
+            pushState.mockRestore();
+            browser.location.href = previousHref;
+            browser.history.state = previousHistoryState;
+        }
+    });
+
     it('restores stored pane state without presenting a pane', async () => {
         const windowStub = ensurePaneUrlSyncWindow();
         const previousHref = windowStub.location.href;
