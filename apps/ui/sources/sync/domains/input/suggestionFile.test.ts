@@ -85,6 +85,12 @@ describe('searchFiles', () => {
         await expect(searchFiles(SCOPE_A, 'home-marker', { limit: 10 })).resolves.toMatchObject({
             items: [expect.objectContaining({ fullPath: 'home-marker.txt' })], corpusTruncated: true,
         });
+        const coldRequests = machineRipgrepMock.mock.calls.map(([, input]) => input.maxDepth);
+        expect(coldRequests).toEqual([undefined, 1]);
+        await expect(searchFiles(SCOPE_A, 'home-marker', { limit: 10 })).resolves.toMatchObject({
+            items: [expect.objectContaining({ fullPath: 'home-marker.txt' })], corpusTruncated: true,
+        });
+        expect(machineRipgrepMock.mock.calls.slice(coldRequests.length).map(([, input]) => input.maxDepth)).toEqual([1]);
         await expect(searchFiles(SCOPE_A, 'not-there', { limit: 10 })).resolves.toMatchObject({ items: [], corpusTruncated: true });
     });
 

@@ -1,3 +1,9 @@
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DaemonWorkspaceFileListRequestSchema, DaemonWorkspaceFileListResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 import { FilesystemListDirectoryInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -823,6 +829,50 @@ describe('workspaceFileSearch', () => {
         expect(await countIngestedZetaFiles('/repo-multiple')).toBe(400);
     });
 
+    it.each([
+        { run: 'complete lookup', recursiveBudget: undefined, expected: ['packages/README.md', 'README.backup.md'] },
+        { run: 'expired lookup', recursiveBudget: 0, expected: ['README.backup.md'] },
+    ])('searches past a weak root hit on a partial inventory ($run)', async ({ recursiveBudget, expected }) => {
+        const rootPath = await mkdtemp(join(tmpdir(), 'workspace-file-search-'));
+        const checkout = fileURLToPath(new URL('../../../../../../..', import.meta.url));
+        const execute = promisify(execFile);
+        // Keep the UI process and the daemon's source-runtime aliases independent, as with RPC.
+        const serveFileList = `
+            const { registerWorkspaceFileListHandler } = await import('./apps/cli/src/rpc/handlers/workspaceFileList.ts');
+            const request = JSON.parse(process.argv[1]);
+            let list;
+            registerWorkspaceFileListHandler({ registerHandler: (_, handler) => { list = handler; } }, request.rootPath);
+            process.stdout.write(JSON.stringify(await list(request)));
+        `;
+        try {
+            await mkdir(join(rootPath, 'packages'));
+            await Promise.all(['unrelated.ts', 'README.backup.md', 'packages/README.md']
+                .map((path) => writeFile(join(rootPath, path), '')));
+            machineRipgrepMock.mockImplementation(async (_machineId: string, input: unknown) => {
+                const request = DaemonWorkspaceFileListRequestSchema.parse(input);
+                if (!request.query) return { ok: true, paths: ['unrelated.ts'], truncated: true };
+                const boundedRequest = request.maxDepth === undefined && recursiveBudget !== undefined
+                    ? { ...request, budgetMs: recursiveBudget }
+                    : request;
+                const { stdout } = await execute(process.execPath, [
+                    '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs',
+                    '--input-type=module', '-e', serveFileList, JSON.stringify(boundedRequest),
+                ], { cwd: checkout, env: { ...process.env, TSX_TSCONFIG_PATH: join(checkout, 'apps/cli/tsconfig.runtime.json') } });
+                return DaemonWorkspaceFileListResponseSchema.parse(JSON.parse(stdout));
+            });
+            const { searchWorkspaceFiles } = await import('./workspaceFileSearch');
+            const page = await searchWorkspaceFiles({
+                scope: { ...SCOPE_A, rootPath }, query: 'README', resultType: 'file', includeCoverage: true,
+            });
+            expect(page.items.map(({ fullPath }) => fullPath)).toEqual(expected);
+            expect(page.corpusTruncated).toBe(true);
+            expect(machineRipgrepMock.mock.calls.map(([, request]) => [request.query || '', request.maxDepth]))
+                .toEqual([['', undefined], ['README', 1], ['README', undefined]]);
+        } finally {
+            await rm(rootPath, { recursive: true, force: true });
+        }
+    });
+
     it('retains glob-discovered matches in the partial index when the next query adds no paths', async () => {
         machineRipgrepMock
             .mockResolvedValueOnce({ ok: true, paths: ['src/index.ts'], truncated: true })
@@ -857,6 +907,7 @@ describe('workspaceFileSearch', () => {
                 paths: ['src/needle-ish.ts'],
                 truncated: true,
             })
+            .mockResolvedValueOnce({ ok: true, paths: [], truncated: false })
             .mockResolvedValueOnce({
                 ok: true,
                 paths: ['packages/exact-needle.ts'],
@@ -872,8 +923,8 @@ describe('workspaceFileSearch', () => {
             includeCoverage: true,
         });
 
-        expect(machineRipgrepMock).toHaveBeenCalledTimes(2);
-        expect(machineRipgrepMock.mock.calls[1]?.[1]).toEqual(expect.objectContaining({ query: 'needle' }));
+        expect(machineRipgrepMock).toHaveBeenCalledTimes(3);
+        expect(machineRipgrepMock.mock.calls[2]?.[1]).toEqual(expect.objectContaining({ query: 'needle' }));
         expect(page.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ fullPath: 'packages/exact-needle.ts' }),
         ]));
@@ -882,19 +933,20 @@ describe('workspaceFileSearch', () => {
     });
 
     it('queries a truncated corpus with no local hit and merges the daemon matches without losing coverage', async () => {
-        machineRipgrepMock
-            .mockResolvedValueOnce({ ok: true, paths: ['src/unrelated.ts'], truncated: true })
-            .mockResolvedValueOnce({ ok: true, paths: ['packages/exact-needle.ts'], truncated: false });
+        machineRipgrepMock.mockImplementation((_machineId: string, input: { query?: string; maxDepth?: number }) => ({
+            ok: true,
+            paths: !input.query ? ['src/unrelated.ts'] : input.maxDepth === 1 ? [] : ['packages/exact-needle.ts'],
+            truncated: !input.query,
+        }));
         const { searchWorkspaceFiles } = await import('./workspaceFileSearch');
         const input = { scope: SCOPE_A, query: 'needle', limit: 20, resultType: 'file' as const, includeCoverage: true as const };
         const page = await searchWorkspaceFiles(input);
         expect(page.items.map((item) => item.fullPath)).toEqual(['packages/exact-needle.ts']);
         expect(page.corpusTruncated).toBe(true);
         expect(page.hasMore).toBe(true);
-        machineRipgrepMock.mockResolvedValueOnce({ ok: true, paths: ['packages/exact-needle.ts'], truncated: false });
         const repeated = await searchWorkspaceFiles(input);
         expect(repeated.items.map((item) => item.fullPath)).toEqual(['packages/exact-needle.ts']);
-        expect(machineRipgrepMock).toHaveBeenCalledTimes(3);
+        expect(machineRipgrepMock).toHaveBeenCalledTimes(5);
     });
 
     it('surfaces a genuine targeted-query failure instead of an empty partial result', async () => {
@@ -961,16 +1013,12 @@ describe('workspaceFileSearch', () => {
      * cache and already routes the directory fallback, so dropping it on the *ripgrep* path is
      * silent: the entries look right and land under the right key, but they were read through
      * whichever server `machineRpcWithServerScope` falls back to when handed no scope.
-     *
-     * That is reachable from the new-session composer, whose whole point is declaring a spawn
-     * server that is deliberately NOT the active one. Both ripgrep calls are asserted, because
-     * the index build and the per-keystroke glob are separate call sites and fixing one would
-     * leave the other addressing the wrong server.
+     * The index build and targeted lookups are separate reads, and each must retain the scope.
      */
-    it('routes both ripgrep calls through the server the workspace is addressed to', async () => {
-        machineRipgrepMock.mockImplementation((_machineId: string, input: Readonly<{ query?: string }>) => Promise.resolve({
+    it('routes all file-list reads through the server the workspace is addressed to', async () => {
+        machineRipgrepMock.mockImplementation((_machineId: string, input: Readonly<{ query?: string; maxDepth?: number }>) => Promise.resolve({
             ok: true,
-            paths: input.query ? ['pkg/needle-file.ts'] : ['src/index.ts'],
+            paths: !input.query ? ['src/index.ts'] : input.maxDepth === 1 ? [] : ['pkg/needle-file.ts'],
             truncated: !input.query,
         }));
 
@@ -983,8 +1031,8 @@ describe('workspaceFileSearch', () => {
         });
         expect(results.some((r) => r.fullPath === 'pkg/needle-file.ts')).toBe(true);
 
-        // One index build plus one targeted glob, so both call sites are covered here.
-        expect(machineRipgrepMock).toHaveBeenCalledTimes(2);
+        // The index build and both targeted lookups use the workspace's Home.
+        expect(machineRipgrepMock).toHaveBeenCalledTimes(3);
         for (const call of machineRipgrepMock.mock.calls) {
             const [machineId, input, options] = call as [
                 string,
