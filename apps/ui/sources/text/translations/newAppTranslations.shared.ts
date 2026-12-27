@@ -115,6 +115,8 @@ type Copy = Readonly<{
   on: string;
   noComputer: string;
   connectGithub: string;
+  connectGithubTitle: string;
+  connectGithubHint: string;
   forgeNeeded: (p: Readonly<{ forge: string }>) => string;
   computerNeeded: string;
   machineHomeMismatch: string;
@@ -191,6 +193,7 @@ type Copy = Readonly<{
     releaseOnVerb: string;
     releaseOnJoiner: string;
     liveProviderBuildCaption: (p: Readonly<{ platform: string }>) => string;
+    liveHomeCaption: (p: Readonly<{ home: string }>) => string;
     liveNoAddressRunning: (p: Readonly<{ machine: string }>) => string;
     liveAddAddress: string;
     liveDnsCnameHint: string;
@@ -495,6 +498,8 @@ export const newAppTranslations: Readonly<
     on: 'on',
     noComputer: 'No computer yet',
     connectGithub: 'Connect GitHub',
+    connectGithubTitle: 'Connect GitHub to see your repositories',
+    connectGithubHint: 'Or paste a public link above.',
     forgeNeeded: ({ forge }) =>
       `Your code lives in a repository on ${forge}, so it is backed up and can be published. Connect ${forge} to continue.`,
     computerNeeded:
@@ -565,6 +570,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Release',
       releaseOnJoiner: 'on',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Pushed to ${platform}. ${platform} builds it on its side.`,
+      liveHomeCaption: ({ home }) => `Deploying from ${home}. Your devices can be off.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `No address yet · running on ${machine}`,
       liveAddAddress: 'Add an address',
       liveDnsCnameHint: 'Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.',
@@ -844,6 +850,8 @@ export const newAppTranslations: Readonly<
     on: 'a',
     noComputer: 'Encara cap ordinador',
     connectGithub: 'Connecta GitHub',
+    connectGithubTitle: 'Connecta GitHub per veure els teus repositoris',
+    connectGithubHint: 'O enganxa un enllaç públic a dalt.',
     forgeNeeded: ({ forge }) =>
       `El codi viu en un repositori de ${forge}, amb còpia de seguretat i llest per publicar. Connecta ${forge} per continuar.`,
     computerNeeded:
@@ -914,6 +922,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publica',
       releaseOnJoiner: 'a',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviat a ${platform}. ${platform} ho compila al seu costat.`,
+      liveHomeCaption: ({ home }) => `Es desplega des de ${home}. Els teus dispositius poden estar apagats.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Encara sense adreça · s’executa a ${machine}`,
       liveAddAddress: 'Afegeix una adreça',
       liveDnsCnameHint: 'Afegeix el CNAME al proveïdor de DNS. Normalment funciona en minuts; Happier ho comprova per tu.',
@@ -1193,6 +1202,8 @@ export const newAppTranslations: Readonly<
     on: 'auf',
     noComputer: 'Noch kein Computer',
     connectGithub: 'GitHub verbinden',
+    connectGithubTitle: 'Verbinde GitHub, um deine Repositorys zu sehen',
+    connectGithubHint: 'Oder füge oben einen öffentlichen Link ein.',
     forgeNeeded: ({ forge }) =>
       `Dein Code liegt in einem ${forge}-Repository, gesichert und bereit zum Veröffentlichen. Verbinde ${forge}, um fortzufahren.`,
     computerNeeded:
@@ -1263,6 +1274,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Veröffentlichen',
       releaseOnJoiner: 'auf',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `An ${platform} gesendet. ${platform} baut es auf seiner Seite.`,
+      liveHomeCaption: ({ home }) => `Wird von ${home} aus bereitgestellt. Deine Geräte können aus sein.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Noch keine Adresse · läuft auf ${machine}`,
       liveAddAddress: 'Adresse hinzufügen',
       liveDnsCnameHint: 'Füge den CNAME bei deinem DNS-Anbieter hinzu. Meist klappt es in wenigen Minuten; Happier prüft es für dich.',
@@ -1542,6 +1554,8 @@ export const newAppTranslations: Readonly<
     on: 'en',
     noComputer: 'Aún no hay ordenador',
     connectGithub: 'Conectar GitHub',
+    connectGithubTitle: 'Conecta GitHub para ver tus repositorios',
+    connectGithubHint: 'O pega un enlace público arriba.',
     forgeNeeded: ({ forge }) =>
       `Tu código vive en un repositorio de ${forge}, con copia de seguridad y listo para publicar. Conecta ${forge} para continuar.`,
     computerNeeded:
@@ -1612,6 +1626,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publicar',
       releaseOnJoiner: 'en',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado a ${platform}. ${platform} lo compila en su lado.`,
+      liveHomeCaption: ({ home }) => `Desplegando desde ${home}. Tus dispositivos pueden estar apagados.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Aún sin dirección · se ejecuta en ${machine}`,
       liveAddAddress: 'Añadir una dirección',
       liveDnsCnameHint: 'Añade el CNAME en tu proveedor de DNS. Suele funcionar en minutos; Happier lo comprueba por ti.',
@@ -1891,6 +1906,8 @@ export const newAppTranslations: Readonly<
     on: 'sur',
     noComputer: 'Pas encore d’ordinateur',
     connectGithub: 'Connecter GitHub',
+    connectGithubTitle: 'Connectez GitHub pour voir vos dépôts',
+    connectGithubHint: 'Ou collez un lien public ci-dessus.',
     forgeNeeded: ({ forge }) =>
       `Votre code vit dans un dépôt ${forge}, sauvegardé et prêt à publier. Connectez ${forge} pour continuer.`,
     computerNeeded:
@@ -1961,6 +1978,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Déployer',
       releaseOnJoiner: 'sur',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Envoyé sur ${platform}. ${platform} le compile de son côté.`,
+      liveHomeCaption: ({ home }) => `Déploiement depuis ${home}. Vos appareils peuvent être éteints.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Pas encore d’adresse · s’exécute sur ${machine}`,
       liveAddAddress: 'Ajouter une adresse',
       liveDnsCnameHint: 'Ajoutez le CNAME chez votre hébergeur DNS. Cela fonctionne généralement en quelques minutes ; Happier vérifie pour vous.',
@@ -2240,6 +2258,8 @@ export const newAppTranslations: Readonly<
     on: 'su',
     noComputer: 'Nessun computer ancora',
     connectGithub: 'Collega GitHub',
+    connectGithubTitle: 'Collega GitHub per vedere i tuoi repository',
+    connectGithubHint: 'Oppure incolla un link pubblico qui sopra.',
     forgeNeeded: ({ forge }) =>
       `Il tuo codice vive in un repository ${forge}, salvato e pronto da pubblicare. Collega ${forge} per continuare.`,
     computerNeeded:
@@ -2310,6 +2330,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Rilascia',
       releaseOnJoiner: 'su',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Inviato a ${platform}. ${platform} lo compila dal proprio lato.`,
+      liveHomeCaption: ({ home }) => `Distribuzione da ${home}. I tuoi dispositivi possono essere spenti.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Nessun indirizzo ancora · in esecuzione su ${machine}`,
       liveAddAddress: 'Aggiungi un indirizzo',
       liveDnsCnameHint: 'Aggiungi il CNAME presso il tuo provider DNS. Di solito funziona in pochi minuti; Happier lo controlla per te.',
@@ -2589,6 +2610,8 @@ export const newAppTranslations: Readonly<
     on: '上で',
     noComputer: 'まだコンピューターがありません',
     connectGithub: 'GitHub を接続',
+    connectGithubTitle: 'GitHub を接続してリポジトリを表示',
+    connectGithubHint: 'または、上に公開リンクを貼り付けてください。',
     forgeNeeded: ({ forge }) =>
       `コードは ${forge} のリポジトリに保存され、バックアップされ公開できます。続けるには ${forge} を接続してください。`,
     computerNeeded:
@@ -2659,6 +2682,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'リリース',
       releaseOnJoiner: '先',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `${platform} へ送信しました。${platform} 側でビルドされます。`,
+      liveHomeCaption: ({ home }) => `${home} からデプロイ中です。デバイスの電源は切れていてもかまいません。`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `アドレス未設定 · ${machine} で実行中`,
       liveAddAddress: 'アドレスを追加',
       liveDnsCnameHint: 'DNS ホストに CNAME を追加してください。通常数分で有効になり、Happier が自動で監視します。',
@@ -2938,6 +2962,8 @@ export const newAppTranslations: Readonly<
     on: 'na',
     noComputer: 'Jeszcze bez komputera',
     connectGithub: 'Połącz GitHub',
+    connectGithubTitle: 'Połącz GitHub, aby zobaczyć swoje repozytoria',
+    connectGithubHint: 'Lub wklej powyżej publiczny link.',
     forgeNeeded: ({ forge }) =>
       `Twój kod jest w repozytorium ${forge}, z kopią zapasową i gotowy do publikacji. Połącz ${forge}, aby kontynuować.`,
     computerNeeded:
@@ -3008,6 +3034,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Wdróż',
       releaseOnJoiner: 'na',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Wysłano do ${platform}. ${platform} buduje to po swojej stronie.`,
+      liveHomeCaption: ({ home }) => `Wdrażanie z ${home}. Twoje urządzenia mogą być wyłączone.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Brak adresu · działa na ${machine}`,
       liveAddAddress: 'Dodaj adres',
       liveDnsCnameHint: 'Dodaj rekord CNAME u swojego dostawcy DNS. Zwykle działa w kilka minut; Happier sprawdzi to za Ciebie.',
@@ -3287,6 +3314,8 @@ export const newAppTranslations: Readonly<
     on: 'em',
     noComputer: 'Ainda sem computador',
     connectGithub: 'Conectar GitHub',
+    connectGithubTitle: 'Conecte o GitHub para ver seus repositórios',
+    connectGithubHint: 'Ou cole um link público acima.',
     forgeNeeded: ({ forge }) =>
       `Seu código fica em um repositório no ${forge}, com backup e pronto para publicar. Conecte o ${forge} para continuar.`,
     computerNeeded:
@@ -3357,6 +3386,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publicar',
       releaseOnJoiner: 'em',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado para ${platform}. ${platform} compila do seu lado.`,
+      liveHomeCaption: ({ home }) => `Implantando a partir de ${home}. Seus dispositivos podem estar desligados.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Ainda sem endereço · em execução em ${machine}`,
       liveAddAddress: 'Adicionar um endereço',
       liveDnsCnameHint: 'Adicione o CNAME no seu provedor de DNS. Geralmente funciona em minutos; o Happier verifica para você.',
@@ -3636,6 +3666,8 @@ export const newAppTranslations: Readonly<
     on: 'на',
     noComputer: 'Пока нет компьютера',
     connectGithub: 'Подключить GitHub',
+    connectGithubTitle: 'Подключите GitHub, чтобы видеть свои репозитории',
+    connectGithubHint: 'Или вставьте публичную ссылку выше.',
     forgeNeeded: ({ forge }) =>
       `Код хранится в репозитории ${forge} — с резервной копией и готовым к публикации. Подключите ${forge}, чтобы продолжить.`,
     computerNeeded:
@@ -3706,6 +3738,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Выпустить',
       releaseOnJoiner: 'на',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Отправлено в ${platform}. ${platform} собирает приложение на своей стороне.`,
+      liveHomeCaption: ({ home }) => `Развёртывание с ${home}. Ваши устройства могут быть выключены.`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Адреса пока нет · работает на ${machine}`,
       liveAddAddress: 'Добавить адрес',
       liveDnsCnameHint: 'Добавьте CNAME у вашего DNS-провайдера. Обычно это работает через несколько минут; Happier проверит за вас.',
@@ -3984,6 +4017,8 @@ export const newAppTranslations: Readonly<
     on: '在',
     noComputer: '还没有电脑',
     connectGithub: '连接 GitHub',
+    connectGithubTitle: '连接 GitHub 以查看你的仓库',
+    connectGithubHint: '或在上方粘贴公开链接。',
     forgeNeeded: ({ forge }) =>
       `你的代码存放在 ${forge} 仓库中，有备份且可以发布。连接 ${forge} 以继续。`,
     computerNeeded:
@@ -4051,6 +4086,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: '发布',
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端构建。`,
+      liveHomeCaption: ({ home }) => `正在从 ${home} 部署。你的设备可以关机。`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `暂无地址 · 在 ${machine} 上运行`,
       liveAddAddress: '添加地址',
       liveDnsCnameHint: '请在 DNS 服务商处添加 CNAME。通常几分钟内生效，Happier 会自动检查。',
@@ -4329,6 +4365,8 @@ export const newAppTranslations: Readonly<
     on: '在',
     noComputer: '還沒有電腦',
     connectGithub: '連接 GitHub',
+    connectGithubTitle: '連接 GitHub 以查看你的儲存庫',
+    connectGithubHint: '或在上方貼上公開連結。',
     forgeNeeded: ({ forge }) =>
       `你的程式碼存放在 ${forge} 儲存庫中，有備份且可以發佈。連接 ${forge} 以繼續。`,
     computerNeeded:
@@ -4396,6 +4434,7 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: '發佈',
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端建置。`,
+      liveHomeCaption: ({ home }) => `正在從 ${home} 部署。你的裝置可以關機。`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `尚無地址 · 在 ${machine} 上執行`,
       liveAddAddress: '新增地址',
       liveDnsCnameHint: '請在 DNS 服務商處新增 CNAME。通常幾分鐘內生效，Happier 會自動檢查。',

@@ -274,7 +274,7 @@ it.each([
     expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', hostedCredential: TOKEN, branch: 'main' });
     // Until the platform reports its build, the card says the Home deploys it (f-e8).
     await view.settle(() => expect(captionOf(view.screen), view.screen.getTextContent())
-      .toBe(`Deploy from Home · ${t('pluginUiFramework.alwaysOnLookedAfterByDeployHome')}`));
+      .toBe(t('newApp.deploy.liveHomeCaption', { home: 'Deploy from Home' })));
     expect(view.sourceWrites).toHaveLength(0);
     if (pasted) expect(view.sourceReads).toBeGreaterThan(0);
     expect(machineRpc.call).not.toHaveBeenCalled();

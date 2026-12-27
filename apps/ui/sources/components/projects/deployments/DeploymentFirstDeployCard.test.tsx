@@ -330,7 +330,7 @@ describe('Deploy an app hand-off card (R10)', () => {
   });
 
   it('says a Home deploys it until the platform reports its build, then what the platform does (f-e8, f-e7)', async () => {
-    const homeCaption = t('pluginUiFramework.alwaysOnLookedAfterByDeployHome');
+    const homeCaption = t('newApp.deploy.liveHomeCaption', { home: t('common.homeProductName') });
     const baseDetail = createDeploymentEnvironmentDetailV1();
     const homeDetail = { ...baseDetail, environment: { ...baseDetail.environment, controllerMachineId: null } };
     const header = createDeploymentReceiptHeaderV1({ id: 'home-deploy', state: 'running', contentArtifactId: 'home-content' });

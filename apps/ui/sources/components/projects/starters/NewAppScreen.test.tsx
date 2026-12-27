@@ -838,7 +838,7 @@ describe('deploy-flow-final-1203 Section B (f-b1–f-b5)', () => {
       try {
         await waitForHomeGovernance(() => expect(row()).toBeTruthy());
         expect(row()!.props.placement).toBe('list');
-        expect(row()!.props.subtitle).not.toBe(t('newApp.codeSearchPlaceholderShort'));
+        expect(row()!.props).toMatchObject({ title: t('newApp.connectGithubTitle'), subtitle: t('newApp.connectGithubHint') });
         await screen.pressByTestIdAsync('newApp.built.image');
         expect(machineProbe).not.toHaveBeenCalled();
         const shown = vi.spyOn(Modal, 'show');
