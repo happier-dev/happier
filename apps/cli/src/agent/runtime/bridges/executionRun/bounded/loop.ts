@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+
 import { withRunShellGuidance } from '../profileStart';
 import {
   resolveExecutionRunIntentProfile,
@@ -45,6 +49,13 @@ import { readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } fro
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createExecutionRunSidechainStreamText } from '../sidechainStreamText';
 import { stopExecutionRunTurnForReplacement, waitForPublishedExecutionRunTurn } from '../pending/retainedExecutionRunInputDelivery';
+
+/** A settled format failure can carry the Agent's own short prose instead of a generic retry hint. */
+function readUnreadableRunReply(text: string): string | undefined {
+  const maxLength = EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH;
+  if (!text || /^(?:\{|\[|```(?:json\b|\s*(?:\{|\[)))/i.test(text)) return undefined;
+  return redactBugReportSensitiveText(redactTranscriptSecrets(text)).slice(0, maxLength).trim() || undefined;
+}
 
 export async function executeBoundedBackendRun(args: Readonly<{
   runId: string;
@@ -711,10 +722,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
     let finishedAtMs = args.getNowMs();
     let completion = completeAnswer(resultText, finishedAtMs);
 
-    const errorCode = (completion as any)?.toolResultOutput?.error?.code;
+    const initialOutput = isRecordOutput(completion.toolResultOutput) ? completion.toolResultOutput : undefined;
     const shouldRepair =
       completion.status === 'failed'
-      && errorCode === 'invalid_output'
+      && isRecordOutput(initialOutput?.error)
+      && initialOutput.error.code === 'invalid_output'
       && typeof profile.buildInvalidOutputRepairPrompt === 'function';
 
     if (shouldRepair) {
@@ -744,6 +756,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
     // The Run is over from here on: a message that comes now goes back to its sender instead of to the Agent.
     backendCtrl.boundedInput = undefined;
 
+    const completionOutput = isRecordOutput(completion.toolResultOutput) ? completion.toolResultOutput : undefined;
+    const outputError = isRecordOutput(completionOutput?.error) ? completionOutput.error : undefined;
+    const { code, message, ...errorDetails } = outputError ?? {};
+    const errorCode = typeof code === 'string' && code.trim() ? code : 'execution_run_failed';
+    const unreadable = completion.status === 'failed' && errorCode === 'invalid_output';
+    const reply = unreadable ? readUnreadableRunReply(resultText) : undefined;
+    const summary = reply ?? completion.summary;
+    const errorMessage = unreadable ? reply : (typeof message === 'string' && message.trim() ? message : summary);
+    const completionError = completion.status === 'failed'
+      ? { code: errorCode, ...(errorMessage ? { message: errorMessage } : {}) } : undefined;
+    const settledOutput = unreadable
+      ? { ...completionOutput, summary, error: { ...errorDetails, ...completionError } }
+      : completion.toolResultOutput;
+
     const sidechainMessage = describeAnswer(resultText, completion);
     // Its last line is written from here, so an end of the Run has no text left to keep.
     backendCtrl.buffer = '';
@@ -771,24 +797,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
-    const completionOutput = completion.toolResultOutput
-      && typeof completion.toolResultOutput === 'object'
-      && !Array.isArray(completion.toolResultOutput)
-        ? completion.toolResultOutput as Record<string, unknown>
-        : null;
-    const completionOutputError = completionOutput?.error
-      && typeof completionOutput.error === 'object'
-      && !Array.isArray(completionOutput.error)
-        ? completionOutput.error as Record<string, unknown>
-        : null;
-    const completionErrorCode = typeof completionOutputError?.code === 'string' && completionOutputError.code.trim()
-      ? completionOutputError.code
-      : 'execution_run_failed';
-    const completionErrorMessage = typeof completionOutputError?.message === 'string' && completionOutputError.message.trim()
-      ? completionOutputError.message
-      : completion.summary;
-    const completionError = completion.status === 'failed'
-      ? { code: completionErrorCode, message: completionErrorMessage } : undefined;
 
     if (params.localInputId && exactTurnId && repliedTurnId !== exactTurnId) {
       const output = completion.toolResultOutput;
@@ -837,13 +845,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
       runId,
       {
         status: completion.status,
-        summary: completion.summary,
+        summary,
         finishedAtMs,
         ...(completionError ? { error: completionError }
           : storingError ? { error: { code: storingError.code, message: storingError.message } } : {}),
       },
       {
-        output: completion.toolResultOutput,
+        output: settledOutput,
         ...(completion.status === 'failed' ? { isError: true } : {}),
         meta: completion.toolResultMeta,
       },

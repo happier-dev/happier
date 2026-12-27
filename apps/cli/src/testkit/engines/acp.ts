@@ -547,7 +547,10 @@ export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['record
   acpEngine('kilo', createKiloAgentRuntime, { recordPrompt });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withQuietCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, quietStart: true });
-export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true });
+const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true } satisfies AcpWire;
+export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, copilotWire);
+export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('copilot', createCopilotAgentRuntime, { ...copilotWire, recordPrompt });
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });

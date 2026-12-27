@@ -58,7 +58,8 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
   // worker report carries its own authored output separately from that error.
   const error = runtimeIssueV1 ? {
     code: failureCode ?? runtimeIssueV1.code ?? 'execution_run_failed',
-    message: SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[runtimeIssueV1.source],
+    message: (failure?.code === 'invalid_output' ? failure.message : undefined)
+      ?? SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[runtimeIssueV1.source],
   } : undefined;
   // A later turn's answer replaces the summary while the Run keeps the earlier delegate output.
   const delegateAnswer = !failed && delegateOutput && delegateOutput.summary === summary ? composeDelegateAnswer(delegateOutput) : null;

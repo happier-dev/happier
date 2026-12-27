@@ -445,7 +445,7 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
         ?? (issue.code === 'credential_scope_denied' ? t('errors.permissionDenied') : null);
 }
 
-type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
 
 function presentSetupProcessFailure(outcome: Readonly<{ exitCode: number | null; signal: number | null }> | undefined): string | null {
     if (!outcome) return null;
@@ -507,6 +507,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
         };
     }
+    if (error.code === 'invalid_output' && error.message) return { message: error.message, reset: null, recovery: null };
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
             ?? (error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')

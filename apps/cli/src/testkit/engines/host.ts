@@ -652,6 +652,7 @@ export async function startRun(
     sessionTitle?: true;
     resultContract?: Parameters<ExecutionRunHostBridge['start']>[0]['resultContract'];
     notifyParentOnCompletion?: boolean;
+    delegatedByParent?: true;
     attached?: ReturnType<typeof createRunParentSession>;
     exposeDrafts?: true }>,
 ) {
@@ -755,6 +756,7 @@ export async function startRun(
     ...(startsWithPendingInput ? { initialInput: { kind: 'deferred_session_pending' as const } } : {}),
     ...(runOptions?.resultContract ? { resultContract: runOptions.resultContract } : {}),
     notifyParentOnCompletion: runOptions?.notifyParentOnCompletion,
+    ...(runOptions?.delegatedByParent && session ? { intent: 'delegate' as const, launchOrigin: { kind: 'session' as const, sessionId: session.sessionId } } : {}),
     ioMode: 'request_response',
     ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
     // The guest explicitly starts with no Connected Account defaults.
@@ -787,6 +789,7 @@ export async function startRun(
   const appOptions = { requesterWorkAttributionV1: attribution };
   return Object.assign(conversation, { readRun: () => host.getPublic(runId),
     readAppRun: () => app.executionRunGet(appScope, { runId }, appOptions),
+    takeParentWorkerUpdate: () => session ? host.takeWorkerUpdate(session.sessionId, new AbortController().signal) : null,
     sendAppRun: (message: string, resume?: true) =>
       app.detachedExecutionRunSend!(appScope, { runId, message, localInputId: nextInput(), ...(resume ? { resume } : {}) }, appOptions),
     stopAppResponse: (input: { runId: string; occurrenceId: string; turnId: string }) =>
