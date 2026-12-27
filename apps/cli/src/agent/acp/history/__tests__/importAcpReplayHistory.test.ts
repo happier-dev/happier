@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import axios, { type AxiosResponse } from 'axios';
+
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { fetchRecentTranscriptTextItemsForAcpImportFromServer } from '@/api/session/transcriptQueries';
 
 import { importAcpReplayHistoryV1 } from '../importAcpReplayHistory';
 import { bindAcpReplaySessionToolSource, type AcpReplayHistorySessionClient } from '@/agent/acp/sessionClient';
@@ -64,6 +68,41 @@ function createFakeSession(params?: {
 }
 
 describe('importAcpReplayHistoryV1', () => {
+  it('recognizes replay overlap when committed turns share a timestamp', async () => {
+    const replay = [
+      { type: 'message', role: 'user', text: 'Inspect the report' },
+      { type: 'message', role: 'agent', text: 'The report is ready' },
+    ] as const;
+    const get = vi.spyOn(axios, 'get').mockResolvedValueOnce({
+      status: 200,
+      data: { messages: replay.map(({ role, text }, index) => ({
+        id: `message-${index}`, seq: index + 1, createdAt: 123, localId: `live-turn-${index}`,
+        content: { t: 'plain', v: { role, content: { type: 'text', text } } },
+      })).reverse() },
+    } as AxiosResponse);
+    const { session, calls } = createFakeSession();
+    const handleToolCall = vi.fn(async () => ({ decision: 'denied' as const }));
+    try {
+      await importAcpReplayHistoryV1({
+        session: {
+          ...session,
+          fetchRecentTranscriptTextItemsForAcpImport: opts => runWithServerHttpBaseUrl('http://example.test',
+            () => fetchRecentTranscriptTextItemsForAcpImportFromServer({
+              token: 't', sessionId: 's1', encryptionMode: 'plain', take: opts?.take,
+            })),
+        },
+        provider: 'opencode', remoteSessionId: 'overlapping-history', replay,
+        permissionHandler: { handleToolCall },
+      });
+      expect(calls.sendUser).toBe(0);
+      expect(calls.agentCommitted).toEqual([]);
+      expect(handleToolCall).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+    }
+  });
+
+
   // A native fork's Agent replays the parent's conversation too, which the Session shows from its parent. Replay
   // carries no times, but every message of a person has a row here before the Agent gets it.
   it.each([

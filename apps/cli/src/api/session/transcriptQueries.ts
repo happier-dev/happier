@@ -245,7 +245,7 @@ export async function fetchRecentTranscriptTextItemsForAcpImportFromServer(
     const raw = data && typeof data === 'object' ? (data as Record<string, unknown>).messages : null;
     const rows = requireAvailableTranscriptRows(raw);
 
-    const items: Array<{ role: 'user' | 'agent'; text: string; createdAt: number }> = [];
+    const items: Array<{ role: 'user' | 'agent'; text: string }> = [];
 
     for (let index = 0; index < rows.length && items.length < take; index += 1) {
       const msg = rows[index].row;
@@ -274,13 +274,11 @@ export async function fetchRecentTranscriptTextItemsForAcpImportFromServer(
       items.push({
         role: extracted.role === 'user' ? 'user' : 'agent',
         text: extracted.text,
-        createdAt: extracted.createdAt,
       });
     }
 
-    // API returns newest first; normalize to chronological.
-    items.sort((a, b) => a.createdAt - b.createdAt);
-    return items.map((item) => ({ role: item.role, text: item.text }));
+    // Home returns descending sequence order.
+    return items.reverse();
   } catch (error) {
     if (isAuthenticationError(error)) throw error;
     rethrowUnavailableTranscriptQueryError(error);
