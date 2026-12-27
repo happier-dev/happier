@@ -15,6 +15,7 @@ const localInputKinds = {
   account: /^(?:account|accountGrants|accountSettings|profile|profiles|profileSelections)$|(?:[Aa]ccount|[Pp]rofile)Ids?$/u,
   connection: /^(?:providerConnection|connectedAccountBinding|connectedAccountTarget|connectedAccountModel)$|[Cc]onnectionIds?$/u,
   credential: /^(?:brokerCredential|providerSigningSecret|connectedAccountCredentialMutation|credential|credentials|credentialTeamSelection|hostedCredential|requiredTeamCredential|secretBindings|secretReferenceOverlay|secretValues|secrets|selectedSecrets|targetCredential|teamCredential|teamCredentialBindings|teamCredentialModel|teamCredentialResources)$|(?:[Cc]redential|[Ss]ecret)(?:Ids?|Ref|ResourceIds?|SlotId)$/u,
+  environment: /^(?:env|envByPlatform|envPatch|environmentVariables|extraEnvironmentVariables)$/u,
   folder: /^(?:cwd|directory|directoryHint|folder|path|paths|projectRoot|workspaceRoot|workspaceSessionRelativeCwd|selectPaths|replaceConflictPaths)$|[Ff]olderIds?$|(?:[Aa]rchive|[Ff]ile|[Ff]older|[Nn]ew|[Oo]ut|[Oo]utput|[Pp]arent|[Pp]revious|[Rr]oot|[Ss]ource|[Tt]arget|[Uu]pload|[Ww]orktree)Paths?$/u,
   team: /^(?:team|teamGrants)$|[Tt]eam(?:Ids?|MembershipId)$/u,
   project: /^(?:project|projectContext|projectScope|workspace)$|(?:[Pp]roject|[Ww]orkspace)(?:Ids?|Key|Ref|RefId|SourceId)$/u,
@@ -25,7 +26,9 @@ function declaresInputPath(schema: JsonSchemaObject, path: readonly string[]): b
   if (field === undefined) return true;
   if (isSchema(schema.items) && declaresInputPath(schema.items, path)) return true;
   return objectAlternatives(schema).some(arm => {
-    const child = isSchema(arm.properties) && Object.hasOwn(arm.properties, field) ? arm.properties[field] : undefined;
+    const declared = isSchema(arm.properties) && Object.hasOwn(arm.properties, field) ? arm.properties[field] : undefined;
+    // A record's free key leads to declared fields, but its own name says nothing about its value.
+    const child = declared ?? (rest.length > 0 ? arm.additionalProperties : undefined);
     return isSchema(child) && declaresInputPath(child, rest);
   });
 }
@@ -41,6 +44,10 @@ export function readActionInputLocalKinds(spec: ActionSpec | undefined) {
     read(fullPath: readonly string[]): keyof typeof localInputKinds | undefined {
       if (confidential.some(path => matchesConfidentialInputPath(path, fullPath))) return 'credential';
       const path = fullPath.filter(segment => segment !== '[]' && !/^\d+$/u.test(segment));
+      // Everything below an environment is a value its author typed, whatever its variable is called.
+      const environment = path.findIndex((segment, index) => localInputKinds.environment.test(segment)
+        && (index === 0 || (schema && declaresInputPath(schema, path.slice(0, index + 1)))));
+      if (environment !== -1) return 'environment';
       const field = path.at(-1);
       if (!field) return undefined;
       const key = path.join('.');

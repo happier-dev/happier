@@ -65,7 +65,9 @@ export function projectWorkflowActionLocalInputsV1(
     if (isReference(value)) return value;
     if (namesAuthorsAgent(value, path)) return undefined;
     const kind = local.read(path);
-    if (kind) return kind === 'session' && local.isSessionTarget(path) && isContextualSessionTarget(value) ? value : undefined;
+    // An environment keeps the entries its recipient fills in; every other local value goes whole.
+    const isEnvironment = kind === 'environment' && value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (kind && !isEnvironment) return kind === 'session' && local.isSessionTarget(path) && isContextualSessionTarget(value) ? value : undefined;
     if (value === null || typeof value !== 'object') return value;
     if (Array.isArray(value)) {
       const items = value.map((item, index) => projectJson(item, [...path, String(index)], isReference));
@@ -79,6 +81,7 @@ export function projectWorkflowActionLocalInputsV1(
       changed ||= projected !== child;
       return projected === undefined ? [] : [[key, projected] as const];
     });
+    if (isEnvironment && changed && entries.length === 0) return undefined;
     return changed ? Object.fromEntries(entries) : value;
   }
   function projectReference(binding: WorkflowActionValueReferenceV1, path: readonly string[]): WorkflowActionValueReferenceV1 | undefined {
@@ -95,19 +98,23 @@ export function projectWorkflowActionLocalInputsV1(
       return items.every((item, index) => item === binding.items[index]) ? binding : { ...binding, items };
     }
     if (binding.kind === 'object') {
-      if (local.read(path) && Object.values(binding.fields).some(field => field.kind === 'literal')) return undefined;
+      const kind = local.read(path);
+      if (kind && kind !== 'environment' && Object.values(binding.fields).some(field => field.kind === 'literal')) return undefined;
       let changed = false;
       const entries = Object.entries(binding.fields).flatMap(([key, item]) => {
         const projected = projectReference(item, [...path, key]);
         changed ||= projected !== item;
         return projected === undefined ? [] : [[key, projected] as const];
       });
+      if (kind === 'environment' && changed && entries.length === 0) return undefined;
       return changed ? { ...binding, fields: Object.fromEntries(entries) } : binding;
     }
     if (binding.kind !== 'text') return projectReference(binding, path);
-    if (local.read(path)) return hasFixedWorkflowActionTextV1(binding) ? undefined : binding;
+    const kind = local.read(path);
+    const isJson = readWorkflowActionFieldTextEncodingV1(local.schema, path.join('.')) === 'json';
+    if (kind && !(kind === 'environment' && isJson)) return hasFixedWorkflowActionTextV1(binding) ? undefined : binding;
     if (namesAuthorsAgent(binding.document.text, path)) return undefined;
-    return readWorkflowActionFieldTextEncodingV1(local.schema, path.join('.')) === 'json'
+    return isJson
       ? mapWorkflowActionJsonTextLiteralsV1(binding, (value, isReference) => projectJson(value, path, isReference), serializeForPublication)
       : binding;
   }

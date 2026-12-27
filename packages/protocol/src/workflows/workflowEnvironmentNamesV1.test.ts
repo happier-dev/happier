@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '../runtime/input/mentionRefV1.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowPublicationDisclosureV1 } from './workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 
@@ -29,5 +31,31 @@ describe('what a shared Workflow carries of its author', () => {
     expect(readWorkflowPublicationDisclosureV1(portable).environmentNames).toEqual([]);
     expect(JSON.stringify(portable)).not.toContain('-value');
     expect(portable.blocks.map(block => block.id)).toEqual(['draft', 'checks']);
+  });
+
+  it('leaves the values typed for a command out of the copy, names the step and keeps what the recipient fills in', () => {
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label: 'Token', ref });
+    const reference = { kind: 'input', name: 'token', path: [] };
+    const command = (id: string, env: unknown) => ({ kind: 'action', id, name: id, actionId: 'projects.compute.exec',
+      input: { executable: { kind: 'literal', value: 'pnpm' }, env } });
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      inputs: [{ name: 'token', required: true, valueType: 'string' }],
+      blocks: [
+        command('Literal', { kind: 'literal', value: { NPM_TOKEN: 'publisher-literal' } }),
+        command('Object', { kind: 'object', fields: { NPM_TOKEN: { kind: 'literal', value: 'publisher-object' }, GH_TOKEN: reference } }),
+        command('Json', { kind: 'text', input: [reference], document: { text: `{"NPM_TOKEN":"publisher-json","GH_TOKEN":${token}}`,
+          references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: 'Token', token }] } }),
+        command('Recipient', { kind: 'object', fields: { GH_TOKEN: reference } }),
+      ] });
+    expect(readWorkflowPublicationDisclosureV1(authored).fixedValueSteps).toEqual(['Literal', 'Object', 'Json']);
+    const portable = projectPortableWorkflowDefinitionV1(authored);
+    expect(JSON.stringify(portable)).not.toMatch(/publisher-|NPM_TOKEN/u);
+    const environments = portable.blocks.map(block => block.kind === 'action' ? block.input.env : undefined);
+    expect(environments[0]).toBeUndefined();
+    expect(environments[1]).toEqual({ kind: 'object', fields: { GH_TOKEN: reference } });
+    expect(environments[2]).toMatchObject({ kind: 'text', input: [reference], document: { text: `{"GH_TOKEN":${token}}` } });
+    expect(environments[3]).toEqual({ kind: 'object', fields: { GH_TOKEN: reference } });
+    expect(readWorkflowPublicationDisclosureV1(portable).fixedValueSteps).toEqual([]);
   });
 });
