@@ -3968,9 +3968,11 @@ Preset's instructions, and any Run starts without those values.
 
 While native startup is still pending, the receiving host's existing tracked
 operation is returned as optional `operation: {serverId, machineId, operationId}`.
-Use that address with `action.operations.get` or an `action_operation` wait target
-to observe startup without submitting another create. `session create --json`
-retains it beside `session_create_pending` and the existing spawn-attempt id.
+Use that address with `action.operations.get` or wait for the `terminal`
+condition on an `action_operation` target to observe startup without submitting
+another create. Watch on this target returns `unsupported_condition`.
+`session create --json` retains the address beside `session_create_pending`
+and the existing spawn-attempt id.
 An unknown outcome without an observed operation does not invent an address.
 
 The shared UI Session-creation client joins a returned operation through

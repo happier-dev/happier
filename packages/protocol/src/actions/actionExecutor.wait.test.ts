@@ -6,6 +6,8 @@ import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActio
 import { createWorkflowActionExecutor } from './executor/workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './executor/workflowDefinitions.js';
 import { WaitActionResultV1Schema } from './specs/wait.js';
+import { executeActionOperationActionV1 } from './executor/actionOperationActions.js';
+import { ActionOperationGetV2RequestSchema } from './operations/v1.js';
 
 // Only the session RPC boundary is substituted; Action policy and the run waiter stay real.
 function executor(allowed = true) {
@@ -135,4 +137,34 @@ it.each([
 ] as const)('reports an ended ephemeral Run without attention for %s', async (condition, disposition) => {
   const result = await executor().execute('wait', { ...input, condition: { kind: condition } }, { surface: 'cli', serverId: 'home' });
   expect(result).toMatchObject({ ok: true, result: { disposition, snapshot: { status: 'failed' } } });
+});
+
+it('refuses operation Watch and preserves the plain terminal wait', async () => {
+  const request = {
+    target: { kind: 'action_operation', serverId: 'home', machineId: 'machine', operationId: 'operation' },
+    condition: { kind: 'terminal' },
+  };
+  const rpcRequests: unknown[] = [];
+  const actions = createActionExecutor({
+    actionOperationAction: (args) => executeActionOperationActionV1({
+      ...args,
+      transport: async ({ payload }) => {
+        rpcRequests.push(ActionOperationGetV2RequestSchema.parse(payload));
+        return { kind: 'found', operation: {
+          version: 1, operationId: 'operation', revision: 3, actionId: 'projects.script.run', state: 'failed',
+          scope: { accountId: 'account', machineId: 'machine' }, title: 'Run script', createdAt: 1,
+          startedAt: 2, settledAt: 3, error: { errorCode: 'process_exited', error: 'Exit 1' }, cancellation: 'supported',
+        } };
+      },
+    }),
+  });
+  const context = { surface: 'cli', serverId: 'home' } as const;
+
+  await expect(actions.execute('wait', request, context)).resolves.toMatchObject({
+    ok: true, result: { disposition: 'matched', snapshot: { state: 'failed' } },
+  });
+  await expect(actions.execute('wait', request, { ...context, onWaitSnapshot: vi.fn() })).resolves.toMatchObject({
+    ok: true, result: { disposition: 'unsupported_condition' },
+  });
+  expect(rpcRequests).toEqual([{ operationId: 'operation', waitForTerminal: true }]);
 });

@@ -54,7 +54,7 @@ export async function executeWaitActionV1(
   try {
     armDeadline();
     if (input.target.kind === 'action_operation') {
-      if (input.condition.kind !== 'terminal') return complete({ disposition: 'unsupported_condition' });
+      if (input.condition.kind !== 'terminal' || options.onSnapshot) return complete({ disposition: 'unsupported_condition' });
       if (!ports.operation) return complete({ disposition: 'target_unavailable' });
       const raw = await ports.operation(input.target, ownerOptions);
       const waited = WaitOwnerResultV1Schema.safeParse(raw);
