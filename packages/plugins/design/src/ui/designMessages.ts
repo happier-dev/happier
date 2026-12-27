@@ -8,9 +8,13 @@ import { say } from './designText.js';
 /** What a browser says when a request never reached the Home. It isn't words for a person. */
 const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|Network request failed|NetworkError when attempting to fetch resource)\.?$/u;
 
+/** The request got no answer from the Home, or the host knew that it wouldn't (the browser is offline) and sent nothing. */
+const HOME_NOT_REACHED = new Set<unknown>(['network_error', 'server_unreachable', 'home_unreachable', 'endpoint_offline', 'transport_unavailable']);
+
 export function isDesignNetworkFailure(cause: unknown): boolean {
-    if (isPluginError(cause)) return cause.code === 'network_error' || (cause.code === 'action_failed'
-        && (cause.data.failureCause?.errorCode === 'network_error' || BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '')));
+    if (isPluginError(cause)) return HOME_NOT_REACHED.has(cause.code) || (cause.code === 'action_failed'
+        && (HOME_NOT_REACHED.has(cause.data.failureCause?.errorCode) || HOME_NOT_REACHED.has(cause.data.message)
+            || BROWSER_NETWORK_FAILURE.test(cause.data.message ?? '')));
     return cause instanceof TypeError && BROWSER_NETWORK_FAILURE.test(cause.message);
 }
 

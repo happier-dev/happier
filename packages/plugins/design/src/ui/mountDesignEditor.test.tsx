@@ -412,6 +412,48 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('Ask the Work owner for export access.');
     });
 
+    it('counts the resolved comments as the list opens, with one read and none while it is closed', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const row = (discussionId: string, text: string, archivedAt: number | null) => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
+            capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null, restore: archivedAt !== null,
+                askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: `${discussionId}-1`, seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            firstMessage: { id: `${discussionId}-1`, seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+                producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` },
+                content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: 'pricing-page',
+                    frameRevision: work.frames['pricing-page']!.frameRevision, nodeId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+                    content: { v: 1, parts: [{ t: 'text', text }] } } },
+        });
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: DiscussionListQueryV1Schema.parse(value).state === 'archived'
+                ? [row('settled', 'Settled.', 20)] : [row('waiting', 'Still open.', null)] };
+            if (id === DESIGN_ACTION_IDS.previewList) return { previews: [] };
+            throw new Error(id);
+        });
+        const archivedReads = () => executeAction.mock.calls.filter(([id, value]) =>
+            id === 'discussion.list' && DiscussionListQueryV1Schema.parse(value).state === 'archived').length;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, executeAction, onStatus() {} }); });
+        expect(archivedReads()).toBe(0);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
+        expect([...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent)).toEqual(['Open 1', 'Resolved 1']);
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Still open.');
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Settled.');
+        expect(archivedReads()).toBe(1);
+    });
+
     it.each([true, false])('retrieves resolved discussions and follows the owner restore capability (%s)', async canRestore => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -432,7 +474,8 @@ describe('hosted Design editor mounted observation', () => {
                 operations: [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }], rationale: 'Restore contrast' } },
             docEditProposalDispositionV1: { state: 'open' } };
         let archivedAt: number | null = 20;
-        let failArchived = true;
+        // The quiet read as the list opens, then the one the person asks for.
+        let failArchived = 2;
         let outcome: 'approval' | 'refused' | 'restored' = 'approval';
         const onStatus = vi.fn();
         const readSummary = () => ({
@@ -446,7 +489,7 @@ describe('hosted Design editor mounted observation', () => {
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') {
                 const archived = DiscussionListQueryV1Schema.parse(value).state === 'archived';
-                if (archived && failArchived) { failArchived = false; throw new Error('Resolved comments unavailable.'); }
+                if (archived && failArchived > 0) { failArchived -= 1; throw new Error('Resolved comments unavailable.'); }
                 const row = readSummary();
                 const { messageRef: originalReference, ...activeMessage } = { ...firstMessage, id: 'active-comment', discussionId: 'active-design-thread',
                     content: { ...firstMessage.content, content: { v: 1, parts: [{ t: 'text', text: 'An active decision.' }] } } };
@@ -483,7 +526,9 @@ describe('hosted Design editor mounted observation', () => {
             .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toEqual([
             ['discussion.list', { state: 'active', anchorCanvasArtifactId: 'work' }, expect.anything()],
+            ['discussion.list', { state: 'archived', anchorCanvasArtifactId: 'work' }, expect.anything()],
         ]);
+        expect(host.querySelector('.dce-cms [role="alert"]')).toBeNull();
         await click('Resolved');
         const states = () => [...host.querySelectorAll('[aria-label="Discussion state"] button')].map(button => button.textContent);
         // More open comments wait and the resolved ones failed to load, so neither names a number.
