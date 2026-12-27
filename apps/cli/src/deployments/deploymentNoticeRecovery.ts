@@ -91,12 +91,13 @@ export async function readDeploymentNoticeHistory(
 /** The retained-history owner decides eligibility, including already-serving revisions. */
 export function deploymentNoticeRollbackChoice(environment: DeploymentEnvironmentDetailV1,
     receipt: DeploymentReceiptDetailV1 | undefined, history: readonly DeploymentReceiptDetailV1[]): AccountNoticeRecoveryChoiceV1 | null {
+    const { content } = environment;
     const link = environment.targetLinks.find(value => value.targetLink.id === environment.environment.runtimeTargetLinkId)?.targetLink;
-    if (!receipt || !link || !environment.content) return null;
+    if (!receipt || !link || !content) return null;
     const { retainedRollbackTarget: target } = projectDeploymentReceiptFactsV1(receipt, { receipt: receipt.deployment,
-        items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, environment.content.name)),
+        items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, content.name)),
         complete: true, runtime: link, targetLinks: environment.targetLinks.map(value => value.targetLink),
-        retainPreviousDeployments: environment.content.retainPreviousDeployments });
+        retainPreviousDeployments: content.retainPreviousDeployments });
     if (!target) return null;
     const input = deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
     return input && { actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, label: `Roll back to ${deploymentRevisionLabelV1(target.revision)}`, input };

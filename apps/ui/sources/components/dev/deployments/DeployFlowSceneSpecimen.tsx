@@ -735,6 +735,7 @@ const FOOTER_WORDS = {
   done: () => t('common.done'),
   openEnvironment: () => t('projects.deployments.openEnvironment'),
   cancelDeploy: () => t('projects.deployments.receipt.cancelAnyway'),
+  retry: () => t('projects.deployments.deployAgain'),
 } as const;
 
 function FirstDeploySceneModal(

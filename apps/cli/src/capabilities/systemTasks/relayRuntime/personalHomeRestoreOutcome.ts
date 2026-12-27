@@ -1,8 +1,8 @@
-import type { SystemTaskJsonValue } from '@happier-dev/protocol';
+import { isRecord } from '@happier-dev/protocol/common/records';
 
-export function getRestoreOutcomeFailure(operation: string, result: SystemTaskJsonValue) {
+export function getRestoreOutcomeFailure(operation: string, result: unknown) {
   if ((operation !== 'restore' && operation !== 'recover-restore')
-    || !result || typeof result !== 'object' || Array.isArray(result)) return null;
+    || !isRecord(result)) return null;
   const { outcome } = result;
   if (outcome !== 'recovery_required' && (operation !== 'restore' || outcome !== 'rolled_back')) return null;
   return Object.assign(

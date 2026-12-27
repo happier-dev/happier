@@ -1780,7 +1780,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           loading: saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? handoffFooter?.primary === 'openEnvironment' ? { title: t('projects.deployments.openEnvironment'),
           disabled: false, loading: false, testID: 'project-deployments.draft.openEnvironment' }
-          : handoffFooter?.primary === 'retry' ? { title: t('projects.deployments.receipt.deployAgain'),
+          : handoffFooter?.primary === 'retry' ? { title: t('projects.deployments.deployAgain'),
             disabled: saving, loading: false, testID: 'project-deployments.draft.retryDeploy' }
           : { title: t(handoffFooter?.primary === 'close' ? 'common.close' : 'common.done'), disabled: false, loading: false,
             testID: 'project-deployments.draft.done' }
