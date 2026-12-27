@@ -2376,6 +2376,15 @@ export function createAccountArtifactStore(params: Readonly<{
       const basis = await readUpdateBasis(artifactId, options);
       return basis ? buildUpdateHandle(basis.stored, basis.codec, basis.artifact, options) : null;
     },
+    /** Opens content kept beside an Artifact without saving the owner's key copy again. */
+    readForAssociatedContent: async (artifactId: string, options?: Parameters<typeof projectStoredArtifact>[1]): Promise<Pick<
+      AccountArtifactUpdateHandle, 'artifact' | 'storageMode' | 'openAssociatedContent' | 'sealAssociatedContent'> | null> => {
+      const stored = await readStoredArtifact(artifactId, options);
+      return stored && withPredecessorHistory(options, async history => {
+        const codec = await openStored(stored, undefined, options, undefined, history);
+        return buildUpdateHandle(stored, codec, await projectStoredArtifact(stored, options, codec, history), options);
+      });
+    },
     /** Qualified host APIs admit their own identity; reuse the Account codec, not ordinary Artifact visibility. */
     prepareStoredEnvelope: async (content: Readonly<{
       header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1; signal?: AbortSignal;

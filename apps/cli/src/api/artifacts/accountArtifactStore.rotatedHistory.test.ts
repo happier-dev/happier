@@ -58,6 +58,7 @@ async function pairedHome(home: string) {
   vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
     const { pathname } = new URL(url);
     if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: boundary.currentness };
+    if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
     if (pathname === '/v1/artifacts' && boundary.rowReads) return { status: 200, data: artifactListResponse(url, []) };
     if (boundary.artifacts) return boundary.artifacts.handle('GET', pathname, undefined, config);
     const artifactId = pathname.split('/').at(-1)!;
@@ -152,6 +153,32 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
         .resolves.not.toHaveProperty('preparation');
       expect(await f.store(f.carol.credentials).read(f.artifactId, { includeSharedAudience: false })).toMatchObject({ body: 'After', access: 'view' });
       expect(f.artifacts.keyCommits.slice(1).map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([['carol']]);
+    });
+  });
+
+  it('reads a Review\'s verdict texts without saving the owner\'s key copy again, which a new verdict text still does', async () => {
+    await withTempDir('rotated-review-verdict-', async home => {
+      const reviewHeader = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Before' };
+      const f = await retained(home, reviewHeader);
+      const { encodeBase64, encryptWithDataKey } = await import('@/api/encryption');
+      const { executeCliReviewHumanAction } = await import('@/api/reviewHumanAction');
+      const { REVIEW_HUMAN_ACTION_IDS_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+      const reviewId = f.artifactId;
+      const key = (await f.openAs(f.original, f.artifacts.rows.get(reviewId)!.dataEncryptionKey, resolveArtifactDataKeyPurposeV1(reviewHeader.kind)))!;
+      const verdict = { accountId, roundOrdinal: 1, verdict: 'approve', submittedAt: 1, revision: 1,
+        content: { t: 'encrypted', c: encodeBase64(encryptWithDataKey({ reviewId, roundOrdinal: 1, accountId, revision: 1, body: 'Reads well' }, key)) } };
+      const state = { reviewId, roundOrdinal: 1, requests: [], verdicts: [verdict], needsYou: { reviewId, roundOrdinal: 1,
+        reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: true } };
+      const run = (actionId: Parameters<typeof executeCliReviewHumanAction>[0]['actionId'], input: unknown) => executeCliReviewHumanAction({
+        actionId, input, accountId, credentials: f.restored!, serverHttpBaseUrl: origin,
+        request: async () => state, authorizationHeaders: async () => ({ Authorization: `Bearer ${f.restored!.token}` }) });
+      for (const [actionId, input] of [[REVIEW_HUMAN_ACTION_IDS_V1.get, { reviewId }],
+        [REVIEW_HUMAN_ACTION_IDS_V1.setReviewers, { reviewId, roundOrdinal: 1, reviewers: [] }]] as const) {
+        expect((await run(actionId, input)).verdicts).toEqual([expect.objectContaining({ body: 'Reads well' })]);
+      }
+      expect(f.artifacts.keyCommits).toEqual([]);
+      await run(REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict, { reviewId, roundOrdinal: 1, verdict: 'approve', body: 'Still fine' });
+      expect(f.artifacts.keyCommits.map(commit => commit.map(envelope => envelope.recipientAccountId))).toEqual([[accountId]]);
     });
   });
 

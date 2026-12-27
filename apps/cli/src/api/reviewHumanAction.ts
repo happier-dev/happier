@@ -1,4 +1,4 @@
-import type { ReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_HUMAN_ACTION_IDS_V1, type ReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewHumanErrorCodeV1Schema, type ReviewHumanActionStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { createReviewHumanActionExecutorV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
@@ -21,10 +21,12 @@ export async function executeCliReviewHumanAction(args: Readonly<{
     const execute = createReviewHumanActionExecutorV1({ accountId: args.accountId, request: args.request,
         resolveResource: async reviewId => {
             const artifacts = createCredentialedAccountArtifactStore(args.credentials);
-            const resource = await runWithServerHttpBaseUrl(args.serverHttpBaseUrl, () => artifacts.readForUpdate(reviewId, {
-                prepareRecipients: false, includeSharedAudience: false,
-                authorizationHeaders: args.authorizationHeaders, ...(args.signal ? { signal: args.signal } : {}),
-            }));
+            const options = { prepareRecipients: false, includeSharedAudience: false,
+                authorizationHeaders: args.authorizationHeaders, ...(args.signal ? { signal: args.signal } : {}) };
+            // Only a verdict's own text is written with the Review's key.
+            const resource = await runWithServerHttpBaseUrl(args.serverHttpBaseUrl, () =>
+                args.actionId === REVIEW_HUMAN_ACTION_IDS_V1.submitVerdict
+                    ? artifacts.readForUpdate(reviewId, options) : artifacts.readForAssociatedContent(reviewId, options));
             if (!resource) throw createActionExecuteFailureError({ ok: false,
                 errorCode: 'review_verdict_content_unavailable', error: 'review_verdict_content_unavailable' });
             const binding = { artifactId: reviewId, expectedRevision: resource.artifact.revision };
