@@ -1425,6 +1425,7 @@ export function sessionUpdateHandler(
                 typeof result.pendingPermissionRequestCount === "number"
                 || typeof result.pendingUserActionRequestCount === "number"
                 || result.pendingRequestObservedAt !== undefined
+                || result.newAgentRequests !== undefined
             )
                 ? {
                     ...(typeof result.pendingPermissionRequestCount === "number"
@@ -1445,6 +1446,7 @@ export function sessionUpdateHandler(
                                 result.pendingRequestObservedAt,
                         }
                         : {}),
+                    newAgentRequests: result.newAgentRequests,
                 }
                 : undefined;
             await publishSessionCurrentViewUpdates({

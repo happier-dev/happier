@@ -34,8 +34,8 @@ export type ActivityLocalNotificationEvent =
         requestId: string;
         turnId?: string;
         requestKind: AgentRequestKind;
-        toolName: string;
-        toolArgs: unknown;
+        toolName?: string;
+        toolArgs?: unknown;
     }>;
 
 type Listener = (event: ActivityLocalNotificationEvent) => void;
@@ -113,13 +113,13 @@ export function notifyActivityAgentRequest(params: Readonly<{
     requestId: string;
     turnId?: string;
     requestKind: AgentRequestKind;
-    toolName: string;
-    toolArgs: unknown;
+    toolName?: string;
+    toolArgs?: unknown;
 }>): void {
     const address = normalizeSessionAddress(params.address.serverId, params.address.sessionId);
     const requestId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
     const toolName = typeof params.toolName === 'string' ? params.toolName.trim() : '';
-    if (!address || !requestId || !toolName) return;
+    if (!address || !requestId) return;
 
     const event: ActivityLocalNotificationEvent = {
         kind: 'agent-request',
@@ -130,8 +130,7 @@ export function notifyActivityAgentRequest(params: Readonly<{
             ? { turnId: params.turnId.trim() }
             : {}),
         requestKind: params.requestKind,
-        toolName,
-        toolArgs: params.toolArgs,
+        ...(toolName ? { toolName, toolArgs: params.toolArgs } : {}),
     };
 
     publish(event);

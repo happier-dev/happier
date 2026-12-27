@@ -73,7 +73,7 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionUserActionRequiredOccurrenceV1Schema, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
+import { SessionUserActionRequiredOccurrenceV1Schema, type SessionNewAgentRequestV1, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { SessionDisplayProjectionV1Schema, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { validateSessionOwnerDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { projectSessionDisplayForRecipient } from './metadata/sessionMetadataRecipientProjection';
@@ -2799,6 +2799,7 @@ export type UpdateSessionAgentStateResult =
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         pendingRequestObservedAt?: number | null;
+        newAgentRequests?: readonly SessionNewAgentRequestV1[];
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "version-mismatch" | "metadata_privacy_upgrade_required" | "internal"; current?: { version: number; agentState: string | null } };
 
@@ -3258,6 +3259,12 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
 
 const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActionRequiredOccurrenceV1Schema);
 
+function projectNewAgentRequests(occurrences: readonly SessionUserActionRequiredOccurrenceV1[]) {
+    if (occurrences.length === 0) return {};
+    return { newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) =>
+        ({ requestId, sourceTurnId, requestKind })) };
+}
+
 export async function updateSessionAgentState(params: {
     actorUserId: string;
     sessionId: string;
@@ -3396,6 +3403,7 @@ export async function updateSessionAgentState(params: {
             return sessionRecipientPublicationResult({
                 ok: true, version: written.agentState.version, agentState: written.agentState.value,
                 recipientCursors, badgeAttentionChanged,
+                ...(written.agentStateChanged ? projectNewAgentRequests(parsedUserActionRequiredOccurrences.data) : {}),
                 ...(pendingSummary.pendingPermissionRequestCount !== undefined
                     ? { pendingPermissionRequestCount: pendingSummary.pendingPermissionRequestCount } : {}),
                 ...(pendingSummary.pendingUserActionRequestCount !== undefined
@@ -5728,7 +5736,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             recipientCursors,
             access.sessionOwnerId,
             accountCurrentness.currentness.encryptionMode,
-            runtimeProjection,
+            { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) },
         );
     }
 
@@ -6075,7 +6083,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         recipientCursors,
         access.sessionOwnerId,
         accountCurrentness.currentness.encryptionMode,
-        runtimeProjection,
+        agentStateChanged
+            ? { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) }
+            : runtimeProjection,
         { ownerMetadata: ownerMetadataChanged, agentState: agentStateChanged },
         ownerMetadataMode !== accountMode ? sessionPlacement : undefined,
     );

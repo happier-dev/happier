@@ -12,11 +12,16 @@ export type SessionUserActionRequiredRequestKindV1 = z.infer<
   typeof SessionUserActionRequiredRequestKindV1Schema
 >;
 
-/** Content-free identity for one newly pending main-turn request. */
-export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionNewAgentRequestV1Schema = lazyZodSchema(() => z.strictObject({
   requestId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   sourceTurnId: TurnIdSchema,
   requestKind: SessionUserActionRequiredRequestKindV1Schema,
+}));
+export type SessionNewAgentRequestV1 = z.infer<typeof SessionNewAgentRequestV1Schema>;
+
+/** Content-free occurrence for one newly pending main-turn request. */
+export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionNewAgentRequestV1Schema.shape,
   occurredAt: z.number().check(z.int(), z.nonnegative()),
   /** Non-content operational intent projected by the request owner. */
   followEvent: z.optional(FollowEventV1Schema),

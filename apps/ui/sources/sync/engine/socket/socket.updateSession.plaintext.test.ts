@@ -2616,6 +2616,80 @@ describe('socket update handling: plaintext update-session', () => {
         await vi.runAllTimersAsync();
     });
 
+    it.each(['plain', 'e2ee'] as const)('announces new requests from a cold %s Session without opening its state', async (encryptionMode) => {
+        const session = { ...buildSession(`cold-requests-${encryptionMode}`), encryptionMode, archivedAt: null, hasUnreadMessages: false };
+        const serverId = getActiveServerSnapshot().serverId;
+        const { notifyActivityAgentRequest } = socketPostDecryptSideEffectMocks;
+        notifyActivityAgentRequest.mockClear();
+        replaceActiveSessionListRows([session]);
+        const decryptAgentState = vi.fn();
+        const refreshSessionRows = vi.fn();
+        const params = buildBaseParams({
+            sourceServerId: serverId,
+            refreshSessionRows,
+            encryption: {
+                getSessionEncryption: () => ({ decryptAgentStateResult: decryptAgentState }),
+                getMachineEncryption: () => null,
+                removeSessionEncryption: () => {},
+            } as unknown as HandleUpdateContainerBaseParams['encryption'],
+        });
+        const send = async (version: number, requests?: Array<{ requestId: string; sourceTurnId: string; requestKind: string }>) =>
+            handleSocketUpdate({ ...params, update: { id: `u-${version}`, seq: version, createdAt: version * 100,
+                body: { t: 'update-session', id: session.id,
+                    metadataDocument: 'omitted', metadataLayoutVersion: 0, metadataVersion: 1,
+                    agentState: { version, value: encryptionMode === 'plain' ? '{}' : 'opaque-agent-state' },
+                    pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1,
+                    ...(requests ? { newAgentRequests: requests } : {}),
+                },
+            } });
+
+        const question = { requestId: 'question', sourceTurnId: 'turn-1', requestKind: 'user_action' };
+        const approval = { requestId: 'approval', sourceTurnId: 'turn-1', requestKind: 'permission' };
+        await send(1, [{ ...question, requestId: 'old-question' }]);
+        for (const version of [2, 3, 4, 5]) await send(version);
+        expect(notifyActivityAgentRequest).not.toHaveBeenCalled();
+        await send(6, [question]);
+        await send(6, [question]);
+        await send(7, [approval]);
+        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind]))
+            .toEqual([['question', 'turn-1', 'user_action'], ['approval', 'turn-1', 'permission']]);
+        expect(params.hydrateSessionById).not.toHaveBeenCalled();
+        expect(refreshSessionRows).not.toHaveBeenCalled();
+        expect(params.applySessions).not.toHaveBeenCalled();
+        expect(decryptAgentState).not.toHaveBeenCalled();
+    });
+
+    it('does not re-announce a loaded request and keeps the preview of the next live request', async () => {
+        const session = { ...buildSession('warm-requests'), encryptionMode: 'plain' as const };
+        const serverId = getActiveServerSnapshot().serverId;
+        const { notifyActivityAgentRequest } = socketPostDecryptSideEffectMocks;
+        notifyActivityAgentRequest.mockClear();
+        const state = { requests: { approval: {
+            tool: 'Bash', kind: 'permission' as const, turnId: 'turn-1', arguments: { command: 'echo fixture' },
+        } } };
+        storage.getState().applySessions([{ ...session, agentStateVersion: 6, agentState: state }]);
+        markSessionSurfaceVisible(session.id, serverId);
+        const params = buildBaseParams({ sourceServerId: serverId, applySessions: storage.getState().applySessions });
+        const send = async (version: number, requestId: string, value: Session['agentState']) => handleSocketUpdate({
+            ...params,
+            update: { id: `u-${version}`, seq: version, createdAt: version * 100, body: {
+                t: 'update-session', id: session.id,
+                agentState: { version, value: JSON.stringify(value) },
+                newAgentRequests: [{ requestId, sourceTurnId: 'turn-1', requestKind: 'permission' }],
+            } },
+        });
+
+        await send(6, 'approval', state);
+        expect(notifyActivityAgentRequest).not.toHaveBeenCalled();
+        const nextState = { requests: { approval2: state.requests.approval } };
+        await send(7, 'approval2', nextState);
+        await send(7, 'approval2', nextState);
+        expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
+            address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
+            requestKind: 'permission', toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+        });
+    });
+
     it('marks cache-only renderables unread when ready projection advances past the read cursor', async () => {
         replaceActiveSessionListRows([
             {

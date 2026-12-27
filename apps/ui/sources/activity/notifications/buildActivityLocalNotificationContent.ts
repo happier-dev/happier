@@ -33,8 +33,8 @@ function resolveSessionNotificationTitle(session: Session | null | undefined): s
     return (session ? readSessionNameIfNamed(session) : null) ?? t('notifications.activity.defaultSessionTitle');
 }
 
-function summarizeAgentRequestBody(requestKind: AgentRequestKind, toolName: string, toolArgs: unknown, includeMessageText: boolean): string {
-    const details = includeMessageText ? summarizeToolInputForNotification(toolName, toolArgs, {
+function summarizeAgentRequestBody(requestKind: AgentRequestKind, toolName: string | undefined, toolArgs: unknown, includeMessageText: boolean): string {
+    const details = includeMessageText && toolName ? summarizeToolInputForNotification(toolName, toolArgs, {
         command: t('notifications.activity.requestLabels.command'),
         commandUnstated: t('tools.common.permissionSummary.commandUnstated'),
         network: destination => t('tools.common.permissionSummary.network', { destination }),
@@ -147,7 +147,7 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
 
     const includeRequestText = (previewBehavior === undefined || previewBehavior === 'include_preview')
         && params.includeRequestMessageText !== false;
-    const question = params.event.requestKind === 'user_action' && params.event.turnId && params.accountId && includeRequestText
+    const question = params.event.requestKind === 'user_action' && params.event.turnId && params.accountId && includeRequestText && params.event.toolName
         ? projectNotificationQuestion(buildAgentRequestSemanticSummary({ kind: params.event.requestKind,
             toolName: params.event.toolName, toolInput: params.event.toolArgs })) : null;
     return {

@@ -7,6 +7,7 @@ import { type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/p
 import { AccountProfile } from "@/types";
 import { projectPublicImageRef } from "@/storage/blob/files";
 import { type UpdatePayload, type EphemeralPayload, type EphemeralEvent } from "./eventPayloadTypes";
+import type { SessionNewAgentRequestV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { MachineKindFromLegacyProjectionSchema, type MachineKind } from '@happier-dev/protocol/machines/machineKind';
 import { SESSION_MESSAGE_USER_ATTENTION_IMPACT, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -280,6 +281,7 @@ export function buildUpdateSessionUpdate(
         lastViewedSessionSeq?: number;
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
+        newAgentRequests?: readonly SessionNewAgentRequestV1[];
         pendingRequestObservedAt?: number | null;
         latestReadyEventSeq?: number | null;
         latestReadyEventAt?: number | null;
@@ -323,6 +325,7 @@ export function buildUpdateSessionUpdate(
         if (typeof projection.pendingUserActionRequestCount === 'number') {
             body.pendingUserActionRequestCount = projection.pendingUserActionRequestCount;
         }
+        if (agentState && projection.newAgentRequests?.length) body.newAgentRequests = projection.newAgentRequests;
         if (typeof projection.pendingRequestObservedAt === 'number' || projection.pendingRequestObservedAt === null) {
             body.pendingRequestObservedAt = projection.pendingRequestObservedAt;
         }

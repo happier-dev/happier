@@ -312,9 +312,19 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
     it("publishes cold layout-1 question and permission attention, preserves it on metadata-only edits, and clears it on settlement", async () => {
         const current = await seed();
         expect((await current.readViewer())?.attention.needsAttention).toBe(false);
-        const pendingPatch = { ...current.ownerPatch(0), activitySummaryV1: pendingSummary };
+        const question = { requestId: "question", sourceTurnId: "turn-1", requestKind: "user_action" } as const;
+        const requestedState = JSON.stringify({ requests: { question: {
+            kind: "user_action", tool: "AskUserQuestion", turnId: question.sourceTurnId, createdAt: 100,
+        } } });
+        const initialPatch = current.ownerPatch(0);
+        const pendingPatch = {
+            ...initialPatch,
+            agentState: { ...initialPatch.agentState, ciphertext: requestedState },
+            activitySummaryV1: { ...pendingSummary, newUserActionRequiredOccurrences: [{ ...question, occurredAt: 100 }] },
+        };
         expect(await updateSessionMetadataEnvelopeTuple(pendingPatch)).toMatchObject({ ok: true,
             recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]),
+            runtimeProjection: { newAgentRequests: [question] },
         });
         expect(await current.readSummary()).toEqual({
             pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: new Date(100),
@@ -323,11 +333,14 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
         expect(pendingViewer?.attention).toMatchObject({ needsAttention: true, presentation: "full" });
         expect(pendingViewer?.attention.reasons).toEqual(expect.arrayContaining(["permission_required", "user_action_required"]));
 
-        expect(await updateSessionMetadataEnvelopeTuple(pendingPatch)).toMatchObject({ ok: true });
-        expect(await updateSessionMetadataEnvelopeTuple(current.ownerPatch(1, 0))).toMatchObject({ ok: true });
+        expect(await updateSessionMetadataEnvelopeTuple(pendingPatch)).toMatchObject({ ok: true, recipientCursors: [] });
+        const metadataOnlyPatch = current.ownerPatch(1);
+        expect(await updateSessionMetadataEnvelopeTuple({ ...metadataOnlyPatch,
+            agentState: { ...metadataOnlyPatch.agentState, ciphertext: requestedState },
+        })).toMatchObject({ ok: true });
         expect(await current.readSummary()).toMatchObject({ pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1 });
 
-        expect(await updateSessionMetadataEnvelopeTuple({ ...current.ownerPatch(2, 0), activitySummaryV1: settledSummary }))
+        expect(await updateSessionMetadataEnvelopeTuple({ ...current.ownerPatch(2, 1), activitySummaryV1: settledSummary }))
             .toMatchObject({ ok: true });
         expect(await current.readSummary()).toEqual({ pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, pendingRequestObservedAt: null });
         expect((await current.readViewer())?.attention.needsAttention).toBe(false);
@@ -341,9 +354,12 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
         });
         expect(await write("{}", 0)).toMatchObject({ ok: true, version: 0, recipientCursors: [] });
         const changed = JSON.stringify({ requests: { question: { kind: "user_action", createdAt: 100 } } });
+        const question = { requestId: "question", sourceTurnId: "turn-1", requestKind: "user_action" } as const;
         expect(await updateSessionAgentState({ actorUserId: current.account.id, sessionId: current.session.id,
-            agentStateCiphertext: changed, expectedVersion: 0, ...pendingSummary }))
+            agentStateCiphertext: changed, expectedVersion: 0, ...pendingSummary,
+            userActionRequiredOccurrences: [{ ...question, occurredAt: 100 }] }))
             .toMatchObject({ ok: true, version: 1,
+                newAgentRequests: [question],
                 recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]) });
         expect((await current.readViewer())?.attention.needsAttention).toBe(true);
         const cursor = await db.accountChange.findUnique({ where: { accountId_kind_entityId: {

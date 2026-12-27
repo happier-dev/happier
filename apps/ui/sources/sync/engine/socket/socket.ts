@@ -182,6 +182,45 @@ type CacheOnlySessionUpdateProjectionPatchPayload = Readonly<{
     requestMetadataLayoutVersion: number | undefined;
 }>;
 
+type SessionStateUpdate = Extract<ApiUpdateContainer['body'], { t: 'update-session' }>;
+
+function readNewAgentRequests(
+    body: SessionStateUpdate,
+    previous: Pick<Session, 'agentStateVersion' | 'metadataLayoutVersion'> | undefined,
+) {
+    if (!body.newAgentRequests?.length || !body.agentState) return undefined;
+    if (!previous) return body.newAgentRequests;
+    const incoming = {
+        agentStateVersion: body.agentState.version,
+        metadataLayoutVersion: body.metadataLayoutVersion,
+    };
+    if (!classifySessionTupleApplyCurrentness(previous, incoming).agentStateCurrent) return undefined;
+    return incoming.agentStateVersion !== previous.agentStateVersion
+        || (incoming.metadataLayoutVersion ?? 0) > (previous.metadataLayoutVersion ?? 0)
+        ? body.newAgentRequests
+        : undefined;
+}
+
+type AgentRequestNotice = Omit<Parameters<typeof notifyActivityAgentRequest>[0], 'address'>;
+
+function describeAgentRequests(
+    requests: NonNullable<SessionStateUpdate['newAgentRequests']>,
+    openedState?: Session['agentState'],
+): AgentRequestNotice[] {
+    return requests.map(({ requestId, sourceTurnId, requestKind }) => {
+        const request = openedState?.requests?.[requestId];
+        return {
+            requestId, turnId: sourceTurnId, requestKind,
+            ...(request?.turnId === sourceTurnId ? { toolName: request.tool, toolArgs: request.arguments } : {}),
+        };
+    });
+}
+
+function announceAgentRequests(address: SessionAddress | null, requests: readonly AgentRequestNotice[]): void {
+    if (!address) return;
+    for (const request of requests) notifyActivityAgentRequest({ address, ...request });
+}
+
 export type SocketSessionHydrationReason =
     | 'socket-update-missing-session'
     | 'socket-update-unpatchable'
@@ -1054,11 +1093,12 @@ function applyCacheOnlySessionUpdateProjectionPatch(params: Readonly<{
     patch: Readonly<Partial<Omit<SessionListRenderableSession, 'id'>>>;
     updateSeq: number;
     requestMetadataLayoutVersion: number | undefined;
+    urgent?: boolean;
     shouldContinue?: () => boolean;
 }>): void {
     const patch = pruneUnchangedSessionRenderablePatch(params.renderable, params.patch);
     if (Reflect.ownKeys(patch).length === 0) return;
-    const forceImmediate = shouldApplyCacheOnlySessionUpdateProjectionPatchImmediately({
+    const forceImmediate = params.urgent || shouldApplyCacheOnlySessionUpdateProjectionPatchImmediately({
         renderable: params.renderable,
         patch,
     });
@@ -1849,14 +1889,20 @@ export async function handleUpdateContainer(params: {
                 });
             const readySeq = shouldReportReadyProjectionAdvance(cachedRenderable, updateData.body.latestReadyEventSeq);
             if (!shouldContinue()) return;
+            const requests = updateData.body.newAgentRequests?.length
+                && updateData.seq > (cacheOnlySessionUpdateSeqByAddress.get(sessionAddressKey(address)) ?? 0)
+                ? readNewAgentRequests(updateData.body, readSessionListRenderable(address))
+                : undefined;
             applyCacheOnlySessionUpdateProjectionPatch({
                 address,
                 renderable: cachedRenderable,
                 patch: renderablePatch,
                 requestMetadataLayoutVersion: updateData.body.metadataLayoutVersion,
                 updateSeq: updateData.seq,
+                urgent: requests !== undefined,
                 shouldContinue,
             });
+            if (requests) announceAgentRequests(address, describeAgentRequests(requests));
             if ((!contentDemanded && hasStatePayload) || updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
@@ -1984,6 +2030,12 @@ export async function handleUpdateContainer(params: {
         }
         const address = getProjectionAddress(currentSession.id);
         let currentRenderable = address ? readSessionListRenderable(address) : undefined;
+        const previousRenderable = currentRenderable;
+        const requests = updateData.body.newAgentRequests?.length && clientAllowsSessionContent
+            && (!address || updateData.seq > (cacheOnlySessionUpdateSeqByAddress.get(sessionAddressKey(address)) ?? 0))
+            && (!currentRenderable || readNewAgentRequests(updateData.body, currentRenderable))
+            ? readNewAgentRequests(updateData.body, currentSession)
+            : undefined;
         if ((!fullContentConsumerActive || (sessionEncryptionMode === 'e2ee' && !sessionEncryption))
             && updateData.body.agentState && address && currentRenderable
             && (typeof updateData.body.pendingPermissionRequestCount === 'number'
@@ -1993,6 +2045,7 @@ export async function handleUpdateContainer(params: {
                     updateBody: updateData.body, updateSeq: updateData.seq, updateCreatedAt: updateData.createdAt,
                     onRuntimeActivityResyncRequired }),
                 updateSeq: updateData.seq, shouldContinue,
+                urgent: requests !== undefined,
                 requestMetadataLayoutVersion: updateData.body.metadataLayoutVersion,
             });
         }
@@ -2009,7 +2062,7 @@ export async function handleUpdateContainer(params: {
         const agentState = nextSession.agentState;
         const readySeq = shouldReportReadyProjectionAdvance(currentSession, nextSession.latestReadyEventSeq);
         enqueueSocketSessionApplyGuarded(applySessions, [nextSession], shouldContinue);
-        if (readySeq !== null || isTurnEndOrNewRequest(currentSession, nextSession)) {
+        if (readySeq !== null || requests || isTurnEndOrNewRequest(currentSession, nextSession)) {
             // The user acts on these at once: publish them, and everything queued before them,
             // without waiting for the streaming frame.
             socketApplyFrame.flushNow();
@@ -2059,6 +2112,12 @@ export async function handleUpdateContainer(params: {
         if (isNewTurnFailure(currentSession, nextSession)) {
             onTurnFailed?.(updateData.body.id, nextSession.lastRuntimeIssue?.code ?? null);
         }
+        if (requests) {
+            announceAgentRequests(address, describeAgentRequests(requests, shouldHydrateAgentState ? agentState : undefined));
+        } else if (!updateData.body.newAgentRequests && shouldHydrateAgentState && tupleApplyCurrentness.agentStateCurrent
+            && currentSession.agentState && (!previousRenderable || previousRenderable.agentStateVersion <= currentSession.agentStateVersion)) {
+            announceAgentRequests(address, deriveNewAgentRequests(currentSession.agentState.requests, agentState?.requests));
+        }
 
         // Agent state updates can be very frequent and are not a reliable proxy for SCM changes.
         // SCM refresh cadence is handled by screen-scoped intervals (session/files views) and
@@ -2068,20 +2127,6 @@ export async function handleUpdateContainer(params: {
             && updateData.body.agentState
             && tupleApplyCurrentness.agentStateCurrent
         ) {
-            for (const nextRequest of deriveNewAgentRequests(currentSession.agentState?.requests, agentState?.requests)) {
-                notifyActivityAgentRequest({
-                    address: {
-                        serverId: sourceServerId ?? '',
-                        sessionId: updateData.body.id,
-                    },
-                    requestId: nextRequest.requestId,
-                    ...(nextRequest.turnId ? { turnId: nextRequest.turnId } : {}),
-                    requestKind: nextRequest.requestKind,
-                    toolName: nextRequest.toolName,
-                    toolArgs: nextRequest.toolArgs,
-                });
-            }
-
             // Check for new permission requests and notify voice assistant
             reportNewAgentRequestsFromSessionTransition(
                 { id: updateData.body.id, serverId: sourceServerId ?? session.serverId, agentState: currentSession.agentState ?? null },

@@ -8,6 +8,7 @@ import { TurnIdSchema } from '../sessions/idsV1.js';
 import { SessionTurnAuthorityInputV1Schema } from '../sessions/turns/sessionTurnV1.js';
 import { SessionRuntimeScheduledWakeSchema, SessionRuntimeActivityStateSchema } from '../sessions/runtime/activity/sessionRuntimeActivity.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
+import { SessionNewAgentRequestV1Schema } from '../sessions/userActionRequiredOccurrenceV1.js';
 
 const timestamp = () => z.number().check(z.int(), z.nonnegative());
 const versionedDocument = () => z.looseObject({ value: z.nullable(z.string()), version: z.number().check(z.int()) });
@@ -31,6 +32,7 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     pendingPermissionRequestCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingUserActionRequestCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingRequestObservedAt: z.optional(z.nullable(timestamp())),
+    newAgentRequests: z.optional(z.array(SessionNewAgentRequestV1Schema)),
     latestReadyEventSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     latestReadyEventAt: z.optional(z.nullable(timestamp())),
     latestReadyEventLocalId: z.optional(z.string().check(z.minLength(1))),
