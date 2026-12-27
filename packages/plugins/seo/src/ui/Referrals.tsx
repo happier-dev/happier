@@ -5,6 +5,7 @@
  */
 import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
+import { SECTION_INSET } from './parts.js';
 import { inSentence } from './words.js';
 import {
   Action,
@@ -142,7 +143,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
           ? text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side. Each number keeps its source.')
           : undefined}
       >
-        <Row gap="large" wrap align="flex-start">
+        <Row gap="large" wrap align="flex-start" style={SECTION_INSET}>
           {props.columns.map((column) => (
             <Column
               key={column.id}
@@ -166,7 +167,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
         testID="seo-referral-posts"
       >
         {props.onChooseGoal ? (
-          <Row align="center" gap="small">
+          <Row align="center" gap="small" style={SECTION_INSET}>
             {props.goalEvent ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.goalEvent', 'Goal event: {goalEvent}', { goalEvent: props.goalEvent })} /> : null}
             <Button title={props.goalEvent ? text('plugins.seo.ui.changeGoal', 'Change goal') : text('plugins.seo.ui.chooseAGoal', 'Choose a goal')} variant="secondary" size="small"
               onPress={props.onChooseGoal} />
@@ -174,13 +175,17 @@ export function SeoReferrals(props: SeoReferralsProps) {
         ) : null}
         {props.openPostError ? <Action.Failure execution={props.openPostError} /> : null}
         {props.posts === null ? (
-          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
+          <Stack style={SECTION_INSET}>
+            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
+          </Stack>
         ) : props.posts?.length === 0 ? (
-          <Text
-            variant="meta"
-            tone="secondary"
-            value={text('plugins.seo.ui.noTaggedPostHasSent', 'No tagged post has sent a visit in this window.')}
-          />
+          <Stack style={SECTION_INSET}>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={text('plugins.seo.ui.noTaggedPostHasSent', 'No tagged post has sent a visit in this window.')}
+            />
+          </Stack>
         ) : (
           props.posts?.map((post) => (
             <Item
@@ -212,7 +217,11 @@ export function SeoReferrals(props: SeoReferralsProps) {
             />
           ))
         )}
-        {props.hasMorePosts ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.moreTaggedPostsWereObserved', 'More tagged posts were observed in this window.')} /> : null}
+        {props.hasMorePosts ? (
+          <Stack style={SECTION_INSET}>
+            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.moreTaggedPostsWereObserved', 'More tagged posts were observed in this window.')} />
+          </Stack>
+        ) : null}
       </ItemGroup>
     </Stack>
   );
