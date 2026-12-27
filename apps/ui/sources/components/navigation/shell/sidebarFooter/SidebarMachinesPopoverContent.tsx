@@ -262,7 +262,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 <>
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
                     <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
-                        managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending} />
+                        managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending}
+                        showsMetrics={summarySetting.metrics.length > 0} />
                     <PopoverRefreshIndicator keys={demandKeys} />
                     {machineCount > 1 ? (
                         <IconButton
@@ -488,12 +489,12 @@ const MachinesRosterRows = React.memo(function MachinesRosterRows(props: Readonl
 
 /** The head's counts: "● 4 of 7 online · 49 working" on one line, or how old the summary is, with Retry, when it stopped answering. */
 function PopoverPresence(props: Readonly<{ rows: readonly MachineCollectionRow[]; groups: Parameters<typeof useMachineFleetPresence>[0];
-    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPending: boolean }>) {
+    managedByServerId: Parameters<typeof useMachineFleetPresence>[1]; managedFirstAnswerPending: boolean; showsMetrics: boolean }>) {
     const { theme } = useUnistyles();
-    const { rows } = props;
+    const { rows, showsMetrics } = props;
     const counts = useMachineFleetPresence(props.groups, props.managedByServerId, props.managedFirstAnswerPending);
-    const machineKeys = React.useMemo(() => rows.flatMap(row => row.online && row.kind === 'machine'
-        ? [{ serverId: row.serverId, machineId: row.machineId }] : []), [rows]);
+    const machineKeys = React.useMemo(() => showsMetrics ? rows.flatMap(row => row.online && row.kind === 'machine'
+        ? [{ serverId: row.serverId, machineId: row.machineId }] : []) : [], [rows, showsMetrics]);
     const total = counts.online + counts.offline;
     const online = total > counts.online
         ? t('allMachines.onlineOfTotal', { online: counts.online, total })
@@ -546,6 +547,8 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const columns = row.online && props.metrics.length > 0 ? (
         availability?.kind === 'not_reported' ? (
             <Text style={styles.why} numberOfLines={1}>{t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported')}</Text>
+        ) : availability?.kind === 'unavailable' ? (
+            <Text style={styles.why} numberOfLines={1}>{t('common.unavailable')}</Text>
         ) : (
             <MachineSummaryStrip testID={`sidebar-machines-row.${row.serverId}.${id}.summary`}
                 availability={availability} style={props.style} metrics={props.metrics} layout="columns" />

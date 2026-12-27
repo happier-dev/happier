@@ -14,6 +14,7 @@ import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/m
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { WidgetAreaPresetV1 } from '@happier-dev/protocol/widgets';
 import { recordMachineCollectionVisit } from './collection/machineCollectionVisit';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   clearMachineRequestReachabilityForTest,
   recordMachineRequestFailed,
@@ -37,6 +38,12 @@ type Group = {
 const routerPushSpy = vi.fn();
 const routerNavigateSpy = vi.fn();
 const routerReplaceSpy = vi.fn();
+const vitalsRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
+  const original = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
+  return { ...original, machineRpcWithServerScope: (...args: Parameters<typeof original.machineRpcWithServerScope>) =>
+    vitalsRpc.getMockImplementation() ? vitalsRpc(...args) : original.machineRpcWithServerScope(...args) };
+});
 const desktopState = vi.hoisted(() => ({ value: false }));
 const routeState = vi.hoisted(() => ({ pathname: '/settings/machines' }));
 type InventorySeed = {
@@ -364,6 +371,77 @@ it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns,
     expect(captions()).toHaveLength(0);
   } finally {
     dimensions.mockRestore();
+  }
+});
+
+it('shows a first reading failure once in the phone row, wide table and card', async () => {
+  const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+  const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
+  const ReactNative = await import('react-native');
+  const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+  const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
+  const sampledAt = Date.now();
+  let fails = true;
+  vitalsRpc.mockImplementation(async ({ machineId, method, signal }: { machineId: string; method: string; signal?: AbortSignal }) => {
+    if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+      return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+    }
+    if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+      const answer = createDeferred<unknown>();
+      signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+      return answer.promise;
+    }
+    if (machineId === 'no-reading' && fails) throw new Error('transport unavailable');
+    return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+      cpu: { reported: true, busyPct: 20 }, memory: { reported: false, reason: 'unavailable' },
+      disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+  });
+  try {
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
+      machine('no-reading', 'Cannot read', 'failed.local'), machine('reading-ok', 'Reads', 'ok.local'),
+    ] }], { currentAccount: true });
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'], machinesIndexViewV1: 'list' }));
+    const tree = await renderPage();
+    const layoutAt = async (width: number) => act(async () => {
+      const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage' && typeof node.props?.onLayout === 'function')[0]!;
+      stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } } });
+    });
+    const unavailable = () => tree.findAll(node => typeof node.type === 'string'
+      && node.props.children === 'common.unavailable').length;
+    await layoutAt(390);
+    const keys = await Promise.all(['no-reading', 'reading-ok'].map(async machineId => {
+      const key = await resolveMachineResourceKey({ serverId: 'srv_a', machineId });
+      expect(key?.expectedAccountId).toBe('account-a');
+      return { ...key!, view: 'summary' as const };
+    }));
+    const assertFailure = async (layout: string) => {
+      // Changing layout releases its visible rows and admits a new set of reads.
+      await act(async () => {
+        for (const { machineId } of keys) recordMachineRequestSucceeded({ serverId: 'srv_a', accountId: 'account-a', machineId });
+        await Promise.all(keys.map(machineResourceStore.read));
+      });
+      await waitForHomeGovernance(() => {
+        expect(machineResourceStore.getState(keys[0]!).status).toBe('error');
+        expect(machineResourceStore.getState(keys[1]!).summary?.sampledAt).toBe(sampledAt);
+        expect(unavailable(), layout).toBe(1);
+      });
+    };
+    await assertFailure('phone');
+    await layoutAt(1440);
+    await assertFailure('table');
+    await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));
+    await layoutAt(1440);
+    await assertFailure('grid');
+    fails = false;
+    const retry = tree.findAll(node => node.props?.testID === 'machines.index.freshness.retry' && typeof node.props?.onPress === 'function')[0];
+    expect(retry).toBeTruthy();
+    await pressTestInstanceAsync(retry!);
+    await waitForHomeGovernance(() => expect(unavailable()).toBe(0));
+  } finally {
+    dimensions.mockRestore();
+    vitalsRpc.mockReset();
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
   }
 });
 

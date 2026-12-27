@@ -646,6 +646,49 @@ describe('SidebarMachinesPopoverContent', () => {
         }
     });
 
+    it('labels a failed reading on its row and hides freshness while all metrics are off', async () => {
+        const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+        const sampledAt = Date.now();
+        const answer = { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+            cpu: { reported: true, busyPct: 20 }, memory: { reported: false, reason: 'unavailable' },
+            disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        let failed = true;
+        resourceRpc.mockImplementation(async ({ machineId, method }) => {
+            if (method !== RPC_METHODS.MACHINES_VITALS_GET) return new Promise(() => {});
+            if (machineId === 'mine' && failed) throw new Error('transport unavailable');
+            return answer;
+        });
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
+        const screen = await renderPopover();
+        const key = { serverId: HOME, expectedAccountId: SCOPE.accountId, view: 'summary' as const };
+        const row = () => screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)!;
+        const unavailable = () => row().findAll(node => typeof node.type === 'string' && node.props.children === 'common.unavailable').length;
+        try {
+            expect(unavailable()).toBe(0);
+            await act(async () => {
+                await Promise.all(['mine', 'shared'].map(machineId => machineResourceStore.read({ ...key, machineId })));
+            });
+            expect(screen.findByTestId('machines.summary.stale-action')).not.toBeNull();
+            expect.soft(unavailable()).toBe(1);
+            const calls = resourceRpc.mock.calls.length;
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: [] }));
+            expect.soft(screen.findByTestId('sidebar-machines-presence')).not.toBeNull();
+            expect.soft(screen.findByTestId('machines.summary.stale-action')).toBeNull();
+            expect(resourceRpc.mock.calls).toHaveLength(calls);
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
+            expect(screen.findByTestId('machines.summary.stale-action')).not.toBeNull();
+            failed = false;
+            await screen.pressByTestIdAsync('machines.summary.stale-action');
+            await vi.waitFor(() => expect(screen.findByTestId('machines.summary.stale-action')).toBeNull());
+            expect(unavailable()).toBe(0);
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine.summary`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics }));
+        }
+    });
+
     it('opens a machine and All machines through the rail door', async () => {
         const screen = await renderPopover();
         // The press measures the row's mark first (its rectangle travels to the page header), then navigates.

@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import type { MachinePublishedResourceSummaryV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import type { WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -711,6 +712,63 @@ describe('Vitals widget (lab rw V, VS)', () => {
     }
   });
 
+  it('keeps Counts when only a released summary ages and offers Retry when the demanded summary stops', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const sampledAt = Date.now();
+    const machines = ['folded', 'visible'].map(id => createMachineFixture({
+      id, active: true, activeAt: sampledAt, daemonState: { resources },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    const keys = machines.map(({ id }) => ({ serverId, machineId: id }));
+    const [folded, visible] = keys.map(key => ({ ...key, expectedAccountId: 'owner', view: 'summary' as const }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(sampledAt);
+    const watching = new Set<string>();
+    boundary.rpc.mockImplementation(async ({ method, machineId, signal }) => {
+      if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+        watching.add(machineId);
+        const answer = createDeferred<unknown>();
+        signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+        return answer.promise;
+      }
+      return {
+        state: 'reporting', sample: sample(Date.now()),
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+        attention: { level: 'calm', reasons: [] },
+      };
+    });
+    const releaseFolded = machineResourceStore.demand(folded!);
+    const releaseVisible = machineResourceStore.demand(visible!);
+    try {
+      await vi.waitFor(() => expect(watching).toEqual(new Set(['folded', 'visible'])));
+      const freshness = () => <MachineSummaryFreshnessLine machineKeys={keys} fallback="Counts" />;
+      const screen = await renderScreen(freshness());
+      expect(screen.getTextContent()).toContain('Counts');
+
+      await act(async () => {
+        releaseFolded();
+        clock.mockReturnValue(sampledAt + 32_000);
+        await machineResourceStore.retry(visible!);
+      });
+      expect(machineResourceStore.getState(folded!).summary?.sampledAt).toBe(sampledAt);
+      expect(machineResourceStore.getState(visible!).summary?.sampledAt).toBe(sampledAt + 32_000);
+      expect.soft(screen.getTextContent()).toContain('Counts');
+      expect.soft(screen.findByTestId('machines.summary.stale-action')).toBeNull();
+
+      clock.mockReturnValue(sampledAt + 64_000);
+      await screen.update(freshness());
+      expect(screen.getTextContent()).toContain('surfaceState.asOf');
+      boundary.rpc.mockClear();
+      await screen.pressByTestIdAsync('machines.summary.stale-action');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Counts'));
+      expect(boundary.rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.MACHINES_VITALS_GET)
+        .map(([call]) => call.machineId)).toEqual(['visible']);
+    } finally {
+      releaseFolded();
+      releaseVisible();
+      clock.mockRestore();
+    }
+  });
+
   it.each([2, 20])('offers Retry for a first reading that failed, and asks only that one of %i Machines again', async size => {
     const serverId = getActiveServerSnapshot().serverId;
     const sampledAt = Date.now();
@@ -722,6 +780,7 @@ describe('Vitals widget (lab rw V, VS)', () => {
     let answers = false;
     boundary.rpc.mockImplementation(async ({ machineId }) => {
       if (machineId === failing && !answers) throw new Error('transport unavailable');
+      if (size === 20 && machineId === machines[2]!.id) return { ok: false, errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
       return {
         state: 'reporting', sample: sample(sampledAt),
         series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },

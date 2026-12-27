@@ -133,6 +133,7 @@ export type SharedSubscriptionStore<
 > = Readonly<{
     getState(input: TInput): TState;
     observe(input: TInput, listener: () => void): () => void;
+    hasSubscribers(input: TInput): boolean;
     /** Refresh activity is separate from the retained domain snapshot. */
     isRefreshing(input: TInput): boolean;
     observeRefreshing(input: TInput, listener: () => void): () => void;
@@ -493,6 +494,10 @@ export function createSharedSubscriptionStore<
             const entry = ensureEntry(config.storeKey(normalized), normalized);
             entry.listeners.add(listener);
             return () => { entry.listeners.delete(listener); };
+        },
+        hasSubscribers(input) {
+            const normalized = config.normalizeInput(input);
+            return (entries.get(config.storeKey(normalized))?.refCount ?? 0) > 0;
         },
         isRefreshing(input) {
             const normalized = config.normalizeInput(input);

@@ -746,9 +746,7 @@ const MachineIndexColumns = React.memo(function MachineIndexColumns(props: Reado
     const availability = useSharedMachineResourceSummary(item);
     if (!item.online || item.reason !== null) return null;
     // The popover's short words, so a phone row's column keeps its width beside the name.
-    const quiet = availability?.kind === 'monitoring_off' ? t('machineVitals.monitoring.modes.off')
-        : availability?.kind === 'not_reported'
-            ? t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported') : null;
+    const quiet = describeQuiet(item, availability, true);
     return (
         <MachineIndexMeter item={item} enabled>
             {quiet !== null ? <Text numberOfLines={1} style={stylesheet.columnsQuiet}>{quiet}</Text> : (
@@ -833,12 +831,15 @@ const MachineIndexMeter = React.memo(function MachineIndexMeter(props: Readonly<
 });
 
 /** Why a machine shows no figures: this device cannot read it (why), not online (its presence), or online on a Happier that does not report. */
-function describeQuiet(item: MachineIndexItem, availability: MachineResourceAvailability | null): string | null {
+function describeQuiet(item: MachineIndexItem, availability: MachineResourceAvailability | null, compact = false): string | null {
     if (item.reason) return item.reason;
     if (!item.online) return item.presence;
+    if (availability?.kind === 'unavailable') return t('common.unavailable');
     if (availability?.kind === 'monitoring_off') return t('machineVitals.monitoring.modes.off');
     if (availability?.kind === 'not_reported') {
-        return availability.reason === 'older_happier' ? t('machineSummary.olderHappier') : t('machineSummary.unsupported');
+        return availability.reason === 'older_happier'
+            ? t(compact ? 'machineSummary.olderHappierShort' : 'machineSummary.olderHappier')
+            : t('machineSummary.unsupported');
     }
     return null;
 }
@@ -943,6 +944,8 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
         <Text numberOfLines={2} style={stylesheet.cardQuiet}>
             {item.ownerName ? t('machineSummary.askOwnerToUpdate', { owner: item.ownerName }) : t('machineSummary.updateToSee', { machine: item.title })}
         </Text>
+    ) : availability?.kind === 'unavailable' ? (
+        <Text numberOfLines={2} style={stylesheet.cardQuiet}>{describeQuiet(item, availability)}</Text>
     ) : (
         <MachineSummaryStrip availability={availability} style={props.style} metrics={props.metrics} layout="tiles" />
     );

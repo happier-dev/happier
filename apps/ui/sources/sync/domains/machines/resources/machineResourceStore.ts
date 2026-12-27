@@ -384,6 +384,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
         isRefreshing: store.isRefreshing,
         observeRefreshing: store.observeRefreshing,
         observe: store.observe,
+        hasLiveDemand: store.hasSubscribers,
         setPublishedAttention(input: MachineResourceKey, attention: MachineResourceAttentionV1) {
             const key = machineKey(input);
             const previous = publishedAttentions.get(key);

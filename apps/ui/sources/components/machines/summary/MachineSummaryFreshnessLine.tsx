@@ -40,18 +40,24 @@ const EMPTY_FRESHNESS: FreshnessFacts = { staleSince: null, unread: null, slow: 
 
 function readSummaryFreshness(input: SummaryInput) {
     const state = machineResourceStore.getState(input);
+    // Account recovery belongs to the Machine's sign-in action.
+    const status = state.failure?.recovery ? undefined : readMachineResourceReadStatus(state);
     return {
         sampledAt: state.summary?.sampledAt ?? null,
-        staleAt: readMachineResourceStaleAt(state),
-        status: readMachineResourceReadStatus(state),
-        // A sign-in the Machine's own row recovers is not a reading to retry.
-        unread: state.status === 'error' && !state.summary && !state.failure?.recovery,
+        staleAt: state.failure?.recovery ? Infinity : readMachineResourceStaleAt(state),
+        status,
+        unread: status === 'error' && !state.summary,
     };
 }
 
 function isBehind(input: SummaryInput): boolean {
     const row = readSummaryFreshness(input);
-    return row.status !== undefined || Date.now() >= row.staleAt;
+    return row.status !== undefined || isOverdue(input, row.staleAt, Date.now());
+}
+
+function isOverdue(input: SummaryInput, staleAt: number, now: number): boolean {
+    // A held reading can age while its row is folded or out of view. Its age matters only while it is demanded.
+    return now >= staleAt && machineResourceStore.hasLiveDemand(input);
 }
 
 /** Resource publications identify the one fact to replace. React consistency reads use the held sentence facts. */
@@ -79,10 +85,10 @@ function createSummaryFreshnessSource(inputs: readonly SummaryInput[]) {
         if (row.sampledAt === null) rows.delete(index);
         else rows.set(index, row);
         const previousStale = stale.get(index);
-        const sampledAt = row.status === 'error' || now >= row.staleAt ? row.sampledAt : null;
+        const sampledAt = row.status === 'error' || isOverdue(inputs[index]!, row.staleAt, now) ? row.sampledAt : null;
         if (sampledAt === null) stale.delete(index);
         else stale.set(index, sampledAt);
-        if (sampledAt === null && row.sampledAt !== null) nextExpiry = Math.min(nextExpiry, row.staleAt);
+        if (sampledAt === null && row.sampledAt !== null && now < row.staleAt) nextExpiry = Math.min(nextExpiry, row.staleAt);
         if (previousStale !== undefined && previousStale === oldest && previousStale !== sampledAt) {
             oldest = null;
             for (const sampledAt of stale.values()) oldest = oldest === null ? sampledAt : Math.min(oldest, sampledAt);
