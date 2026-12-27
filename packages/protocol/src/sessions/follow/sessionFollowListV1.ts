@@ -18,6 +18,10 @@ export const FollowListRequestV1Schema = z.strictObject({
   sourceKinds: z.optional(z.array(z.enum(['session', 'discussion', 'execution_run', 'workflow_run'])).check(z.minLength(1))),
 });
 export type FollowListRequestV1 = z.infer<typeof FollowListRequestV1Schema>;
+/** A receiver's rules belong to the first page of its whole list, not to a chosen source or kind. */
+export function followListIncludesRulesV1(request: FollowListRequestV1): boolean {
+  return request.cursor === undefined && request.source === undefined && request.sourceKinds === undefined;
+}
 /** Kind selection is a set; equivalent requests retain the same continuation scope. */
 export function parseFollowListRequestV1(input: unknown): FollowListRequestV1 {
   const request = FollowListRequestV1Schema.parse(input);

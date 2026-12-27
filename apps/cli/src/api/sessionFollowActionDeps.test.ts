@@ -258,6 +258,8 @@ describe('Follow HTTP family adapter', () => {
     const second = await deps.sessionFollowAction!({ context: {}, actionId: 'follow.list',
       input: { direction: 'following', receiver, limit: 1, cursor: 'next-source-page' } });
     expect(second).toEqual({ follows: [], sources: [], rules: [], coverage: 'complete' });
+    await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.list',
+      input: { direction: 'following', receiver, limit: 1, source: { kind: 'session', sessionId: 'source' } } })).resolves.toMatchObject({ rules: [] });
   });
   it.each(['plain', 'e2ee'] as const)('reads the complete own-Account %s rule census without dropping route facts', async mode => {
     const encryption = mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(29) } : null;

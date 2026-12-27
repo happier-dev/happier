@@ -9,6 +9,7 @@ import { DeliveryMuteErrorResponseV1Schema, FollowReceiverRefV1Schema } from '@h
 import { ListAccountSessionFollowsResponseV1Schema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
+import { followListIncludesRulesV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, ListSessionFollowRulesResponseV1Schema,
   SessionFollowRuleErrorResponseV1Schema,
   SessionFollowRuleDefinitionV1Schema, SetSessionFollowRuleResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1,
@@ -208,7 +209,7 @@ export function createSessionFollowActionDeps(input: Readonly<{
       const authorization = await authorize(request);
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
       await assertCurrent();
-      const shouldReadRules = listInput?.direction === 'following' && listInput.cursor === undefined && listInput.sourceKinds === undefined;
+      const shouldReadRules = listInput?.direction === 'following' && followListIncludesRulesV1(listInput);
       const rulesController = shouldReadRules ? new AbortController() : null;
       const forwardRulesAbort = rulesController && signal ? () => rulesController.abort(signal.reason) : null;
       if (rulesController && signal) {

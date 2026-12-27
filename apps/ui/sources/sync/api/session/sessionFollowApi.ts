@@ -37,7 +37,7 @@ import {
     type ResolvedHttpConditionalScope,
 } from '@/sync/api/httpConditionalCache';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
-import type { FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
+import { followListIncludesRulesV1, type FollowListRequestV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowListV1';
 import { FollowReceiverRefV1Schema, FollowSourceRefV1Schema, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -381,7 +381,7 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                 const list = SessionFollowActionInputSchemasV1['follow.list'].parse(input);
                 if (list.direction === 'followers') return { kind: 'ok', value: parseSessionFollowActionResponse(actionId, input, payload) };
                 const receiver = FollowReceiverRefV1Schema.parse(list.receiver);
-                const census = list.cursor === undefined && list.sourceKinds === undefined ? await readRules() : null;
+                const census = followListIncludesRulesV1(list) ? await readRules() : null;
                 if (census) {
                     // Same-Account disclosure borrows the held observation (P03 R3 amendment b).
                     const current = await readStorage('identity');

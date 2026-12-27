@@ -399,6 +399,8 @@ describe('Follow exact Home Action transport', () => {
             .toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: 'rule', definition }], coverage: 'partial', continuation: 'next-source-page' } });
         expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1, cursor: 'next-source-page' }, serverId: env.target.id }))
             .toEqual({ kind: 'ok', value: { follows: [], sources: [], rules: [], coverage: 'complete' } });
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1, source: { kind: 'session', sessionId: 'source' } }, serverId: env.target.id }))
+            .toMatchObject({ kind: 'ok', value: { rules: [] } });
     });
     it('reads source followers on the captured Home without opening private rule census', async () => {
         const env = await setup();
