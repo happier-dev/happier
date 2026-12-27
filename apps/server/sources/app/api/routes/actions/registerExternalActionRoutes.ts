@@ -342,6 +342,15 @@ function sendExternalActionHttpError(
     return sendExternalActionJson(reply, error.statusCode, error.payload);
 }
 
+function sendProjectedExternalActionAuthorizationRefusal(reply: FastifyReply, requestId: string | undefined,
+    refusal: Readonly<{ code: ExternalActionHttpErrorCode; details?: unknown; failureCause?: ActionFailureCauseV1 }>): FastifyReply {
+    const projected = projectExternalActionHttpError(refusal.code, requestId,
+        undefined, undefined, undefined, undefined, refusal.failureCause);
+    const payload = refusal.code === 'credential_scope_denied' && refusal.details !== undefined
+        ? { ...projected.payload, details: refusal.details } : projected.payload;
+    return sendExternalActionJson(reply, projected.statusCode, payload);
+}
+
 /**
  * A Home credential-scope refusal names the admission location that refused, on the reply and in
  * one warn with only that phase and the redacted route; never tokens, roots or Action input.
@@ -373,6 +382,7 @@ type RootRelayRefusal = Readonly<{
     kind: 'refused';
     refusalCode: ExternalActionHttpErrorCode;
     authorizationRefusal?: ExternalActionAuthorizationRefusalPhase;
+    details?: unknown;
     failureCause?: ActionFailureCauseV1;
 }>;
 
@@ -533,8 +543,12 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     const principal = projectExternalActionBoundPrincipal(root, current, request.authAuthority);
     if (!principal) return refuseRootRelay('principal');
     const deployment = await readCurrentDeploymentRootEnvironmentAdmissionInTx(db, root, nativeAdmission, current.authenticationEvidence, principal.authority);
-    if (!deployment.ok) return deployment.code && deployment.code !== 'credential_scope_denied'
-        ? { kind: 'refused', refusalCode: deployment.code } : refuseRootRelay('deployment_preparation');
+    if (!deployment.ok) {
+        if (deployment.placement) return { kind: 'refused', refusalCode: deployment.code ?? 'credential_scope_denied',
+            details: deployment.placement.details, failureCause: deployment.placement.failureCause };
+        return deployment.code && deployment.code !== 'credential_scope_denied'
+            ? { kind: 'refused', refusalCode: deployment.code } : refuseRootRelay('deployment_preparation');
+    }
     // A signed Account root proves credential provenance, not a higher
     // invocation authority than this authenticated request's lowering ceiling.
     const { kind: _kind, ...machineAdmission } = admission;
@@ -1586,11 +1600,7 @@ export function registerExternalActionRoutes(
                     || error.code === "deployment_content_unavailable"
                     || error.code === "invalid_envelope" || error.code === "workflow_requester_confirmation_required"
                     || error.code === "approval_stale")) {
-                    const projected = projectExternalActionHttpError(error.code, body.data.envelope.requestId,
-                        undefined, undefined, undefined, undefined, error.failureCause);
-                    const payload = error.code === 'credential_scope_denied' && error.details !== undefined
-                        ? { ...projected.payload, details: error.details } : projected.payload;
-                    return sendExternalActionJson(reply, projected.statusCode, payload);
+                    return sendProjectedExternalActionAuthorizationRefusal(reply, body.data.envelope.requestId, error);
                 }
                 throw error;
             }
@@ -1726,8 +1736,8 @@ export function registerExternalActionRoutes(
                 const relay = await readAdmittedRootRelay(app, request, actionId.data, wrapped.data);
                 if (relay.kind === 'refused') {
                     return relay.authorizationRefusal === undefined
-                        ? sendExternalActionHttpError(reply, relay.refusalCode, wrapped.data.envelope.requestId,
-                            undefined, undefined, undefined, undefined, relay.failureCause)
+                        ? sendProjectedExternalActionAuthorizationRefusal(reply, wrapped.data.envelope.requestId,
+                            { code: relay.refusalCode, details: relay.details, failureCause: relay.failureCause })
                         : sendExternalActionCredentialScopeRefusal(reply, request, relay.authorizationRefusal, wrapped.data.envelope.requestId);
                 }
                 admittedRoot = relay;

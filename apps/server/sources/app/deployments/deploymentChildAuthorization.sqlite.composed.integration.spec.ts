@@ -4805,23 +4805,33 @@ describe('deployment children retain their controller Action authority', () => {
         await db.deployment.update({ where: { id: f.receipt.id }, data: { state: 'succeeded' } });
         const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const input = { serverId, environmentId: f.environment.id, targetLinkId: f.link.id };
-        await withAuthenticatedTestApp(registerExternalActionRoutes, async app => {
-            const mint = () => {
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async () => ({ kind: 'placement_error', code: 'target_unavailable' }));
+        await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, { dispatch }), async app => {
+            const mint = async () => {
                 const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId: f.controller.id }, input };
-                return app.inject({ method: 'POST', url: `/v1/actions/${DEPLOYMENT_DEPLOY_ACTION_ID_V1}/execution-authorization`,
+                const response = await app.inject({ method: 'POST', url: `/v1/actions/${DEPLOYMENT_DEPLOY_ACTION_ID_V1}/execution-authorization`,
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: f.controller.id, envelope } });
+                return { response, envelope };
             };
-            const before = await mint();
+            const { response: before, envelope } = await mint();
             expect(before.statusCode, before.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(before.json());
             // The runtime member's own Account registers a new installation for the same Machine id.
             await db.machine.update({ where: { accountId_id: { accountId: f.account.id, id: f.member.id } },
                 data: { installationId: crypto.randomUUID() } });
-            const refused = await mint();
+            const { response: refused } = await mint();
+            expect(refused.statusCode, refused.body).toBe(403);
             expect(refused.json()).toMatchObject({ error: 'credential_scope_denied', details: {
                 reason: 'machine_installation_replaced', requiredFact: `installationId=${f.member.installationId}`,
                 machineId: f.member.id, actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
             } });
             expect(refused.json()).not.toHaveProperty('token');
+            const relay = await app.inject({ method: 'POST', url: `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${DEPLOYMENT_DEPLOY_ACTION_ID_V1}`,
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: f.controller.id, envelope, executionAuthorization: authorization } });
+            expect(relay.statusCode, relay.body).toBe(403);
+            expect(relay.json()).toMatchObject({ error: 'credential_scope_denied',
+                details: refused.json().details, failureCause: refused.json().failureCause });
+            expect(dispatch).not.toHaveBeenCalled();
         }, { authentication: 'real' });
     });
 
