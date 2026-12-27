@@ -1,16 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { BrowserAdapterCapabilitiesV1Schema, BrowserRenderEngineKindV1Schema, BrowserSemanticAdapterKindV1Schema } from './v1.js';
 
 describe('browser adapter protocol contracts', () => {
-  it('separates render engine kinds from semantic adapter target kinds', async () => {
-    const mod = await import('./v1.js').catch(() => null);
+  it('separates render engine kinds from semantic adapter target kinds', () => {
+    expect(BrowserRenderEngineKindV1Schema.parse('webIframe')).toBe('webIframe');
+    expect(BrowserSemanticAdapterKindV1Schema.parse('hostedPlugin')).toBe('hostedPlugin');
 
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
-    expect(mod.BrowserRenderEngineKindV1Schema.parse('webIframe')).toBe('webIframe');
-    expect(mod.BrowserSemanticAdapterKindV1Schema.parse('hostedPlugin')).toBe('hostedPlugin');
-
-    const capabilities = mod.BrowserAdapterCapabilitiesV1Schema.parse({
+    const capabilities = BrowserAdapterCapabilitiesV1Schema.parse({
       adapterKind: 'localPreview',
       supportedTargetKinds: ['localServicePreview'],
       supportedRenderEngines: ['webIframe', 'nativeWebView'],
@@ -47,15 +43,10 @@ describe('browser adapter protocol contracts', () => {
     expect(capabilities.automationActions.click?.trustedInput).toBe(false);
   });
 
-  it('models simulator previews as a first-class streamed-display adapter', async () => {
-    const mod = await import('./v1.js').catch(() => null);
+  it('models simulator previews as a first-class streamed-display adapter', () => {
+    expect(BrowserSemanticAdapterKindV1Schema.parse('simulatorPreview')).toBe('simulatorPreview');
 
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
-    expect(mod.BrowserSemanticAdapterKindV1Schema.parse('simulatorPreview')).toBe('simulatorPreview');
-
-    const capabilities = mod.BrowserAdapterCapabilitiesV1Schema.parse({
+    const capabilities = BrowserAdapterCapabilitiesV1Schema.parse({
       adapterKind: 'simulatorPreview',
       supportedTargetKinds: ['simulatorPreview'],
       supportedRenderEngines: ['streamedSurface'],
@@ -69,19 +60,19 @@ describe('browser adapter protocol contracts', () => {
     expect(capabilities.inputRouting).toBe('pmsControlSideband');
     expect(capabilities.supportsStreamingDisplay).toBe(true);
     expect(capabilities.automationActions?.snapshot?.available ?? false).toBe(false);
+    expect(capabilities.diagnosticsFidelityByFamily).toEqual({});
+    expect(BrowserAdapterCapabilitiesV1Schema.safeParse({
+      adapterKind: 'simulatorPreview',
+      diagnosticsFidelityByFamily: { madeUpFamily: 'unavailable' },
+    }).success).toBe(false);
   });
 
-  it('allows externalUrl adapters that render external URLs in the web iframe (best-effort framed browsing + system-browser escape)', async () => {
-    const mod = await import('./v1.js').catch(() => null);
-
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
+  it('allows externalUrl adapters that render external URLs in the web iframe (best-effort framed browsing + system-browser escape)', () => {
     // The web engine embeds external URLs best-effort in a sandboxed iframe; non-framable sites fall
     // back to the always-present open-in-system-browser escape (BrowserFrameExternalEscape). So an
     // externalUrl adapter legitimately advertises `webIframe` with usable navigation. The earlier
     // guard rejecting this contradicted the shipped iframe feature and disabled the address bar.
-    const result = mod.BrowserAdapterCapabilitiesV1Schema.safeParse({
+    const result = BrowserAdapterCapabilitiesV1Schema.safeParse({
       adapterKind: 'externalUrl',
       supportedTargetKinds: ['externalUrl'],
       supportedRenderEngines: ['webIframe'],
@@ -100,13 +91,8 @@ describe('browser adapter protocol contracts', () => {
     expect(result.success).toBe(true);
   });
 
-  it('requires automation capabilities to be per-action and fidelity-labeled', async () => {
-    const mod = await import('./v1.js').catch(() => null);
-
-    expect(mod).not.toBeNull();
-    if (!mod) return;
-
-    const capabilities = mod.BrowserAdapterCapabilitiesV1Schema.parse({
+  it('requires automation capabilities to be per-action and fidelity-labeled', () => {
+    const capabilities = BrowserAdapterCapabilitiesV1Schema.parse({
       adapterKind: 'hostedPlugin',
       supportedTargetKinds: ['hostedPluginWeb'],
       supportedRenderEngines: ['webIframe'],

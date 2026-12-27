@@ -76,7 +76,7 @@ export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.
 }));
 export type BrowserAutomationSecretFillRequestV1 = z.infer<typeof BrowserAutomationSecretFillRequestV1Schema>;
 
-export const BrowserAutomationAdapterCapabilityKindV1Schema = lazyZodSchema(() => z.enum([
+const BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1 = [
   'snapshot',
   'semanticSnapshot',
   'locatorQuery',
@@ -96,7 +96,11 @@ export const BrowserAutomationAdapterCapabilityKindV1Schema = lazyZodSchema(() =
   'recording',
   'trustedInput',
   'crossOriginFrameAccess',
-]));
+] as const;
+
+export const BrowserAutomationAdapterCapabilityKindV1Schema = lazyZodSchema(() =>
+  z.enum(BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1),
+);
 export type BrowserAutomationAdapterCapabilityKindV1 = z.infer<
   typeof BrowserAutomationAdapterCapabilityKindV1Schema
 >;
@@ -538,27 +542,9 @@ const UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY: BrowserAutomationActionCapabilit
   disabledReasons: [],
 };
 
-export const DEFAULT_BROWSER_AUTOMATION_ACTION_CAPABILITIES = {
-  snapshot: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  semanticSnapshot: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  locatorQuery: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  navigate: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  click: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  tap: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  type: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  press: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  scroll: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  hover: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  upload: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  drag: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  waitFor: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  evaluate: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  elementPicker: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  screenshotReference: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  recording: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  trustedInput: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-  crossOriginFrameAccess: UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY,
-} satisfies Record<BrowserAutomationAdapterCapabilityKindV1, BrowserAutomationActionCapabilityV1>;
+export const DEFAULT_BROWSER_AUTOMATION_ACTION_CAPABILITIES = Object.fromEntries(
+  BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1.map((kind) => [kind, UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY]),
+) as Record<BrowserAutomationAdapterCapabilityKindV1, BrowserAutomationActionCapabilityV1>;
 
 export const BrowserAutomationActionCapabilityMapV1Schema = lazyZodSchema(() => z.strictObject({
     snapshot: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
