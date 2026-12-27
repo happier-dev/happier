@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 
@@ -22,40 +23,18 @@ describe('core e2e: encryption plaintext storage roundtrip', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       },
     });
 
     const auth = await createTestAuth(server.baseUrl);
 
-    const patchMode = await fetchJson<any>(`${server.baseUrl}/v1/account/encryption`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ mode: 'plain' }),
-      timeoutMs: 15_000,
+    const sessionId = await createPlainSession({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      tag: 'e2e-plaintext',
+      metadata: { path: '/tmp', flavor: 'claude' },
     });
-    expect(patchMode.status).toBe(200);
-    expect(patchMode.data?.mode).toBe('plain');
-
-    const create = await fetchJson<any>(`${server.baseUrl}/v1/sessions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: 'e2e-plaintext',
-        metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
-        agentState: null,
-        dataEncryptionKey: null,
-      }),
-      timeoutMs: 15_000,
-    });
-    expect(create.status).toBe(200);
-    const sessionId = create.data?.session?.id;
-    expect(typeof sessionId).toBe('string');
 
     const localId = 'm-local-1';
     const commit = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/messages`, {
@@ -63,6 +42,7 @@ describe('core e2e: encryption plaintext storage roundtrip', () => {
       headers: {
         Authorization: `Bearer ${auth.token}`,
         'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
         'Idempotency-Key': localId,
       },
       body: JSON.stringify({
@@ -78,7 +58,7 @@ describe('core e2e: encryption plaintext storage roundtrip', () => {
     expect(commit.data?.didWrite).toBe(true);
 
     const messages = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/messages?limit=10`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 15_000,
     });
     expect(messages.status).toBe(200);

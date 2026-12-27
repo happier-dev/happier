@@ -299,10 +299,6 @@ describe("accountRoutes (direct-route auth authority) (integration)", () => {
                 },
             });
 
-            const mode = await app.inject({ method: "PATCH", url: "/v1/account/encryption",
-                headers: { authorization: `Bearer ${token}` }, payload: { mode: "plain" } });
-            expect.soft(mode.statusCode, mode.body).toBe(403);
-            expect.soft(mode.json()).toEqual({ error: "present_user_required" });
             expect(response.statusCode, response.body).toBe(403);
             expect(response.json()).toEqual({ error: "present_user_required" });
             await expect(db.accountEncryptionTransition.count({

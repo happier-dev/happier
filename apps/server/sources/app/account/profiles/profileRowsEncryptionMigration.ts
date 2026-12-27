@@ -84,15 +84,6 @@ function profileMigrationRows(rows: readonly ReservedAccountScopedKvRowMigration
     }), ...tombstones];
 }
 
-/** Empty-only PATCH has no captured Profile currentness, so introduced state requires migration. */
-export async function assertProfileRowsAccountModeMigrationEmptyInTx(tx: Tx, accountId: string): Promise<
-    Readonly<{ status: 'empty' }> | ConversionFailure
-> {
-    const inventory = await readProfileConversionInventoryInTx(tx, accountId);
-    if (inventory.status !== 'ready') return inventory;
-    return checkCapturedInventory(inventory, undefined, false) ?? { status: 'empty' };
-}
-
 /** The incumbent Account transition fence and transaction own rollback of any domain refusal. */
 export async function migrateProfileRowsForAccountModeInTx(tx: Tx, params: Params): Promise<
     Readonly<{ status: 'applied' }> & ProfileConversionResult | ConversionFailure

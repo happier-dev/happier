@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountRoutes } from './accountRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
-import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
@@ -60,14 +59,6 @@ describe('Account configured ACP catalog (SQLite)', () => {
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion).toBe(7);
             expect(await db.accountSettingsSnapshot.count({ where: { accountId: account.id } })).toBe(0);
         } finally { await app.close(); }
-    });
-
-    it('refuses the retained empty-only mode-change ingress for populated ACP data', async () => {
-        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        await db.userKVStore.create({ data: { accountId: account.id, key: ACP_CATALOG_ACCOUNT_ROW_KEY_V1, version: 0,
-            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: record })) } });
-        expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
-        expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe('e2ee');
     });
 
     it('retains raw incomplete inventory on read and refuses projection-based replacement', async () => {

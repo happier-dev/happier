@@ -417,7 +417,7 @@ function accountEncryptionTransitionFailure(status: string): Readonly<{
 
 /**
  * V5 owns only the Collection participant today, while the established
- * POST/PATCH migration owns every Account stored-content domain. Until those
+ * POST migration owns every Account stored-content domain. Until those
  * paths are one coordinator and all native provider measurements are
  * recorded, V5 may not create, authorize, disclose, stage, or activate a
  * transition. Cancellation deliberately has no additional V5-capacity
@@ -1497,8 +1497,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     pluginSettingsCensus.status === "nonempty"
                     && pluginSettingsCensus.declarativeSettings;
                 // History is transitionable Settings work, verified and rewritten
-                // by the same Settings owner below. The empty-only PATCH still
-                // uses the complete census because it carries no replacements.
+                // by the same Settings owner below.
                 // A plugin-owned payload that this coordinator cannot rewrite
                 // blocks the complete Account transition before domain writers.
                 if (pluginDataBlocksTransition) {

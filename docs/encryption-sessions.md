@@ -878,8 +878,7 @@ coverage and current recipient fingerprints before replacing content and wraps
 in the Account transaction. Message identity, sequence, authorship, retry evidence,
 grants and archive state stay intact. Exact replay matches the committed content
 and envelopes without another write or invalidation. The final Account mutation
-refuses resources left in the wrong mode; the legacy empty-only PATCH requires
-the canonical migration for Accounts with Discussions.
+refuses resources left in the wrong mode.
 
 Attachment-aware conversion inventories every retained physical leaf, including
 archived Discussions. The client verifies opened bytes against the sealed descriptor

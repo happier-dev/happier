@@ -8362,13 +8362,11 @@ export {
   AccountEncryptionCurrentnessErrorResponseSchema,
   AccountRecipientEnvelopeReadinessSchema,
   AccountRecipientEnvelopeUnavailableReasonSchema,
-  AccountEncryptionModeUpdateRequestSchema,
   type AccountEncryptionModeResponse,
   type AccountEncryptionCurrentnessResponse,
   type AccountEncryptionCurrentnessErrorResponse,
   type AccountRecipientEnvelopeReadiness,
   type AccountRecipientEnvelopeUnavailableReason,
-  type AccountEncryptionModeUpdateRequest,
 } from './account/encryptionMode.js';
 export { AccountEncryptionModeSchema } from './features/payload/capabilities/encryptionCapabilities.js';
 

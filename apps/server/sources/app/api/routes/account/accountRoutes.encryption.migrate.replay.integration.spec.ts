@@ -58,7 +58,6 @@ import {
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { mutateSessionDraft, readSessionDraft } from "@/app/account/sessionDrafts/sessionDraftService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
-import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -361,15 +360,6 @@ describe("Account encryption migration exact replay", () => {
         } finally {
             await app.close();
         }
-    });
-
-    it('requires conversion before switching an Account with Coach suppression state directly', async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
-        const signing = tweetnacl.sign.keyPair();
-        const account = await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee' } });
-        await db.userKVStore.create({ data: { accountId: account.id, key: 'workspace:usage-coach:suppressions', version: 2, value: new TextEncoder().encode('source-coach-ciphertext') } });
-        expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
-        expect(await db.account.findUnique({ where: { id: account.id } })).toMatchObject({ encryptionMode: 'e2ee' });
     });
 
     it("rolls the migrated draft back when the Session inventory refuses the conversion", async () => {

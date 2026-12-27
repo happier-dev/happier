@@ -73,8 +73,7 @@ import {
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { registerAccountSettingsRoutes } from "./registerAccountSettingsRoutes";
 import { registerAccountSettingsHistoryRoutes } from "./registerAccountSettingsHistoryRoutes";
-import { exerciseSettingsHistoryEncryptionMigrationContract, exerciseSettingsHistoryMigrationPagingContract,
-    exerciseNullOnlySettingsHistoryLegacyTransitionContract } from "@/testkit/accountEncryption";
+import { exerciseSettingsHistoryEncryptionMigrationContract, exerciseSettingsHistoryMigrationPagingContract } from "@/testkit/accountEncryption";
 
 type NativeDbProvider = "postgres" | "mysql";
 type StaleFence =
@@ -1346,10 +1345,6 @@ describe(
                 "HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST",
                 previousEnv.artifactsAtRest,
             );
-        });
-
-        it("refuses a legacy mode switch with null-only retained Settings history (ENCHIST null-only)", async () => {
-            await exerciseNullOnlySettingsHistoryLegacyTransitionContract({ trackAccount: accountId => { createdAccountIds.add(accountId); } });
         });
 
         it('commits converted Discussion reaction facts and verifies exact post-state on replay', async () => {

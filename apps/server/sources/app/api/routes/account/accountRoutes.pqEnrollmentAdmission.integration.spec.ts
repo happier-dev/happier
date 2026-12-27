@@ -124,11 +124,6 @@ it.each([
                 schema.parse(response.json());
             }
         }
-        if (credential.kind === "terminal" || credential.machine) {
-            const mode = await app.inject({ method: "PATCH", url: "/v1/account/encryption", headers, payload: { mode: "plain" } });
-            expect(mode.statusCode, mode.body).toBe(403);
-            expect(mode.json()).toEqual({ error: "present_user_required" });
-        }
         const other = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const otherToken = await auth.createToken(other.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const directoryToken = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account_directory", authority: "present_user" });

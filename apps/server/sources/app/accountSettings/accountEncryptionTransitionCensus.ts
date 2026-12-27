@@ -4,7 +4,6 @@ import type { Tx } from "@/storage/inTx";
 /**
  * Persisted mode-bound Settings census. Declarative plugin Settings still
  * block conversion; history participates in the canonical Settings re-seal.
- * The empty-only PATCH has no history replacements and must refuse both.
  * This census never stages or transforms a Settings row.
  *
  * The Account transition owner invokes it after taking its Account-first

@@ -5,7 +5,6 @@ import {
   AccountEncryptionCurrentnessErrorResponseSchema,
   AccountRecipientEnvelopeReadinessSchema,
   AccountEncryptionModeResponseSchema,
-  AccountEncryptionModeUpdateRequestSchema,
 } from './encryptionMode.js';
 
 describe('account/encryptionMode', () => {
@@ -46,13 +45,6 @@ describe('account/encryptionMode', () => {
       .toBe(100);
     expect(AccountEncryptionCurrentnessResponseSchema.safeParse({ ...currentness, accountScopedWriteV2At: -1 }).success)
       .toBe(false);
-  });
-
-  it('rejects invalid account encryption mode updates', () => {
-    const parsed = AccountEncryptionModeUpdateRequestSchema.safeParse({
-      mode: 'nope',
-    });
-    expect(parsed.success).toBe(false);
   });
 
   it('keeps recipient readiness separate from migration admission and binding material', () => {

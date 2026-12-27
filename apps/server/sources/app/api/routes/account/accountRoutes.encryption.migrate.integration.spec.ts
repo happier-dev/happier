@@ -98,7 +98,7 @@ import {
     createReviewCommentAccountEncryptionMigrationPersistenceInTx,
 } from "@/app/reviews/comments/accountEncryptionMigrationPersistence";
 import { createConversionRecipientFixture, createSignedAccountContentBinding, storeAccountPqEnrollmentFixture, exerciseSettingsHistoryEncryptionMigrationContract,
-    exerciseSettingsHistoryMigrationPagingContract, exerciseNullOnlySettingsHistoryLegacyTransitionContract } from "@/testkit/accountEncryption";
+    exerciseSettingsHistoryMigrationPagingContract } from "@/testkit/accountEncryption";
 import { createNativePasswordFirstKeyStepUp } from "@/app/auth/password/nativePasswordFirstKeyStepUp";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
@@ -1054,12 +1054,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
-    });
-
-    it("refuses a legacy mode switch with null-only retained Settings history (ENCHIST null-only)", async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1" });
-        await exerciseNullOnlySettingsHistoryLegacyTransitionContract();
     });
 
     it("reseals all retained Settings history without losing versions or timestamps (ENCHIST)", async () => {

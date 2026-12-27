@@ -256,12 +256,6 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: account.id, kind: 'account' }));
             await publishAccountSignInNotice(account.id, signInId);
 
-            if (fromMode === 'e2ee') {
-                const patch = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', payload: { mode: 'plain' },
-                    headers: buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) });
-                expect(patch.statusCode, patch.body).toBe(400);
-                expect(patch.json()).toEqual({ error: 'migration-required' });
-            }
             const sourceInventory = await inventory(fromMode);
             expect(sourceInventory).toHaveLength(1);
             const [notice] = sourceInventory;

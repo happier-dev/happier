@@ -1,7 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { get } from 'node:http';
+
+import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 
@@ -22,40 +27,21 @@ describe('core e2e: plaintext public share roundtrip', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER: 'fixed_window',
       },
     });
 
     const auth = await createTestAuth(server.baseUrl);
 
-    const patchMode = await fetchJson<any>(`${server.baseUrl}/v1/account/encryption`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ mode: 'plain' }),
-      timeoutMs: 15_000,
+    const sessionId = await createPlainSession({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      tag: 'e2e-plaintext-public-share',
+      metadata: { path: '/tmp', flavor: 'claude' },
     });
-    expect(patchMode.status).toBe(200);
-    expect(patchMode.data?.mode).toBe('plain');
-
-    const create = await fetchJson<any>(`${server.baseUrl}/v1/sessions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: 'e2e-plaintext-public-share',
-        metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
-        agentState: null,
-        dataEncryptionKey: null,
-      }),
-      timeoutMs: 15_000,
-    });
-    expect(create.status).toBe(200);
-    const sessionId = create.data?.session?.id;
-    expect(typeof sessionId).toBe('string');
 
     const localId = 'm-local-ps-1';
     const commit = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/messages`, {
@@ -63,6 +49,7 @@ describe('core e2e: plaintext public share roundtrip', () => {
       headers: {
         Authorization: `Bearer ${auth.token}`,
         'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
         'Idempotency-Key': localId,
       },
       body: JSON.stringify({
@@ -77,36 +64,46 @@ describe('core e2e: plaintext public share roundtrip', () => {
     expect(commit.status).toBe(200);
     expect(commit.data?.didWrite).toBe(true);
 
-    const token = 'tok_plain_share_1';
-    const createShare = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/public-share`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
+    const lookupId = randomUUID();
+    const createShare = await fetchJson<{ viewerOrigin: string; publicShare: { token: string } }>(
+      `${server.baseUrl}/v1/sessions/${sessionId}/public-share`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          'Content-Type': 'application/json',
+          ...currentSessionContentHeaders,
+        },
+        body: JSON.stringify({ lookupId, isConsentRequired: false }),
+        timeoutMs: 15_000,
       },
-      body: JSON.stringify({ token, isConsentRequired: false }),
-      timeoutMs: 15_000,
-    });
+    );
     expect(createShare.status).toBe(200);
-    expect(createShare.data?.publicShare?.token).toBe(token);
+    expect(createShare.data.publicShare.token).toBe(lookupId);
 
-    const access = await fetchJson<any>(`${server.baseUrl}/v1/public-share/${encodeURIComponent(token)}`, {
-      timeoutMs: 15_000,
+    // Connect to the test Home while presenting the issued viewer hostname.
+    const host = new URL(createShare.data.viewerOrigin).host;
+    const url = `${server.baseUrl}/v1/public-shares/${lookupId}/content`;
+    const access = await new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      get(url, { headers: { host }, signal: AbortSignal.timeout(15_000) }, async (response) => {
+        try {
+          response.setEncoding('utf8');
+          let body = '';
+          for await (const chunk of response) body += chunk;
+          resolve({ status: response.statusCode, body });
+        } catch (error) {
+          reject(error);
+        }
+      }).on('error', reject);
     });
     expect(access.status).toBe(200);
-    expect(access.data?.session?.id).toBe(sessionId);
-    expect(access.data?.session?.encryptionMode).toBe('plain');
-    expect(access.data?.encryptedDataKey).toBe(null);
-
-    const publicMessages = await fetchJson<any>(`${server.baseUrl}/v1/public-share/${encodeURIComponent(token)}/messages`, {
-      headers: {
-        'x-public-share-messages-access-token': access.data?.messagesAccessToken,
-      },
-      timeoutMs: 15_000,
+    const shared = StoredContentPublicShareReadResponseV1Schema.parse(JSON.parse(access.body));
+    expect(shared.subject).toEqual({ kind: 'session', id: sessionId });
+    expect(shared.encryptionMode).toBe('plain');
+    expect(shared.encryptedDataKey).toBeNull();
+    expect(shared.content).toMatchObject({
+      kind: 'session',
+      messages: [{ content: { t: 'plain', v: { content: { text: 'hello public' } } } }],
     });
-    expect(publicMessages.status).toBe(200);
-    const first = publicMessages.data?.messages?.[0];
-    expect(first?.content?.t).toBe('plain');
-    expect(first?.content?.v?.content?.text).toBe('hello public');
   }, 180_000);
 });

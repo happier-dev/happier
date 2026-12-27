@@ -14,7 +14,6 @@ import { machinesRoutes } from "./machinesRoutes";
 import { registerAccountEncryptionMigrateRoutes } from "../account/registerAccountEncryptionMigrateRoutes";
 import { type AccountEncryptionMigrateUnsignedRequest } from "@happier-dev/protocol/account/encryptionMigrate";
 import { deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
-import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
 
 describe("machinesRoutes canonical repeated registration (SQLite)", () => {
     let harness: LightSqliteHarness;
@@ -146,8 +145,7 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
         };
         const { id } = await db.account.create({ data: { ...identity, encryptionMode: "e2ee" } });
         const enrollment = await enrollE2eeFixtureAccount(id, recoverySecret);
-        // Produce the retained recipient by actually opting out before this race starts.
-        expect(await updateAccountEncryptionMode({ accountId: id, mode: "plain" })).toMatchObject({ status: "updated", mode: "plain" });
+        await db.account.update({ where: { id }, data: { encryptionMode: "plain" } });
         const account = await db.account.findUniqueOrThrow({ where: { id } });
         expect(account.encryptionMode).toBe("plain");
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);

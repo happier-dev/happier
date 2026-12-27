@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchJson } from '../../src/testkit/http';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { createTestAuth } from '../../src/testkit/auth';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 
@@ -22,42 +23,18 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
       },
     });
 
     const auth = await createTestAuth(server.baseUrl);
 
-    const patchMode = await fetchJson<any>(`${server.baseUrl}/v1/account/encryption`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ mode: 'plain' }),
-      timeoutMs: 15_000,
+    const sessionId = await createPlainSession({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      tag: 'e2e-plaintext-pending',
+      metadata: { path: '/tmp', flavor: 'claude' },
     });
-    expect(patchMode.status).toBe(200);
-    expect(patchMode.data?.mode).toBe('plain');
-
-    const create = await fetchJson<any>(`${server.baseUrl}/v1/sessions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: 'e2e-plaintext-pending',
-        encryptionMode: 'plain',
-        metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
-        agentState: null,
-        dataEncryptionKey: null,
-      }),
-      timeoutMs: 15_000,
-    });
-    expect(create.status).toBe(200);
-    const sessionId = create.data?.session?.id;
-    expect(typeof sessionId).toBe('string');
-    expect(create.data?.session?.encryptionMode).toBe('plain');
 
     const localId = 'pending-local-plain-1';
     const enqueue = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, {
@@ -65,6 +42,7 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
       headers: {
         Authorization: `Bearer ${auth.token}`,
         'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
       },
       body: JSON.stringify({
         localId,
@@ -83,7 +61,7 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
     expect(enqueue.data?.pending?.content?.t).toBe('plain');
 
     const list1 = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 15_000,
     });
     expect(list1.status).toBe(200);
@@ -93,7 +71,7 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
 
     const materialize = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending/materialize-next`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 20_000,
     });
     expect(materialize.status).toBe(200);
@@ -104,14 +82,14 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
     expect(materialize.data?.message?.messageRole).toBe('user');
 
     const list2 = await fetchJson<any>(`${server.baseUrl}/v2/sessions/${sessionId}/pending`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 15_000,
     });
     expect(list2.status).toBe(200);
     expect(list2.data?.pending?.length ?? 0).toBe(0);
 
     const messages = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/messages?limit=10`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 15_000,
     });
     expect(messages.status).toBe(200);
@@ -122,7 +100,7 @@ describe('core e2e: plaintext pending queue v2 materialize-next', () => {
     expect(first?.content?.v?.content?.text).toBe('hello pending plain');
 
     const userMessages = await fetchJson<any>(`${server.baseUrl}/v1/sessions/${sessionId}/messages?role=user&limit=10`, {
-      headers: { Authorization: `Bearer ${auth.token}` },
+      headers: { Authorization: `Bearer ${auth.token}`, ...currentSessionContentHeaders },
       timeoutMs: 15_000,
     });
     expect(userMessages.status).toBe(200);

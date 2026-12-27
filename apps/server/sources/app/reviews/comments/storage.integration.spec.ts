@@ -9,7 +9,6 @@ import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountSco
 import { createFakeRouteApp, createReplyStub, getRouteEntry, getRouteHandler } from "@/app/api/testkit/routeHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
-import { updateAccountEncryptionMode } from "@/app/api/routes/account/updateAccountEncryptionMode";
 import {
     acquireAccountEncryptionTransitionFenceInTx,
     applyAccountEncryptionTransitionInTx,
@@ -1263,13 +1262,11 @@ describe("review comment durable storage", () => {
         });
     });
 
-    it("admits keyless plain publication after an Account transition retains its public binding", async () => {
+    it("admits keyless plain publication for an Account with retained public binding", async () => {
         const account = await db.account.create({
-            data: { id: "account-publication-plain-retained-binding", ...e2eeAccountFields(81) },
+            data: { id: "account-publication-plain-retained-binding", ...e2eeAccountFields(81), encryptionMode: "plain" },
             select: { id: true },
         });
-        await expect(updateAccountEncryptionMode({ accountId: account.id, mode: "plain" }))
-            .resolves.toMatchObject({ status: "updated", mode: "plain" });
         const transitioned = await db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: { encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
@@ -1343,8 +1340,6 @@ describe("review comment durable storage", () => {
             response: await route({ userId: account.id, body: firstWire }, createReplyStub()) });
         expect(rejoined.instructions.verdict).toBe("confirmed");
         expect(rejoined.priorResult?.verdict).toMatchObject({ outcome: { kind: "published", externalRef: "https://private-provider-canary/review/7" } });
-        await expect(updateAccountEncryptionMode({ accountId: account.id, mode: "plain" }))
-            .resolves.toMatchObject({ status: "migration_required" });
         expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).encryptionMode)
             .toBe("e2ee");
         const rows = await db.$queryRaw<Array<{ target_json: string; target_key: string }>>`

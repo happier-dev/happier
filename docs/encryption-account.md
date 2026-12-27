@@ -2674,8 +2674,7 @@ existing reserved-row CAS, transaction, replay check and final Account mode
 writer remain authoritative. Progress-only writes preserve the public rule
 authoring version; physical KV revisions remain internal CAS state for live rows. A mode
 conversion advances the public version once and preserves source progress;
-reserved null tombstones are not resealed. The legacy empty-only mode update
-also refuses nonempty rule state. The UI captures the same Home/Account
+reserved null tombstones are not resealed. The UI captures the same Home/Account
 lifetime for census, opening, resealing and exact returned-result admission.
 
 The authenticated Account can still read or remove its private definition after
@@ -2800,8 +2799,10 @@ before conversion commits. Client-side history restore continues through its
 existing classification and canonical Settings writer. Exact lost-response replay
 verifies the complete converted history without writes. History uses the existing
 migration paging and 8,000,000-byte whole-request budget, with no extra snapshot
-count limit. The empty-only legacy PATCH still refuses populated history, and
-declarative plugin Settings remain a separate unmigrated participant.
+count limit. Declarative plugin Settings remain a separate unmigrated participant.
+
+Account mode changes go through `POST /v1/account/encryption/migrate`.
+The Account encryption PATCH accepts only key enrollment operations.
 
 Account mode and Session transcript mode are separate: an Account transition does not
 re-encrypt Session messages or change a Session's persisted `encryptionMode`.
@@ -2864,7 +2865,7 @@ purpose. Plain Accounts require no encryption material. Source mode, complete co
 target mode, and row revisions are checked before commit; malformed or mixed source content
 refuses the whole switch. Row CAS advances storage revisions while preserving semantic ids,
 relationships, Project organization, and tombstones. Exact replay validates committed rows
-without writing. The older empty-only PATCH ingress refuses populated Project rows.
+without writing.
 
 The development draft V2 contract includes new-Session authoring and agent-free Project Open
 documents that released strict V1 cannot generally preserve. Such Account transitions select `sessionDrafts: { v: 2, items }` and receive

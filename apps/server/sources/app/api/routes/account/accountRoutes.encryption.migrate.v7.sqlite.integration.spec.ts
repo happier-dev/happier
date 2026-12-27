@@ -80,7 +80,6 @@ import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, ope
 import { stageArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
-import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { buildSessionFollowRulePhysicalKeyV1, SessionFollowRuleDefinitionV1Schema, SessionFollowRuleStoredRowV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
@@ -1182,7 +1181,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: null } });
         const guard = await db.userKVStore.create({ data: { accountId: account.id, key: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, version: 12, value: null } });
-        expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
         const request = { toMode: 'plain' as const, expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
             expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
@@ -1208,7 +1206,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: null } });
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: buildProfilePhysicalKey('retained-tombstone'), version: 12, value: null } });
-        expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
         const request = { toMode: 'plain' as const, expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
             expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
@@ -1243,7 +1240,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const app = createTestApp();
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
         try {
-            expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
             for (const candidate of [base, { ...base, providerConnections: { expectedRevision: 10, content: null } }]) {
                 expect((await app.inject({ ...options, payload: candidate })).statusCode).toBe(400);
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toEqual(account);
@@ -1441,10 +1437,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const options = { method: 'POST' as const, url: '/v1/account/encryption/migrate', headers: { 'x-test-user-id': account.id, ...currentCompatibilityHeaders() } };
         const before = await db.userKVStore.findMany({ where: { accountId: account.id } });
         try {
-            // The compatibility PATCH cannot strand a nonempty private rule domain.
-            if (fromMode === 'e2ee') {
-                expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
-            }
             for (const directive of [undefined, { items: [] }, { items: [{ ruleId: 'rule-a', receiver, expectedVersion: 3, content: content(toMode) }] }]) {
                 const refused = await app.inject({ ...options, payload: await buildRequest(directive) });
                 expect(refused.statusCode, refused.body).toBe(400);

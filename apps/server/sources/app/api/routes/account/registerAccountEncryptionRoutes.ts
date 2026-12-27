@@ -6,8 +6,7 @@ import {
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffRequiredResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
-import { TeamArtifactKeyHandoffRequiredError } from '@/app/artifacts/artifactTeamCustody';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
@@ -23,14 +22,12 @@ import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { inTx } from "@/storage/inTx";
-import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
-import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionModeUpdateRequestSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionCurrentnessErrorResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountPqEnrollmentConflictResponseSchema, AccountPqEnrollmentMutationRequestV1Schema,
     AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
-import { updateAccountEncryptionMode } from "./updateAccountEncryptionMode";
 import {
     admitAccountPqEnrollmentInTx,
     deriveAccountEncryptionCurrentnessFromRow,
@@ -260,84 +257,33 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
-    const requireEncryptionOptOut = createServerFeatureGatePreHandler("encryption.accountOptOut");
     app.patch(
         "/v1/account/encryption",
         {
             bodyLimit: 12 * 1024,
-            preHandler: [
-                async (request, reply) => {
-                    if (!("operation" in request.body)) {
-                        return await requireEncryptionOptOut(request, reply);
-                    }
-                },
-                app.authenticate,
-                async (request, reply) => {
-                    return "operation" in request.body
-                        ? requirePresentUser(request, reply)
-                        : requireNonMachinePresentUserSignIn(request, reply);
-                },
-            ],
+            preHandler: [app.authenticate, requirePresentUser],
             schema: {
-                body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
+                body: AccountPqEnrollmentMutationRequestV1Schema,
                 response: {
-                    200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
-                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema, ArtifactKeyHandoffRequiredResponseV1Schema]),
-                    400: z.object({
-                        error: z.enum([
-                            "invalid-params",
-                            "migration-required",
-                            "metadata_privacy_upgrade_required",
-                        ]),
-                    }),
+                    200: AccountPqEnrollmentMutationResponseV1Schema,
+                    409: z.union([AccountPqEnrollmentConflictResponseSchema, AccountRecipientKeyUnavailableResponseSchema]),
                     403: PresentUserRequiredResponseSchema,
-                    404: z.object({ error: z.literal("not_found") }),
                     500: z.object({ error: z.literal("internal") }),
                 },
             },
         },
         async (request, reply) => {
-            const body = request.body;
             try {
-                if ("operation" in body) {
-                    await getOrCreateServerIdentityId();
-                    const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
-                    if (result.status === "encryption_inconsistent") {
-                        return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
-                    }
-                    return result.status === "conflict"
-                        ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
-                        : reply.send(result);
+                await getOrCreateServerIdentityId();
+                const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, request.body));
+                if (result.status === "encryption_inconsistent") {
+                    return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
                 }
-                const mode = body.mode;
-                const result = await updateAccountEncryptionMode({
-                    accountId: request.userId,
-                    mode,
-                });
-                if (result.status === "account_not_found") {
-                    return reply.code(500).send({ error: "internal" });
-                }
-                if (result.status === "migration_required") {
-                    return reply.code(400).send({ error: "migration-required" });
-                }
-                if (
-                    result.status
-                    === "metadata_privacy_upgrade_required"
-                ) {
-                    return reply.code(400).send({
-                        error: "metadata_privacy_upgrade_required",
-                    });
-                }
-                if (result.status === "invalid_public_key") {
-                    return reply.code(400).send({ error: "invalid-params" });
-                }
-                return reply.send({
-                    mode: result.mode,
-                    updatedAt: result.updatedAt,
-                });
+                return result.status === "conflict"
+                    ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
+                    : reply.send(result);
             } catch (error) {
                 if (error instanceof InactiveAccountError || readDatabaseErrorCode(error)) throw error;
-                if (error instanceof TeamArtifactKeyHandoffRequiredError) return reply.code(409).send({ error: error.code, items: error.items });
                 return reply.code(500).send({ error: "internal" });
             }
         },

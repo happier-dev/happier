@@ -10,7 +10,7 @@ import { writeTestManifestForServer } from '../../src/testkit/manifestForServer'
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession, fetchSessionV2, fetchSessionsV2, type SessionV2ListRow } from '../../src/testkit/sessions';
+import { createPlainSession, createSession, currentSessionContentHeaders, fetchSessionV2, fetchSessionsV2, type SessionV2ListRow } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector, type CapturedEvent } from '../../src/testkit/socketClient';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
@@ -117,39 +117,12 @@ async function createPlainSharedSessionFixture(server: StartedServer): Promise<{
   await addFriend(server.baseUrl, owner.token, recipientId);
   await addFriend(server.baseUrl, recipient.token, ownerId);
 
-  const patchMode = await fetchJson<{ mode?: string }>(`${server.baseUrl}/v1/account/encryption`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${owner.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ mode: 'plain' }),
-    timeoutMs: 15_000,
+  const sessionId = await createPlainSession({
+    baseUrl: server.baseUrl,
+    token: owner.token,
+    tag: `socket-first-share-${suffix}`,
+    metadata: { path: '/tmp', flavor: 'claude' },
   });
-  expect(patchMode.status).toBe(200);
-  expect(patchMode.data?.mode).toBe('plain');
-
-  const create = await fetchJson<{ session?: { id?: string; encryptionMode?: string } }>(`${server.baseUrl}/v1/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${owner.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      tag: `socket-first-share-${suffix}`,
-      encryptionMode: 'plain',
-      metadata: JSON.stringify({ v: 1, path: '/tmp', flavor: 'claude' }),
-      agentState: null,
-      dataEncryptionKey: null,
-    }),
-    timeoutMs: 15_000,
-  });
-  expect(create.status).toBe(200);
-  expect(create.data?.session?.encryptionMode).toBe('plain');
-  const sessionId = create.data?.session?.id;
-  if (typeof sessionId !== 'string') {
-    throw new Error('Expected created plaintext session id');
-  }
 
   return { owner, recipient, recipientId, sessionId };
 }
@@ -304,12 +277,15 @@ describe('core e2e: socket-first session convergence contract', () => {
       extraEnv: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
       },
     });
     const { owner, recipient, recipientId, sessionId } = await createPlainSharedSessionFixture(server);
-    const recipientSocket = createUserScopedSocketCollector(server.baseUrl, recipient.token);
+    const recipientSocket = createUserScopedSocketCollector(server.baseUrl, recipient.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
 
     writeTestManifestForServer({
       testDir,
@@ -342,6 +318,7 @@ describe('core e2e: socket-first session convergence contract', () => {
           headers: {
             Authorization: `Bearer ${owner.token}`,
             'Content-Type': 'application/json',
+            ...currentSessionContentHeaders,
           },
           body: JSON.stringify({
             sessionId,

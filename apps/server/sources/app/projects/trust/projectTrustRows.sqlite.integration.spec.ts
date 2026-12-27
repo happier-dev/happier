@@ -148,9 +148,6 @@ describe("Project Trust reserved Account rows", () => {
             })).json()).toMatchObject({ status: "updated", revision: 0 });
             expect((await app.inject({ method: "POST", url: "/v1/account/project-trust/read", headers, payload: { project } })).json())
                 .toEqual({ status: "present", revision: 0, content });
-            const legacySwitch = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: { mode: 'plain' } });
-            expect(legacySwitch.statusCode).toBe(400);
-            expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe('e2ee');
             const row = await db.userKVStore.findFirstOrThrow({ where: { accountId: account.id } });
             expect(row.key).toBe(`@happier/account/project-trust/v1/home/${project.projectId}`);
             expect(new TextDecoder().decode(row.value!)).not.toContain(value.reviewedEffectDigest);

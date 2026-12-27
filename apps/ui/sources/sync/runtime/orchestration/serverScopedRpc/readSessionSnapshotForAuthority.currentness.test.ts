@@ -7,7 +7,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureUiUsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
-import { invalidateAccountEncryptionModeCache, updateAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createOperationAccountCurrentnessSource } from './fetchSessionByIdWithServerScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from './createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from './readSessionSnapshotForAuthority';
@@ -16,7 +16,7 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
 
-it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'same-home-mode-setter', 'unknown-home-semantic-change', 'home-identity-promotion'] as const)(
+it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'unknown-home-semantic-change', 'home-identity-promotion'] as const)(
   'reuses one finite scoped observation and admits private reads according to %s invalidation', async (invalidation) => {
   const kv = createAccountKvHttpFixture();
   const sessions = createSessionReadBatchHttpBoundary(async request => {
@@ -63,7 +63,6 @@ it.each(['scope-reset', 'account-encryption-change', 'same-home-resume', 'same-h
     // Mode/key replacement is announced by the existing encryption owner. A
     // completed observation must become unusable, rather than serve stale mode.
     if (invalidation === 'same-home-resume') await sync.resumeSync('manual');
-    else if (invalidation === 'same-home-mode-setter') await updateAccountEncryptionMode(credentials, 'plain', { retry: 'none' });
     else if (invalidation === 'unknown-home-semantic-change') invalidateAccountEncryptionModeCache({ serverId: 'unresolvable-home' });
     else if (invalidation === 'home-identity-promotion') {
       // The real feature/adoption owner can learn a portable identity without

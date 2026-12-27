@@ -449,10 +449,8 @@ resource the caller names `storage: 'home_managed'` or `'encrypted'`; without it
 Action changes nothing and answers `saved_secret_storage_choice_required`. It never makes
 an encrypted secret Home-managed (`saved_secret_encrypted`); the owner does that on the
 Secrets page. Recipients
-without E2EE readiness then see `recipient_mode_unsupported`. The legacy empty-only
-`PATCH /v1/account/encryption` runs the same Saved Secret migration step
-without a reseal. It refuses a switch that would strand an owned, ungranted
-resource.
+without E2EE readiness then see `recipient_mode_unsupported`.
+
 The Account-mode migration reseals every resource the Account owns with no
 Account, Team or Group grant in the same transaction as the credential reseal.
 Those include the records holding converted Connected Account keys. The

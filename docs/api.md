@@ -404,6 +404,10 @@ canonical `legacy-inference-openai-key` source identity and removes only that ra
 Settings root. It does not create a personal SavedSecret wrapper or a replacement
 inference consumer.
 
+Use `POST /v1/account/encryption/migrate` to change the Account encryption mode.
+`PATCH /v1/account/encryption` accepts `operation` requests for Account key
+enrollment. A body containing only `mode` returns HTTP 400.
+
 `GET /v1/account/encryption/migrate/settings-history/inventory` pages recorded
 Settings envelopes for the existing authorized client conversion. Optional
 `beforeVersion` selects older versions; the closed response is `{items,

@@ -3,7 +3,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountRoutes } from './accountRoutes';
 import { kvRoutes } from '../kv/kvRoutes';
-import { updateAccountEncryptionMode } from './updateAccountEncryptionMode';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
@@ -294,16 +293,6 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         } finally { await app.close(); }
     });
 
-    it('refuses mode changes without resealing the registered prompt namespace', async () => {
-        // A retained row must participate in the existing all-domain transition,
-        // including the older empty-only PATCH ingress.
-        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
-        await db.userKVStore.create({ data: { accountId: account.id, key: '@happier/account/prompt-library/v1/role-overrides', version: 0,
-            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } })),
-        } });
-        expect(await updateAccountEncryptionMode({ accountId: account.id, mode: 'plain' })).toEqual({ status: 'migration_required' });
-        expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe('e2ee');
-    });
 
     it.each(['plain', 'e2ee'] as const)('converts populated prompt catalogs atomically in both directions and preserves tombstones (%s source)', async fromMode => {
         harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
