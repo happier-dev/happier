@@ -988,11 +988,20 @@ export function createSessionFollowContextReconciler(input: Readonly<{
         && await isExecutionRunTerminalDeliveredToParent({ runId: original.source.runId,
           sessionId: original.source.sessionId, terminalEventId: original.terminalEventId }) ? [entry.localInputId] : [];
     }))).flat());
+    const chargeFollowContext = (text: string): boolean => {
+      const cost = measureSessionFollowUtf8Bytes(text);
+      if (cost > remainingBytes) return false;
+      remainingBytes -= cost;
+      return true;
+    };
     const admitted = queued.filter(entry => {
       const observation = observedRuns.get(entry.localInputId);
       if (!observation || observation.disposition === 'withdrawn' || !selectsRunIntake(observation.effectiveDelivery)
         || !sameStrictJsonValue(observation.delivery, entry.delivery)) return false;
-      if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) return true;
+      if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) {
+        const notice = renderRunFollowNotice(entry.delivery);
+        return !notice || chargeFollowContext(`${notice}\n`);
+      }
       if (deliveredDirectly.has(entry.localInputId)) {
         if (!withdrawnFollowLocalInputIds.includes(entry.localInputId)) withdrawnFollowLocalInputIds.push(entry.localInputId);
         return false;
@@ -1004,10 +1013,8 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       const localId = deriveExecutionRunWorkerUpdateLocalId(entry.delivery.original.terminalEventId);
       const preparedReport = options.preparedExecutionRunReports?.get(localId);
       const notice = renderRunFollowNotice(entry.delivery);
-      const cost = measureSessionFollowUtf8Bytes(preparedReport ? `${notice}\n`
-        : `${renderWorkerUpdatePromptBlockV1(update)}\n\n${notice}\n`);
-      if (cost > remainingBytes) return false;
-      remainingBytes -= cost;
+      if (!chargeFollowContext(preparedReport ? `${notice}\n`
+        : `${renderWorkerUpdatePromptBlockV1(update)}\n\n${notice}\n`)) return false;
       observedOutcomesByInput.set(entry.localInputId, update);
       runWorkerEvents.push({ localId, update: preparedReport ?? update, followInputLocalId: entry.localInputId,
         ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) });
