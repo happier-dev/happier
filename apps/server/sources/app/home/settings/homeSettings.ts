@@ -172,6 +172,26 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
     });
 }
 
+function resolveHomeDiagnosticsFlags(
+    { revision, values }: HomeSettingsRecord,
+    base: ServerConfigEnv = readRuntimeHomeBaseEnv() ?? process.env,
+) {
+    const traceEntry = SERVER_CONFIG.HAPPIER_WEB_LATENCY_TRACE;
+    const deploymentTrace = readServerConfigRaw(base, traceEntry);
+    return {
+        revision,
+        authEnabled: readHomeConfigFlag(base, values, SERVER_CONFIG.HAPPIER_AUTH_DECORATOR_DIAGNOSTIC_LOGS),
+        socketEnabled: readHomeConfigFlag(base, values, SERVER_CONFIG.HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS),
+        // The deployment switch has always required the literal `1`.
+        traceEnabled: deploymentTrace ? deploymentTrace.raw === '1' : readHomeConfigFlag(base, values, traceEntry),
+    };
+}
+
+export async function readCommittedHomeDiagnosticsFlags() {
+    const { record, base } = await readHomeConfigSnapshot();
+    return resolveHomeDiagnosticsFlags(record, base);
+}
+
 export async function readHomeConfigSnapshotInTx(
     tx: Tx,
     base: ServerConfigEnv = process.env,
@@ -563,7 +583,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
             return { status: "revision_conflict" };
         }
-        afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
+        afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(current)));
         const projection = await projectRecordInTx(tx, current, registry, authorization.authority.manageHomeSettings);
         return { status: "applied", projection };
     }
@@ -693,7 +713,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     };
     const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
-    afterTx(tx, () => applyCommittedDiagnosticsFlags(nextRecord));
+    afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(nextRecord)));
     return { status: "applied", projection };
 }
 

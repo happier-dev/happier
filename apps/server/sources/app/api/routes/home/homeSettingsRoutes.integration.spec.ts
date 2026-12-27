@@ -9,6 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { io as connectSocket } from 'socket.io-client';
 
 import { auth } from "@/app/auth/auth";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
@@ -17,7 +18,8 @@ import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmai
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
-import { resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
+import { refreshAuthDiagnosticsLogsFlag, resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
+import { eventRouter } from '@/app/events/eventRouter';
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
@@ -36,7 +38,8 @@ import { registerHomeRetentionRoutes } from './homeRetentionRoutes';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
-import { applyStartupHomeEnvToProcess, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { startSocket } from '../../socket';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
@@ -140,6 +143,84 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it('applies socket producer tracing to a connected client and reloads the saved setting at startup', async () => {
+        const key = 'HAPPIER_WEB_LATENCY_TRACE';
+        const owner = await createAccount('owner');
+        const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+        const levelEnabled = vi.spyOn(logger, 'isLevelEnabled').mockReturnValue(true);
+
+        async function withSocket(deploymentValue: string | undefined, run: (
+            app: ReturnType<typeof createTestApp>, pingAndReadTraces: () => Promise<unknown[]>,
+        ) => Promise<void>) {
+            vi.stubEnv(key, deploymentValue);
+            freezeRuntimeHomeBaseEnv(process.env);
+            await refreshAuthDiagnosticsLogsFlag();
+            const app = createTestApp();
+            const closeSocket = startSocket(app);
+            const url = await app.listen({ port: 0, host: '127.0.0.1' });
+            const client = connectSocket(url, {
+                path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
+                auth: { token: owner.token, clientType: 'user-scoped', clientPurpose: 'sync' },
+            });
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    client.once('connect', resolve);
+                    client.once('connect_error', reject);
+                    client.connect();
+                });
+                await run(app, async () => {
+                    debug.mockClear();
+                    sqliteStatements.length = 0;
+                    expect(await client.emitWithAck('ping')).toEqual({});
+                    expect(sqliteStatements.filter(statement => /\bHomeSettings\b/u.test(statement))).toEqual([]);
+                    return debug.mock.calls.flatMap(([entry]) => (
+                        entry && typeof entry === 'object' && 'phase' in entry && entry.phase === 'producer.socket.ping'
+                            ? [entry] : []
+                    ));
+                });
+            } finally {
+                client.disconnect();
+                await closeSocket();
+                eventRouter.clearIo();
+                await app.close();
+                clearRuntimeHomeBaseEnv();
+                resetDiagnosticsFlagsForTests();
+            }
+        }
+
+        try {
+            await withSocket(undefined, async (app, pingAndReadTraces) => {
+                const save = async (expectedRevision: number, enabled: boolean) => {
+                    const response = await post(app, '/v1/home/settings/set', owner.token, {
+                        expectedRevision, values: { [key]: enabled },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                };
+
+                expect(await pingAndReadTraces()).toHaveLength(0);
+                await save(0, true);
+                expect(await pingAndReadTraces()).toEqual([expect.objectContaining({ requestId: expect.any(String) })]);
+                await save(1, false);
+                expect(await pingAndReadTraces()).toHaveLength(0);
+                await save(2, true);
+            });
+            await withSocket(undefined, async (_app, pingAndReadTraces) => {
+                expect(await pingAndReadTraces()).toHaveLength(1);
+            });
+            await withSocket('0', async (app, pingAndReadTraces) => {
+                const response = await post(app, '/v1/home/settings/get', owner.token, {});
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().entries).toContainEqual(expect.objectContaining({
+                    key, value: false, source: 'deployment', fixed: true,
+                }));
+                expect(await pingAndReadTraces()).toHaveLength(0);
+            });
+        } finally {
+            debug.mockRestore();
+            levelEnabled.mockRestore();
+        }
+    });
+
     it("shows a recorded certificate format separately from its deployment lock", async () => {
         const key = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
         vi.stubEnv(key, "nginx_escaped_pem");

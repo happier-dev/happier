@@ -1,7 +1,6 @@
 import type { Socket } from 'socket.io';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
-import { readRuntimeHomeBaseEnv } from '@/app/home/settings/startupHomeEnv';
-import { withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
+import { isWebLatencyTraceEnabled, withWebLatencyProducerTrace } from '@/utils/webLatencyTrace';
 
 /** Called only after connect admission has installed the socket's handlers. */
 export function dispatchSocketPacket(socket: Pick<Socket, 'listenerCount'>, packet: unknown[], next: () => void): void {
@@ -12,7 +11,7 @@ export function dispatchSocketPacket(socket: Pick<Socket, 'listenerCount'>, pack
     }
     const acknowledge = packet[packet.length - 1];
     const hasAck = typeof acknowledge === 'function';
-    const traceEnabled = (readRuntimeHomeBaseEnv() ?? process.env).HAPPIER_WEB_LATENCY_TRACE === '1';
+    const traceEnabled = isWebLatencyTraceEnabled();
     if (!hasAck && !traceEnabled) {
         next();
         return;
