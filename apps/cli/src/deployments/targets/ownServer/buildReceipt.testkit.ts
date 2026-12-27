@@ -232,7 +232,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
     boundaryActivity: Readonly<{ environmentReads: number; receiptReads: number; acquisitions: number; transitions: number }>;
     nativeRequests: Parameters<ProjectNativeToolchainIo['run']>[0][]; root: string; sourceTargetPath: string;
     deploymentRoot: string; environmentInstanceId: string;
-    restartReferenceObservation?: (nativeContainerId?: string) => Promise<void>;
+    restartReferenceObservation?: (nativeContainerId?: string, publishedPort?: number) => Promise<void>;
     custody: Readonly<{ bindings: readonly EnvironmentSecretBindingV1[]; grants: readonly MachineSecretGrantV1[];
         installations: readonly Readonly<{ machineId: string; installationId: string; seed: Uint8Array }>[] }>;
 }>) => Promise<void>, options: Readonly<{ mode?: 'source' | 'mixed' | 'prebuilt' | 'stored' | 'closure'; secretRevision?: number;
@@ -322,7 +322,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
             id: 'source-link', environmentId: 'source-database', activeDeploymentId: 'source-release', machines: ['builder-c'],
             members: [{ machineId: 'builder-c', installationId: 'installation-c', state: 'active' }] };
         let referencePort = options.referencePublishedPort ?? 25432;
-        let restartReferenceObservation: ((nativeContainerId?: string) => Promise<void>) | undefined;
+        let restartReferenceObservation: ((nativeContainerId?: string, publishedPort?: number) => Promise<void>) | undefined;
         if (options.buildReference) {
             // Native service observation and Home metadata are the boundaries;
             // retained service selection and address resolution remain real.
@@ -376,8 +376,9 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                     async stop() { return { status: 'stopped' }; },
                 } } } });
             let reference = await observeReference(referenceContainerId);
-            restartReferenceObservation = async (nativeContainerId = referenceContainerId) => {
+            restartReferenceObservation = async (nativeContainerId = referenceContainerId, publishedPort = referencePort) => {
                 await reference.dispose();
+                referencePort = publishedPort;
                 reference = await observeReference(nativeContainerId);
             };
         }

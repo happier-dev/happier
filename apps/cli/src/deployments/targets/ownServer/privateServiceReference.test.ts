@@ -5,6 +5,9 @@ import { projectDeploymentException } from '../../deploymentFailure';
 import { readDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { compareDeploymentReferenceAddressesForHost } from './deploymentReferenceComparison';
 import axios from 'axios';
+import * as installationStore from '@/daemon/identity/store';
+import { createOwnServerDeploymentReads } from './ownServerDeploymentReads';
+import { projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
 import { ApiClient } from '@/api/api';
 import nacl from 'tweetnacl';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -322,5 +325,74 @@ it('reports unknown only for references from an unreadable source Environment', 
             { name: 'DATABASE_PORT', phase: 'runtime', status: 'unknown' },
         ]);
         expect(sourceReads).toEqual(['unreadable-database']);
+    }, { buildReference: true });
+});
+
+it('compares a network-only local publication in Variables and Deploy review', async () => {
+    await withOwnServerBuildFixture(async ({ host, request, environment, referenceEnvironment, custody, receipt, restartReferenceObservation }) => {
+        const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+        if (!lease) throw new Error('Source service owner required');
+        const installationId = 'installation-c';
+        const keys = nacl.sign.keyPair.fromSeed(custody.installations[0]!.seed);
+        const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+            version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+        });
+        try {
+            const link = environment.targetLinks[0]!.targetLink;
+            link.activeDeploymentId = receipt.deployment.id;
+            link.machines.push(host.machineId);
+            link.members.push({ machineId: host.machineId, installationId, state: 'active' });
+            const readEnvironment = async ({ environmentId }: { environmentId: string }) =>
+                environmentId === environment.environment.id ? environment : referenceEnvironment;
+            const input = { environment, host, readEnvironment, context: request.context, actionId: request.actionId,
+                signal: new AbortController().signal, owner: lease.registry.projectManagedServices,
+                homeServerIdentityId: host.serverId, installationId, privateKey: keys.secretKey };
+            const source = { kind: 'reference', environmentId: referenceEnvironment.environment.id, export: 'database', via: 'auto' } as const;
+            const material = await resolvePrivateServiceReferenceMaterialForHost({ ...input, source });
+            expect(material).toEqual({ value: 'postgres://100.64.0.7:25432', route: { kind: 'local' } });
+            if (typeof material === 'string') throw new Error('Local route expected');
+            const applied = DeploymentReferenceAddressV1Schema.parse({ machineId: host.machineId, installationId,
+                phase: 'runtime', name: 'DATABASE_URL', source, address: material.value, route: material.route });
+            const basis = receipt.content.ownServer!.approvedInputBasis;
+            expect(await host.writeTransition({ environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+                receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, context: request.context, state: 'succeeded',
+                content: { ...receipt.content, ownServer: { approvedInputBasis: basis, referenceAddresses: [applied] } },
+            })).toMatchObject({ ok: true });
+            const reads = createOwnServerDeploymentReads({ ...host, async assertCurrent() {},
+                async readRetentionHeaders() { return { environment: environment.environment, deployment: receipt.deployment, link }; },
+                async readEnvironmentMetadata() { return { environment: environment.environment, targetLinks: [link] }; },
+                referenceReads: { host, readEnvironment },
+            });
+            const readVariables = () => reads('deployments.drift.read', { serverId: host.serverId, projection: 'referenceFacts',
+                environmentId: environment.environment.id, targetLinkId: link.id, deploymentId: receipt.deployment.id,
+                machineId: host.machineId, installationId, expectedRevision: environment.environment.revision }, request.context);
+            const review = async () => {
+                const servingReceipt = await host.readReceipt({ environmentId: environment.environment.id,
+                    deploymentId: receipt.deployment.id, context: request.context });
+                return projectOwnServerDeploymentReview({ machineId: host.machineId, environment, inputBasis: basis, servingReceipt,
+                    nativeReview: { inspection: 'complete', services: [], risks: [] },
+                    target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' },
+                    referenceAddresses: await observePrivateServiceReferenceAddressesForHost(input, [applied]) });
+            };
+            const assertStatus = async (status: string) => {
+                expect(await readVariables()).toMatchObject({ ok: true,
+                    referenceFacts: [{ name: 'DATABASE_URL', phase: 'runtime', status }] });
+            };
+            await assertStatus('unchanged');
+            expect(await review()).not.toHaveProperty('referenceChanges');
+
+            if (!restartReferenceObservation) throw new Error('Source observation required');
+            await restartReferenceObservation('changed-port-source-container', 35432);
+            await assertStatus('redeploy_required');
+            expect(await review()).toMatchObject({ referenceChanges: [{ name: 'DATABASE_URL', phase: 'runtime', route: { kind: 'local' } }] });
+
+            const occurrence = input.owner.listProjectServices().find(handle =>
+                handle.kind === 'environment' && handle.environmentId === referenceEnvironment.environment.id);
+            if (!occurrence) throw new Error('Source occurrence required');
+            await occurrence.dispose();
+            await assertStatus('unknown');
+            expect(await review()).not.toHaveProperty('referenceChanges');
+        } finally { installed.mockRestore(); await lease.release(); }
     }, { buildReference: true });
 });

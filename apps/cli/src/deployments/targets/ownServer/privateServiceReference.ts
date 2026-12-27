@@ -233,7 +233,8 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
                 if (admitted) forwards.push(member.machineId === host.machineId
                     ? { ...admitted, kind: 'local', containerPort: exported.containerPort } : admitted);
             }
-            if (!network || input.retainedRoute !== undefined) continue;
+            if (!network || input.retainedRoute === 'iroh'
+                || (input.retainedRoute === 'local' && member.machineId !== host.machineId)) continue;
             if (row.environmentId !== source.environmentId || row.deployment?.installationId !== member.installationId
                 || row.deployment.service.composeService !== exported.service
                 || row.health?.freshness !== 'current' || row.health.status === 'down'
@@ -255,7 +256,7 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
             }
         }
     }
-    if (input.retainedRoute === undefined && network && networkAdmissions.size === 1)
+    if (networkAdmissions.size === 1)
         return networkAdmissions.values().next().value!;
     // Explicit network references keep exact-network semantics. Loopback-only
     // Iroh exports retain their existing privateNetwork reference syntax.
