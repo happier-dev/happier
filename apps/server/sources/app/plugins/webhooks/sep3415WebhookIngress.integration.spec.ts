@@ -239,6 +239,7 @@ async function withShortGrantScheduleWorker(
         now: number;
         armed: (deadline: number, times?: number) => Promise<void>;
         advance: (deadline: number) => Promise<void>;
+        restart: () => Promise<void>;
     }) => Promise<void>,
     options: Readonly<{ forward?: ForwardManagedPluginWebhookOperation; cronDelay?: number }> = {},
 ) {
@@ -254,10 +255,15 @@ async function withShortGrantScheduleWorker(
         if (typeof delay === "number") deadlines.push(Date.now() + delay);
         return timeout(callback, delay, ...args);
     });
-    const worker = startAutomationScheduleWorker({
+    const start = () => startAutomationScheduleWorker({
         readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }),
         forwardManagedPluginWebhook: options.forward,
     });
+    let worker = start();
+    const restart = async () => {
+        await worker.stop();
+        worker = start();
+    };
     const armed = async (deadline: number, times = 1) => {
         await vi.waitFor(() => expect(deadlines.filter(value => value === deadline).length).toBeGreaterThanOrEqual(times));
     };
@@ -266,7 +272,7 @@ async function withShortGrantScheduleWorker(
     };
     try {
         await armed(now + cronDelay);
-        await run({ fixture, cronId: cron.id, now, armed, advance });
+        await run({ fixture, cronId: cron.id, now, armed, advance, restart });
     } finally {
         await worker.stop();
         timer.mockRestore();
@@ -359,6 +365,45 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             await rm(directory, { recursive: true, force: true });
             await db.automation.update({ where: { id: fixture.automation.id }, data: { enabled: false } });
         }
+    });
+
+    it("renews a persisted grant due when the connection worker restarts and arms its next deadline", async () => {
+        await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed, restart }) => {
+            const calls: number[] = [];
+            const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+                calls.push(Date.now());
+                const request = JSON.parse(String(init?.body)) as { id: string };
+                return Response.json({ jsonrpc: "2.0", id: request.id, result: {
+                    resultType: "complete", id: fixture.triggerId, refreshBefore: new Date(Date.now() + 300_000).toISOString(),
+                } });
+            });
+            let endpointId: string | undefined;
+            try {
+                const grant = await setupShortGrant(fixture, new Date(now + 30_000), { endpointUrl: "https://events.example/mcp" });
+                endpointId = grant.endpointId;
+                await armed(now + 900_000, 2);
+                expect(calls).toEqual([]);
+
+                await restart();
+                const restartRenewedAt = await vi.waitFor(async () => {
+                    expect(calls).toHaveLength(1);
+                    const renewedAt = calls[0]!;
+                    expect(renewedAt).toBeLessThan(now + 30_000);
+                    expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(renewedAt + 300_000).toISOString());
+                    return renewedAt;
+                });
+                const renewAgainAt = restartRenewedAt + 240_000;
+                await armed(renewAgainAt);
+                await advance(renewAgainAt);
+                await vi.waitFor(async () => {
+                    expect(calls).toEqual([restartRenewedAt, renewAgainAt]);
+                    expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(renewAgainAt + 300_000).toISOString());
+                });
+            } finally {
+                if (endpointId) await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { enabled: false } });
+                fetch.mockRestore();
+            }
+        });
     });
 
     it("deadline worker renews two consecutive five-minute grants on Home with no computer online", async () => {

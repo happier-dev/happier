@@ -263,7 +263,7 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
     let wakePending = false;
     let scanCursor: AutomationScheduleScanCursor | null = null;
     let scanFailed = false;
-    let webhookRenewalAt: Date | null = null;
+    let webhookRenewalAt: Date | null = new Date();
     let webhookRenewal: Promise<void> = Promise.resolve();
 
     const renewWebhooks = async (): Promise<void> => {
