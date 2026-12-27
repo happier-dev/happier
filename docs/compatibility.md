@@ -7413,6 +7413,12 @@ The closed development response requires matching Home and client source when
 the field is emitted. No persisted format or released 0.2 contract changes; the
 current 0.2 predecessor has neither the V3 API nor the Workflow state schema.
 
+The Workflow Run summary can carry optional `hasFailedSteps: true` for a
+succeeded Run. The Home projects it from the invocation lifecycle index, also
+for encrypted Runs. It changes the outcome label and leaves Run state and
+persistence intact. This closed development response requires matching Home
+and client readers when emitted. Older Home responses can omit the fact.
+
 The admitted Artifact list and exact-read projections optionally carry
 `sharedTeamIds`, filtered through the actor's effective Team memberships and
 the Artifact's direct Team grants. The canonical Workflow library preserves

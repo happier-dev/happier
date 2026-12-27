@@ -657,8 +657,8 @@ export function projectWorkflowRunFailedStep(params: Readonly<{
     return !entry?.isFrame && node ? { name: node.label, ordinal: node.stepOrdinal ?? null } : null;
 }
 
-export function formatWorkflowRunStateLabel(state: WorkflowRunStateV1): string {
-    return describeWorkflowRunState(state).label;
+export function formatWorkflowRunStateLabel(run: Parameters<typeof describeWorkflowRunState>[0]): string {
+    return describeWorkflowRunState(run).label;
 }
 
 /**
@@ -1114,7 +1114,8 @@ export function isObservedCompletionTransition(params: Readonly<{
 }
 
 /** Use the Run summary to present a quiet outcome before its detail is opened: a skipped Run, or one whose answer never reached its chat. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'answerUndelivered' | 'skippedReason' | 'errorCode' | 'skippedSummary' | 'observedAgentTurns' | 'where' | 'hasFailedSteps'> | null | undefined, machineLabel?: string | null): string | null {
+    if (summary?.state === 'succeeded' && summary.hasFailedSteps) return null;
     if (summary?.answerUndelivered) return t('workflows.list.answerUndelivered');
     const skippedReason = summary?.skippedReason ?? summary?.errorCode;
     return summary?.state === 'skipped' && skippedReason != null

@@ -314,6 +314,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
       sessionId: preservedBoundedNfcString(191, 'Session ids'),
     }),
   ]))),
+  /** A succeeded Run has a failed step in the Home's invocation index. */
+  hasFailedSteps: z.optional(z.literal(true)),
   /** Whether the accepted definition has cleanup handlers. Older Runs may omit this fact. */
   hasCleanup: z.optional(z.boolean()),
   /** Server-indexed current review holds; omission means the operation did not read the count. */

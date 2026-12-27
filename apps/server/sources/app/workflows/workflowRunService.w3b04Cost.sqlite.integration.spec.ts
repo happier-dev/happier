@@ -863,6 +863,23 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
             expect(e2eeWithUsage.maxConcurrentWorkflowInvocationInTx).toBeLessThanOrEqual(1);
             expect(e2eeWithUsage.maxConcurrentInTx).toBe(e2eeOmitted.maxConcurrentInTx);
             expect(countReads(e2eeWithUsage.ops, "WorkflowRunInvocation")).toBe(countReads(e2eeOmitted.ops, "WorkflowRunInvocation"));
+            await db.automationRun.update({ where: { id: e2eeRunId }, data: { state: "succeeded", finishedAt: new Date() } });
+            await db.workflowRunInvocation.update({ where: { id: e2eeStepId }, data: { lifecycle: "failed" } });
+            const listMembership = async () => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v3/automations/runs/workflow-storage",
+                    headers: { "x-test-user-id": e2eeAccount.id },
+                    payload: { operation: "list", request: { runId: e2eeRunId, projection: "membership" }, pageByteLimit: 64_000 },
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json().runs;
+            };
+            expect(await listMembership()).toMatchObject([{ state: "succeeded", hasFailedSteps: true }]);
+            await db.workflowRunInvocation.update({ where: { id: e2eeStepId }, data: { lifecycle: "superseded" } });
+            const retried = await listMembership();
+            expect(retried).toMatchObject([{ state: "succeeded" }]);
+            expect(retried[0]).not.toHaveProperty("hasFailedSteps");
         });
     });
 });

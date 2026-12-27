@@ -205,7 +205,7 @@ type NarrowedWorkflowRunRow<S extends Prisma.AutomationRunSelect> = Omit<
     state: WorkflowRunState;
 };
 type WorkflowRunProjectionRow = NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect>;
-type WorkflowRunRow = WorkflowRunProjectionRow & { invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
+type WorkflowRunRow = WorkflowRunProjectionRow & { invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean; hasFailedSteps?: boolean };
 type WorkflowRunListRow = NarrowedWorkflowRunRow<typeof workflowRunListSelect>;
 type WorkflowRunListCapturedRow = Omit<WorkflowRunListRow, "workflowAcceptedSnapshotEnvelope">
     & { workflowAcceptedSnapshotEnvelope?: string | null; workflowDisplaySummaryEnvelope?: string | null; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
@@ -280,6 +280,7 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         ...(origin.kind === "automation" && row.automationScopeCaptured
             ? { automationScopeSessionId: row.automationScopeSessionId } : {}),
         state,
+        ...(row.hasFailedSteps ? { hasFailedSteps: true as const } : {}),
         ...(state === "skipped" && row.errorCode !== null && WorkflowSkippedReasonV1Schema.safeParse(row.errorCode).success
             ? { skippedReason: row.errorCode as WorkflowSkippedReasonV1 }
             : {}),
@@ -299,11 +300,23 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
     };
 }
 
+async function readSucceededRunsWithFailedStepsInTx(tx: Tx, rows: readonly { id: string; state: string }[]) {
+    const ids = rows.filter(row => row.state === "succeeded").map(row => row.id);
+    if (ids.length === 0) return new Set<string>();
+    const mixed = await tx.automationRun.findMany({
+        where: { id: { in: ids }, workflowInvocations: { some: { lifecycle: "failed" } } },
+        select: { id: true },
+    });
+    return new Set(mixed.map(row => row.id));
+}
+
 async function projectRunInTx(tx: Tx, row: NarrowedWorkflowRunRow<typeof workflowRunProjectionSelect>, viewerAccountId: string = row.accountId,
     attention?: ReadonlySet<string>): Promise<WorkflowRunSummaryV1> {
     const attentionIds = attention ?? await readWorkflowRunInvocationAttentionInTx(tx, [row.id]);
     const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, [row]);
-    return projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }, viewerAccountId);
+    const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, [row]);
+    return projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id),
+        frontierContinuationAvailable: continuation.has(row.id), hasFailedSteps: failedSteps.has(row.id) }, viewerAccountId);
 }
 
 async function loadAccountModeTx(tx: Tx, accountId: string, runId?: string): Promise<"plain" | "e2ee"> {
@@ -1783,8 +1796,10 @@ export async function getWorkflowRun(params: Readonly<{ accountId: string; runId
         const usageSummary = params.includeUsage === true && mode === "plain" && hasInvocations
             ? await readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
             : undefined;
+        const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, [row]);
         const runBase = projectRun({
             ...(row as WorkflowRunProjectionRow),
+            hasFailedSteps: failedSteps.has(row.id),
             invocationAttentionRequired: progress.attentionIds.has(row.id),
             frontierContinuationAvailable: continuation.has(row.id),
         }, params.accountId);
@@ -1868,6 +1883,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             const candidates = rows.slice(0, batchSize);
             const attentionIds = await readWorkflowRunInvocationAttentionInTx(tx, candidates.map(row => row.id));
             const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidates);
+            const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, candidates);
             const batchHasMore = rows.length > batchSize;
             const snapshots: DeliverySnapshot[] = candidates.map(row => {
                 const checkpointEnvelope = decodeStoredText(row.workflowCheckpointEnvelope, row.workflowCheckpointEnvelopeBytes);
@@ -1877,7 +1893,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
                 if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: params.accountId, runId: row.id } });
                 // Candidate progress uses the existing byte-paged invocation owner, so even
                 // a Run with many valid parallel inputs never exceeds a grouped snapshot page.
-                return { run: projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id) }, params.accountId), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope, resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
+                return { run: projectRun({ ...row, invocationAttentionRequired: attentionIds.has(row.id), frontierContinuationAvailable: continuation.has(row.id), hasFailedSteps: failedSteps.has(row.id) }, params.accountId), acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope!, checkpointEnvelope, resultEnvelope, invocations: [], hasOriginInputCandidates: row.workflowInvocations.length > 0 };
             });
             const bounded = appendBoundedPage({
                 existing: collected, existingBytes: collectedBytes, candidates: snapshots,
@@ -2172,7 +2188,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: batchSize + 1,
             select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly },
         }) as WorkflowRunListCapturedRow[];
-        const pageRows = rows.slice(0, batchSize);
+        const batchRows = rows.slice(0, batchSize);
+        const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, batchRows);
+        const pageRows = batchRows.map(row => ({ ...row, hasFailedSteps: failedSteps.has(row.id) }));
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
             projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
         // Hosted View observations share the public list and cursor without Workflow custody or keys.
@@ -2226,7 +2244,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         materialize: async ({ callerScope, readPageKeys, batch: firstBatch, triggerDispositions }) => {
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
-            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
+            let collected: Array<WorkflowRunListCapturedRow & { hasFailedSteps: boolean; workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
                 keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
                 invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
                 heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;

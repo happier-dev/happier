@@ -80,7 +80,7 @@ const StartedRunRow = React.memo(function StartedRunRow(
     props.run.state === 'running'
       ? describeWorkflowRunProgress(props.run.stepProgress)
       : null;
-  const state = formatWorkflowRunStateLabel(props.run.state);
+  const state = formatWorkflowRunStateLabel(props.run);
   const serverId = props.scope?.serverId ?? null;
   // When it started, in the meta column the event rows use, on the same shared clock.
   const startedAt = Date.parse(props.run.createdAt);

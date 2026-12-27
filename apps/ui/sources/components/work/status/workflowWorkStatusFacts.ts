@@ -4,7 +4,7 @@ import { t } from '@/text';
 import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
 export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
-    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep'>>;
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps'>>;
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
@@ -41,6 +41,7 @@ export function readWorkflowRunWorkStatusFacts(
         : context.approvalOnly ? t('approvals.waitingForYou')
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
+    const outcome = summary.hasFailedSteps && state === 'succeeded' ? 'completed_with_failures' : context.outcome;
     return {
         workflowCustodyState: summary.workflowCustodyState,
         ...context,
@@ -48,7 +49,8 @@ export function readWorkflowRunWorkStatusFacts(
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
         inAttentionWindow,
-        word: context.word ?? attentionWord
+        outcome,
+        word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
             ?? t(`workflows.runState.${state}`),

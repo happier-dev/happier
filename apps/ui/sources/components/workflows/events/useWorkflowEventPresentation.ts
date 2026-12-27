@@ -283,7 +283,7 @@ export function useWorkflowEventPresentation(
       }
       case 'run': {
         const workflow = executionSource === null ? workflowName ?? t('workflows.events.someWorkflow') : executionTitle!;
-        const result = fact.coverage === 'retained_cause' ? null : formatWorkflowRunStateLabel(fact.state);
+        const result = fact.coverage === 'retained_cause' ? null : formatWorkflowRunStateLabel(fact);
         // The row is named by its workflow (lab events-A, "Nightly dependency check"); the line under it says how it
         // ended, or that it needs you, and where a retained native cause ran. A long name truncates; the outcome never does (F3).
         const outcome = result ?? t(fact.event === 'needs_attention' ? 'workflows.events.needsYouLine' : 'workflows.events.finishedLine');
