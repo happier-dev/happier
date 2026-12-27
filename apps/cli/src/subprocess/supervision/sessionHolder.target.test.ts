@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { ensureManagedGuestSessionHolder } from '@happier-dev/cli-common/machines/managed';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { bindHostedSessionId, readHostedSessionScope, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -17,9 +18,11 @@ import { prepareForkSessionBirth } from '@/session/actions/lifecycle/fork/prepar
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
+import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { assertSessionTargetArtifactsCurrent } from '@/test-setup';
+import { createDeferred } from '@/testkit/async/deferred';
 
-import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, SessionHolderChild, spawnSessionHolderChild, type SessionHolderTarget } from './sessionHolder';
 import { readSessionTargetHolderArtifacts } from './sessionHolderTargetArtifacts';
 import { prepareTargetAgentLaunch } from './sessionTargetRelay';
 
@@ -267,6 +270,58 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         await expect(stat(environmentPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(JSON.stringify([provider.commands, provider.channelArguments])).not.toContain('selected-secret');
     }, 60_000);
+
+    it('returns the placed command startup refusal when its deadline fires before launch settles', async () => {
+        const provider = localTarget(directory, holderExecutable!);
+        const launch = createDeferred<Awaited<ReturnType<SessionHolderTarget['exec']>>>();
+        const refusal = new Error('Guest launch refused');
+        let failure: unknown;
+        void execFileWithDeadline(process.execPath, ['-e', ''], {
+            cwd: directory,
+            timeout: 0,
+            spawnChild: (command, args) => spawnSessionHolderChild({ executablePath: holderExecutable!, command,
+                args, cwd: directory, socketPath: join(directory, 'deadline-refused.sock'),
+                target: { ...provider.target, exec: () => launch.promise } }),
+            terminateOnAbort: child => {
+                const termination = terminateProcessTree(child, { graceMs: 0 });
+                launch.reject(refusal);
+                return termination;
+            },
+        }).catch(error => { failure = error; });
+
+        await expect.poll(() => failure).toBe(refusal);
+    });
+
+    it('reports an unconfirmed stop when the live placed command cannot be reached', async () => {
+        const provider = localTarget(directory, holderExecutable!);
+        let online = true;
+        const target = { ...provider.target, openChannel: (argv: readonly string[]) => {
+            if (online) return provider.target.openChannel(argv);
+            const channel = new PassThrough();
+            queueMicrotask(() => channel.destroy());
+            return channel;
+        } };
+        const child = spawnSessionHolderChild({ executablePath: holderExecutable!, command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1_000)'], cwd: directory, socketPath: join(directory, 'stop-disconnected.sock'), target });
+        await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+        try {
+            const disconnected = new Promise<void>(resolve => child.once('holderDisconnected', resolve));
+            online = false;
+            provider.channels[0]!.kill('SIGKILL');
+            await disconnected;
+            let failure: unknown;
+            void terminateProcessTree(child, { graceMs: 0 }).catch(error => { failure = error; });
+            await expect.poll(() => failure).toMatchObject({ code: 'plugin_exec_termination_incomplete', cause: 'holder_disconnected' });
+            expect(isAlive(child.remoteAgentPid!)).toBe(true);
+        } finally {
+            online = true;
+            // These are PIDs created by the local guest fixture. Cleanup cannot depend on the Stop path under test.
+            for (const pid of [child.remoteAgentPid, child.holderPid]) {
+                if (pid !== undefined && isAlive(pid)) process.kill(pid, 'SIGKILL');
+            }
+            for (const channel of provider.channels) channel.kill('SIGKILL');
+        }
+    });
 
     it('a dropped channel mid-turn reattaches with no gap or duplicate; Stop ends the Agent group through the holder', async () => {
         const { target, channels } = localTarget(directory, holderExecutable!);

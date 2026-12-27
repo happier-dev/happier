@@ -866,16 +866,28 @@ export class SessionHolderChild extends HolderProcess {
             return;
         }
         if (this.exitSeen) return;
-        const exited = new Promise<void>(resolve => this.once('exit', () => resolve()));
-        await this.request({ op: 'signal', signal: holderSignalName(options.firstSignal ?? 'SIGTERM') });
+        const { promise: stopped, resolve: observeStop } = Promise.withResolvers<void>();
+        this.once('exit', observeStop);
+        // A refused startup closes the child without an exit event.
+        this.once('close', observeStop);
         let timer: NodeJS.Timeout | undefined;
-        const graceElapsed = new Promise<'grace'>(resolve => { timer = setTimeout(() => resolve('grace'), options.graceMs); });
         try {
-            if (await Promise.race([exited, graceElapsed]) === 'grace') {
-                await this.request({ op: 'signal', signal: 'KILL' });
-                await exited;
+            await this.request({ op: 'signal', signal: holderSignalName(options.firstSignal ?? 'SIGTERM') });
+            if (this.exitSeen) return;
+            const graceElapsed = new Promise<'grace'>(resolve => { timer = setTimeout(() => resolve('grace'), options.graceMs); });
+            if (await Promise.race([stopped, graceElapsed]) === 'grace') {
+                const reply = await this.request({ op: 'signal', signal: 'KILL' });
+                if (reply.ok !== true && !this.exitSeen) {
+                    throw new PluginError({ code: 'plugin_exec_termination_incomplete',
+                        message: 'Plugin process termination could not be verified', retryable: true }, { cause: reply.error });
+                }
+                await stopped;
             }
-        } finally { clearTimeout(timer); }
+        } finally {
+            clearTimeout(timer);
+            this.off('exit', observeStop);
+            this.off('close', observeStop);
+        }
     }
 
     /**
