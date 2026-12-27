@@ -1946,7 +1946,7 @@ describe('authenticated finite Project Action owner', () => {
             });
             let refreshed: ReturnType<typeof h.operationRuntime.handlers.getV2>;
             try {
-                await h.operationRuntime.handlers.getV2({ operationId: operation.operationId });
+                void h.operationRuntime.handlers.getV2({ operationId: operation.operationId, waitForTerminal: true, includeSetupReview: true }).catch(() => undefined);
                 await olderRead.promise;
                 expect(await h.rememberSetup(expectedEffectDigest)).toMatchObject({ status: 'updated' });
                 refreshed = h.operationRuntime.handlers.getV2({ operationId: operation.operationId, refreshSetupReview: true });
@@ -3806,7 +3806,7 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.spawned).toHaveLength(1);
         expect(h.runtime.workerAdmission.dependencies()).toMatchObject([{ operationId: 'operation-2', state: 'setup' }]);
         await h.rememberSetup(pending!.setupReview!.reviewedEffectDigest);
-        expect(await h.operationRuntime.handlers.getV2({ operationId: 'operation-2' }))
+        expect(await h.operationRuntime.handlers.getV2({ operationId: 'operation-2', refreshSetupReview: true }))
             .toMatchObject({ kind: 'found', operation: { operationId: 'operation-2' } });
         await expect.poll(() => {
             const snapshot = h.operationRuntime.store.get(scope, 'operation-2');
@@ -3954,7 +3954,7 @@ describe('authenticated finite Project Action owner', () => {
         }));
         // Consume the actual public observation boundary's rejection on RED;
         // the deciding fact is whether its original retained operation settles.
-        const inspection = await h.operationRuntime.handlers.getV2({ operationId: 'operation' }).catch(error => ({
+        const inspection = await h.operationRuntime.handlers.getV2({ operationId: 'operation', refreshSetupReview: true }).catch(error => ({
             refreshError: error instanceof Error && 'code' in error ? error.code : 'unknown',
         }));
         await expect.poll(() => {
