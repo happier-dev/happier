@@ -1,3 +1,4 @@
+import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -124,6 +125,8 @@ export interface DecryptedArtifactBase {
     sessions?: string[];  // Optional array of session IDs linked to this artifact
     draft?: boolean;      // Optional draft flag - hides artifact from visible list when true
     body?: ArtifactBodyV1 | null;  // Only loaded when viewing full artifact
+    /** Target-bound public read for Session presentation only. */
+    embeddedPublicApproval?: ApprovalRequestPublicRead;
     provenance?: ArtifactRevisionProvenanceV1;
     /** The one Account the Home saw write this content. Exact reads only. */
     bodyWrittenBy?: string;

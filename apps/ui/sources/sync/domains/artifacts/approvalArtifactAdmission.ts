@@ -198,7 +198,7 @@ export type OpenApprovalInboxAdmission = Readonly<
 /** An approved built-in request needs its body to tell whether this App may still carry it out. */
 export function hasOpenApprovalInboxCandidate(artifact: DecryptedArtifact): boolean {
     const header = artifact.header;
-    return artifact.draft !== true && (header?.approvalStatus === 'approved' && header.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn
+    return !artifact.embeddedPublicApproval && artifact.draft !== true && (header?.approvalStatus === 'approved' && header.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn
         || header?.approvalStatus === 'open' && typeof header.kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(header.kind));
 }
 

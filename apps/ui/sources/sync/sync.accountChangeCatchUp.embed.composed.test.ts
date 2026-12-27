@@ -277,6 +277,8 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
             replayPlacement: { serverId: 'daemon-local-profile', machineId: 'fixture-machine', defaultSessionId: 'embed' },
             summary: 'Update this lead’s stage?',
+            automaticChecks: { phase: 'consent', humanApprovalRequired: true, selectionStatus: 'ready',
+                subjects: [], notices: [], selected: [], consents: [], runs: [], results: [] },
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId: 'embed', starterDepth: 0, turnDepth: 0 },
                 accountId: ACCOUNT_ID, serverId: 'daemon-local-profile', machineId: 'fixture-machine', sessionId: 'embed',
@@ -388,10 +390,19 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         });
         else expect(state.getState().artifacts['embed-approval']).toBeUndefined();
         const { listOpenApprovalArtifactsForSession } = await import('./domains/artifacts/approvalArtifacts');
-        const selected = listOpenApprovalArtifactsForSession(Object.values(state.getState().artifacts), {
+        const selected = listOpenApprovalArtifactsForSession(Object.values(state.getState().artifactApprovalArtifactsBySessionId.embed ?? {}), {
             serverId: 'http://localhost:53288', sessionId: 'embed',
         });
         expect(selected.map(entry => entry.artifact.id)).toEqual(approvalGranted ? ['embed-approval'] : []);
+        if (approvalGranted) {
+            expect(selected[0]?.approval).toMatchObject({ automaticChecks: { phase: 'consent' } });
+            const artifact = state.getState().artifacts['embed-approval'];
+            expect(artifact.body).toBeUndefined();
+            expect(artifact.embeddedPublicApproval).toMatchObject({ automaticChecks: { phase: 'consent' } });
+            expect(artifact.embeddedPublicApproval).not.toHaveProperty('automaticChecks.subjects');
+            const { readAdmittedApprovalArtifactBody } = await import('./domains/artifacts/approvalArtifactAdmission');
+            expect(readAdmittedApprovalArtifactBody(state.getState().artifacts['embed-approval'])?.parsed).toBeNull();
+        }
         if (approvalGranted) {
             const { getCurrentAuth, setCurrentAuth } = await import('@/auth/context/currentAuth');
             const previousAuth = getCurrentAuth();

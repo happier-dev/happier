@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ServerFetch } from '@/sync/http/client';
@@ -39,7 +40,7 @@ describe('embedded Session approval projection', () => {
             const result = actionId === 'approval.request.list'
                 ? { items: [{ artifactId: 'approval-1', status: 'open', actionId: 'action.invoke', summary: approval.summary,
                     sessionId: 'session-1', serverId: 'https://home.test', updatedAtMs: 11,
-                    ...(body.input?.includeRequests ? { request: approval } : {}) }], nextCursor: null,
+                    ...(body.input?.includeRequests ? { request: projectApprovalRequestForPublicRead(approval) } : {}) }], nextCursor: null,
                     queryPlan: { kind: 'approval_artifact_header_scan', backingStore: 'ArtifactStore',
                         boundedBy: 'ArtifactStore source exhaustion', serverLimit: 100, hydratedTranscripts: false } }
                 : { artifactId: 'approval-1', request: approval, queryPlan: { kind: 'approval_artifact_id_lookup',
@@ -59,7 +60,7 @@ describe('embedded Session approval projection', () => {
         ]);
         expect(artifacts).toMatchObject([{ id: 'approval-1', title: approval.summary, sessions: ['session-1'],
             header: { kind: 'approval_request.v1', approvalStatus: 'open', actionId: 'action.invoke', sessionId: 'session-1' },
-            body: JSON.stringify(approval), isDecrypted: true }]);
+            embeddedPublicApproval: projectApprovalRequestForPublicRead(approval), isDecrypted: true }]);
     });
 
     it('drops rows that are not bound to the mounted Session', async () => {
@@ -91,7 +92,7 @@ describe('embedded Session approval projection', () => {
             v: 1, actionId: decodeURIComponent(path.slice('/v1/actions/'.length)), execution: { ok: true, result:
                 path.endsWith('/approval.request.list')
                     ? { items: [{ artifactId: 'target-approval', status: 'open', actionId: 'action.invoke',
-                        summary: approval.summary, sessionId: 'session-1', updatedAtMs: 11, request: approval }], nextCursor: null,
+                        summary: approval.summary, sessionId: 'session-1', updatedAtMs: 11, request: projectApprovalRequestForPublicRead(approval) }], nextCursor: null,
                         queryPlan: { kind: 'approval_artifact_header_scan', hydratedTranscripts: false } }
                     : { artifactId: 'target-approval', request: approval, queryPlan: { kind: 'approval_artifact_id_lookup',
                         backingStore: 'ArtifactStore', boundedBy: 'approval artifact id', hydratedTranscripts: false } } },
@@ -100,11 +101,11 @@ describe('embedded Session approval projection', () => {
             accountId: 'account-1', sessionId: 'session-1' });
         expect(artifacts).toMatchObject([{ id: 'target-approval',
             header: { kind: 'target_action_approval.v1', qualifiedActionId: approval.qualifiedActionId },
-            body: JSON.stringify(approval), sessions: ['session-1'] }]);
+            embeddedPublicApproval: projectApprovalRequestForPublicRead(approval), sessions: ['session-1'] }]);
         // The public read is bound to this Home and Session. A daemon's private
         // profile name is not a browser alias, nor a reason to hide this card.
         expect(listOpenApprovalArtifactsForSession(artifacts, { serverId: 'https://home.test', sessionId: 'session-1' }))
-            .toMatchObject([{ artifact: { id: 'target-approval' }, approval }]);
+            .toMatchObject([{ artifact: { id: 'target-approval' }, approval: projectApprovalRequestForPublicRead(approval) }]);
         expect(listOpenApprovalArtifactsForSession(artifacts, { serverId: 'https://other-home.test', sessionId: 'session-1' }))
             .toEqual([]);
         expect(listOpenApprovalArtifactsForSession(artifacts, { serverId: 'https://home.test', sessionId: 'session-2' }))

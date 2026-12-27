@@ -1,7 +1,5 @@
-import { APPROVAL_ARTIFACT_KINDS_V1, buildApprovalRequestArtifactHeaderV1,
-    buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import type { ServerFetch } from '@/sync/http/client';
 import { executeApiTokenAction } from '@/sync/ops/actions/apiTokenActionTransport';
 
@@ -40,22 +38,22 @@ export async function fetchEmbedSessionApprovalArtifacts(input: Readonly<{
     } while (cursor);
 
     const artifacts = items.map((item): DecryptedArtifact | null => {
-        const builtIn = StoredApprovalRequestSchema.safeParse(item.request);
-        const projected = builtIn.success ? {
-            approval: builtIn.data,
-            header: buildApprovalRequestArtifactHeaderV1(builtIn.data, { legacyServerId: input.serverId }),
-            kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn,
-        } : (() => {
-            const targetAction = StoredTargetActionApprovalRequestV1Schema.safeParse(item.request);
-            return targetAction.success ? {
-                approval: targetAction.data,
-                header: buildTargetActionApprovalArtifactHeaderV1(targetAction.data),
-                kindHint: APPROVAL_ARTIFACT_KINDS_V1.targetAction,
-            } : null;
-        })();
-        if (!projected) return null;
-        const { approval, header, kindHint } = projected;
-        if (header.sessionId !== input.sessionId) return null;
+        const parsed = ApprovalRequestPublicReadSchema.safeParse(item.request);
+        if (!parsed.success || parsed.data.status !== 'open') return null;
+        const approval = parsed.data;
+        // The authorized list has already admitted the stored body and bound
+        // this row to the mounted Session.
+        const kindHint = 'kind' in approval ? APPROVAL_ARTIFACT_KINDS_V1.targetAction : APPROVAL_ARTIFACT_KINDS_V1.builtIn;
+        const header = {
+            v: 1,
+            kind: kindHint,
+            title: approval.summary,
+            approvalStatus: approval.status,
+            sessionId: input.sessionId,
+            sessions: [input.sessionId],
+            serverId: input.serverId,
+            ...('kind' in approval ? { qualifiedActionId: approval.qualifiedActionId } : { actionId: approval.actionId }),
+        };
         return {
             id: item.artifactId,
             sourceServerId: input.serverId,
@@ -65,12 +63,10 @@ export async function fetchEmbedSessionApprovalArtifacts(input: Readonly<{
             ownerAccountId: input.accountId,
             publicAudience: 'none',
             header,
-            rawHeader: header,
             title: approval.summary,
             sessions: [input.sessionId],
-            body: JSON.stringify(approval),
+            embeddedPublicApproval: approval,
             headerVersion: 1,
-            bodyVersion: 1,
             seq: 0,
             createdAt: approval.createdAtMs,
             updatedAt: approval.updatedAtMs,
