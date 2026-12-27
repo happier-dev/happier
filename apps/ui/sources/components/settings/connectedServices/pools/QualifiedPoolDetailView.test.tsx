@@ -788,6 +788,41 @@ describe('QualifiedPoolDetailView', () => {
         expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ group, account: expect.objectContaining({ accountId: 'backup' }) }));
     });
 
+    it.each([
+        ['switch_or_wait', 'connectedServicesPool.leadExpiryFirst'],
+        ['off', 'connectedServices.detail.groupDetail.recoveryModeOffSubtitle'],
+        ['wait_until_reset', 'connectedServices.detail.groupDetail.recoveryModeWaitUntilResetSubtitle'],
+    ] as const)('shows the expiry-first pool summary with %s recovery', async (recoveryMode, expected) => {
+        const { screen } = await renderPoolDetail({
+            policy: policy({ strategy: 'expiry_first', autoSwitch: true, recoveryMode }),
+            members: [
+                ...createGroup().members,
+                { ref: accountRef('spare'), priority: 300, enabled: true, state: {} },
+            ],
+        }, { memberQuotaByAccountId: quota({
+            work: snapshot('work', [{ id: '5h', label: '5-hour', left: 0, resetsInMs: 2 * 60 * MIN }]),
+            backup: snapshot('backup', [{ id: '5h', label: '5-hour', left: 20, resetsInMs: 30 * MIN }]),
+            spare: snapshot('spare', [{ id: '5h', label: '5-hour', left: 90, resetsInMs: 60 * MIN }]),
+        }) });
+        expect(itemProps(screen, 'connected-services-pool-detail:summary').description).toContain(expected);
+    });
+
+    it('offers to switch to a connected backup and hides the shortcut when every backup is signed out', async () => {
+        const members = [...createGroup().members, { ref: accountRef('spare'), priority: 300, enabled: true, state: {} }];
+        const accounts = ACCOUNTS.map(account => account.ref.accountId === 'backup'
+            ? { ...account, status: 'needs_reauth' as const } : account);
+        const { screen, group } = await renderPoolDetail({ members }, { accounts });
+        await pressRow(screen, 'connected-services-pool-detail:now:switch');
+        expect(setActiveAccount).toHaveBeenCalledWith(expect.objectContaining({ group, account: accountRef('spare') }));
+        await screen.unmount();
+
+        const signedOut = await renderPoolDetail({ members }, {
+            accounts: accounts.map(account => account.ref.accountId === 'spare'
+                ? { ...account, status: 'needs_reauth' as const } : account),
+        });
+        expect(signedOut.screen.findByTestId('connected-services-pool-detail:now:switch')).toBeNull();
+    });
+
     it('does not claim a since time the pool has not tied to the active member', async () => {
         const { screen } = await renderPoolDetail({ activeSince: null });
         expect(screen.getTextContent()).toContain('connectedServicesPool.using(name=Work workspace)');

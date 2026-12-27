@@ -94,6 +94,7 @@ it.each([
     { surface: 'unknown Session', initialReads: 12, canWiden: false },
 ] as const)('limits $surface quota reads to its shown scope', async ({ surface, initialReads, canWiden }) => {
     const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { ConnectedServiceAuthGroupPolicyV2Schema } = await import('@happier-dev/protocol/connect/connected-service-schemas');
     const { buildProviderAccountUsageRecordId } = await import('@happier-dev/protocol/connect/account-usage-primitives');
     const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contribution-identity');
     const { connectedServiceProfileKey } = await import('@/sync/domains/connectedServices/connectedServiceProfilePreferences');
@@ -111,8 +112,14 @@ it.each([
         const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId };
         const seed = quotaTestProviderUsageSnapshot(now);
         const recordKey = { ...seed.recordKey, providerId: 'codex', accountSubjectId: accountId };
-        const meters = index === 0 ? [{ ...seed.meters[0]!, used: 80, remainingPct: 20,
-            resetsAt: observedAtMs + 50_000, windowDurationMs: 100_000 }] : seed.meters;
+        const activeMeter = { ...seed.meters[0]!, used: 80, remainingPct: 20,
+            resetsAt: observedAtMs + 50_000, windowDurationMs: 100_000 };
+        const backupMeters = [
+            { ...activeMeter, used: 70, remainingPct: 30, resetsAt: observedAtMs + 30_000 },
+            { ...activeMeter, used: 10, remainingPct: 90, resetsAt: observedAtMs + 60_000 },
+        ];
+        const backupMeter = surface === 'known Session' ? backupMeters[index - 1] : undefined;
+        const meters = index === 0 ? [activeMeter] : backupMeter ? [backupMeter] : seed.meters;
         const reading = { ...seed, recordKey, recordId: buildProviderAccountUsageRecordId(recordKey), providerId: 'codex',
             accountSubject: { kind: 'providerSubject' as const, id: accountId }, subscription, observedAtMs, meters };
         return { ref, reading };
@@ -140,11 +147,22 @@ it.each([
                 sources: [{ ref: account.ref, bindingKind: 'account' }] }) : new Response(null, { status: 404 });
         });
         storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
+        const target = accounts[0]!.ref;
+        const group = {
+            v: 1, ref: { service: target.service, groupId: 'work' }, displayName: 'Work pool',
+            policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ strategy: 'expiry_first', autoSwitch: true }),
+            activeConnectedAccountId: target.accountId, incarnation: 'work-pool', generation: 1,
+            runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
+            members: accounts.slice(0, 3).map(({ ref }, index) => ({
+                v: 1, connectedAccountId: ref.accountId, priority: (index + 1) * 100,
+                enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+            })),
+        };
         storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
+            connectedAccountGroupsV4: surface === 'known Session' ? [group] : [],
             connectedAccountsV4: accounts.map(({ ref }) => ({ ref, status: 'connected', authenticationModeId: 'manual',
                 revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz',
                 configurationReady: false, configurationRevision: null, scopes: [] })) }));
-        const target = accounts[0]!.ref;
         const serviceKey = buildQualifiedPluginContributionKey(target.service);
         const { serverId } = getActiveServerSnapshot();
         const accountId = storage.getState().profile.id;
@@ -164,7 +182,7 @@ it.each([
                     quotaReadFailure={surface === 'Session with a quota read failure' ? {} : undefined}
                     metadata={surface === 'known Session' ? {
                         connectedServices: { v: 2, bindingsByServiceId: {
-                            [serviceKey]: { source: 'connected', selection: 'profile', profileId: target.accountId },
+                            [serviceKey]: { source: 'connected', selection: 'group', groupId: 'work', profileId: target.accountId },
                         } },
                     } : null} />}
         </ModalProvider></InjectedAuthProvider>;
@@ -173,6 +191,21 @@ it.each([
         await vi.waitFor(() => expect(facts().filter(row => row.subscription?.renewal === 'on').length).toBeGreaterThanOrEqual(initialReads));
         await flushHookEffects();
         expect.soft(quotaHome.read, `${surface} quota reads before explicit widening`).toHaveBeenCalledTimes(initialReads);
+        if (surface === 'known Session') {
+            const { t } = await import('@/text');
+            expect(screen.findHostByTestId('usage-popover-next-move')).toBeTruthy();
+            expect(screen.getTextContent()).toContain(t('connectedServicesPool.leadExpiryFirst'));
+            for (const [recoveryMode, key] of [
+                ['off', 'connectedServices.detail.groupDetail.recoveryModeOffSubtitle'],
+                ['wait_until_reset', 'connectedServices.detail.groupDetail.recoveryModeWaitUntilResetSubtitle'],
+            ] as const) {
+                await act(async () => {
+                    storage.getState().applyProfile(AccountProfileSchema.parse({ ...storage.getState().profile,
+                        connectedAccountGroupsV4: [{ ...group, policy: { ...group.policy, recoveryMode } }] }));
+                });
+                expect(screen.getTextContent()).toContain(t(key));
+            }
+        }
         if (canWiden) {
             expect.soft(readSavedUsage()?.entries, 'the scoped observer preserves the Account snapshot').toEqual(savedEntries);
             expect(screen.findByTestId('usage-popover-all-accounts')).toBeTruthy();

@@ -39,7 +39,7 @@ import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedA
 import type { UseQualifiedConnectedAccountGroupsResult } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { formatResetCountdown } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { resolveQuotaMeterTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
-import { getPoolStrategyPresentation, isPoolUsageLimitSwitchEnabled, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
+import { describePoolNextMove, getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import {
     poolMemberSelector,
     poolMemberTarget,
@@ -592,7 +592,6 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
         nowTitle = group.activeSince
             ? t('connectedServicesPool.usingSince', { name: activeName, time: formatAsOfTime(group.activeSince.atMs, now) })
             : t('connectedServicesPool.using', { name: activeName });
-        const lead = getPoolStrategyPresentation(group.policy.strategy).lead;
         if (onlyOneOn) {
             nowDetail = t('connectedServicesPool.onlyOneOn', { name: activeName });
             if (firstOff) {
@@ -603,12 +602,8 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
                     testID: `${TEST_ID}:now:turn-on`,
                 };
             }
-        } else if (group.policy.strategy === 'manual') {
-            nowDetail = t('connectedServicesPool.manualStays', { name: activeName });
-        } else if (!isPoolUsageLimitSwitchEnabled(group.policy)) {
-            nowDetail = `${lead ?? ''} ${t('connectedServicesPool.fallbackOff', { name: activeName })}`.trim();
         } else {
-            nowDetail = `${lead ?? ''} ${t('connectedServicesPool.fallbackDescription')}`.trim();
+            nowDetail = describePoolNextMove(group.policy, activeName);
         }
         if (!nowAction && nextMember && nextName && fallbackControlsEnabled) {
             // Switch now = the pool's one active-member writer; it moves new turns, it does not claim

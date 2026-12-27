@@ -10,7 +10,7 @@ import { summarizeConnectedServiceQuotaCredits } from '@happier-dev/protocol/con
 import { mergeComparableQuotaWindows, readComparableQuota as readComparable, type ComparableQuotaReading as ComparableReading } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectLeastRemainingQuotaMeter } from '@/sync/domains/connectedServices/deriveQuotaUtilizationPct';
 import { deriveAccountHealth, type AccountHealth } from '@/sync/domains/connectedServices/deriveAccountHealth';
-import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
+import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { projectConnectedServiceQuotaSnapshotForLimitSelection } from '@/sync/domains/connectedServices/projectConnectedServiceQuotaSnapshotForLimitSelection';
 
 export type PoolQuotaSnapshot = Pick<ConnectedServiceQuotaSnapshotV1, 'meters' | 'fetchedAt' | 'staleAfterMs' | 'state'>;
@@ -206,11 +206,14 @@ export function derivePoolUsage(input: Readonly<{
 export function resolvePoolManualSwitchSuggestion(input: Readonly<{
     activeAccountId: string | null;
     members: ReadonlyArray<Readonly<{ accountId: string; enabled: boolean; priority: number }>>;
-    memberByAccountId: Readonly<Record<string, Pick<PoolMemberUsageState, 'room'>>>;
+    memberByAccountId: Readonly<Record<string, Pick<PoolMemberUsageState, 'room' | 'credentialStatus'>>>;
 }>): string | null {
     const candidates = [...input.members]
-        .filter((member) => member.enabled && member.accountId !== input.activeAccountId
-            && input.memberByAccountId[member.accountId]?.room !== 'waiting')
+        .filter((member) => {
+            const state = input.memberByAccountId[member.accountId];
+            return member.enabled && member.accountId !== input.activeAccountId && state?.room !== 'waiting'
+                && !isConnectedAccountSignedOut(state?.credentialStatus);
+        })
         .sort((left, right) => left.priority - right.priority || left.accountId.localeCompare(right.accountId));
     return candidates[0]?.accountId ?? null;
 }
