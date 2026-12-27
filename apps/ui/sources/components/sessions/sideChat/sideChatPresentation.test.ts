@@ -43,6 +43,24 @@ describe('Side Chat presentation', () => {
         expect(presentation.read()).toMatchObject([{ address: a, recordRef: record }]);
     });
 
+    it('keeps the record the Session is about while another device holds its route', async () => {
+        const saved = { kind: 'workflow-definition', id: 'saved' };
+        const other = { kind: 'workflow-definition', id: 'other' };
+        const openOther = (presentation: ReturnType<typeof createSideChatPresentation>) => presentation.openExisting(a, other, {
+            isCurrent: () => true,
+            resolve: async () => null,
+            claim: async () => ({ status: 'unavailable', reason: 'route_claim_refused' }),
+            readSavedRecord: () => saved,
+        });
+        const fresh = createSideChatPresentation(home, true);
+        await openOther(fresh);
+        expect(fresh.read()).toMatchObject([{ address: a, recordRef: saved }]);
+        const open = createSideChatPresentation(home, true);
+        open.open(a, saved);
+        await openOther(open);
+        expect(open.read()).toMatchObject([{ address: a, recordRef: saved }]);
+    });
+
     it('refuses another Home and keeps only one window per Session, in focus order', () => {
         const presentation = createSideChatPresentation(home, true);
         expect(presentation.open({ ...a, serverId: 'other-home' })).toBe(false);

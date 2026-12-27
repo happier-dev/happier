@@ -293,7 +293,11 @@ export function createSideChatPresentation(
             }
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
-            if (isSideChatOpenPresented(result)) presentation.open(target, recordRef ?? (existing ? undefined : request.readSavedRecord?.(target)));
+            if (isSideChatOpenPresented(result)) {
+                const savedRecord = existing ? existing.recordRef : request.readSavedRecord?.(target);
+                // Without the route the Session stays about its own record; the named one was not taken.
+                presentation.open(target, result.status === 'applied' ? recordRef ?? savedRecord : savedRecord ?? recordRef);
+            }
             return result;
         },
         updateRecordPin(sessionId: string, recordRef: CurrentUiContextRecordRef | undefined) {
