@@ -166,7 +166,16 @@ test('capture composes CDP events and retains original or visibly unproven attri
         // OS/CDP boundary simulation: the renderer clock is sampled 15.827s
         // later than Performance.Timestamp, without spending that wall time.
         if (message.method === 'Runtime.evaluate' && message.params.expression === 'Date.now()') rendererClockRequests++;
+        const paintLimit = message.method === 'Runtime.evaluate' && message.params.expression.includes('session-list-item-')
+          && /const deadline = performance\.now\(\) \+ (\d+)/.exec(message.params.expression);
+        if (paintLimit) {
+          // The page answers a paint mark when the row stands, or null at its limit.
+          const waitMs = Math.max(0, contentAt - Date.now()), limitMs = Number(paintLimit[1]);
+          setTimeout(() => send({ id: message.id, result: { result: { value: waitMs <= limitMs ? waitMs + 5 : null } } }), Math.min(waitMs, limitMs));
+          return;
+        }
         if (message.method === 'Runtime.evaluate') result = { result: { value: message.params.expression === 'Date.now()' ? epoch + rendererDelayMs
+          : message.params.expression === 'performance.timeOrigin' ? epoch
           : message.params.expression === 'location.href' ? 'http://app.test/'
           : message.params.expression === 'document.visibilityState' ? 'visible'
           : message.params.expression.includes('app-rail') ? true
@@ -331,7 +340,7 @@ test('capture composes CDP events and retains original or visibly unproven attri
     await t.test('counts 304 transfer but zero body in the route census', async () => {
       const { flows: { revisit } } = await runLive({
         cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
-        flows: 'revisit', requests: true, 'quiet-ms': 0,
+        session: 'fixture', flows: 'revisit', requests: true, 'quiet-ms': 0,
       });
       assert.equal(revisit.status, 'ok');
       const profile = 'GET /v1/account/profile';
@@ -356,8 +365,22 @@ test('capture composes CDP events and retains original or visibly unproven attri
           assert.ok(flows[flow].readyMs < 700, flow);
           assert.ok(flows[flow][first] >= 700, flow);
         }
+        for (const flow of ['cold', 'revisit']) {
+          const { navigationStartMs, firstSessionRowPaintMs } = flows[flow].adeSample;
+          assert.ok(firstSessionRowPaintMs > navigationStartMs, flow);
+        }
       } finally {
         contentHeldMs = 0;
+      }
+    });
+    await t.test('a load without a Session is not measured as an opened Home', async () => {
+      const { flows } = await runLive({
+        cdp: `http://127.0.0.1:${server.address().port}`, ui: 'http://app.test', server: 'http://app.test',
+        flows: 'cold,revisit', 'quiet-ms': 0,
+      });
+      for (const flow of ['cold', 'revisit']) {
+        assert.equal(flows[flow].status, 'failed', flow);
+        assert.match(flows[flow].reason, /--session/, flow);
       }
     });
     await t.test('rejects a painted Home frame when the required Session row never arrives', async () => {

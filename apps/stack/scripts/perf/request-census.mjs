@@ -983,15 +983,22 @@ async function runAttached(options, cdp) {
     return { quiet: await rec.quiet(quietMs, maxMs, options) };
   };
   const bootMs = Number(options['boot-ms'] ?? 600000);
-  // The frame can stand long before the Sessions: with a Session fixture, the first usable row is timed on the same clock.
+  // The frame can stand long before the Sessions, so a measured load needs a Home with a Session and ends at its first usable row.
   const load = async (requireSessionRow = true) => {
+    if (requireSessionRow && !options.session) throw new Error('--session is required: the frame alone is not an opened Home');
     const t0 = Date.now();
     await cdp.send('Page.navigate', { url: appUrl });
     if (await waitFor(cdp, `${visible('app-rail')} || ${visible('app-shell-column:sessions')}`, bootMs) === null) throw new Error('app shell did not render');
     const readyMs = Date.now() - t0;
-    const rowMs = options.session ? await waitFor(cdp, FIRST_SESSION, maxMs) : null;
-    if (options.session && rowMs === null && requireSessionRow) throw new Error('first usable Session row did not render');
-    return { readyMs, ...(rowMs === null ? {} : { firstSessionMs: Date.now() - t0 }), ...(await settle()) };
+    if (!requireSessionRow) {
+      if (options.session) await waitFor(cdp, FIRST_SESSION, maxMs);
+      return settle();
+    }
+    const painted = await waitForPaint(cdp, paintMark(FIRST_SESSION, maxMs), maxMs);
+    if (painted === null) throw new Error('first usable Session row did not render');
+    const firstSessionMs = Date.now() - t0;
+    const navigationStartMs = await evaluate(cdp, 'performance.timeOrigin');
+    return { readyMs, firstSessionMs, adeSample: { navigationStartMs, firstSessionRowPaintMs: navigationStartMs + painted }, ...(await settle()) };
   };
   const turnEnd = async (maxTurnMs, answer) => {
     const started = await waitFor(cdp, visible('agent-input-abort'), 30000);
@@ -1015,7 +1022,7 @@ async function runAttached(options, cdp) {
     await cdp.send('Network.clearBrowserCache');
     try { return await load(); } finally { await cdp.send('Network.setCacheDisabled', { cacheDisabled: false }); }
   });
-  await measure('revisit', load);
+  await measure('revisit', () => load());
   await measure('idle60', async () => { await push(cdp, '/'); await delay(60000); return {}; });
   const waitForRouteReadiness = async browser => {
     if (!browser.readiness) return {};

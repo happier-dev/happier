@@ -881,7 +881,8 @@ screens `settings`, `notifications`, `store` (`/plugins`), `projects`, `inbox`,
 `newSession`, `session`, `home` (in-app return), then on the Session `turn`
 (one short turn), `stop` (Stop mid-turn) and `sendAfterStop`. A screen window
 ends after 3 s without a new server request (`--quiet-ms`, `--max-ms`); a document load waits for the app shell up to `--boot-ms` (default 10 min: a cold dev bundle on a loaded host takes minutes). Turn
-flows need `--session=<id>` of an idle Session whose Agent can answer.
+flows need `--session=<id>` of an idle Session whose Agent can answer; `cold` and
+`revisit` need it too, because they end at the first Session row.
 
 ```sh
 node apps/stack/scripts/perf/request-census.mjs --cdp=http://127.0.0.1:PORT --page-id=PAGE \
@@ -967,8 +968,8 @@ so bytes per streamed delta are known; `firstTextMs` is send → first streamed
 text). `--throttle=3gslow|3g|4g|slow4g` applies WebPageTest connectivity
 profiles, or Chrome DevTools' "Slow 4G", through Chrome network emulation (HTTP
 and WebSocket); `readyMs` is the time to the flow's readiness element (app
-shell, or the Session composer), `firstSessionMs` (`cold` and `revisit` with
-`--session`) the time to the first Session row a person can press, and
+shell, or the Session composer), `firstSessionMs` (`cold` and `revisit`, which
+fail without `--session`) the time to the first Session row a person can press, and
 `firstRowMs` the time to the first visible transcript row. The bytes table also gives the largest received frame and how
 many reach 1 KiB.
 `--shapes` adds per-route and per-socket-type byte weights of each JSON field
