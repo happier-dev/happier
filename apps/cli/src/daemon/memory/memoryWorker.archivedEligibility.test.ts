@@ -346,28 +346,80 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
     worker.stop();
   });
 
-  it('keeps archive exclusion pending and rethrows when a live archive purge fails', async () => {
-    mockSessionsHttp(() => ({ sessions: [], nextCursor: null, hasNext: false }));
-    const worker = await startWorker({ includeArchivedSessions: false });
+  it('keeps a failed live archive hidden while other memory work continues', async () => {
+    let reportArchive = false;
+    mockSessionsHttp(({ archivedOnly }) => ({
+      sessions: archivedOnly && reportArchive ? [sessionRow('archive-purge-failure', { archivedAt: 9_000 })] : [],
+      nextCursor: null,
+      hasNext: false,
+    }));
+    const worker = await startWorker({ indexMode: 'deep', includeArchivedSessions: false, embeddings: { mode: 'disabled' } });
     const tier1DbPath = worker.getTier1DbPath()!;
-    await seedIndexedSession(tier1DbPath, 'archive-purge-failure');
-    // Fail the real persistent database boundary, keeping purge/admission
-    // logic real and ensuring this Session actually has something to remove.
+    const { openDeepIndexDb } = await import('./deepIndex/deepIndexDb');
+    const deep = openDeepIndexDb({ dbPath: worker.getDeepDbPath()! });
+    try {
+      for (const sessionId of ['archive-purge-failure', 'later-deleted', 'kept']) {
+        await seedIndexedSession(tier1DbPath, sessionId);
+        deep.insertChunk({
+          sessionId, seqFrom: 1, seqTo: 1, createdAtFromMs: 1, createdAtToMs: 1, text: 'transcript about migrations',
+        });
+      }
+    } finally { deep.close(); }
+
+    const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+    const { registerMachineMemoryRpcHandlers } = await import('@/api/machine/rpcHandlers.memory');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
+    const { readMemorySettingsFromDisk } = await import('@/settings/memorySettings');
+    const manager = new RpcHandlerManager({ scopePrefix: 'machine_1', encryptionMode: 'plain' });
+    registerMachineMemoryRpcHandlers({ rpcHandlerManager: manager, memoryWorker: worker });
+    const expectSearch = async (sessionIds: string[]) => {
+      for (const mode of ['hints', 'deep'] as const) {
+        const result = await manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SEARCH, {
+          v: 1, query: 'migrations', mode, scope: { type: 'global' },
+        });
+        expect(result).toMatchObject({ ok: true, hits: expect.arrayContaining(
+          sessionIds.map(sessionId => expect.objectContaining({ sessionId })),
+        ) });
+        expect(result).toHaveProperty('hits.length', sessionIds.length);
+      }
+    };
+    await expectSearch(['archive-purge-failure', 'later-deleted', 'kept']);
+
     const { openProtectedSqliteDatabaseSync } = await import('../persistence/sqliteSync');
     const db = openProtectedSqliteDatabaseSync(tier1DbPath);
     try {
       db.exec(`CREATE TRIGGER reject_archive_purge BEFORE DELETE ON summary_shards
         WHEN OLD.sessionId = 'archive-purge-failure'
         BEGIN SELECT RAISE(ABORT, 'archive_purge_failed'); END;`);
+      await expect(worker.applySessionArchivedState({
+        sessionId: 'archive-purge-failure',
+        archived: true,
+      })).rejects.toThrow('archive_purge_failed');
+      db.exec('DROP TRIGGER reject_archive_purge');
     } finally { db.close(); }
-
-    await expect(worker.applySessionArchivedState({
-      sessionId: 'archive-purge-failure',
-      archived: true,
-    })).rejects.toThrow('archive_purge_failed');
 
     expect(worker.getSettings().includeArchivedSessions).toBe(true);
     expect(await listIndexedSessionIds(tier1DbPath)).toContain('archive-purge-failure');
+    await expectSearch(['later-deleted', 'kept']);
+
+    const saved = await readMemorySettingsFromDisk();
+    await expect(manager.invokeLocal(RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET, saved)).resolves.toEqual(saved);
+    await worker.waitForReady();
+
+    await worker.removeSessions(['later-deleted']);
+    expect(worker.listIndexedSessionIds()).not.toContain('later-deleted');
+    expect(await listIndexedSessionIds(tier1DbPath)).toContain('archive-purge-failure');
+    await expectSearch(['kept']);
+
+    // Taken out of the archive again, its still indexed content is findable at once.
+    await worker.applySessionArchivedState({ sessionId: 'archive-purge-failure', archived: false });
+    await expectSearch(['archive-purge-failure', 'kept']);
+
+    reportArchive = true;
+    await worker.reloadSettings();
+    expect(worker.getSettings().includeArchivedSessions).toBe(false);
+    expect(worker.listIndexedSessionIds()).not.toContain('archive-purge-failure');
+    await expectSearch(['kept']);
   });
 
   it('retains a session that becomes archived while archived eligibility is on', async () => {

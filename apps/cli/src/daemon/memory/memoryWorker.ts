@@ -156,8 +156,8 @@ export async function prepareMemoryWorker(params: Readonly<{
   let settingsApplied = false;
   let settingsOperation: Promise<void> = Promise.resolve();
   type Withdrawal = Readonly<{ kind: 'remove'; sessionIds: readonly string[] }>
-    | Readonly<{ kind: 'archive'; sessionId: string }>
     | Readonly<{ kind: 'reset' }>;
+  const pendingArchivePurges = new Set<string>();
   // The failed authoritative fact stays unsatisfied until its actual replay
   // succeeds. An unrelated no-op or settings reload cannot erase a revoke.
   let failedWithdrawal: Withdrawal | undefined;
@@ -227,7 +227,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     publish: next => {
       const priorDeadline = snapshot.nextWorkAtMs;
       snapshot = applyMemoryIndexerPublication(snapshot, next);
-      for (const id of next.removedSessionIds ?? []) startupRetainedSessionIds.delete(id);
+      for (const id of next.removedSessionIds ?? []) {
+        startupRetainedSessionIds.delete(id);
+        pendingArchivePurges.delete(id);
+      }
       if (snapshot.nextWorkAtMs !== priorDeadline) workLoop?.trigger();
     },
     failed: markFailure,
@@ -511,7 +514,6 @@ export async function prepareMemoryWorker(params: Readonly<{
       const requested = new Set(retry.sessionIds);
       return failed.sessionIds.every(id => requested.has(id));
     }
-    if (retry.kind === 'archive' && failed.kind === 'archive') return retry.sessionId === failed.sessionId;
     return retry.kind === 'reset' && failed.kind === 'reset';
   };
   const serializeSettings = (run: () => Promise<void>, recovery?: true | Withdrawal) => {
@@ -576,6 +578,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         // Built-in packs belong to Local Models. This directory owns the indexes and custom embedding cache.
         await rm(paths.memoryDir, { recursive: true, force: true });
         startupRetainedSessionIds.clear();
+        pendingArchivePurges.clear();
         pendingSessionChanges.clear();
         launchDeferral = null;
       }
@@ -921,6 +924,7 @@ export async function prepareMemoryWorker(params: Readonly<{
           discardPendingEligibility();
           pendingRevisions.clear();
           startupRetainedSessionIds.clear();
+          pendingArchivePurges.clear();
         } finally { externalNeedsRefresh = true; settingsApplied = false; await applySettings(prior); }
       }).finally(() => { clearPromise = null; });
       return clearPromise;
@@ -1048,16 +1052,28 @@ export async function prepareMemoryWorker(params: Readonly<{
         forgetPendingSessionObservations([change.sessionId]);
         loop?.pause();
       }
-      return serializeSettings(async () => {
-        if (stopped || !change.archived || desired.includeArchivedSessions
-          || !hasSessionWork(change.sessionId) && !(failedWithdrawal?.kind === 'archive' && failedWithdrawal.sessionId === change.sessionId)) return;
+      const purge = async () => {
+        if (!change.archived) pendingArchivePurges.delete(change.sessionId);
+        if (stopped || !change.archived || desired.includeArchivedSessions) return;
+        pendingArchivePurges.add(change.sessionId);
+        if (!hasSessionWork(change.sessionId)) {
+          pendingArchivePurges.delete(change.sessionId);
+          return;
+        }
         // A queued authorization predates this exclusion; it cannot be sent
         // after the child has purged the archived Session.
         forgetPendingSessionObservations([change.sessionId]);
         loop?.pause();
         await call((indexer, signal) => indexer.archive(change, signal));
         startupRetainedSessionIds.delete(change.sessionId);
-      }, change.archived ? { kind: 'archive', sessionId: change.sessionId } : undefined)
+      };
+      // The live event carries no durable cursor. Report its own failure to
+      // the listener while leaving the settings queue available for reconciliation.
+      let archiveOperation: Promise<void> | undefined;
+      return serializeSettings(async () => {
+        archiveOperation = purge();
+        await archiveOperation.catch(() => {});
+      }).then(() => archiveOperation)
         .finally(() => { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); });
     },
     listIndexedSessionIds: () => snapshot.indexesQualified ? withReaders(retainedIds) : [],
@@ -1101,6 +1117,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (stopped || !desired.enabled || !snapshot.indexesQualified) throw new Error('memory_index_missing');
       };
       return { signal,
+        isSessionWithdrawn: sessionId => !desired.includeArchivedSessions && pendingArchivePurges.has(sessionId),
         summary: () => {
           assertCurrent();
           return searchSummaryReader ??= openSummaryShardIndexReader({ dbPath: paths.tier1DbPath });

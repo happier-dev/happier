@@ -482,7 +482,6 @@ export async function createMemoryIndexer(params: Readonly<{
       sessionCryptoContextCache.delete(sessionId);
       editedSessionIds.delete(sessionId);
       sessionPublicationUpdates.delete(sessionId);
-      removedPublicationSessionIds.add(sessionId);
     }
     deadlinePublicationPending = true;
   };
@@ -528,6 +527,7 @@ export async function createMemoryIndexer(params: Readonly<{
         removeMemorySessionIndexes({ ...handles, sessionIds: normalized })
       ));
       forgetWorkerSessionState(removed);
+      for (const sessionId of removed) removedPublicationSessionIds.add(sessionId);
     } finally {
       for (const sessionId of doomed) removingSessionIds.delete(sessionId);
       publishSnapshot();
