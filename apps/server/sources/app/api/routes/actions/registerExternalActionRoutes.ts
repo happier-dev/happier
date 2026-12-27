@@ -1600,7 +1600,8 @@ export function registerExternalActionRoutes(
                     || error.code === "deployment_content_unavailable"
                     || error.code === "invalid_envelope" || error.code === "workflow_requester_confirmation_required"
                     || error.code === "approval_stale")) {
-                    return sendProjectedExternalActionAuthorizationRefusal(reply, body.data.envelope.requestId, error);
+                    return sendProjectedExternalActionAuthorizationRefusal(reply, body.data.envelope.requestId,
+                        { code: error.code, details: error.details, failureCause: error.failureCause });
                 }
                 throw error;
             }

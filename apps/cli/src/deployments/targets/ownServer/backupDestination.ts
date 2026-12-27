@@ -73,7 +73,7 @@ function vaultRequester(input: Readonly<{ context: ActionExecutorContext; vaultH
     return { accountId, token: credentials.token, serverHttpBaseUrl: admitted?.serverHttpBaseUrl ?? input.vaultHost.serverHttpBaseUrl };
 }
 
-const refuse = (code: 'backup_required' | 'stale_input' | 'unsupported_action', phase?: string): never => {
+const refuse = (code: 'backup_required' | 'stale_input' | 'target_mismatch' | 'unsupported_action', phase?: string): never => {
     throw new PluginError({ code, message: 'The configured backup destination is unavailable',
         ...(phase ? { failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: code, httpStatus: null }) } : {}) });
 };

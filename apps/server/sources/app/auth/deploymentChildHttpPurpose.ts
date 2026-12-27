@@ -145,8 +145,8 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         return await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId,
             contentArtifactId: artifactId }, select: { id: true } }) !== null;
     }
-    const input = routing.input;
     if (routing.kind === 'prepare' && routing.actionId === 'deployments.environments.update') {
+        const input = routing.input;
         if (!admittedChild || !proof.effectActionId || proof.nativeIncumbentSource) return false;
         const read = DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput);
         if (method === 'GET' && proof.body === undefined && read.success
@@ -161,6 +161,7 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
         }
         return await readDeploymentEnvironmentContentPreparationHttpPurpose(tx, admittedChild.binding, proof.effectActionId, proof) === true;
     }
+    const input = routing.input;
     // Native teardown children report observations to their captured controller;
     // they never publish aggregate transitions or acquire fresh secret custody.
     if ((routing.kind === 'teardown' || routing.kind === 'prepare' && readScope?.childReadOnly) && method !== 'GET') return false;
