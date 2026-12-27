@@ -37,24 +37,40 @@ export function EditArtifactContent(props: Readonly<{ id: string; artifact: Decr
     // A held row is delegated before any reader mounts; an unopened one once its header arrives.
     const redirect = props.artifact ? resolveArtifactEditRedirect(props.artifact) : null;
     if (redirect) return <Redirect href={redirect as Href} />;
-    return <EditDocument {...props} />;
+    return <EditDocument key={props.id} {...props} />;
 }
 
 function EditDocument(props: Readonly<{ id: string; artifact: DecryptedArtifact | null; lifetime?: ServerAccountScopeLifetime }>): React.ReactElement {
     const body = useArtifactBody(props.id, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
-    if (body.state === 'failed') return <ArtifactBodyReadFailure
-        failure={body.failure} onRetry={body.retry} testID="artifact-editor:failed" />;
-    if (artifact === null && body.state === 'loading') return <SurfaceStateCard testID="artifact-editor:loading" kind="loading" title={t('common.loading')} />;
-    if (artifact === null || artifact.isDecrypted === false || body.state === 'missing') {
-        return <ArtifactNotFound testID="artifact-editor:unavailable" ownPage />;
+    const [opening, setOpening] = React.useState<Readonly<{
+        artifact: DecryptedArtifact;
+        lifetime: ServerAccountScopeLifetime;
+    }> | null>(null);
+    const lifetime = body.lifetime;
+    const opened = opening !== null && opening.lifetime === lifetime && lifetime.isCurrent() ? opening.artifact : null;
+    if (opening && !opened) setOpening(null);
+
+    // Keep an opened Document's local editor through later reads. Save compares against the
+    // opening revision, and the same Account can still copy its draft if the Home no longer opens the Doc.
+    const failure = body.state === 'failed' ? <ArtifactBodyReadFailure failure={body.failure} onRetry={body.retry}
+        testID="artifact-editor:failed" /> : null;
+    const unavailable = body.state === 'missing' || (body.state === 'ready' && !artifact?.isDecrypted)
+        ? <ArtifactNotFound testID="artifact-editor:unavailable" ownPage={opened === null} /> : null;
+    if (opened) {
+        return <ArtifactEditor artifact={opened} mode="edit" addressedScope={props.lifetime?.scope} readNotice={failure ?? unavailable} />;
     }
+    if (failure) return failure;
+    if (body.state === 'loading') return <SurfaceStateCard testID="artifact-editor:loading" kind="loading" title={t('common.loading')} />;
+    if (!artifact?.isDecrypted || !lifetime?.isCurrent() || unavailable) {
+        return unavailable ?? <ArtifactNotFound testID="artifact-editor:unavailable" ownPage />;
+    }
+
     const redirect = resolveArtifactEditRedirect(artifact);
     if (redirect) {
         const serverId = props.lifetime?.scope.serverId;
         return <Redirect href={(serverId ? artifactViewRoute(artifact.id, { serverId }) : redirect) as Href} />;
     }
-    // The editor keeps its fields from the first body it sees, so it waits for the body rather than flashing empty.
-    if (body.state === 'loading') return <SurfaceStateCard testID="artifact-editor:loading" kind="loading" title={t('common.loading')} />;
-    return <ArtifactEditor key={props.id} artifact={artifact} mode="edit" addressedScope={props.lifetime?.scope} />;
+    if (artifact.body === null || typeof artifact.body === 'string') setOpening({ artifact, lifetime });
+    return <ArtifactEditor artifact={artifact} mode="edit" addressedScope={props.lifetime?.scope} />;
 }

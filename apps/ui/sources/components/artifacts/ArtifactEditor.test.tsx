@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeTextTestInstance, renderScreen } from '@/dev/testkit';
+import { changeTextTestInstance, createDeferred, renderScreen } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeGovernanceHarness, createAccountTokenForTests, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -605,6 +606,90 @@ describe('ArtifactEditor', () => {
         expect(navigation.back).not.toHaveBeenCalled();
         expect(navigation.replace).not.toHaveBeenCalled();
         await screen.unmount();
+    });
+
+    it.each(['updated', 'read failed', 'deleted'] as const)('keeps the edit page draft when the Home document is %s', async outcome => {
+        const serverUrl = 'https://artifact-editor-reread.test';
+        const serverId = await restoreEditorHome(serverUrl);
+        const { sync } = await import('@/sync/sync');
+        const { EditArtifactScreen } = await import('@/app/(app)/artifacts/edit/[id]');
+        const { decryptArtifactListItems } = await import('@/sync/engine/artifacts/syncArtifacts');
+        const header = { kind: 'artifact.legacy' as const, title: 'Opening' };
+        const id = await sync.createArtifactWithHeader(header, 'Opening body');
+        const path = `/v1/artifacts/${id}`;
+        const persisted = homes.artifacts(serverId);
+        navigation.params = { id };
+        const screen = await renderScreen(<EditArtifactScreen />);
+        const releaseRead = createDeferred<void>();
+        let rereadStarted = false;
+        try {
+            const draft = () => screen.findByTestId('artifact-editor:body:source')?.props.value;
+            await vi.waitFor(() => expect(draft()).toBe('Opening body'));
+            await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'My unsaved draft'); });
+            const opening = persisted.read(id)!;
+            const updated = { ...opening, headerVersion: 2, bodyVersion: 2,
+                header: encodePlainArtifactStoredContent({ ...header, title: 'Concurrent' }),
+                body: encodePlainArtifactStoredContent({ body: 'Concurrent body' }),
+                provenance: null, provenanceDataEncryptionKey: null };
+            const { body: _body, ...head } = updated;
+            const [incoming] = await decryptArtifactListItems({ artifacts: [head], encryption: null, artifactDataKeys: new Map() });
+            if (outcome === 'deleted') {
+                const deletion = await homes.request(new URL(path, serverUrl).href, { method: 'DELETE', headers: {
+                    Authorization: `Bearer ${createAccountTokenForTests('owner', { currentAccount: true })}`,
+                } });
+                expect(deletion.ok).toBe(true);
+            } else {
+                persisted.replaceStoredRow(updated);
+            }
+            let fail = outcome === 'read failed';
+            homes.answer(serverId, `GET ${path}`, { select: async (_input, request) => {
+                rereadStarted = true;
+                if (fail) return { status: 503, body: { error: 'temporarily_unavailable' }, respondAfter: releaseRead.promise };
+                const reply = await persisted.handle(path, request.init);
+                if (!reply) throw new Error('Expected the Home Document read');
+                return { status: reply.status, body: await reply.json(), respondAfter: releaseRead.promise };
+            } });
+            await act(async () => {
+                if (outcome === 'deleted') getStorage().getState().deleteArtifact(id);
+                else getStorage().getState().updateArtifact(incoming!);
+            });
+            if (outcome !== 'deleted') expect(getStorage().getState().artifacts[id]).toMatchObject({
+                headerVersion: 2, bodyVersion: 2, isDecrypted: true, body: undefined,
+            });
+            await vi.waitFor(() => expect(rereadStarted).toBe(true));
+            expect(draft()).toBe('My unsaved draft');
+
+            await act(async () => { releaseRead.resolve(); });
+            await vi.waitFor(() => {
+                if (outcome === 'deleted') expect(screen.findByTestId('artifact-editor:unavailable')).not.toBeNull();
+                else if (outcome === 'read failed') expect(screen.findByTestId('artifact-editor:failed')).not.toBeNull();
+                else expect(getStorage().getState().artifacts[id]?.body).toBe('Concurrent body');
+                expect(draft()).toBe('My unsaved draft');
+            });
+            fail = false;
+            await screen.pressByTestIdAsync('artifact-editor:save');
+            if (outcome === 'deleted') {
+                const details = await vi.waitFor(() => {
+                    const button = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]
+                        ?.find(action => action.text === 'approvals.technicalDetails');
+                    expect(button).toBeDefined();
+                    return button!;
+                });
+                await act(async () => { details.onPress?.(); });
+                expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('not_found'));
+            } else {
+                await vi.waitFor(() => expect(screen.findByTestId('artifact-editor:conflict')).not.toBeNull());
+                const writes = homes.requestsFor(path).filter(request => request.method === 'POST');
+                expect(writes.at(-1)?.input).toMatchObject({ expectedHeaderVersion: 1, expectedBodyVersion: 1 });
+            }
+            expect(draft()).toBe('My unsaved draft');
+            expect(persisted.readPlainBody(id)).toBe(outcome === 'deleted' ? null : 'Concurrent body');
+            expect(navigation.back).not.toHaveBeenCalled();
+            expect(navigation.replace).not.toHaveBeenCalled();
+        } finally {
+            releaseRead.resolve();
+            await screen.unmount();
+        }
     });
 
     it.each(['new', 'edit'] as const)('saves a person’s %s draft under Ask without creating an agent approval', async mode => {

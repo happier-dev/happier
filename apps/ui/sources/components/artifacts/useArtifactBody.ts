@@ -37,6 +37,7 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
     readMissing?: boolean; readPolicy?: 'addressed'; lifetime?: ServerAccountScopeLifetime;
 }>): Readonly<{
     state: ArtifactBodyState; result: ArtifactViewRead | null; failure?: unknown; retry: () => void;
+    lifetime: ServerAccountScopeLifetime | null;
 }> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const addressedLifetime = options?.lifetime;
@@ -122,7 +123,7 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
     }, [addressedLifetime, artifactId, source, requiresRead, readPolicy, attempt, lifetime]);
     const current = completed.current?.source === source && completed.current.attempt === attempt && completed.current.lifetime === lifetime;
     const retry = React.useCallback(() => setAttempt((value) => value + 1), []);
-    if (cachedReadRefused) return { state: 'failed', result: null, failure: { code: 'artifact_kind_internal' }, retry };
+    if (cachedReadRefused) return { state: 'failed', result: null, failure: { code: 'artifact_kind_internal' }, retry, lifetime };
     return { state: requiresRead && !current && read.state === 'ready' ? 'loading' : read.state,
-        result: current ? read.result : null, failure: read.failure, retry };
+        result: current ? read.result : null, failure: read.failure, retry, lifetime };
 }

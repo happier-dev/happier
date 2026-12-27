@@ -42,7 +42,12 @@ type AgentEditRecord = Readonly<{ before: string; after: string; state: 'applied
  * Writing a document: its title edited in the page header, its body below, one Save. A save the
  * server refuses for a budget keeps every edit and names the size and the cap (lab A8p).
  */
-export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | null; mode: 'new' | 'edit'; addressedScope?: ServerAccountScope }>): React.ReactElement {
+export function ArtifactEditor(props: Readonly<{
+    artifact: DecryptedArtifact | null;
+    mode: 'new' | 'edit';
+    addressedScope?: ServerAccountScope;
+    readNotice?: React.ReactNode;
+}>): React.ReactElement {
     const router = useRouter();
     const navigation = useNavigation();
     const { artifact, mode } = props;
@@ -275,7 +280,7 @@ export function ArtifactEditor(props: Readonly<{ artifact: DecryptedArtifact | n
             {conflict ? (
                 <AttentionBanner testID="artifact-editor:conflict" tone="warning" announce="alert"
                     title={t('artifacts.browser.conflict.title')} description={t('artifacts.browser.conflict.body')} />
-            ) : null}
+            ) : props.readNotice}
             {quota ? <ArtifactQuotaNotice testID="artifact-editor:quota" quota={quota} /> : null}
             {/* The source is the page (lab A8p): on the canvas, unframed, filling the window below the header. */}
             <View onLayout={measureBodyTop}>
