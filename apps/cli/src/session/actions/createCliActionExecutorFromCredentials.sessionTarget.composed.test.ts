@@ -22,6 +22,8 @@ import { decryptSessionPayload, encryptSessionPayload } from '@/session/transpor
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
+import { createSettledTranscriptHistoryFollow } from '@/api/session/createServerBackedSessionTranscriptStore';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 /** Home names the withdrawal to the Session's own person. */
 const accessRemoved = { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
@@ -166,6 +168,46 @@ describe('original CLI Session Action delivery', () => {
             expect(signed).toEqual([]);
             expect(routed, JSON.stringify(result)).toEqual([`${sessionId}:abort`]);
             expect(result, JSON.stringify(result)).toMatchObject(caller === 'leading Session' ? { ok: true } : { ok: false, errorCode: 'RPC_FORBIDDEN' });
+        });
+    });
+
+    it('follows a Direct transcript at the live Session that owns its content', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-cli-direct-follow-' }, async () => {
+            const sessionId = 'c123456789012345678901234';
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+                currentStorageState: 'machine_only', share: null,
+                metadata: JSON.stringify({ machineId: 'live-worker', path: '/workspace', flavor: 'opencode' }) });
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+                if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+                    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                } };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } }, capabilities: {} }));
+            const result = { ok: true, leaseId: 'direct', items: [{ text: 'answer from the computer' }],
+                nextCursor: 'native-tail', truncated: false };
+            const methods: unknown[] = [];
+            const reply = (event: string, packet: unknown) => {
+                if (event !== 'rpc-call') return { ok: true };
+                if (packet && typeof packet === 'object' && 'method' in packet) methods.push(packet.method);
+                return { ok: true, result };
+            };
+            network.observe = () => createApiSessionSocketStub({
+                emitWithAck: async (event, packet) => reply(event, packet),
+                emit: (event, [packet, callback]) => { if (typeof callback === 'function') callback(reply(event, packet)); },
+            });
+            const executor = createCliActionExecutorFromCredentials({
+                credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+                settledHistoryFollow: createSettledTranscriptHistoryFollow(),
+                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+            });
+            const answer = await executor.execute('transcript.follow',
+                { sessionId, cursor: 'tail', waitForChanges: true, leaseId: 'direct' }, { surface: 'cli' });
+            expect(methods, JSON.stringify(answer)).toEqual([`${sessionId}:${RPC_METHODS.TRANSCRIPT_FOLLOW}`]);
+            expect(answer).toMatchObject({ ok: true, result });
         });
     });
 

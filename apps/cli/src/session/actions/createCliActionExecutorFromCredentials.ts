@@ -2134,13 +2134,30 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         if (!transport.ok) return { context,
           invocation: createOneShotPatInvocation(async () => actionResolutionFailure(transport)) };
-        if (localHistoryFollow && actionId === 'transcript.follow'
-          && transport.rawSession.currentStorageState !== 'machine_only') {
-          // As with snapshot history, this terminal opens Home-stored rows with its own Account custody.
-          return { context, storedHistoryFollowSeed: {
-            sessionId: transport.sessionId, token: credentials.token, rawSession: transport.rawSession,
-            accountEncryptionCurrentness: transport.accountEncryptionCurrentness,
-          } };
+        if (localHistoryFollow && (actionId === 'transcript.follow' || actionId === 'transcript.unfollow')) {
+          if (transport.rawSession.currentStorageState !== 'machine_only') {
+            // The terminal opens Home-stored rows with its own Account custody.
+            return { context, storedHistoryFollowSeed: {
+              sessionId: transport.sessionId, token: credentials.token, rawSession: transport.rawSession,
+              accountEncryptionCurrentness: transport.accountEncryptionCurrentness,
+            } };
+          }
+          // Direct content and its wake signal belong to the running Session.
+          return { context, invocation: createOneShotPatInvocation(async () => {
+            try {
+              const answer = await callSessionRpc({
+                ...transport, token: credentials.token, sessionId: transport.sessionId,
+                method: actionId === 'transcript.follow' ? RPC_METHODS.TRANSCRIPT_FOLLOW : RPC_METHODS.TRANSCRIPT_UNFOLLOW,
+                request: { ...readRecord(admittedInput), sessionId: transport.sessionId },
+                timeoutMs: actionId === 'transcript.follow' ? null : undefined, signal,
+              });
+              const result = readRecord(answer);
+              return result?.ok === true ? { ok: true, result }
+                : parseActionExecuteFailure(result) ?? actionFailure(readActionErrorCodeV1(result) ?? 'invalid_transcript_follow_result');
+            } catch (error) {
+              return projectRoutingDispatchException(actionId, error, signal);
+            }
+          }) };
         }
         // The Home keeps a note itself; no computer has to take it.
         if (actionId === 'session.message.send' && readRecord(admittedInput)?.kind === 'notice') return { context };

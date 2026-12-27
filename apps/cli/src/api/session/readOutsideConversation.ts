@@ -62,15 +62,20 @@ export function readOutsideConversation(params: Readonly<{
                 tailCursor: page.tailCursor ?? null, truncated: page.truncated === true };
         },
         async readAfter(rawInput) {
-            // Before the Agent has named its conversation there is nothing to read yet, but its first words can be waited for.
-            if (!params.readAddress() && readOptionalString(readRecord(rawInput), 'cursor') === 'tail') return { items: [], nextCursor: null, truncated: false };
+            const input = readRecord(rawInput);
+            if (readOptionalString(input, 'cursor') === 'tail') {
+                // The native page reader owns the concrete position at the end of the conversation.
+                if (!params.readAddress()) return { items: [], nextCursor: null, truncated: false };
+                const page = await this.pageOlder({ ...input, cursor: undefined, maxItems: 1 });
+                return { items: [], nextCursor: page.tailCursor, truncated: false };
+            }
             const { request, cursor, recorded, signal } = prepare(rawInput);
             const result = await readCurrentRunnerOwnConversation(params.sessionId, { kind: 'own_conversation.read_after', ...recorded,
                 request: { ...request, cursor: cursor ?? 'tail' } }, signal);
             if (result?.kind !== 'own_conversation.read_after') throw unavailable();
             const read = answered(result.answer);
             tailCursor = read.nextCursor ?? tailCursor;
-            return { items: read.items, nextCursor: read.nextCursor ?? null, truncated: read.truncated === true };
+            return { items: read.items, nextCursor: read.nextCursor ?? null, truncated: read.hasMore === true || read.truncated === true };
         },
         getTailCursor: () => tailCursor,
     };

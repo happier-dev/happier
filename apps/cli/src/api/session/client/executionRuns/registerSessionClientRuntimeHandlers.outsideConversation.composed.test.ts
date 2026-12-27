@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -83,6 +83,11 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             params: { sessionId, maxBytes: 1_000_000, ...input },
             authorization: { kind: 'session.read', sessionId },
         }, undefined, 'authenticated_home_socket'));
+        const follow = async (cursor: string) => await rpc.handleRequest({
+            method: `${sessionId}:${RPC_METHODS.TRANSCRIPT_FOLLOW}`, callerAuthority: 'present_user',
+            params: { sessionId, cursor, leaseId: 'history', maxBytes: 1_000_000 },
+            authorization: { kind: 'session.read', sessionId },
+        }, undefined, 'authenticated_home_socket');
         try {
             expect(JSON.parse(await page()), 'the Agent has named no conversation yet').toMatchObject({ ok: false });
 
@@ -99,6 +104,19 @@ it('answers a guest from the conversation its running Agent named, whatever conv
                 source: { kind: 'codexHome', home: 'user', homePath: codexHome } });
             expect(named).toContain('guest answer');
             expect(named).not.toContain('owner');
+
+            const attached = await follow('tail');
+            expect(attached).toMatchObject({ ok: true, items: [], nextCursor: expect.any(String) });
+            const readCursor = (result: unknown) => JSON.parse(JSON.stringify(result)).nextCursor as string;
+            expect(readCursor(attached)).not.toBe('tail');
+            await appendFile(join(folder, `rollout-2026-12-25T00-00-00-${guests}.jsonl`), `${JSON.stringify({
+                timestamp, type: 'response_item', payload: { type: 'message', role: 'user',
+                    content: [{ type: 'input_text', text: 'question after attachment' }] },
+            })}\n`);
+            const update = await follow(readCursor(attached));
+            expect(JSON.stringify(update)).toContain('question after attachment');
+            expect(JSON.stringify(update)).not.toContain('guest question');
+            expect(await follow(readCursor(update))).toMatchObject({ ok: true, items: [] });
 
             address = { ...address, agentRunsAsAnotherUser: true };
             startedSeparately.length = 0;
