@@ -114,6 +114,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   let sourceReads = 0;
   let failSettlement = false;
   let refuseReport = false;
+  let savedBases = 0;
   let failCapability: boolean | 'refused' = false;
   let failFace = false;
   let title = 'My helper';
@@ -149,7 +150,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   })(actionId, input, { surface: context.surface ?? null, invocationServices: context.invocationServices }, context.signal);
   const port: BotTemplateOperationPortV1 = { artifacts: { ...boundary.forAccount('recipient'), delete: boundary.transport.delete, read: async (id, options) => {
     sourceReads++; return boundary.forAccount('recipient').read(id, options);
-  } }, randomId: () => '60f7dabe-1f05-44b7-8e44-d98f2127f523',
+  } }, randomId: () => `60f7dabe-1f05-44b7-8e44-${String(++savedBases).padStart(12, '0')}`,
     readDraftSource: async () => ({ draftRef: null, metadata: {} }), writeSourceDraftRef: async () => {}, grant: async () => {},
     ...(pluginRelease ? { resolvePluginRelease: pluginRelease } : {}),
     ...(registryRelease ? { resolveRegistryRelease: registryRelease } : {}),
