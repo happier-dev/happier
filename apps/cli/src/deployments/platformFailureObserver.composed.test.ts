@@ -23,7 +23,70 @@ import { AutomationEventActionHttpPathsV1, AutomationEventAdmitHttpRequestV1Sche
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 
-afterEach(() => vi.restoreAllMocks());
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { PushNotificationClient } from '@/api/pushNotifications';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
+});
+
+it.each(['selected', 'paused', 'no channels', 'unavailable'] as const)(
+    'keeps one platform Inbox notice and honors %s Environment delivery on failure, recovery and replay', async selection => {
+        const fixture = createPlatformFailureNoticeFixture();
+        const { environment: { id: environmentId } } = await fixture.host.readEnvironment();
+        const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
+        const binding = { v: 1 as const, automationId: 'saved-health',
+            triggerId: AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111'),
+            triggerRevision: 0, triggerKind: 'pluginEvent' as const, eventRef,
+            sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
+        const source = AutomationDefinitionDetailSchema.parse({ id: binding.automationId, name: 'Saved health',
+            description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
+            lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
+            observationOnly: { kind: 'observationOnly', templateVersion: 1 }, triggers: [{ id: binding.triggerId, revision: 0,
+                enabled: selection !== 'paused', createdAt: 1, updatedAt: 1, kind: 'pluginEvent', eventRef,
+                sourceSelectorId: binding.sourceSelectorId, sourceContractVersion: 1,
+                observation: { kind: 'checkpointedPull', watcher: { machineId: 'controller', machineInstallationId: 'installation',
+                    pluginId: eventRef.pluginId, materializationId: 'services' } }, sourceStatus: null, sourceCatalogStatus: null,
+                triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ binding, mode: 'plain',
+                    definition: { v: 1, sourceInstanceId: createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId }),
+                        sourceConfig: { v: 1, subject: { kind: 'environment', environmentId }, checks: [{ checkId: 'tcp',
+                            kind: { pluginId: eventRef.pluginId, localId: 'tcp' }, binding: { kind: 'healthCheck' },
+                            config: { host: 'localhost', port: 5432 }, periodMs: 60000, consecutiveFailuresBeforeAlerting: 1 }],
+                            alerts: { channels: selection === 'no channels' ? [] : [{ channelId: 'health-push' }], phases: ['open', 'recovered'] } },
+                        displayLabel: 'Saved health', filter: null, maximumObservationAgeMs: null } })) }],
+        });
+        const post = fixture.writes.getMockImplementation()!;
+        fixture.writes.mockImplementation(async (url, body, config) => {
+            if (new URL(String(url)).pathname !== '/v3/automations/query') return post(url, body, config);
+            if (selection === 'unavailable') throw new Error('Saved checks are unavailable');
+            return { status: 200, data: { automations: [source], nextCursor: null } };
+        });
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(fixture.host.credentials),
+            notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: [
+                NotificationChannelRecordV1Schema.parse({ v: 1, id: 'health-push', kind: 'expo_push', topics: { machines: true } }),
+            ] } });
+        const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
+        const failure = fixture.observation('failed', 100);
+        const recovery = fixture.observation('succeeded', 200);
+        expect(await fixture.consume(failure)).toMatchObject({ changed: true });
+        expect(push).toHaveBeenCalledTimes(selection === 'selected' ? 1 : 0);
+        expect(await fixture.consume(recovery)).toMatchObject({ changed: true });
+        expect(await fixture.consume(recovery)).toMatchObject({ changed: false });
+        expect(push).toHaveBeenCalledTimes(selection === 'selected' ? 2 : 0);
+        expect(fixture.rows.size).toBe(1);
+        expect(decodePlainArtifactStoredContent([...fixture.rows.values()][0]!.header)).toMatchObject({ healthPhase: 'recovered' });
+    },
+);
 
 function storedFixture(state: 'failed' | 'succeeded' = 'failed') {
     const fixture = createPlatformFailureNoticeFixture();

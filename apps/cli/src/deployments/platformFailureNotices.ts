@@ -16,6 +16,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCommittedServiceHealthDelivery } from '@/notifications/activity/committedServiceHealthDelivery';
 import { logger } from '@/ui/logger';
 import { readDeploymentNoticeSubject } from './deploymentNoticeLabels';
+import { readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 
 export type PlatformFailureNoticeHost = Readonly<{
@@ -100,7 +101,11 @@ export function createPlatformFailureNotices(host: PlatformFailureNoticeHost) {
                 ].join(' '), signal: input.signal,
             }));
             try {
-                await deliver({ receipt: committed, signal: input.signal, controllerMachineId: environment.controllerMachineId });
+                if (committed.healthOpening) {
+                    const delivery = await readEnvironmentAlertDeliveryForHost(host, environment.id, input.signal);
+                    if (delivery.kind === 'available') await deliver({ receipt: committed, signal: input.signal,
+                        controllerMachineId: environment.controllerMachineId, alerts: delivery.alerts });
+                }
             } catch (error) {
                 // Delivery availability cannot undo a committed private notice.
                 if (!input.signal.aborted) logger.warnLocalFile('[deploymentHealth] Platform notice delivery unavailable', {

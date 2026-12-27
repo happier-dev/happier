@@ -51,6 +51,13 @@ export function createPlatformFailureNoticeFixture(_withEnrollment = false, with
     gitSource?: Parameters<typeof createExampleDeploymentTargetContributions>[2]) {
     const { pluginId, contributes, machineServicesPluginId } = createExampleDeploymentTargetContributions(withCreate, statusIntervalMs, gitSource);
     const { credentials, rows, writes } = createPlainAccountArtifactHttpBoundary();
+    const post = writes.getMockImplementation()!;
+    writes.mockImplementation(async (url, body, config) => {
+        if (new URL(String(url)).pathname === '/v3/automations/query') {
+            return { status: 200, data: { automations: [], nextCursor: null } };
+        }
+        return post(url, body, config);
+    });
     const credentialPrincipal = { kind: 'account' as const, accountId: 'owner',
         purpose: { consumer: { pluginId, localId: 'selection' }, purpose: 'action-account' },
         target: { kind: 'account' as const, account: { service: { pluginId, localId: 'account' }, accountId: 'provider-account' } } };
