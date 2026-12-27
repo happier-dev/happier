@@ -9,6 +9,7 @@ import { routeSessionUsageLimitRecoveryWaitResumeCancel } from '@/session/usageL
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 
 function createMemoryStore() {
   const persisted = new Map<string, unknown>();
@@ -676,12 +677,63 @@ describe('ConnectedServiceTemporaryThrottleRetryScheduler', () => {
       const resume = vi.fn(async () => ({ status: 'continued' as const }));
       const second = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => 2_000, store: createStore(), resume });
       second.hydrate({ schedule: false });
-      second.resumeUsageLimitWaits();
+      await second.resumeUsageLimitWaits();
       await vi.waitFor(() => expect(resume).toHaveBeenCalledOnce(), { timeout: 3_000 });
       second.dispose();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    { recoveryKind: 'capacity', interruptedDispatch: true },
+    { recoveryKind: 'capacity', interruptedDispatch: false },
+    { recoveryKind: 'temporary_throttle', interruptedDispatch: false },
+  ] as const)('leaves a restored $recoveryKind retry manual-only (dispatch interrupted: $interruptedDispatch)', async ({ recoveryKind, interruptedDispatch }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'temporary-throttle-restored-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const createStore = () => createRecoveryIntentFileStore<ConnectedServiceTemporaryThrottleRetryIntent>(join(directory, 'intents.json'));
+    let nowMs = 1_000;
+    let metadata: Record<string, unknown> = {};
+    const onStateChange = (_: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null, previous: ConnectedServiceTemporaryThrottleRetryIntent | null) => {
+      metadata = projectTemporaryThrottleRecoveryMetadata(metadata, intent, previous);
+    };
+    const interrupted = vi.fn(async () => await new Promise<never>(() => {}));
+    const first = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs, store: createStore(), resume: interrupted, onStateChange });
+    onTestFinished(() => first.dispose());
+    const sessionId = 'sess-1';
+    const retryAtMs = 61_000;
+    await first.enable({
+      sessionId, serviceId: 'openai-codex', profileId: 'primary', groupId: null,
+      issueFingerprint: 'temporary-throttle:openai-codex:primary', retryAfterMs: 60_000,
+      continuation: { interruptedOriginId: 'turn-1', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind },
+    });
+    if (interruptedDispatch) {
+      nowMs = retryAtMs;
+      void first.wake({ sessionId, reason: 'manual' });
+      await expect.poll(() => interrupted).toHaveBeenCalledOnce();
+    }
+    expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject(interruptedDispatch
+      ? { status: 'checking', nextCheckAtMs: null }
+      : { status: 'waiting', nextCheckAtMs: retryAtMs });
+    first.dispose();
+
+    const resume = vi.fn(async () => ({ status: 'continued' as const }));
+    const second = new ConnectedServiceTemporaryThrottleRetryScheduler({ nowMs: () => nowMs, store: createStore(), resume, onStateChange });
+    onTestFinished(() => second.dispose());
+    second.hydrate({ schedule: false });
+    await second.resumeUsageLimitWaits();
+    expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
+    expect(resume).not.toHaveBeenCalled();
+
+    if (nowMs < retryAtMs) {
+      await expect(second.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'waiting' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', nextCheckAtMs: retryAtMs });
+      expect(resume).not.toHaveBeenCalled();
+      nowMs = retryAtMs;
+    }
+    await expect(second.wake({ sessionId, reason: 'manual' })).resolves.toEqual({ status: 'resumed' });
+    expect(resume).toHaveBeenCalledOnce();
   });
 
   it('keeps duplicate reports for one interrupted turn deduplicated but rearms a later turn', async () => {

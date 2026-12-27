@@ -561,6 +561,9 @@ still awaits the model's outcome; a successfully completed model turn settles th
 recovery. Authentication
 failures and exhausted subscription quota follow their separate recovery paths.
 Stopping retries or stopping the session takes precedence over automatic recovery.
+After the Session's computer restarts its Happier daemon, pending retries for
+model capacity and temporary rate limits stop automatically. Choose **Retry now**
+to retry on the same account once the provider's wait has passed.
 
 ## Automatic quota resets for Codex pools
 

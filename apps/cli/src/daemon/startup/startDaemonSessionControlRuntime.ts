@@ -18703,7 +18703,11 @@ export async function startDaemonSessionControlRuntime(
     activateRuntimeAuthRecoveryAfterStatePublication: () => {
       if (isRuntimePublicationQuiescing()) return;
       runtimeAuthRecoveryScheduler.hydrate();
-      temporaryThrottleScheduler.resumeUsageLimitWaits();
+      void temporaryThrottleScheduler.resumeUsageLimitWaits().catch(error => {
+        logger.warn('[DAEMON RUN] Failed to restore connected service retry state', {
+          error: serializeAxiosErrorForLog(error),
+        });
+      });
     },
     // K2: FSM-routed proactive quota pre-turn switch coordinator (consumed by the quotas
     // coordinator via startDaemonRuntimeBootstrap — replaces the old raw-signal coordinator).

@@ -197,6 +197,15 @@ function resolveInitialRetryAtMs(input: Readonly<{
   return input.nowMs + input.baseBackoffMs;
 }
 
+function isTemporaryProviderRetry(intent: ConnectedServiceTemporaryThrottleRetryIntent): boolean {
+  const kind = intent.continuation?.recoveryKind;
+  return kind === 'capacity' || kind === 'temporary_throttle';
+}
+
+function providerRetryFloorMs(intent: ConnectedServiceTemporaryThrottleRetryIntent): number {
+  return Math.max(intent.retryAfterMs === null ? 0 : intent.armedAtMs + intent.retryAfterMs, intent.resetAtMs ?? 0);
+}
+
 function mergeTemporaryThrottleIntent(
   previous: ConnectedServiceTemporaryThrottleRetryIntent | null,
   next: ConnectedServiceTemporaryThrottleRetryIntent,
@@ -499,21 +508,29 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
     return this.#scheduler.hydrate(options);
   }
 
-  /** After a daemon restart a Session's wait for a limit's reset goes on; a retry after an overload is left to the person. */
-  resumeUsageLimitWaits(): void {
-    this.#scheduler.hydrate({
+  /** After a daemon restart, restore Session limit waits and make interrupted temporary retries manual. */
+  async resumeUsageLimitWaits(): Promise<void> {
+    const restored = this.#scheduler.hydrate({
       schedule: (intent) => intent.continuation?.recoveryKind === 'usage_limit' && !intent.scope,
     });
+    await Promise.all(restored
+      .filter(intent => !intent.scope && isTemporaryProviderRetry(intent) && (intent.status === 'waiting' || intent.status === 'checking'))
+      .map(intent => this.#scheduler.cancel({
+        sessionId: intent.sessionId,
+        matches: current => current.issueFingerprint === intent.issueFingerprint
+          && current.armedAtMs === intent.armedAtMs
+          && current.status === intent.status,
+      })));
   }
 
   async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual' }>): Promise<Readonly<{ status: string }>> {
-    let intent = this.read(input.sessionId);
-    if (intent?.status === 'awaiting_outcome') return { status: 'awaiting_outcome' };
-    if (input.reason === 'manual' && intent?.continuation?.recoveryKind === 'capacity'
-      && (intent.status === 'cancelled' || intent.status === 'exhausted')) {
+    let intent = this.#scheduler.read(input.sessionId, { schedule: false });
+    if (input.reason === 'manual' && intent && isTemporaryProviderRetry(intent)) {
       intent = await this.#scheduler.transact({ sessionId: input.sessionId, transaction: (current) => {
-        if (!current || (current.status !== 'cancelled' && current.status !== 'exhausted')) return { intent: current, result: current };
-        const providerNotBeforeMs = Math.max(current.retryAfterMs === null ? 0 : current.armedAtMs + current.retryAfterMs, current.resetAtMs ?? 0);
+        if (!current || !isTemporaryProviderRetry(current) || (current.status !== 'cancelled' && current.status !== 'exhausted')) {
+          return { intent: current, result: current };
+        }
+        const providerNotBeforeMs = providerRetryFloorMs(current);
         const armedAtMs = Math.max(this.#nowMs(), current.armedAtMs + 1);
         const rearmed = {
           ...current,
@@ -525,8 +542,8 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         return { intent: rearmed, result: rearmed };
       } });
     }
-    if (intent?.status === 'waiting' && intent.continuation?.recoveryKind === 'capacity'
-      && this.#nowMs() < Math.max(intent.retryAfterMs === null ? 0 : intent.armedAtMs + intent.retryAfterMs, intent.resetAtMs ?? 0)) {
+    if (intent?.status === 'awaiting_outcome') return { status: 'awaiting_outcome' };
+    if (intent?.status === 'waiting' && isTemporaryProviderRetry(intent) && this.#nowMs() < providerRetryFloorMs(intent)) {
       return { status: 'waiting' };
     }
     return this.#scheduler.wake(input);
