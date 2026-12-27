@@ -201,6 +201,31 @@ describe('inspectExternalSessionDestructiveQuiescence', () => {
     },
   );
 
+  it.each(['verified_running', 'verified_stopped'] as const)(
+    'preserves definitive running evidence behind a newer unverified marker: %s', async (olderStatus) => {
+      const result = await inspectExternalSessionDestructiveQuiescence({
+        linked: linkedSession(),
+        linkedSessionId: 'session-1',
+        machineId: 'machine-1',
+        listSessionMarkersFn: async () => [
+          marker({ pid: 4242, updatedAt: 2, processStartTimeMs: undefined }),
+          marker({ pid: 5252, updatedAt: 1, happySessionId: 'session-2' }),
+        ],
+        verifySessionMarkerProcessLivenessFn: async (candidate) => ({
+          status: olderStatus,
+          pid: candidate.pid,
+          processStartTimeMs: candidate.processStartTimeMs!,
+        }),
+      });
+
+      expect(result.permitsAdmission).toBe(false);
+      expect(result.status).toBe(olderStatus === 'verified_running' ? 'verified_running' : 'unknown');
+      expect(readExternalSessionTakeoverRefusal(result)).toBe(
+        olderStatus === 'verified_running' ? 'external_process_active' : null,
+      );
+    },
+  );
+
   it.each(['dead', 'servable', 'unknown'] as const)(
     'rechecks retained stopped identity against current OS state: %s', async (state) => {
       const captured = await inspectExternalSessionDestructiveQuiescence({

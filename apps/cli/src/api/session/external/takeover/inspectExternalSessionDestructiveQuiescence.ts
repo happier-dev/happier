@@ -189,6 +189,7 @@ async function inspectOwnerProcesses(
       : writer;
   if (ownerMarkers.length === 0 && !retainedIdentity) return unknown(null);
   let admitted: ExternalSessionDestructiveQuiescenceInspection | null = null;
+  let unverified: ExternalSessionDestructiveQuiescenceInspection | null = null;
   // Several Happier processes can resume the same provider Session. Every
   // matching owner must be stopped; a newer dead marker cannot hide a writer.
   const markersToInspect = ownerMarkers.length > 0 ? ownerMarkers : [null];
@@ -209,16 +210,19 @@ async function inspectOwnerProcesses(
     return { ownerMarker, missingStartTime: false as const, pid, startedAtMs, liveness };
   }));
   for (const check of livenessChecks) {
-    if (check.missingStartTime) return unknown(check.ownerMarker);
-    const { ownerMarker, pid, startedAtMs, liveness } = check;
-    if (!liveness || liveness.pid !== pid || liveness.processStartTimeMs !== startedAtMs) {
-      return unknown(ownerMarker);
-    }
-    const inspection = inspectionFromEvidence(ownerMarker, 'operating_system_process_state', liveness.status, pid, startedAtMs);
-    if (!inspection.permitsAdmission) return inspection;
-    admitted ??= inspection;
+    const inspection = check.missingStartTime
+      || !check.liveness
+      || check.liveness.pid !== check.pid
+      || check.liveness.processStartTimeMs !== check.startedAtMs
+      ? unknown(check.ownerMarker)
+      : inspectionFromEvidence(
+          check.ownerMarker, 'operating_system_process_state', check.liveness.status, check.pid, check.startedAtMs,
+        );
+    if (inspection.status === 'verified_running') return inspection;
+    if (inspection.permitsAdmission) admitted ??= inspection;
+    else unverified ??= inspection;
   }
-  return admitted ?? unknown(null);
+  return unverified ?? admitted ?? unknown(null);
 }
 
 export type ExternalSessionTakeoverRefusal = 'external_process_active' | 'source_unavailable';

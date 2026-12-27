@@ -95,6 +95,10 @@ const EXISTING_LINK_TOP_LEVEL_CANONICAL_SKIP_KEYS = new Set([
   'directSessionV1',
   'summary',
   'name',
+  // Existing bindings can only change through the snapshot freshness check.
+  'connectedServices',
+  'connectedServicesUpdatedAt',
+  'connectedServiceMaterializationIdentityV1',
 ]);
 
 function resolveRefreshedExternalSessionMetadata(params: Readonly<{
