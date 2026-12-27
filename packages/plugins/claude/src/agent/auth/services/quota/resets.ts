@@ -104,6 +104,11 @@ export function parseClaudeQuotaResets(payload: unknown, now: number): Readonly<
 /** Grants, the exhausted list and runtime events name the Fable limit differently than its usage window. */
 const FABLE_LIMIT = { meterId: 'seven_day_fable', grantName: 'seven_day_overage_included', modelFamilies: ['fable'] } as const;
 
+/** The usage window that a runtime event means by its limit name. */
+export function readClaudeLimitMeterId(name: string): string {
+  return name === FABLE_LIMIT.grantName ? FABLE_LIMIT.meterId : name;
+}
+
 type ClaudeLimit = Readonly<{ names: readonly string[]; grantNames: readonly string[]; resetsAtMs: number | null; modelFamilies?: readonly string[] }>;
 
 /** Null when one of the times isn't known: the account is then not known to work again at any time. */

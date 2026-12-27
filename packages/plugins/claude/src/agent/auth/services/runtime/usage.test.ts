@@ -146,6 +146,16 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
       serviceId: 'claude-subscription', profileId: 'account-a', groupId: 'pool-a', error,
     })).toMatchObject({ kind: 'usage_limit', resetsAtMs: 1_793_444_400_000, providerLimitId: 'seven_day' });
   });
+  it('names the used-up Fable limit as its usage window does', () => {
+    const rate_limit_info = { status: 'rejected', rateLimitType: 'seven_day_overage_included', utilization: 1, resetsAt: 1_793_444_400 };
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info })?.providerLimitId).toBe('seven_day_fable');
+    expect(mapClaudeRuntimeRateLimitsToUsageObservation({ type: 'rate_limit_event', rate_limit_info }))
+      .toMatchObject({ meters: [{ meterId: 'seven_day_fable', label: 'Weekly (Fable)' }] });
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'rate_limit_event', rate_limit_info: { ...rate_limit_info, resetsAt: undefined,
+      unifiedWindows: { seven_day_overage_included: { utilization: 1, resetsAt: 1_793_444_400 } } } })).toMatchObject({ utilization: 100, resetAtMs: 1_793_444_400_000 });
+    expect(mapClaudeRateLimitEventToUsageDetails({ type: 'assistant', isApiErrorMessage: true, apiError: 'usage_limit_reached',
+      message: { content: [{ type: 'text', text: "You've hit your limit" }] }, apiErrorParams: { rate_limit_info } })?.providerLimitId).toBe('seven_day_fable');
+  });
   it('does not fabricate allowance IDs from generic errors, but preserves an explicit allowance', () => {
     const event = { type: 'assistant', isApiErrorMessage: true, error: {
       error_status: 429, type: 'rate_limit_error', message: 'Usage limit reached',

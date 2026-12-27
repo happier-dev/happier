@@ -4,6 +4,7 @@ import {
   parseClaudeUsageLimitReset,
   readClaudeAnthropicHeaderResetAtMs,
 } from './reset.js';
+import { readClaudeLimitMeterId } from '../quota/resets.js';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 
 export type NormalizedClaudeUsageLimitDetails = Readonly<{
@@ -134,8 +135,9 @@ function readSdkRateLimitObservation(value: unknown): NormalizedClaudeRuntimeRat
   if (!isRecord(value) || value.type !== 'rate_limit_event' || !isRecord(value.rate_limit_info)) return null;
   const info = value.rate_limit_info;
   const unifiedWindows = isRecord(info.unifiedWindows) ? info.unifiedWindows : {};
-  const meters = Object.entries(unifiedWindows).flatMap(([meterId, raw]) => {
+  const meters = Object.entries(unifiedWindows).flatMap(([name, raw]) => {
     if (!isRecord(raw)) return [];
+    const meterId = readClaudeLimitMeterId(name);
     const utilizationPct = readSdkUtilizationPercent(raw.utilization, true);
     if (utilizationPct === null) return [];
     return [{ meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId), utilizationPct,
@@ -143,7 +145,7 @@ function readSdkRateLimitObservation(value: unknown): NormalizedClaudeRuntimeRat
   });
   const extraUsage = readSdkExtraUsageMeter(info);
   if (meters.length > 0) return { status: 'loaded_data', meters: extraUsage ? [...meters, extraUsage] : meters };
-  const meterId = readString(info.rateLimitType ?? info.rate_limit_type);
+  const meterId = readClaudeLimitMeterId(readString(info.rateLimitType ?? info.rate_limit_type) ?? '');
   const utilizationPct = readSdkUtilizationPercent(info.utilization, false);
   if (meterId && utilizationPct !== null) {
     const window: NormalizedClaudeRuntimeRateLimitMeter = { meterId, label: resolveConnectedServiceQuotaMeterLabel(meterId),
@@ -284,7 +286,7 @@ function readSyntheticProviderLimitId(records: readonly Record<string, unknown>[
   for (const record of records) {
     for (const name of ['providerLimitId', 'provider_limit_id', 'rateLimitType', 'rate_limit_type', 'limit', 'limitType', 'limit_type']) {
       const text = readString(record[name]);
-      if (text) return text;
+      if (text) return readClaudeLimitMeterId(text);
     }
   }
   return undefined;
@@ -510,7 +512,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
   if (!info) return null;
   const status = readString(info.status);
   if (status !== 'rejected') return null;
-  const rateLimitType = readString(info.rateLimitType ?? info.rate_limit_type);
+  const rateLimitType = readClaudeLimitMeterId(readString(info.rateLimitType ?? info.rate_limit_type) ?? '');
   const observation = readSdkRateLimitObservation(event);
   const limitedWindow = observation?.status === 'loaded_data'
     ? observation.meters.find((meter) => meter.meterId === rateLimitType)
