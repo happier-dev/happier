@@ -1905,6 +1905,11 @@ writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\
           ), { lockPath: join(repoRoot, 'publication.lock') },
         );
         const outputPath = join(repoRoot, 'apps/ui/sources/voice/registry/generatedBundledVoiceRuntimeEntries.ts');
+        // Every checkout has this file from the last full publication; only the providers in it are published here.
+        mkdirSync(dirname(outputPath), { recursive: true });
+        writeFileSync(join(dirname(outputPath), 'generatedBundledVoiceEntries.ts'),
+          'export const BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS = createBundledVoiceProviderPresentations('
+          + '[{ "providerId": "happier.voice.openai/realtime-openai" }] as const).map((presentation) => presentation);\n');
         await publish(['--workspace', 'plugins-openai']);
         const healthy = readFileSync(outputPath, 'utf8');
         expect(healthy).toContain('@happier-dev/plugins-openai/happier-plugin-ui/voice-runtime');
