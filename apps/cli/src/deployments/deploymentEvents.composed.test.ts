@@ -440,7 +440,7 @@ describe('deployment receipt Events through canonical admission', () => {
             acceptedExecution });
         f.rows.splice(0, f.rows.length, running);
         await f.cycle();
-        expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, operation: 'deploy', requestKey: 'new',
+        expect(await settleInterruptedDeploymentReceiptForHost({ ...controller, nextAction: { operation: 'deploy', requestKey: 'new' },
             environmentId: 'env', accountId: 'account-owner', context: {} }, {
             readInProgress: async () => [running],
             readOperation: async () => null,
