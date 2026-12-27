@@ -101,7 +101,7 @@ describe('PermissionRequestPushNotifier', () => {
     const notifier = new PermissionRequestPushNotifier({
       pushSender: { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], sendToAllDevicesAsync },
       getSettings: () => accountSettingsParse({ notificationsSettingsV1: { requestIncludeMessageText: preview } }),
-      prepareRequestNotification: async () => ({ turnId: 'turn-1', isCurrent: () => true, liveActivityRequest: { toolInput } }),
+      prepareRequestNotification: async () => ({ turnId: 'turn-1', isCurrent: () => true, liveActivityRequest: { sinceMs: 1, turnStartedAtMs: null, toolInput } }),
       sessionId: 's1', logPrefix: '[test]',
     });
     try {

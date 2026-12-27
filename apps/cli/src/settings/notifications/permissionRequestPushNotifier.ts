@@ -12,7 +12,8 @@ import type { LiveActivityRequestFacts } from '@/notifications/activity/activity
 
 type RequestNotificationAdmission = Readonly<{
   turnId?: string;
-  liveActivityRequest?: LiveActivityRequestFacts;
+  /** Facts of a request that is still open, never the cleared form. */
+  liveActivityRequest?: Exclude<LiveActivityRequestFacts, Readonly<{ cleared: true }>>;
   admittedRulePolicies?: readonly FollowPolicyV1[];
   isCurrent: () => boolean;
   onNotifiedAt?: (notifiedAtMs: number) => void;
