@@ -1,5 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { buildConnector } from 'undici/index.js';
 import { AutomationDefinitionCreateRequestSchema, HomeMonitorPlacementSetInputV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -7,6 +10,7 @@ import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automa
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AutomationRunExecutionRecipeV1ReadSchema, materializeAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
@@ -26,11 +30,20 @@ import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
 import { startHomeMonitorWorker } from './homeMonitorWorker';
 import { publishHomeMonitorWake } from './homeMonitorWake';
 
+vi.mock('node:tls', async importOriginal => {
+    const tls = await importOriginal<typeof import('node:tls')>();
+    return { ...tls, connect: vi.fn(tls.connect) };
+});
+vi.mock('undici/index.js', async importOriginal => {
+    const undici = await importOriginal<typeof import('undici/index.js')>();
+    return { ...undici, buildConnector: vi.fn(undici.buildConnector) };
+});
+
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'home-monitor-', initAuth: false }); }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-async function placeHttpMonitor(name: string, due: number) {
+async function placeHttpMonitor(name: string, due: number, definition?: HomeMonitorDefinitionV1) {
     const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
         installationId: randomUUID(), metadata: '{}' } });
@@ -45,7 +58,7 @@ async function placeHttpMonitor(name: string, due: number) {
     const endpoint = `https://example.com/${name}`;
     expect(await setHomeMonitor({ accountId: account.id, now: new Date(due), input: {
         placement: 'server', automationId: automation.id, triggerId, expectedRevision: null,
-        definition: { kind: 'http', target: { endpoint, expectStatus: 200 },
+        definition: definition ?? { kind: 'http', target: { endpoint, expectStatus: 200 },
             intervalSeconds: 60, timeoutMs: 30_000, consecutiveFailuresBeforeAlerting: 2 },
     } })).toMatchObject({ ok: true });
     return { triggerId, endpoint };
@@ -134,6 +147,59 @@ it('shows no result for an address it refuses, and still calls the first failure
         expect(await stored()).not.toHaveProperty('cause');
     } finally {
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
+
+it.each(['certificate', 'http'] as const)('alerts once when a previously passing %s check gets connection refused', async kind => {
+    let now = Date.now();
+    const address = '93.184.216.34';
+    const { triggerId } = await placeHttpMonitor(kind, now, {
+        kind, target: { endpoint: `https://${address}/health`, expectStatus: 200 },
+        intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2,
+    });
+    const refusal = Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+    let answering = true;
+    vi.mocked(connectTls).mockImplementation(() => {
+        const socket = Object.assign(new EventEmitter(), {
+            remoteAddress: address,
+            destroy() { socket.emit('close'); },
+            getPeerCertificate: () => ({ fingerprint256: 'AB:CD', valid_from: new Date(now - 60_000).toISOString(),
+                valid_to: new Date(now + 86_400_000).toISOString() }),
+        });
+        queueMicrotask(() => answering ? socket.emit('secureConnect') : socket.emit('error', refusal));
+        return socket as unknown as ReturnType<typeof connectTls>;
+    });
+    vi.mocked(buildConnector).mockReturnValue((_options, callback) => {
+        queueMicrotask(() => callback(refusal, null));
+    });
+    const row = () => db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+    const runs = async () => db.automationRun.findMany({ where: { automationId: (await row()).automationId } });
+    const stored = async () => JSON.parse((await row()).definitionEnvelope!);
+    const look = async () => {
+        const worker = startHomeMonitorWorker({ now: () => now, arm: () => () => {},
+            ...(answering && kind === 'http' && { http: async () => 200 }) });
+        try { await worker.settled(); } finally { await worker.stop(); }
+        now += 60_000;
+    };
+    try {
+        await look();
+        expect(await stored()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+        answering = false;
+        await look();
+        expect.soft(await stored()).toMatchObject({ consecutiveFailures: 1 });
+        expect(await runs()).toEqual([]);
+        await look();
+        expect.soft(await stored()).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2,
+            cause: { kind, reason: 'connection_failed' } });
+        expect(await runs()).toMatchObject([{ causeEventLocalId: HOME_MONITOR_EVENT_REFS_V1.failed.localId }]);
+        await look();
+        expect(await runs()).toHaveLength(1);
+    } finally {
+        vi.mocked(connectTls).mockReset();
+        vi.mocked(buildConnector).mockReset();
+        await db.automationTrigger.update({
+            where: { id: triggerId }, data: { enabled: false, scheduledAt: null },
+        });
     }
 });
 

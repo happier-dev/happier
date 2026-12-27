@@ -60,7 +60,9 @@ export async function probeHomeMonitor(definition: HomeMonitorDefinitionV1, inpu
 }
 
 function unreachable(kind: HealthCheckCauseV1['kind'], failure: Parameters<typeof healthEndpointFailureFactsV1>[0]): ProbeOutcome {
-    return { status: 'down', cause: { kind, vantage: vantage.vantage, ...healthEndpointFailureFactsV1(failure) } };
+    const facts = healthEndpointFailureFactsV1(failure);
+    return { status: 'down', cause: { kind, vantage: vantage.vantage, ...facts,
+        reason: failure === 'connection' ? 'connection_failed' : facts.reason } };
 }
 
 async function probeNetworkMonitor(

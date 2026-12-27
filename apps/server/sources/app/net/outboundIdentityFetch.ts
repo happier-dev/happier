@@ -310,7 +310,10 @@ export async function probeOutboundTls(url: URL, signal: AbortSignal) {
                     notBefore: Date.parse(peer.valid_from), notAfter: Date.parse(peer.valid_to) });
             }
         });
-        socket.once("error", error => { socket.destroy(); reject(error); });
+        socket.once("error", error => {
+            socket.destroy();
+            reject(new OutboundIdentityEndpointError("outbound_transport_failed", endpoint, extractSafeErrorCode(error)));
+        });
     });
 }
 
