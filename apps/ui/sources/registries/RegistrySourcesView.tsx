@@ -49,7 +49,7 @@ import {
   registryTokenHost,
 } from './registrySourcePresentation';
 import { useRegistryTokenPicker } from './useRegistryTokenPicker';
-import { describeRegistrySourceInputFailure, readRegistryFailureStatus } from './describeRegistrySourceStatus';
+import { describeRegistrySourceInputFailure, describeRegistrySourceSubmitFailure } from './describeRegistrySourceStatus';
 import { useRegistryItems } from './useRegistryItems';
 import { useRegistrySourceMutations } from './useRegistrySourceMutations';
 import { useRegistrySources } from './useRegistrySources';
@@ -825,9 +825,7 @@ function RegistryAddForm(
       });
       props.onAdded(result.source.id);
     } catch (failure) {
-      const rejected =
-        readRegistryFailureStatus((failure as { result?: { details?: unknown } } | null)?.result?.details)?.state === 'auth_failed';
-      setError(t(rejected ? 'capabilities.registries.add.tokenRejected' : 'capabilities.registries.add.failed'));
+      setError(describeRegistrySourceSubmitFailure(failure));
     } finally {
       setAdding(false);
     }

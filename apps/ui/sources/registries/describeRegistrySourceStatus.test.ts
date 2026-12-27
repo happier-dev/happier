@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { t } from '@/text';
 
 import {
   describeRegistrySourceFailure,
+  describeRegistrySourceSubmitFailure,
   readRegistryFailureStatus,
   registrySourceFailureLine,
 } from './describeRegistrySourceStatus';
@@ -62,5 +64,20 @@ describe('registry outage words', () => {
     expect(line.details).toContain(
       'Updated earlier · Couldn’t reach this registry.',
     );
+  });
+});
+
+describe('adding a registry source', () => {
+  it.each([
+    ['needs_machine', 'promptLibrary.registriesStatus.needsMachine'],
+    ['invalid_source', 'promptLibrary.registriesStatus.invalidSource'],
+    ['auth_failed', 'capabilities.registries.add.tokenRejected'],
+  ] as const)('reports %s from the Add Action', (state, message) => {
+    const failure = Object.assign(new Error('Action failure'), { result: { details: { registryStatus: { state } } } });
+    expect(describeRegistrySourceSubmitFailure(failure)).toBe(t(message));
+  });
+
+  it('keeps an unknown Action failure generic', () => {
+    expect(describeRegistrySourceSubmitFailure(new Error('Internal error'))).toBe(t('capabilities.registries.add.failed'));
   });
 });

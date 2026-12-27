@@ -193,6 +193,30 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(true));
     });
 
+    it('keeps the catalog rate-limit reason when Add rechecks a detected source', async () => {
+        const url = 'https://github.com/acme/skills';
+        let limited = false;
+        const { home } = await createRegistrySourcesUiHome('add-rate-limited', {
+            external: async candidate => {
+                if (candidate !== 'https://api.github.com/repos/acme/skills') return null;
+                return limited ? new Response(null, { status: 429, headers: { 'Retry-After': '60' } })
+                    : Response.json({ name: 'skills', default_branch: 'main' });
+            },
+        });
+        const screen = await renderScreen(<RegistrySourcesView kind="skill" initialIntent="add" testID="registries" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:link')).not.toBeNull());
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', url); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
+        limited = true;
+        await screen.pressByTestIdAsync('registries:add:submit');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('promptLibrary.registriesStatus.limited'));
+        expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(false);
+    });
+
     it('keeps a newly added registry selected while the route and source list settle', async () => {
         const url = 'https://registry.acme.test/catalog.json';
         const existingUrl = 'https://registry.acme.test/existing.json';

@@ -10,9 +10,21 @@ export function describeRegistrySourceInputFailure(error: unknown): string {
         case 'registry_url_web_required': return t('capabilities.registries.add.webLinkRequired');
         case 'registry_url_credentials_forbidden': return t('capabilities.registries.add.credentialsInLink');
     }
-    const result = error && typeof error === 'object' && 'result' in error ? error.result : null;
-    const status = readRegistryFailureStatus(result && typeof result === 'object' && 'details' in result ? result.details : null);
+    const status = readRegistrySourceActionFailure(error);
     return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.unreachable');
+}
+
+export function describeRegistrySourceSubmitFailure(error: unknown): string {
+    const status = readRegistrySourceActionFailure(error);
+    if (status?.state === 'auth_failed') return t('capabilities.registries.add.tokenRejected');
+    return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.failed');
+}
+
+function readRegistrySourceActionFailure(error: unknown): RegistryFailureStatus | null {
+    const result = error && typeof error === 'object' && 'result' in error ? error.result : null;
+    if (!result || typeof result !== 'object') return null;
+    return readRegistryFailureStatus('details' in result ? result.details : null,
+        'errorCode' in result && typeof result.errorCode === 'string' ? result.errorCode : undefined);
 }
 
 /** One status line shared by registry consumers and the Add-modal source failures. */
