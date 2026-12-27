@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { ComposerStructuredInputMention } from './structuredInputMentions';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }, { findNodeHandle: () => 42 }));
@@ -17,9 +18,15 @@ await loadSyncSingletonForTests();
 const { AgentInput } = await import('./AgentInput');
 const { projectAgentInputAttachmentRowItems } = await import('./agentInputContracts');
 const { useAttachmentDraftManager } = await import('@/components/sessions/attachments/useAttachmentDraftManager');
-afterEach(async () => { await standardCleanup(); await home.reset(); });
+beforeEach(() => {
+    const deviceLocale = vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['es-MX']);
+    return () => deviceLocale.mockRestore();
+});
+
+afterEach(async () => { await standardCleanup(); await home.reset(); commitPreferredLanguage(null); });
 
 it.each([true, false])('converts only admitted large paste at the native selection (intake enabled: %s)', async (intakeEnabled) => {
+    commitPreferredLanguage('es');
     let drafts: readonly AttachmentDraft[] = [];
     function Composer() {
         const [value, setValue] = React.useState('Beforeeditafter');
@@ -74,6 +81,7 @@ it.each([true, false])('converts only admitted large paste at the native selecti
 
     await act(async () => input().props.onComposerReferencePress({ nativeEvent: { ref: `attachment:${firstId}` } }));
     await vi.waitFor(() => expect(screen.findByTestId('pasted-text-attachment-content')?.props.value).toBe(text));
+    expect(screen.getTextContent()).toContain('32.8\u00A0KB');
     await act(async () => screen.pressByTestId('pasted-text-attachment-save'));
     expect(drafts.map(draft => draft.id)).toEqual([firstId]);
 

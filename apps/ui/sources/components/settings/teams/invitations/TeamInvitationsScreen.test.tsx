@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -25,7 +26,6 @@ const modalBoundary = vi.hoisted(() => ({
 }));
 
 const promptSpy = vi.hoisted(() => vi.fn(async () => modalChoice.promptAnswer));
-const languageMock = vi.hoisted(() => ({ current: 'en' }));
 const shareTextSafeMock = vi.hoisted(() => vi.fn(async () => 'shared' as const));
 const sharingAvailableMock = vi.hoisted(() => ({ current: true }));
 const announceForAccessibility = vi.hoisted(() => vi.fn());
@@ -73,7 +73,8 @@ installSettingsViewCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return { ...createTextModuleMock(), usePreferredLanguage: () => languageMock.current };
+        const { usePreferredLanguage } = await import('@/text/usePreferredLanguage');
+        return { ...createTextModuleMock(), usePreferredLanguage };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -151,6 +152,11 @@ async function waitForTestId(
     });
 }
 
+beforeEach(() => {
+    const deviceLocale = vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['en-GB']);
+    return () => deviceLocale.mockRestore();
+});
+
 beforeEach(async () => {
     resetTeamsSnapshotsForTests();
     resetTeamsDirectoryEngineForTests();
@@ -163,7 +169,7 @@ beforeEach(async () => {
     modalBoundary.confirmations = [];
     modalBoundary.confirmed = true;
     promptSpy.mockClear();
-    languageMock.current = 'en';
+    commitPreferredLanguage('en');
     shareTextSafeMock.mockReset();
     shareTextSafeMock.mockResolvedValue('shared');
     sharingAvailableMock.current = true;
@@ -174,6 +180,7 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+    commitPreferredLanguage(null);
 });
 
 describe('TeamInvitationsScreen', () => {
@@ -236,8 +243,7 @@ describe('TeamInvitationsScreen', () => {
         await returned.unmount();
     });
 
-    it('formats invitation expiry in the selected app language', async () => {
-        languageMock.current = 'de';
+    it('formats invitation expiry for the device region and updates the mounted row on language change', async () => {
         const expiresAt = Date.parse('2025-02-03T12:00:00Z');
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
@@ -251,6 +257,9 @@ describe('TeamInvitationsScreen', () => {
 
         const screen = await renderInvitations(serverId);
         await waitForTestId(screen, 'team-invitations-row:invitation-1');
+        expect(screen.getTextContent()).toContain('3 Feb 2025');
+
+        await act(async () => commitPreferredLanguage('de'));
         expect(screen.getTextContent())
             .toContain(new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(expiresAt));
     });

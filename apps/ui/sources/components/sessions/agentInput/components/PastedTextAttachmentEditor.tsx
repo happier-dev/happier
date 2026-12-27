@@ -8,6 +8,7 @@ import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t, usePreferredLanguage } from '@/text';
+import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { AgentInputPastedTextAttachment } from '../agentInputContracts';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
@@ -23,7 +24,7 @@ type Props = Readonly<{
 }>;
 
 export function PastedTextAttachmentEditor({ label, attachment, anchorRef, onSave, onPasteInline, onRemove, onClose }: Props) {
-    const language = usePreferredLanguage();
+    usePreferredLanguage();
     const readText = useEventCallback(attachment.readText);
     const [buffer, setBuffer] = React.useState<Readonly<{ original: string; text: string }> | 'unavailable' | null>(null);
     React.useEffect(() => {
@@ -42,7 +43,7 @@ export function PastedTextAttachmentEditor({ label, attachment, anchorRef, onSav
         for (const _ of original.matchAll(/\r\n|\r|\n/g)) count++;
         return count;
     }, [original]);
-    const size = formatHappierDataBytes(attachment.bytes, { kind: 'storage', locale: language });
+    const size = formatHappierDataBytes(attachment.bytes, { kind: 'storage', locale: getAppFormattingLocale() });
     const draft = buffer === 'unavailable' ? null : buffer;
 
     return (

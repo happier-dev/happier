@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { commitPreferredLanguage } from '@/text/preferredLanguage';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -11,7 +12,6 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
-const languageMock = vi.hoisted(() => ({ current: 'en' }));
 const virtualizedBoundary = vi.hoisted(() => ({
     props: null as Record<string, unknown> | null,
     mountLimit: Number.POSITIVE_INFINITY,
@@ -60,7 +60,8 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return { ...createTextModuleMock({ getPreferredLanguage: () => languageMock.current }), usePreferredLanguage: () => languageMock.current };
+        const { usePreferredLanguage } = await import('@/text/usePreferredLanguage');
+        return { ...createTextModuleMock(), usePreferredLanguage };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -120,6 +121,11 @@ async function waitForTestId(
     });
 }
 
+beforeEach(() => {
+    const deviceLocale = vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['en-GB']);
+    return () => deviceLocale.mockRestore();
+});
+
 beforeEach(async () => {
     resetTeamsSnapshotsForTests();
     resetTeamsDirectoryEngineForTests();
@@ -127,7 +133,7 @@ beforeEach(async () => {
     await harness.selectHomes([]);
     routerPush.mockReset();
     routerReplace.mockReset();
-    languageMock.current = 'en';
+    commitPreferredLanguage('en');
     navigationState.focused = true;
     navigationState.listeners.clear();
     virtualizedBoundary.props = null;
@@ -137,6 +143,7 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+    commitPreferredLanguage(null);
 });
 
 describe('TeamMembersScreen', () => {
@@ -343,8 +350,7 @@ describe('TeamMembersScreen', () => {
         expect(ids.includes('team-members-status:membership-1')).toBe(status === 'suspended');
     });
 
-    it('formats the joined date in the selected app language, as the short date Invitations use', async () => {
-        languageMock.current = 'de';
+    it('formats member join dates for the device region and updates the mounted row on language change', async () => {
         const joinedAt = Date.parse('2025-02-03T12:00:00Z');
         const serverId = await addHome(teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }));
         harness.answer(serverId, MEMBERS_LIST_PATH, {
@@ -353,6 +359,9 @@ describe('TeamMembersScreen', () => {
 
         const screen = await renderMembers(serverId);
         await waitForTestId(screen, 'team-members-row:membership-1');
+        expect(screen.getTextContent()).toContain('3 Feb 2025');
+
+        await act(async () => commitPreferredLanguage('de'));
         expect(screen.getTextContent())
             .toContain(new Intl.DateTimeFormat('de', { day: 'numeric', month: 'short', year: 'numeric' }).format(joinedAt));
     });

@@ -19,6 +19,7 @@ import { teamMemberRowSubtitle } from './teamMemberPresentation';
 export const TeamMemberRow = React.memo(function TeamMemberRow(props: Readonly<{
     membership: TeamMembershipV1;
     viewerAccountId: string;
+    /** Invalidate the memoized row when the App language changes. */
     language: string;
     leaveContext?: TeamSectionContext;
     selectable?: boolean;
@@ -27,7 +28,7 @@ export const TeamMemberRow = React.memo(function TeamMemberRow(props: Readonly<{
     const { membership, leaveContext } = props;
     const person = resolveAccountDisplayName({ profile: membership.account, accountId: membership.accountId, viewerAccountId: props.viewerAccountId });
     const subtitle = teamMemberRowSubtitle(membership, person, t('teams.members.joined', {
-        when: formatCalendarDate(membership.joinedAt, props.language),
+        when: formatCalendarDate(membership.joinedAt),
     }));
     const avatar = <Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} supporter={membership.account.supporter === true} />;
     const accessory = membership.status === 'suspended' || leaveContext ? <>

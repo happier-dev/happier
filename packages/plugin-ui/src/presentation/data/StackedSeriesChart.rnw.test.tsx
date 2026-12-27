@@ -308,6 +308,18 @@ describe('neutral series dataset', () => {
       expect(control.getAttribute('aria-label')).toContain('Used 41.5 GB');
     } finally { mount.unmount(); }
   });
+  it('names the threshold, average and range with the same series value formatter', () => {
+    const formatter = new Intl.NumberFormat('de-DE');
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Tokens" variant="bar" size="full"
+      testID="tokens" width={240} valueFormatter={value => formatter.format(value)}
+      series={[{ id: 'tokens', label: 'Tokens', points: [{ id: 'today', x: 'Today', y: 1234 }, { id: 'yesterday', x: 'Yesterday', y: 1234567 }] }]}
+      threshold={{ value: 1000000, label: 'Limit' }} reference={{ value: 666666, label: 'Average' }}
+      barRanges={[{ bucketId: 'today', lower: 1234, upper: 666666, label: 'Average range' }]} />);
+    try {
+      expect(find(mount.container, 'tokens').getAttribute('aria-label'))
+        .toContain('; Limit 1.000.000; Average 666.666; Average range 1.234–666.666');
+    } finally { mount.unmount(); }
+  });
   it('names a dense history group without a threshold', () => {
     const points = Array.from({ length: 400 }, (_, x) => ({ id: `p${x}`, x, y: x % 7 }));
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="CPU busy" width={160}
@@ -513,7 +525,8 @@ describe('neutral series dataset', () => {
       valueFormatter={valueFormatter} />);
     try {
       expect([0, 1, 2].map(index => mount.container.querySelector(`[data-testid="cost-scale-${index}"]`)?.textContent)).toEqual(labels);
-      expect(valueFormatter).toHaveBeenCalledTimes(reference ? 2 : 3);
+      // A reference replaces a scale label and contributes its own accessible value.
+      expect(valueFormatter).toHaveBeenCalledTimes(3);
     } finally { mount.unmount(); }
   });
   it('sits the peak figure on its bar, and keeps the first bucket\'s figure inside the plot', () => {

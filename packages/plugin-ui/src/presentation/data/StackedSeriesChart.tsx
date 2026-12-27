@@ -1228,7 +1228,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     role={!props.decorative && !nativeInline ? 'group' : undefined}
     accessibilityRole={!props.decorative && nativeInline ? 'image' : undefined}
     {...(props.pending ? { 'aria-busy': true } : {})}
-    accessibilityLabel={props.decorative ? undefined : props.pending ? props.label : `${props.label}${latest ? imageName(latest) : ''}${exact ? `: ${exact}` : ''}${threshold ? `; ${threshold.label} ${format(threshold.value)}` : ''}${reference ? `; ${reference.label} ${reference.value}` : ''}${barRanges.map(range => `; ${range.label} ${range.lower}–${range.upper}`).join('')}`}
+    accessibilityLabel={props.decorative ? undefined : props.pending ? props.label : `${props.label}${latest ? imageName(latest) : ''}${exact ? `: ${exact}` : ''}${threshold ? `; ${threshold.label} ${format(threshold.value)}` : ''}${reference ? `; ${reference.label} ${format(reference.value)}` : ''}${barRanges.map(range => `; ${range.label} ${format(range.lower)}–${format(range.upper)}`).join('')}`}
     onLayout={(event: HappierLayoutChangeEvent) => {
       const visibleWidth = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
       if (visibleWidth !== null) setWidth(visibleWidth);

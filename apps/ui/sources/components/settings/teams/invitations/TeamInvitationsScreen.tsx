@@ -67,6 +67,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     viewerAccountId: string;
     canMutate: boolean;
     emailDelivery: TeamInvitationEmailDeliveryAvailabilityV1 | null;
+    /** Invalidate the memoized row when the App language changes. */
     language: string;
     busy: boolean;
     onAction: InvitationRowAction;
@@ -83,7 +84,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
     const actionable = canRevoke || canReissue;
     const sendAgain = waiting && presentation.emailUndelivered && canReissue;
     const inviteAgain = presentation.state === 'expired' && props.canMutate;
-    const date = (at: number) => formatCalendarDate(at, props.language);
+    const date = (at: number) => formatCalendarDate(at);
     return <Item
         testID={`team-invitations-row:${row.id}`}
         title={presentation.title}
