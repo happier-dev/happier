@@ -2822,7 +2822,7 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         expect(manifest.contributes.accountCollections).toContainEqual(expect.objectContaining({
             id: 'review-session-statuses',
             rowIdField: 'id',
-            serverReadable: ['summary'],
+            serverReadable: ['id'],
         }));
         expect(manifest.contributes.resources).toContainEqual(expect.objectContaining({
             id: 'review-session-status',

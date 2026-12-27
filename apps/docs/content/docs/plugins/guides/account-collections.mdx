@@ -17,6 +17,8 @@ static manifest identity (`id`, source version, target version, and migration
 id) into the cold manifest, while the migration callback stays candidate-local.
 Do not hand-author a second manifest migration list or a separate callback map.
 
+The Home can read the fields named in `serverReadable`, also for an encrypted Account. Keep them to ids, states and times.
+
 ```ts
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
@@ -37,7 +39,7 @@ const reviewStatuses = defineAccountCollection({
   },
   rowIdField: 'id',
   identityFields: [],
-  serverReadable: ['title', 'status'],
+  serverReadable: ['status'],
   indexes: [{
     id: 'by-status',
     fields: [{ field: 'status', direction: 'asc' }],

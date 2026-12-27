@@ -269,7 +269,7 @@ export const reviewSessionStatusCollection = defineAccountCollection({
     }, { policy: 'closed' }),
     rowIdField: 'id',
     identityFields: [],
-    serverReadable: ['summary'],
+    serverReadable: ['id'],
     indexes: [],
     uiQueries: [],
     relations: [],

@@ -23,16 +23,16 @@ const declaration = projectPluginAccountCollectionDeclaration('tasks', Tasks);
 This projects schema and migration identities without migration callbacks;
 the manifest parser continues to validate the resulting declaration.
 
-The surface asks for an existing Project ID, presents only the query's declared
-fields, and rereads a Task before marking it complete with that row's current
-revision. Its public virtualized List keeps a last-known-good page visible with
+The surface asks for an existing Project ID, opens each displayed row to read
+its private title, and rereads a Task before marking it complete with that row's
+current revision. Its public virtualized List keeps a last-known-good page visible with
 error feedback when a refresh fails. Query paging, Account-change invalidation,
 cancellation, freshness, and Account lifetime remain owned by the host Data
 service.
 
 When the native renderer is unavailable, the declarative fallback displays the
-open tasks for its bounded `project-a` binding. It uses the same query fields;
-the host Collection List owns its accessible loading, empty, and retryable
+open tasks for its bounded `project-a` binding. It shows task IDs, due times, and
+statuses from the query. The host Collection List owns its accessible loading, empty, and retryable
 last-known-good error states without a daemon tunnel or a second query path.
 
 The `./happier-plugin-ui/projects-tasks-native` export points to `./ui/panel.tsx`.

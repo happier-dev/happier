@@ -226,7 +226,7 @@ describe('Projects and Tasks Account Collection surface', () => {
         revision: 7,
       }),
       fields: Object.freeze({
-        title: 'Write the release notes',
+        id: 'task-1',
         status: 'open',
         dueAt: '2026-08-14T12:00:00.000Z',
       }),

@@ -108,6 +108,46 @@ type OpenProjectTasksListProps = Readonly<{
     onCompletionNoticeChange: (notice: CompletionNotice | undefined) => void;
 }>;
 
+function OpenTaskItem({
+    row,
+    tasks,
+    signal,
+    busyTaskId,
+    onComplete,
+}: Readonly<{
+    row: PluginUiCollectionQuerySnapshot['rows'][number];
+    tasks: OpenProjectTasksListProps['tasks'];
+    signal: AbortSignal;
+    busyTaskId: string | null;
+    onComplete: (rowId: string) => Promise<void>;
+}>) {
+    const { rowId, revision } = row.context;
+    const [openedTitle, setOpenedTitle] = React.useState<string>();
+    React.useEffect(() => {
+        let mounted = true;
+        void tasks.get(rowId, { signal }).then((opened) => {
+            if (mounted && !signal.aborted) setOpenedTitle(opened?.value.title);
+        }).catch(() => {
+            // The existing query metadata remains useful if opening a row fails.
+        });
+        return () => { mounted = false; };
+    }, [rowId, revision, signal, tasks]);
+
+    const title = readText(openedTitle, rowId);
+    const dueDate = readText(row.fields.dueAt, 'date unavailable');
+    return (
+        <List.Item
+            title={title}
+            subtitle="Tap to mark complete"
+            detail={`Due ${dueDate}`}
+            accessibilityLabel={`Mark ${title} complete`}
+            busy={busyTaskId === rowId}
+            disabled={busyTaskId !== null && busyTaskId !== rowId}
+            onPress={() => onComplete(rowId)}
+        />
+    );
+}
+
 function OpenProjectTasksList({
     signal,
     projectId,
@@ -242,21 +282,16 @@ function OpenProjectTasksList({
                     {refreshAction}
                 </Stack>
             ) : undefined}
-            renderItem={(row) => {
-                const title = readText(row.fields.title, 'Untitled task');
-                const dueDate = readText(row.fields.dueAt, 'date unavailable');
-                return (
-                    <List.Item
-                        title={title}
-                        subtitle="Tap to mark complete"
-                        detail={`Due ${dueDate}`}
-                        accessibilityLabel={`Mark ${title} complete`}
-                        busy={busyTaskId === row.context.rowId}
-                        disabled={busyTaskId !== null && busyTaskId !== row.context.rowId}
-                        onPress={() => completeTask(row.context.rowId)}
-                    />
-                );
-            }}
+            renderItem={(row) => (
+                <OpenTaskItem
+                    key={row.context.rowId}
+                    row={row}
+                    tasks={tasks}
+                    signal={signal}
+                    busyTaskId={busyTaskId}
+                    onComplete={completeTask}
+                />
+            )}
         />
     );
 }
