@@ -781,7 +781,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
         // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
         ...(resourceConfirmedAbsent ? { absent: true } : {}),
-        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer, hoursHeld) } : {}),
+        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer, hoursHeld, true) } : {}),
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
         // An Account-created machine has no controller: no Managed from row (58d U4/U7).

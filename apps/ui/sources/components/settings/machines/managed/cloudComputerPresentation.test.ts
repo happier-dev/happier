@@ -19,4 +19,13 @@ describe('a cloud computer on a Team’s own provider', () => {
         expect(payer?.value).toBe(t('cloudComputers.teamProviderThenHours', { team: 'Acme' }));
         expect(left?.id).toBe('hours-left');
     });
+
+    it('names the Team on a computer that exists, whether or not its provider has a free place today', () => {
+        for (const month of [{ includedMillicredits: 30_000, availableMillicredits: 12_000 }, { includedMillicredits: 0, availableMillicredits: 0 }]) {
+            const read = (directTeamProviderSizes?: 'small'[]) => describeCloudComputerHours(funding, { loading: false, offer: { sizes: ['small'],
+                sources: [{ team: direct.team, ...month, ...(directTeamProviderSizes ? { directTeamProviderSizes } : {}) }] } }, false, true);
+            expect(read(['small'])[0]).toEqual({ id: 'paid-by', label: t('managedMachines.receipt.paidBy'), value: 'Acme' });
+            expect(read()).toEqual(read(['small']));
+        }
+    });
 });

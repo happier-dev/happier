@@ -2231,7 +2231,7 @@ describe('managed Machine detail', () => {
                 expect(screen.getTextContent()).toContain(expected === 'gone' ? t('cloudComputers.teamHoursGone')
                     : expected === 'ownGone' || expected === 'nothingLeft' ? t('cloudComputers.ownHoursGone')
                     : expected === 'usedUp' || expected === 'refused' ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })
-                    : expected === 'team' ? t('cloudComputers.teamHours', { team: 'Atelier' }) : t('cloudComputers.yourHours'));
+                    : expected === 'team' ? `${t('managedMachines.receipt.paidBy')} Atelier` : t('cloudComputers.yourHours'));
                 if (expected === 'team' || expected === 'hours') expect(screen.getTextContent()).toContain(expected === 'team'
                     ? t('cloudComputers.hoursLeftOf', { left: '12', total: '30' }) : t('cloudComputers.hoursLeftOf', { left: '24.5', total: '30' }));
             });
