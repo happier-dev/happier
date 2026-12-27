@@ -79,6 +79,7 @@ import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherP
 import { drainHomeCloudPendingInputs } from "@/app/session/cloud/drainHomeCloudPendingInputs";
 import { freshHomeCloudPendingClaim } from "./materializeNextPendingMessage";
 import { homeCloudPendingRequester } from './homeCloudPendingRequester';
+import { enqueueAdmittedHomeCloudInput } from "@/app/session/cloud/enqueueAdmittedHomeCloudInput";
 import { reconcileSessionPendingQueueStateInTx } from "./reconcileSessionPendingQueueState";
 import { inTx } from "@/storage/inTx";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -822,6 +823,84 @@ describe("pendingMessageService (shared sessions)", () => {
         } finally {
             events.mockRestore();
         }
+    });
+
+    it("submits a Home Cloud message sent again after a lost answer once and goes on with the next message", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: "home", homeId, accountId: owner.id, sessionId: session.id } as const;
+        const publisher = { ...placement, publisherGeneration: 4n };
+        const activeAt = new Date(4_000);
+        await db.session.update({ where: { id: session.id }, data: {
+            encryptionMode: "plain", active: true, runtimeMachineTarget: placement,
+            lastActiveAt: activeAt, publisherGeneration: publisher.publisherGeneration, publisherGenerationLastActiveAt: activeAt,
+        } });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        const enqueue = async (localId: string) => expect(await enqueueAdmittedHomeCloudInput({
+            placement, localId, text: localId, requester: { accountId: editor.id, requestId: `request-${localId}`, authentication },
+            reportPublicationFailure: error => { throw error; },
+        })).toMatchObject({ ok: true, didWrite: true });
+        await enqueue("unanswered");
+        await enqueue("next");
+
+        const target = { actorUserId: owner.id, sessionId: session.id, publisherAuthority: publisher };
+        const submissions: Array<Readonly<{ localId: string; text: string; accountId: string; requestId: string }>> = [];
+        let answerLost = true;
+        // The vendor is the boundary: it receives the turn, and its first answer never arrives.
+        const drain = () => drainHomeCloudPendingInputs({
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+            reportPublicationFailure: error => { throw error; },
+            dispatchTurn: async ({ turn, localId }) => {
+                submissions.push({ localId, text: turn.text, accountId: turn.requester.accountId, requestId: turn.requester.requestId });
+                if (answerLost) throw new Error("The answer was lost");
+                expect(await resolveAcceptedPendingDeliveryWithAuthority({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });
+            },
+        });
+        await expect(drain()).rejects.toThrow("The answer was lost");
+        answerLost = false;
+        // The reopened publisher can't know what became of the first turn.
+        const claimed = await materializeNextPendingMessageWithAuthority({
+            ...target, deliveryState: "provider", deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+        });
+        expect(claimed).toMatchObject({ ok: true, didMaterialize: true, message: { localId: "unanswered" } });
+        await expect(blockPendingDelivery({ ...target, localId: "unanswered", reason: "delivery_outcome_uncertain" }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+
+        const sendAsNew = () => sendPendingDeliveryAsNewWithAuthentication({
+            actorUserId: editor.id, sessionId: session.id, localId: "unanswered", authentication,
+        });
+        const sent = await sendAsNew();
+        if (!sent.ok) throw new Error(sent.error);
+        expect(sent.didWrite).toBe(true);
+        await expect(sendAsNew()).resolves.toMatchObject({ ok: true, didWrite: false, newLocalId: sent.newLocalId });
+
+        await expect(drain()).resolves.toBeUndefined();
+        expect(submissions.map(({ localId, text, accountId }) => ({ localId, text, accountId }))).toEqual([
+            { localId: "unanswered", text: "unanswered", accountId: editor.id },
+            { localId: sent.newLocalId, text: "unanswered", accountId: editor.id },
+            { localId: "next", text: "next", accountId: editor.id },
+        ]);
+        expect(submissions.map(({ requestId }) => requestId)).toEqual(["request-unanswered", "request-unanswered", "request-next"]);
+    });
+
+    it("sends a message again without the key packet a computer was given for the first one", async () => {
+        const owner = await createAccount("send-as-new-machine-bootstrap");
+        const session = await createSession(owner.id);
+        await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: "first", ciphertext: "cipher" });
+        await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId: "first" } }, data: {
+            deliveryState: "blocked", deliveryBlockedReason: "delivery_outcome_uncertain",
+            requesterBootstrap: { kind: "own_content_root_v1", installationId: "computer" },
+        } });
+        const sent = await sendPendingDeliveryAsNewWithAuthentication({
+            actorUserId: owner.id, sessionId: session.id, localId: "first", authentication,
+        });
+        if (!sent.ok) throw new Error(sent.error);
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: sent.newLocalId } }, select: { requesterBootstrap: true },
+        })).resolves.toEqual({ requesterBootstrap: null });
     });
 
     it("keeps a Home Cloud editor's Pending input across Stop and gives it to the reopened publisher", async () => {

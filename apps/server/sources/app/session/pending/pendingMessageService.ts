@@ -22,7 +22,7 @@ import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameS
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
-import { storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
+import { readHomeCloudPendingRequester, storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -5451,6 +5451,7 @@ export async function sendPendingDeliveryAsNew(params: {
                     authorAccountId: true,
                     inputAdmissionReceipt: true,
                     requestEqualityEvidenceV1: true,
+                    requesterBootstrap: true,
                     replyProgress: true,
                 },
             });
@@ -5498,6 +5499,8 @@ export async function sendPendingDeliveryAsNew(params: {
             await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
             const session = await tx.session.findUniqueOrThrow({ where: { id: sessionId },
                 select: { id: true, accountId: true, runtimeMachineTarget: true, active: true } });
+            // The Home's own provider acts for whoever wrote it. A computer's key packet stays with the first delivery.
+            const cloudRequester = readHomeCloudPendingRequester(existing.requesterBootstrap);
             await tx.sessionPendingMessage.create({
                 data: {
                     sessionId,
@@ -5512,6 +5515,7 @@ export async function sendPendingDeliveryAsNew(params: {
                     // The person repeats this message, so it keeps its place before later ones.
                     position: existing.position,
                     authorAccountId: existing.authorAccountId,
+                    ...(cloudRequester ? { requesterBootstrap: storeHomeCloudPendingRequester(cloudRequester) } : {}),
                     ...(existing.inputAdmissionReceipt == null
                         ? {}
                         : { inputAdmissionReceipt: (targetExecutionRunId === null
