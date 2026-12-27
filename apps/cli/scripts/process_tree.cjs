@@ -108,10 +108,10 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 input.tree !== false || input.captureDescendants === true);
             return table;
         };
-        const authorizeSignal = async () => {
+        const authorizeSignal = async target => {
             if (!input.authorizeSignal) return true;
             let current = false;
-            try { current = await input.authorizeSignal(); } catch {}
+            try { current = await input.authorizeSignal(target); } catch {}
             signalAuthorityRefused ||= !current;
             return current;
         };
@@ -256,7 +256,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                     outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'descendant_identity_unverified' });
                     continue;
                 }
-                if (!await authorizeSignal()) {
+                if (!await authorizeSignal(expected)) {
                     outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'containment_authority_changed' });
                     continue;
                 }

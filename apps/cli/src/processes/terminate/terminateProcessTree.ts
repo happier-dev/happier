@@ -41,8 +41,8 @@ export type ProcessTreeTerminationInput = Readonly<{
   /** Lifecycle policy checks the terminator's exact retained/discovered targets against this same census. */
   authorizeSnapshot?: (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>,
     targets?: readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]) => boolean | Promise<boolean>;
-  /** Current credential, cancellation and lifecycle custody, immediately before every signal. */
-  authorizeSignal?: () => boolean | Promise<boolean>;
+  /** Current custody immediately before a signal. Containment signals have no individual target. */
+  authorizeSignal?: (target?: Readonly<{ pid: number; start: ProcessStartIdentity }>) => boolean | Promise<boolean>;
   /** Runner lifecycle owns its existing grace/wait budget; this sends only the first signal. */
   waitForExit?: boolean;
   /** A process ended by force (POSIX) can take a while to exit on a busy computer: wait for that exit until this signal,

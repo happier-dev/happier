@@ -9868,8 +9868,9 @@ checks the target's native generation, principal and protection immediately befo
 effect; the lifecycle callback then checks current ownership. A table admitted for
 an earlier target cannot authorize a reused or reowned PID. Parents receive the
 termination signal before descendants when ending a tree, so a waiting shell
-stops before its child is released. Explicit remainder targets retain their
-descendants-first order. Windows uses the existing native Job
+stops before its child is released. Captured remainder targets share each round's
+census and keep their descendants-first order and individual identity checks.
+Windows uses the existing native Job
 termination or root-first `taskkill /T` for a wholly admitted subtree. A failed
 gentle Windows request leaves the subtree for the existing force round.
 Ownership-sensitive callers establish current ownership and containment
