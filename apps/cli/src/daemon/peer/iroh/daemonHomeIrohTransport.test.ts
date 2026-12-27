@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -46,28 +47,36 @@ describe('prepareDaemonHomeIrohTransport', () => {
     const bridge = 'http://127.0.0.1:48123';
     const contacted: string[] = [];
     const published: string[] = [];
+    let peerActive = true;
     const ensureHomeTunnel = vi.fn(async () => ({
       runtimeOrigin: bridge,
       observedPath: 'direct' as const,
+      isConnectionActive: async () => peerActive,
       release: async () => {},
     }));
+    const profile = {
+      serverUrl: descriptor.canonicalServerUrl,
+      ...(explicit ? { localServerUrl: 'https://explicit-home.example.test' } : {}),
+      homeConnectionDescriptor: { ...descriptor, endpoints: [
+        { kind: 'https' as const, url: descriptor.canonicalServerUrl }, ...descriptor.endpoints,
+      ] },
+    };
+    let currentProfile = profile;
+    let certificatePresent = false;
+    let missingIsRetryable = false;
     const preparation = prepareDaemonHomeIrohTransport({
       runtime: { available: true, ensureHomeTunnel } as never,
-      profile: {
-        serverUrl: descriptor.canonicalServerUrl,
-        ...(explicit ? { localServerUrl: 'https://explicit-home.example.test' } : {}),
-        homeConnectionDescriptor: { ...descriptor, endpoints: [
-          { kind: 'https', url: descriptor.canonicalServerUrl }, ...descriptor.endpoints,
-        ] },
-      },
+      profile,
+      readProfile: async () => currentProfile,
       applicationCarrierEligibility: eligibility,
       token: 'fixture-account-token',
       // These probes substitute the real HTTPS gateway and native peer boundaries.
       probe: async ({ serverUrl }) => {
         contacted.push(serverUrl);
         if (serverUrl === bridge) return peerMatches ? { status: 'ready' } : { status: 'auth_failed' };
+        if (certificatePresent) return { status: 'ready' };
         return { status: 'server_unreachable', failure: {
-          code: 'client_certificate_unavailable', reason, retryable: false,
+          code: 'client_certificate_unavailable', reason, retryable: missingIsRetryable,
         } };
       },
       publishRuntimeOrigin: (_url, carrier) => {
@@ -85,6 +94,70 @@ describe('prepareDaemonHomeIrohTransport', () => {
           selectionReason: 'client_certificate_missing',
         });
         expect(published).toEqual(['iroh']);
+        // A certificate that turns up later doesn't move a peer that still answers.
+        certificatePresent = true;
+        await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+        expect(ensureHomeTunnel).toHaveBeenCalledTimes(1);
+        expect(published).toEqual(['iroh']);
+        certificatePresent = false;
+        peerActive = false;
+
+        const firstRecovery = await transport.reacquire('closed');
+        const secondRecovery = await transport.reacquire('closed');
+        expect([firstRecovery, secondRecovery]).toEqual([{ status: 'ready' }, { status: 'ready' }]);
+        expect(published).toEqual(['iroh', 'iroh', 'iroh']);
+        expect(transport.selectionReason).toBe('client_certificate_missing');
+        expect(transport.authenticatedHomeServerIdentityId).toBe(descriptor.homeServerIdentityId);
+
+        missingIsRetryable = true;
+        const httpsEndpoint = { kind: 'https' as const, url: descriptor.canonicalServerUrl };
+        currentProfile = { ...profile, homeConnectionDescriptor: {
+          ...profile.homeConnectionDescriptor,
+          revision: descriptor.revision + 1,
+          endpoints: [httpsEndpoint, { kind: 'iroh', endpointId: 'd'.repeat(64) }],
+        } };
+        const missing = { status: 'server_unreachable',
+          failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true } };
+        await expect(transport.reacquire('closed')).resolves.toMatchObject(missing);
+        expect(contacted.filter(url => url === descriptor.canonicalServerUrl)).toHaveLength(4);
+
+        // Turning off Iroh keeps the connection supervisor on its retry path.
+        currentProfile = { ...profile, homeConnectionDescriptor: {
+          ...profile.homeConnectionDescriptor, revision: descriptor.revision + 2, endpoints: [httpsEndpoint],
+        } };
+        vi.useFakeTimers();
+        const onAuthFailed = vi.fn();
+        const reconnect = createManagedConnectionSupervisor({
+          ...DEFAULT_MANAGED_CONNECTION_POLICY,
+          probeBeforeInitialConnect: true,
+          probeReadiness: () => transport.reacquire(),
+          createTransport: () => { throw new Error('Socket must wait for Home readiness'); },
+          onAuthFailed,
+        });
+        try {
+          await reconnect.start();
+          expect(reconnect.getState()).toMatchObject({
+            phase: 'offline', nextRetryAt: expect.any(Number), failure: missing.failure,
+          });
+          await vi.runOnlyPendingTimersAsync();
+          expect(reconnect.getState()).toMatchObject({
+            phase: 'offline', nextRetryAt: expect.any(Number), failure: missing.failure,
+          });
+          expect(onAuthFailed).not.toHaveBeenCalled();
+        } finally {
+          await reconnect.stop();
+          vi.useRealTimers();
+        }
+        expect(contacted.filter(url => url === descriptor.canonicalServerUrl)).toHaveLength(6);
+        expect(published).toEqual(['iroh', 'iroh', 'iroh']);
+
+        currentProfile = { ...profile, homeConnectionDescriptor: {
+          ...profile.homeConnectionDescriptor, revision: descriptor.revision + 3,
+        } };
+        certificatePresent = true;
+        await expect(transport.reacquire('closed')).resolves.toEqual({ status: 'ready' });
+        expect(transport.carrier).toBe('standard');
+        expect(published).toEqual(['iroh', 'iroh', 'iroh', 'https']);
       } finally {
         await transport.release();
       }
@@ -94,8 +167,52 @@ describe('prepareDaemonHomeIrohTransport', () => {
       });
       expect(published).toEqual([]);
     }
-    expect(ensureHomeTunnel).toHaveBeenCalledTimes(mayTryPeer ? 1 : 0);
+    expect(ensureHomeTunnel).toHaveBeenCalledTimes(selectsIroh ? 3 : mayTryPeer ? 1 : 0);
     expect(contacted).toContain(explicit ? 'https://explicit-home.example.test' : descriptor.canonicalServerUrl);
+  });
+
+  it.each([
+    { canonicalPath: '', localPath: '/', declaredAddress: true },
+    { canonicalPath: '/a', localPath: '/a/', declaredAddress: true },
+    { canonicalPath: '/a', localPath: '/b', declaredAddress: false },
+    { canonicalPath: '/a', localPath: '/', declaredAddress: false },
+  ])('scopes the startup exception to the full declared address (%j)', async ({ canonicalPath, localPath, declaredAddress }) => {
+    const origin = descriptor.canonicalServerUrl;
+    const canonicalServerUrl = origin + canonicalPath;
+    const bridge = 'http://127.0.0.1:48234';
+    const contacted: string[] = [];
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: bridge, observedPath: 'direct' as const, release: async () => {},
+    }));
+    const selection = prepareDaemonHomeIrohTransport({
+      runtime: { ensureHomeTunnel },
+      profile: {
+        serverUrl: canonicalServerUrl,
+        localServerUrl: origin + localPath,
+        homeConnectionDescriptor: { ...descriptor, canonicalServerUrl,
+          endpoints: [{ kind: 'https', url: canonicalServerUrl }, ...descriptor.endpoints] },
+      },
+      applicationCarrierEligibility: 'automatic',
+      token: 'fixture-account-token',
+      probe: async ({ serverUrl }) => {
+        contacted.push(serverUrl);
+        return serverUrl === bridge ? { status: 'ready' } : { status: 'server_unreachable', failure: {
+          code: 'client_certificate_unavailable', reason: 'missing', retryable: false,
+        } };
+      },
+      publishRuntimeOrigin: () => () => {},
+    });
+    if (declaredAddress) {
+      const transport = await selection;
+      try { expect(transport.carrier).toBe('iroh'); } finally { await transport.release(); }
+    } else {
+      await expect(selection.then(async transport => {
+        await transport.release();
+        return transport.carrier;
+      })).rejects.toMatchObject({ probe: { failure: { reason: 'missing' } } });
+    }
+    expect(ensureHomeTunnel).toHaveBeenCalledTimes(declaredAddress ? 1 : 0);
+    expect(contacted[0]?.replace(/\/$/u, '')).toBe((origin + localPath).replace(/\/$/u, ''));
   });
 
   it('keeps certificate loss on the selected HTTPS route', async () => {

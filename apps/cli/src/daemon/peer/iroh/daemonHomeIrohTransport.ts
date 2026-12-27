@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/connection-supervisor';
 import type { FeaturesResponse, HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import {
   acquireHomeCarrierByPolicy,
   HomeCarrierPolicyError,
@@ -117,9 +117,12 @@ type PrepareDaemonHomeIrohTransportInput = Readonly<{
   signal?: AbortSignal;
 }>;
 
+type SelectedMissingCertificatePeer = Readonly<{ homeServerIdentityId: string; endpointId: string }>;
+
 type ActiveDaemonHomeTransport = Omit<DaemonHomeTransport, 'reacquire'> & Readonly<{
   isConnectionActive?(): Promise<boolean>;
   verifyIdentity?(): Promise<ReadinessProbeResult>;
+  selectedMissingCertificatePeer?: SelectedMissingCertificatePeer;
 }>;
 
 function homeTransportFailureReadiness(error: unknown): ReadinessProbeResult {
@@ -250,7 +253,7 @@ function withReacquisition(
             isCancelled: () => closing || released,
           },
           currentProfile,
-          { relayOnlyRecovery },
+          { relayOnlyRecovery, selectedMissingCertificatePeer: active.selectedMissingCertificatePeer },
         );
         if (closing || released) {
           pendingReleases.add(replacement.release);
@@ -345,6 +348,7 @@ async function prepareDaemonHomeIrohTransportOnce(
   profile: DaemonHomeProfile,
   options: Readonly<{
     initialSelection?: boolean;
+    selectedMissingCertificatePeer?: SelectedMissingCertificatePeer;
     relayOnlyRecovery?: boolean;
     superviseReadiness?: boolean;
   }> = {},
@@ -442,6 +446,10 @@ async function prepareDaemonHomeIrohTransportOnce(
     return await ensureHomeTunnel({ descriptor, ...(input.runner && input.signal ? { signal: input.signal } : {}),
       ...(options.relayOnlyRecovery ? { relayOnly: true } : {}) });
   };
+  const selectedPeer = options.selectedMissingCertificatePeer;
+  const recoversSelectedPeer = selectedPeer !== undefined
+    && descriptor.homeServerIdentityId === selectedPeer.homeServerIdentityId
+    && descriptor.endpoints.find(endpoint => endpoint.kind === 'iroh')?.endpointId === selectedPeer.endpointId;
   let verifiedApplicationOrigin: string | null = null;
   let missingCertificate: DaemonHomeReadinessError | undefined;
   const verifyApplicationOrigin = async (applicationOrigin: string): Promise<void> => {
@@ -467,9 +475,9 @@ async function prepareDaemonHomeIrohTransportOnce(
         ...standardReadiness,
         errorMessage: `Trusted HTTPS Home verification failed: ${standardReadiness.errorMessage ?? standardReadiness.status}`,
       });
-      if (options.initialSelection && input.runtime?.ensureHomeTunnel
-        && createServerUrlComparableKey(profile.serverUrl) === createServerUrlComparableKey(descriptor.canonicalServerUrl)
-        && createServerUrlComparableKey(runtimeOrigin) === createServerUrlComparableKey(applicationOrigin)
+      if ((options.initialSelection || recoversSelectedPeer) && input.runtime?.ensureHomeTunnel
+        && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(descriptor.canonicalServerUrl)
+        && createServerAddressComparableKey(runtimeOrigin) === createServerAddressComparableKey(applicationOrigin)
         && isMissingDaemonHomeCertificate(failure)) {
         missingCertificate = failure;
       }
@@ -572,7 +580,13 @@ async function prepareDaemonHomeIrohTransportOnce(
       expectedServerIdentityId: expectedHomeServerIdentityId,
       signal: input.signal,
     }) } : {}),
-    ...(missingCertificate ? { selectionReason: 'client_certificate_missing' as const } : {}),
+    ...(missingCertificate ? {
+      selectionReason: 'client_certificate_missing' as const,
+      selectedMissingCertificatePeer: {
+        homeServerIdentityId: selection.carrier.homeServerIdentityId,
+        endpointId: selection.carrier.endpointId,
+      },
+    } : {}),
     get authenticatedHomeServerIdentityId() { return authenticatedHomeServerIdentityId; },
     async release() {
       if (released) return;
