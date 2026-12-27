@@ -21,12 +21,13 @@ vi.mock("openid-client", async () => {
                 }),
             };
         }),
-        buildAuthorizationUrl: vi.fn((_config: unknown, params: { state: string }) =>
-            new URL(`https://id.example.test/authorize?state=${encodeURIComponent(params.state)}`)),
+        buildAuthorizationUrl: vi.fn((_config: unknown, params: { state: string; redirect_uri: string }) =>
+            new URL(`https://id.example.test/authorize?${new URLSearchParams({ state: params.state, redirect_uri: params.redirect_uri })}`)),
     };
 });
 
 import { auth } from "@/app/auth/auth";
+import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -768,6 +769,55 @@ describe("Home managed identity-provider routes", () => {
             seq: afterCreate.seq + 1,
             cursor: afterCreate.seq + 1,
         });
+    });
+
+    it("checks, tests and turns on a provider at the address saved in Home settings", async () => {
+        delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+        await db.homeSettings.create({
+            data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: "https://saved.example.test" } },
+        });
+        try {
+            const app = createTestApp();
+            const owner = await createAccount("owner");
+            const created = await post(app, "/v1/identity/providers/create", owner.token, {
+                displayName: "Saved address", config, clientSecret: "secret",
+            });
+            const { id, callbackUrl } = created.json() as { id: string; callbackUrl: string };
+            expect(callbackUrl).toMatch(/^https:\/\/saved\.example\.test\//u);
+            const current = { id, expectedRevision: 1, expectedSecurityRevision: 1 };
+
+            const validated = await post(app, "/v1/identity/providers/validate", owner.token, current);
+            expect(validated.json()).toMatchObject({ id, callbackUrl });
+
+            const started = await post(app, "/v1/identity/providers/test/start", owner.token, current);
+            expect(started.statusCode).toBe(200);
+            expect(new URL(started.json().authorizeUrl).searchParams.get("redirect_uri")).toBe(callbackUrl);
+
+            const runtime = await resolveOAuthRuntimeById(
+                await readHomeConfigEnv(), id, HOME_PROVIDER_CONTEXT, "identity_connection_test",
+            );
+            const result = await createIdentityConnectionTestResult({
+                initiatorAccountId: owner.id,
+                securityBinding: {
+                    provider: runtime!.reference, connection: null, admission: null, purpose: "identity_connection_test",
+                },
+                providerUserId: "tested-subject",
+                testedAt: new Date("2026-09-06T02:00:00.000Z"),
+                expiresAt: new Date(Date.now() + 60_000),
+            });
+            const consumed = await post(app, "/v1/identity/providers/test/consume", owner.token, {
+                id, resultHandle: result.resultHandle,
+            });
+            expect(consumed.json()).toMatchObject({ provider: { id, lastSuccessfulTest: { current: true } } });
+
+            const enabled = await post(app, "/v1/identity/providers/enable", owner.token, {
+                ...current, expectedRevision: consumed.json().provider.revision,
+            });
+            expect(enabled.json()).toMatchObject({ id, enabled: true, callbackUrl });
+        } finally {
+            process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
+            await db.homeSettings.deleteMany({});
+        }
     });
 
     it("uses the shared one-time OAuth test result without linking an identity", async () => {
