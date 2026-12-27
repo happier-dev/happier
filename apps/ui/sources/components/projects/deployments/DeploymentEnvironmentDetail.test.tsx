@@ -4661,6 +4661,32 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it.each([
+    ['the receipt it left', 'account-owner', null],
+    ['nobody but a colleague deployed since', 'account-colleague', 'project-deployments.outcome.refused.other'],
+  ] as const)('a Deploy whose answer was lost on the way is told by %s', async (_label, requestedByAccountId, kept) => {
+    const detail = environmentDetailForHome();
+    const before = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'before', environmentId: detail.environment.id }) });
+    const history = [before];
+    const { controller } = controllerFor({ detail, history });
+    const deploy = vi.fn(async () => { throw new HappyError('outcome_unknown', false, { code: 'outcome_unknown' }); });
+    const banner = 'project-deployments.outcome.refused.other';
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} review={noReview} onOpenReceipt={() => {}} />,
+      );
+      await waitForContent(screen, 'project-deployments.receipt.row.before');
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      await waitForContent(screen, banner);
+      history.unshift(createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+        id: 'arrived', environmentId: detail.environment.id, requestedByAccountId }) }));
+      await act(async () => { controller.invalidate({ environmentId: detail.environment.id, deploymentId: 'arrived' }); });
+      await waitForContent(screen, 'project-deployments.receipt.row.arrived');
+      expect(screen.findByTestId(banner)?.props.testID ?? null).toBe(kept);
+    } finally { controller.retire(); }
+  });
+
   it('opens the registry editor from a Deploy refusal about its missing secret', async () => {
     const detail = environmentDetailForHome();
     const { controller } = controllerFor({ detail });

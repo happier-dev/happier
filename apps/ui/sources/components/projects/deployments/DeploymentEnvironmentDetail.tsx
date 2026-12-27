@@ -419,6 +419,14 @@ export const DeploymentEnvironmentDetail = React.memo(
     // keeps them in place while it runs, from its own receipt, so the page does not drop them and bring them back.
     const newestAttempt = history.result.items[0] ?? null;
     const newestAttemptId = newestAttempt?.id;
+    // A press can lose its answer (the connection changed while it ran) and still have deployed: once this person's
+    // newer receipt is in the history, that receipt says what happened instead of the lost answer.
+    const attemptBeforePress = React.useRef(newestAttemptId);
+    const rememberAttemptBeforePress = useEventCallback(() => { attemptBeforePress.current = newestAttemptId; });
+    React.useEffect(() => { if (deploying) rememberAttemptBeforePress(); }, [deploying, rememberAttemptBeforePress]);
+    const receiptAnswersPress = outcome?.kind === 'refused' && isActionOutcomeUnknownErrorCodeV1(outcome.code)
+      && newestAttempt !== null && newestAttempt.id !== attemptBeforePress.current
+      && newestAttempt.requestedByAccountId === props.accountId;
     const pendingAttemptId = newestAttempt && IN_PROGRESS_STATES.includes(newestAttempt.state) ? newestAttempt.id : null;
     const pendingHealthAttempt = React.useRef<{ controller: typeof props.controller; environmentId: string; id: string } | null>(null);
     const { controller, environmentId: openedEnvironmentId, lifetime: healthLifetime } = props;
@@ -1370,7 +1378,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       machineReinstalled: runtimeReinstall !== null,
       noTarget: availability.kind === 'noTarget',
       controller: overview ? detail.controller ?? null : null,
-      refused: outcome?.kind === 'refused',
+      refused: outcome?.kind === 'refused' && !receiptAnswersPress,
       refusedDeploymentId: outcome?.kind === 'refused'
         ? DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).data?.deploymentId ?? null : null,
       reviewPending,
