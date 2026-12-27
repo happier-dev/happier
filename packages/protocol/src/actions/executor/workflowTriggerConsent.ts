@@ -3,7 +3,7 @@ import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from 
 import type { WorkflowTriggerContextV1 } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1,
   type WorkflowWorkspaceSelection } from '../../workflows/workflowWorkspaceV1.js';
-import { collectConditionalStepIds, hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { hasUnresolvedWorkflowValueV1, materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, readWorkflowEngineChoiceV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { resolveWorkflowRunStartInputsV1 } from '../../workflows/workflowStartPreparationV1.js';
 import type { WorkflowMaterializedLeafV1, WorkflowResolvedInputsV1, WorkflowRunExecutionTargetV1 } from '../../workflows/workflowDefinitionV1.js';
@@ -160,15 +160,13 @@ export async function readWorkflowTriggerRoleRefusal(input: Readonly<{
     const engine = readWorkflowEngineChoiceV1(defaults, block.execution);
     return engine !== undefined && 'roleId' in engine;
   })) return undefined;
-  const { materialized, program } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
+  const { materialized } = await materializeWorkflowTriggerActionDefinition({ definition: input.definition,
     useScheduledRoleAgentDefaults: input.useScheduledRoleAgentDefaults,
     inputs: input.context.inputs ?? {}, project: input.project, executionTarget: input.context.executionTarget,
     roleOverrides: input.context.roleOverrides, resolveWorkflow: input.resolveWorkflow,
     materializer: await input.readMaterializer(), deferTargetAvailability: true });
   if (materialized.ok || !('reason' in materialized.error) || materialized.error.reason !== 'engine_unavailable') return undefined;
-  const { blockId } = materialized.error;
-  return blockId !== undefined && [program.definition, ...Object.values(program.children)]
-    .some(definition => collectConditionalStepIds(definition).has(blockId)) ? undefined : materialized.error;
+  return materialized.error;
 }
 
 /** Save and selected-trigger reads derive the same exact authored effects. */

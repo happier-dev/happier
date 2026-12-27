@@ -163,7 +163,7 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
 type RoleStepSelection = NonNullable<ResolveWorkflowStepSelectionV1Input['roleSelection']>;
 
 /** Steps an If may skip. A Run keeps such a step when its Role has no Agent, and refuses it only when reached. */
-export function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySet<string> {
+function collectConditionalStepIds(definition: WorkflowDefinitionV1): ReadonlySet<string> {
   const conditional = new Set<string>();
   const pending = [...workflowDefinitionInvocationBlocksV1(definition)];
   while (pending.length > 0) {

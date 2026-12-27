@@ -272,6 +272,35 @@ it('schedules a Role step only when the Role or this Machine names an Agent for 
   expect(reads).toBe(0);
 });
 
+it.each([false, true])('uses the step’s own Workflow to decide whether an unavailable Agent can be deferred (required root: %s)', async (requiredRoot) => {
+  const roleStep = { ...definition.blocks[0], execution: { roleId: 'scout' } };
+  const childRef = '22222222-2222-4222-8222-222222222222';
+  const child = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'if', id: 'gate',
+    when: { kind: 'exists', value: { kind: 'literal', value: true } }, then: [roleStep], otherwise: [] }] });
+  const source = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+    { kind: 'workflow', id: 'child', workflowRef: childRef },
+    ...(requiredRoot ? [roleStep] : []),
+  ] });
+  const { deps, rows } = fixture(source);
+  const actions = createWorkflowTriggerActions({ ...deps,
+    resolveWorkflow: async (...args) => {
+      const resolved = await deps.resolveWorkflow(workflow, args[1]);
+      return args[0] === childRef ? { ...resolved, definition: child } : resolved;
+    },
+    resolveMaterializer: async () => ({ effects: { readScheduledRoleAgentInventory: async () => [] } }),
+  });
+  const save = actions.add({ workflow, project, trigger },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner' });
+  if (requiredRoot) {
+    await expect(save).rejects.toMatchObject({ code: 'target_unavailable',
+      details: { reason: 'engine_unavailable', roleId: 'scout', blockId: 'prompt' } });
+    expect(rows.size).toBe(0);
+  } else {
+    expect((await save).set.triggers).toMatchObject([{ enabled: true }]);
+    expect(rows.size).toBe(1);
+  }
+});
+
 it.each(['Role', 'child Workflow'] as const)('refuses to save an enabled schedule with an unresolved %s at the end', async (kind) => {
   const roleStep = { ...definition.blocks[0], id: 'scout-end', execution: { roleId: 'scout' } };
   const childRef = '22222222-2222-4222-8222-222222222222';
