@@ -41,6 +41,7 @@ export async function previewSessionFollowRule(input: Readonly<{
     const candidates: FollowRulePreviewCandidateV1[] = [];
     let coverage: 'complete' | 'partial' | 'unavailable' = readable ? 'complete' : 'unavailable';
     const filter = input.request.filter;
+    let matchFilter = filter;
     const otherRules = input.sourceSession || rules.status !== 'ready' ? [] : rules.rules
         .filter(rule => rule.definition.enabled && rule.receiver.kind === 'session' && !equalFollowRuleReceiverV1(rule.receiver, receiver))
         .map(rule => ({ ruleId: rule.ruleId, enabled: rule.definition.enabled, filter: rule.definition.filter }));
@@ -70,6 +71,9 @@ export async function previewSessionFollowRule(input: Readonly<{
                         cursor, attentionCursor, signal: input.signal });
                     input.assertCurrent();
                     if (!page.current) throw new Error('scope-retired');
+                    if (!previousPage && !includesRuns) {
+                        matchFilter = projectSessionListFilterAfterHomeQueryV1(filter, home.serverId, home.query);
+                    }
                     if (previousPage) page = attentionCursor
                         ? { ...page, nextCursor: previousPage.nextCursor, hasNext: previousPage.hasNext }
                         : { ...page, attentionNextCursor: previousPage.attentionNextCursor, attentionHasNext: previousPage.attentionHasNext };
@@ -99,17 +103,22 @@ export async function previewSessionFollowRule(input: Readonly<{
         const sessionFilters = [filter, ...otherRules.map(rule => rule.filter)].filter(ruleFilter => ruleFilter.show.includes('sessions'));
         const includeStatus = sessionFilters.some(ruleFilter => sessionListFilterFieldNarrowsV1(ruleFilter, 'statuses', 'daemonRule'));
         const includeSource = sessionFilters.some(ruleFilter => sessionListFilterFieldNarrowsV1(ruleFilter, 'source', 'daemonRule'));
+        const folderAssignmentsComplete = state.sessionOrganizationFolderAssignmentsCompleteByServerId[input.serverId] === true;
         const seen = new Set<string>();
         const add = (row: Parameters<typeof buildSessionListRowFilterFacts>[0]) => {
             if (!row || row.archivedAt != null || !isUserFacingSession(row) || seen.has(row.id)) return;
             seen.add(row.id);
             const readableRow = isSessionContentReadable(readSessionContentAvailability(row))
                 ? row : { ...row, metadata: null, ownerMetadataView: null, metadataUnavailable: true };
+            const sessionKey = buildSessionOrganizationSessionKey(input.serverId, row.id);
+            const assignment = state.sessionOrganizationFolderAssignmentsBySessionKey[sessionKey];
+            const section = assignment?.folderId ? { serverId: input.serverId, sectionId: assignment.folderId }
+                : assignment || folderAssignmentsComplete ? null : undefined;
             candidates.push({ source: { kind: 'session', sessionId: row.id }, facts: buildSessionListRowFilterFacts(
                 readableRow, input.serverId, { nowMs, viewerAccountId: input.accountId, workspaceRefs, sessionProjectKeyResolver,
                     workspaceRefsServerId: state.profileScope?.serverId,
-                    includeStatus, includeSource,
-                    tagIds: state.sessionOrganizationTagAssignmentsBySessionKey[buildSessionOrganizationSessionKey(input.serverId, row.id)]?.tagIds,
+                    includeStatus, includeSource, section,
+                    tagIds: state.sessionOrganizationTagAssignmentsBySessionKey[sessionKey]?.tagIds,
                 }),
             });
         };
@@ -138,8 +147,5 @@ export async function previewSessionFollowRule(input: Readonly<{
         }
     }
     input.assertCurrent();
-    return evaluateFollowRulePreviewV1({ filter: filter.show.length === 1 && filter.show.includes('sessions') && !input.sourceSession
-        ? projectSessionListFilterAfterHomeQueryV1(filter, input.serverId) : filter, receiver, candidates,
-        coverage, otherRules,
-    });
+    return evaluateFollowRulePreviewV1({ filter: matchFilter, receiver, candidates, coverage, otherRules });
 }
