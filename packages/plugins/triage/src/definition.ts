@@ -25,7 +25,6 @@ import {
 import type { DefinedContributionPointProtocolMap } from '@happier-dev/plugin-sdk/contributions';
 import { TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './workItems/runtime.js';
 import { TRIAGE_LEGACY_TASK_ROUTE_ALIASES } from './ui/navigation/legacyTaskRoutes.js';
-import { TRIAGE_DECLARED_FAILURE_ACTIONS } from './ui/inbox/declaredActions.js';
 import { TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1, TriageNativeFailureInputV1Schema, TriageNativeFailureResultV1Schema } from './actions/nativeFailureProtocol.js';
 import {
   TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
@@ -553,7 +552,7 @@ function createTriagePlugin(): TriagePlugin {
         // opens exactly this local id, which is why the constant is imported
         // from the navigation owner rather than spelled twice.
         id: TRIAGE_APP_PAGE_LOCAL_ID_V1,
-        failureActions: { action: TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1, declaredActions: TRIAGE_DECLARED_FAILURE_ACTIONS },
+        failureActions: { action: TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1 },
         container: 'appPage',
         target: { kind: 'app' },
         renderer: 'list-page',
