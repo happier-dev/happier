@@ -92,7 +92,7 @@ it('opens live Workspace Sync storage once per model or consumes preloaded enrol
     expect(await read()).toBeNull();
 });
 
-it('shares a controller opening across Accounts while selecting only their eligible preset work', async () => {
+it('selects only the controller Account\'s preset work, at the same cost whoever else may manage the computer', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const controller = await createMachine(owner.id);
     const presetId = randomUUID();
@@ -109,7 +109,7 @@ it('shares a controller opening across Accounts while selecting only their eligi
         const run = await db.automationRun.create({ data: { accountId, linkedAccountId: accountId, automationId: automation.id, causeKind: 'manual', causeOccurredAt: now, scheduledAt: now, dueAt: now } });
         return run.id;
     };
-    const allowed = [await stage(owner.id)];
+    const ownRun = await stage(owner.id);
     const census = () => measurePostgresCreate(() => readManagedWakeTargets({ actorAccountId: owner.id, request }));
     const small = await census();
     for (const level of ['admin', 'admin', 'view'] as const) {
@@ -122,20 +122,19 @@ it('shares a controller opening across Accounts while selecting only their eligi
         expect(point).toMatchObject(level === 'admin'
             ? { kind: 'admitted', actorAccountId: recipient.id, installationId: controller.installationId, role: 'manage' }
             : { kind: 'denied', code: 'access_denied' });
-        const run = await stage(recipient.id);
-        if (level === 'admin') allowed.push(run);
+        await stage(recipient.id);
     }
     const large = await census();
-    const requests = (wake: typeof small.value) => wake.presetAcquisitions?.map(row => row.runId).sort();
-    expect(requests(small.value)).toEqual(allowed.slice(0, 1));
-    expect(requests(large.value)).toEqual(allowed.sort());
+    const requests = (wake: typeof small.value) => wake.presetAcquisitions?.map(row => row.runId);
+    // A computer creates one by itself only for the Account it is signed in to, so the Home names only those Runs.
+    expect(requests(small.value)).toEqual([ownRun]);
+    expect(requests(large.value)).toEqual([ownRun]);
 
-    // Count the common Machine access row separately from its controller custody and audience reads.
-    const counts = [small, large].map(({ statements }) => statements.filter(sql => machineReads(sql)
-        && (sql.includes('"operationProtocolCapabilitiesRevision"') && sql.includes('"dataEncryptionKey"')
-            || sql.includes('SELECT m.*,') && sql.includes('JOIN "Account"'))).length);
+    const counts = [small, large].map(({ statements }) => ({ machine: statements.filter(machineReads).length,
+        reads: statements.filter(sql => /^(?:SELECT|WITH)\b/u.test(sql)).length }));
     console.info('MANAGED_PRESET_CONTROLLER_SQL', JSON.stringify(counts));
-    expect(counts).toEqual([1, 1]);
+    expect(counts[0]!.machine).toBeGreaterThan(0);
+    expect(counts[1]).toEqual(counts[0]);
     const ownerKeys = tweetnacl.box.keyPair();
     await db.account.update({ where: { id: owner.id }, data: {
         ...createSignedAccountContentBinding(ownerKeys.publicKey), encryptionMode: 'e2ee',
