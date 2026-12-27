@@ -18,6 +18,7 @@ import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGra
   type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { pickSharedPoolAccount, type AdmittedTeamCredentialSource, type TeamCredentialShareAdmission } from './teamCredentialShareAdmission';
 
@@ -475,10 +476,13 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         && request.authorization.kind === 'external_api_key'
         && PROVIDER_BROKER_OPERATION_AUTHORITY_LOST.has(authorization.reasonCode)
       ) {
-        await retireExternalApiKey({
-          binding: request.authorization.binding,
-          application: request.authorization.application,
-        });
+        const { binding, applications } = request.authorization;
+        const distinctApplications = new Map<string, ProviderBrokerSourceApplicationBindingV1>();
+        for (const application of applications) {
+          const identity = buildQualifiedPluginContributionKey(application.implementationIdentity);
+          if (!distinctApplications.has(identity)) distinctApplications.set(identity, application);
+        }
+        await Promise.all([...distinctApplications.values()].map(application => retireExternalApiKey({ binding, application })));
       }
       return authorization;
     },

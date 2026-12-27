@@ -681,14 +681,8 @@ describe('createProviderBrokerRequestHandler', () => {
         ]);
     });
 
-    it('authorizes external API key GET /v1/models applications concurrently in one wave', async () => {
-        const gates: Array<() => void> = [];
-        let started = 0;
-        const authorizeModelCatalog = vi.fn(async () => {
-            started += 1;
-            await new Promise<void>((resolve) => { gates.push(resolve); });
-            return { ok: true as const };
-        });
+    it('authorizes one filtered external model listing once across all its applications', async () => {
+        const authorizeModelCatalog = vi.fn(async () => ({ ok: true as const }));
         const handle = createProviderBrokerRequestHandler({
             shareAdmission: plainShareAdmission(), ...handlerSecurity,
             admit: vi.fn(),
@@ -707,11 +701,11 @@ describe('createProviderBrokerRequestHandler', () => {
                     allowedModelIds: ['gpt-5'],
                     reasoningEffort: null,
                 },
-                modelCatalog: modelCatalog((modelId) => modelId, ['gpt-5']),
+                modelCatalog: modelCatalog((modelId) => modelId, ['gpt-5', 'hidden-model']),
             }),
         });
 
-        const pending = handle({
+        const result = await handle({
             context: {
                 kind: 'external',
                 binding: {
@@ -747,12 +741,11 @@ describe('createProviderBrokerRequestHandler', () => {
             request: { method: 'GET', pathAndQuery: '/v1/models' },
         });
 
-        await vi.waitFor(() => {
-            expect(started).toBe(3);
-        });
-        for (const release of gates) release();
-        const result = await pending;
         expect(result).toMatchObject({ ok: true, response: { status: 200 } });
-        expect(authorizeModelCatalog).toHaveBeenCalledTimes(3);
+        if (!result.ok) throw new Error(result.reasonCode);
+        expect(await new Response(await readProviderBrokerResponseBody(result.response.body)).json()).toMatchObject({
+            data: [{ id: 'gpt-5' }],
+        });
+        expect(authorizeModelCatalog).toHaveBeenCalledOnce();
     });
 });

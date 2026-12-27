@@ -429,7 +429,7 @@ describe('Provider broker external authenticated context', () => {
     expect(recordTerminal).toHaveBeenCalledWith({ outcome: 'failed', actualModelId: null, tokens: null });
   });
 
-  it('authorizes every exact current application before returning the protocol-neutral model union', async () => {
+  it('authorizes the protocol-neutral model union once with a representative application', async () => {
     const responses = {
       agentTargetKey: 'agent:happier.agent.codex/codex',
       implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
@@ -469,15 +469,9 @@ describe('Provider broker external authenticated context', () => {
     });
 
     expect(result).toMatchObject({ ok: true, response: { status: 200 } });
-    expect(authorizeModelCatalog).toHaveBeenCalledTimes(2);
-    expect(authorizeModelCatalog.mock.calls.map(([call]) => {
-      // The external API key relay must authorize through its own arm; the private
-      // signed-grant arm carries no per-application binding here.
-      if (call.authorization.kind !== 'external_api_key') {
-        throw new Error(`expected an external API key authorization, received ${call.authorization.kind}`);
-      }
-      return call.authorization.application;
-    })).toEqual([responses, chat]);
+    expect(authorizeModelCatalog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      authorization: { kind: 'external_api_key', binding, application: responses, applications: [responses, chat] },
+    }));
     expect(admitExternal).not.toHaveBeenCalled();
   });
 

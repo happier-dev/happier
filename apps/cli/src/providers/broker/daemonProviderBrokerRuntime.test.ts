@@ -914,9 +914,10 @@ describe('startDaemonProviderBrokerRuntime', () => {
   });
 
   it.each([
-    ['resource_unavailable', false],
-    ['resource_forbidden', true],
-  ] as const)('retires retained external custody only for known authority loss: %s', async (reasonCode, retires) => {
+    ['resource_unavailable', false, false],
+    ['resource_forbidden', true, false],
+    ['resource_forbidden', true, true],
+  ] as const)('retires retained external custody for %s (retire=%s, catalog=%s)', async (reasonCode, retires, listing) => {
     const binding = {
       v: 1 as const,
       kind: 'external_api_key' as const,
@@ -929,23 +930,27 @@ describe('startDaemonProviderBrokerRuntime', () => {
       assignedAccountId: 'worker-account',
       assignedTeamMembershipId: 'membership-1',
     };
-    const retireExternalApiKey = vi.fn(async () => true);
+    const retireExternalApiKey = vi.fn<NonNullable<Parameters<typeof startDaemonProviderBrokerRuntime>[0]['retireExternalApiKey']>>(async () => true);
+    const authorizeModelCatalog = vi.fn(async () => ({ ok: false as const, reasonCode }));
+    const application = authority.payload.application;
+    const otherApplication = { ...application, implementationIdentity: { pluginId: 'happier.provider.other', localId: 'other' } };
     const runtime = await startDaemonProviderBrokerRuntime({
       shareAdmission: plainShareAdmission(), machineId: 'broker-machine',
       resolveTrustRoots: () => [],
       nowMs: () => 150,
       resolveRequestPolicy: vi.fn(),
       admitRequest: vi.fn(),
-      authorizeModelCatalog: vi.fn(),
+      authorizeModelCatalog,
       resolveExternalRequestPolicy: async () => ({
-        kind: 'application' as const,
+        ...(listing
+          ? { kind: 'model_catalog' as const, applications: [application, otherApplication, { ...application, endpointTemplateId: 'other-endpoint' }] }
+          : { kind: 'application' as const, application }),
         resourceRevision: 7,
         policy: null,
         modelCatalog: {
           models: [{ id: 'gpt-5' }],
           resolveModel: (modelId: string) => ({ id: modelId }),
         },
-        application: authority.payload.application,
       }),
       admitExternalRequest: async () => ({
         ok: false as const,
@@ -979,15 +984,19 @@ describe('startDaemonProviderBrokerRuntime', () => {
           assignedAccountId: binding.assignedAccountId,
           assignedTeamMembershipId: binding.assignedTeamMembershipId,
         },
-        route: 'responses',
-        method: 'POST',
-        pathAndQuery: '/v1/responses',
-        headers: { 'content-type': 'application/json' },
-        bodyBase64: Buffer.from('{"model":"gpt-5","input":"hello"}').toString('base64'),
+        ...(listing ? { route: 'models', method: 'GET', pathAndQuery: '/v1/models', headers: {}, bodyBase64: null } : {
+          route: 'responses', method: 'POST', pathAndQuery: '/v1/responses', headers: { 'content-type': 'application/json' },
+          bodyBase64: Buffer.from('{"model":"gpt-5","input":"hello"}').toString('base64'),
+        }),
       },
     });
 
     expect(response).toContain('HTTP/1.1 403 Forbidden');
+    if (listing) {
+      expect(authorizeModelCatalog).toHaveBeenCalledOnce();
+      expect(retireExternalApiKey.mock.calls.map(([request]) => request.application.implementationIdentity))
+        .toEqual([application.implementationIdentity, otherApplication.implementationIdentity]);
+    }
     if (retires) {
       expect(retireExternalApiKey).toHaveBeenCalledWith({
         externalApiKeyId: binding.externalApiKeyId,
