@@ -23,7 +23,7 @@ import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { artifactAccessFactsSelect, artifactAccessSqlPredicate, artifactFactsAllowForeignWrites, artifactGrantFacts, qualifyArtifactTeamOwnerRowsInTx, resolveArtifactAccessFromFacts, resolveArtifactInheritedAudienceAccessFromFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
-import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
+import { artifactFolderDescendantIdsSql, artifactSharedFolderGrantFacts, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
     type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
 type FolderResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactSharedFolderFailureV1['error'] }>;
@@ -293,10 +293,14 @@ async function mayChangeFolderItemGrantsInTx(tx: Tx, input: FolderActor & Readon
 const tellOthersFolder = (path: ArtifactSharedFolderPath | undefined, actorAccountId: string): { insideOthersFolder?: true } =>
     path?.some(folder => folder.accountId !== actorAccountId) ? { insideOthersFolder: true } : {};
 
-/** Reparent is a grant operation. The serializable caller owns the ancestor check and write. */
-export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderActor & Readonly<{
-    folderId: string; parentId: string | null;
-}>): Promise<FolderResult<{ folder: ArtifactSharedFolderV1; prepare: KeyPreparation[]; accessGained?: ArtifactSharedFolderPersonV1[]; insideOthersFolder?: true }>> {
+type FolderMove = FolderActor & Readonly<{ folderId: string; parentId: string | null }>;
+
+async function admitArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove): Promise<FolderResult<{
+    source: ArtifactSharedFolderPath;
+    next: ArtifactSharedFolderPath;
+    access: ResourceGrantAccess;
+    destination?: ArtifactSharedFolderPath;
+}>> {
     const paths = await readArtifactSharedFolderPathsInTx(tx, [input.folderId, ...(input.parentId === null ? [] : [input.parentId])]);
     const source = paths.get(input.folderId);
     const destination = input.parentId === null ? undefined : paths.get(input.parentId);
@@ -309,13 +313,50 @@ export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderActor & 
         if (!hasResourceAccessLevelV1(targetAccess.level, 'edit')) return { ok: false, error: 'artifact_folder_access_forbidden' };
         if (destination.some(folder => folder.id === input.folderId)) return { ok: false, error: 'artifact_folder_cycle' };
     }
-    if (source[0].parentId === input.parentId) return { ok: true, value: { folder: projectFolder(source, access, input.actorAccountId), prepare: [] } };
+    if (source[0].parentId === input.parentId) return { ok: true, value: { source, next: source, access, destination } };
+    const next: ArtifactSharedFolderPath = [{ ...source[0], parentId: input.parentId }, ...(destination ?? [])];
+    return { ok: true, value: { source, next, access, destination } };
+}
+
+export async function previewArtifactSharedFolderMoveInTx(tx: Tx, input: FolderMove) {
+    const admitted = await admitArtifactSharedFolderMoveInTx(tx, input);
+    if (!admitted.ok) return admitted;
+    const { source, next, access, destination } = admitted.value;
+    const beforeLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactSharedFolderGrantFacts(source));
+    const afterLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactSharedFolderGrantFacts(next));
+    // Name accounts the caller can already see through folder grant reads. A private Team roster
+    // or an ancestor the caller cannot open can affect access without disclosing its members.
+    const visible = new Set<string>();
+    for (const path of [source, next]) {
+        for (const [index, folder] of path.entries()) {
+            const readable = index === 0 || resolveArtifactSharedFolderAccess([folder, ...path.slice(index + 1)], input.actorAccountId);
+            if (!readable) continue;
+            visible.add(folder.accountId);
+            for (const { accountId } of projectResourceGrantRows(folder.grants).accountGrants) visible.add(accountId);
+        }
+    }
+    const change = await projectFolderAccessChangeInTx(tx, beforeLevels, afterLevels, true, visible);
+    const projectedParentId = projectFolder(source, access, input.actorAccountId).parentId;
+    return { ok: true as const, value: {
+        ...change,
+        ...(projectedParentId === source[0].parentId ? { currentFolderId: projectedParentId } : {}),
+        ...tellOthersFolder(destination, input.actorAccountId),
+    } };
+}
+
+/** Reparent is a grant operation. The serializable caller owns the ancestor check and write. */
+export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderMove): Promise<FolderResult<{
+    folder: ArtifactSharedFolderV1; prepare: KeyPreparation[]; accessGained?: ArtifactSharedFolderPersonV1[]; insideOthersFolder?: true;
+}>> {
+    const admitted = await admitArtifactSharedFolderMoveInTx(tx, input);
+    if (!admitted.ok) return admitted;
+    const { source, next: path, access, destination } = admitted.value;
+    if (source === path) return { ok: true, value: { folder: projectFolder(path, access, input.actorAccountId), prepare: [] } };
     const before = await readFolderItemAccessInTx(tx, input.folderId);
     const oldParents = pathPrincipals(source.slice(1));
     const principals = pathPrincipals(destination ?? []).filter(principal => !oldParents.some(old => isDeepStrictEqual(old, principal)));
     if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: before, principals })) return { ok: false, error: 'artifact_folder_access_forbidden' };
     await tx.artifactSharedFolder.update({ where: { id: input.folderId }, data: { parentId: input.parentId } });
-    const path: ArtifactSharedFolderPath = [{ ...source[0], parentId: input.parentId }, ...(destination ?? [])];
     const after = await readFolderItemAccessInTx(tx, input.folderId);
     const { prepare, gained } = await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before, after });
     return { ok: true, value: { folder: projectFolder(path, access, input.actorAccountId), prepare,
@@ -463,33 +504,50 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
     return { ok: true, value: { before, after: { ...before, sharedFolderId: input.folderId, folderPath } } };
 }
 
-export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null; includeAccessDowngrade?: boolean }>) {
-    const decision = await admitArtifactPlacementInTx(tx, input);
-    if (!decision.ok) return decision;
-    const beforeLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.before));
-    const afterLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.after));
+async function projectFolderAccessChangeInTx(
+    tx: Tx,
+    beforeLevels: ReturnType<typeof resolveResourceGrantAudienceLevelsFromFacts>,
+    afterLevels: ReturnType<typeof resolveResourceGrantAudienceLevelsFromFacts>,
+    includeAccessDowngrade: boolean,
+    visible?: ReadonlySet<string>,
+) {
     const lost = [...beforeLevels.keys()].filter(accountId => !afterLevels.has(accountId));
-    const retained = input.includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, access]) =>
+    const retained = includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, access]) =>
         access !== 'owner' && afterLevels.has(accountId) ? [accountId] : []) : [];
-    const downgraded = input.includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, fromAccess]) => {
+    const downgraded = includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, fromAccess]) => {
         const toAccess = afterLevels.get(accountId);
         if (toAccess === undefined || hasResourceAccessLevelV1(toAccess, fromAccess) || fromAccess === 'owner' || toAccess === 'owner') return [];
         return [{ accountId, fromAccess, toAccess }];
     }) : [];
-    const gained = input.includeAccessDowngrade ? gainedAccounts(beforeLevels, afterLevels) : [];
-    const displayNames = await readAccountDisplayNamesInTx(tx, [...lost, ...gained, ...retained, ...downgraded.map(({ accountId }) => accountId)]);
-    return { ok: true as const, value: {
-        currentFolderId: projectPlacement(decision.value.before, input.actorAccountId).folder?.id ?? null,
+    const gained = includeAccessDowngrade ? gainedAccounts(beforeLevels, afterLevels) : [];
+    const affected = [...lost, ...gained, ...retained, ...downgraded.map(({ accountId }) => accountId)];
+    const displayNames = await readAccountDisplayNamesInTx(tx, visible ? affected.filter(id => visible.has(id)) : affected);
+    return {
+        losesAccess: lost.length > 0 || downgraded.length > 0,
         accessLost: namePeople(lost, displayNames),
-        ...(input.includeAccessDowngrade ? {
+        ...(includeAccessDowngrade ? {
             accessGained: namePeople(gained, displayNames),
-            ...tellOthersFolder(decision.value.after.folderPath, input.actorAccountId),
             accessRetained: namePeople(retained, displayNames),
             accessDowngraded: downgraded.flatMap(({ accountId, fromAccess, toAccess }) => {
                 const displayName = displayNames.get(accountId);
                 return displayName === undefined ? [] : [{ accountId, displayName, fromAccess, toAccess }];
             }),
         } : {}),
+    };
+}
+
+export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null; includeAccessDowngrade?: boolean }>) {
+    const decision = await admitArtifactPlacementInTx(tx, input);
+    if (!decision.ok) return decision;
+    const { before, after } = decision.value;
+    const { losesAccess: _losesAccess, ...change } = await projectFolderAccessChangeInTx(tx,
+        resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(before)),
+        resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(after)),
+        input.includeAccessDowngrade === true);
+    return { ok: true as const, value: {
+        currentFolderId: projectPlacement(before, input.actorAccountId).folder?.id ?? null,
+        ...change,
+        ...(input.includeAccessDowngrade ? tellOthersFolder(after.folderPath, input.actorAccountId) : {}),
     } };
 }
 

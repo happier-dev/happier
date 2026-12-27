@@ -2,11 +2,13 @@ import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
+import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import {
   listArtifactSharedFolders,
+  previewArtifactSharedFolderReparent,
   reparentArtifactSharedFolder,
 } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -14,9 +16,11 @@ import { t } from '@/text';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
+  confirmSharedFolderAccessChange,
   listSharedFolderPeople,
   presentSharedFolderFailure,
   useSharedFolderKeyPreparationNotice,
+  useSharedFolderMoveNotice,
   useSharedFolderShareController,
 } from './useSharedFolderShareController';
 
@@ -86,6 +90,8 @@ function useSharedFolderParentSection(
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
   const [gained, setGained] = React.useState('');
+  const noticeKey = `shared-folder-parent:${JSON.stringify([serverId, accountId, folder?.id])}`;
+  const showMoveNotice = useSharedFolderMoveNotice(noticeKey);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   React.useEffect(() => {
     if (!editable) {
@@ -110,17 +116,27 @@ function useSharedFolderParentSection(
       entry.id !== folder.id && MANAGEABLE_DESTINATION.has(entry.access),
   );
   if (destinations.length === 0 && folder.parentId === null) return;
-  const moveTo = async (parentId: string | null) => {
-    if (busy || parentId === folder.parentId) return;
+  const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
+    if (busy || (!undoing && parentId === folder.parentId)) return;
+    retirePresentationNotice(noticeKey);
     setBusy(true);
     setIssue(null);
     setGained('');
     try {
-      const result = await reparentArtifactSharedFolder(
-        scope,
-        folder.id,
-        parentId,
-      );
+      let previousParent: string | null | undefined;
+      let restores: readonly string[] = [];
+      if (!undoing) {
+        const preview = await previewArtifactSharedFolderReparent(scope, folder.id, parentId);
+        if (!preview.ok) {
+          setIssue(presentSharedFolderFailure(preview.code));
+          return;
+        }
+        previousParent = preview.value.currentFolderId;
+        const previousName = folders.find(entry => entry.id === previousParent)?.name;
+        if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
+        restores = preview.value.accessLost.map(person => person.accountId);
+      }
+      const result = await reparentArtifactSharedFolder(scope, folder.id, parentId, undoing ? { shownAccountIds: undoing.restores } : undefined);
       if (!result.ok) {
         setIssue(presentSharedFolderFailure(result.code));
         return;
@@ -128,6 +144,13 @@ function useSharedFolderParentSection(
       onMoved(result.value.folder);
       setGained(listSharedFolderPeople(result.value.accessGained));
       showKeyPreparation(result.value.keyPreparation, undefined, result.value.accessWaiting);
+      const subject = folders.find(entry => entry.id === (result.value.folder.parentId ?? previousParent));
+      if (!undoing && subject && previousParent !== undefined) showMoveNotice({
+        name: subject.name,
+        movedInto: result.value.folder.parentId !== null,
+        gained: result.value.accessGained,
+        undo: () => void moveTo(previousParent, { restores }),
+      });
     } finally {
       setBusy(false);
     }

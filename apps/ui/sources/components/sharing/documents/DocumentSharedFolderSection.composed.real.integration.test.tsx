@@ -19,10 +19,17 @@ vi.mock('react-native', async () =>
 vi.mock('@legendapp/list/react-native', async () =>
   (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }),
 );
+const modal = vi.hoisted(() => ({ confirm: true, facts: '' }));
 vi.mock('@/modal', async () =>
-  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: async (_title: string, _message?: string, options?: { facts?: unknown }) => {
+      modal.facts = JSON.stringify(options?.facts ?? []);
+      return modal.confirm;
+    } },
+  }).module,
 );
 
+const { SharedFolderShareSheet } = await import('../folders/showSharedFolderShareSheet');
 const { useDocumentSharedFolderSections } = await import('./DocumentSharedFolderSection');
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
@@ -45,6 +52,95 @@ describe('Document shared-folder Actions through the real folder route and SQLit
     });
   }, 180_000);
   afterAll(async () => { if (database) await database.close(); });
+
+  it('names inherited access loss before moving a folder and restores it on Undo', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const pat = await db.account.create({ data: { encryptionMode: 'plain', name: 'Pat Viewer' } });
+    const jo = await db.account.create({ data: { encryptionMode: 'plain', name: 'Jo Editor' } });
+    const parent = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Team Docs' } });
+    const child = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Planning', parentId: parent.id } });
+    await db.artifactSharedFolderGrant.createMany({ data: [
+      { folderId: parent.id, principalKind: 'account', accountId: pat.id, accessLevel: 'comment', createdByAccountId: owner.id },
+      { folderId: parent.id, principalKind: 'account', accountId: jo.id, accessLevel: 'view', createdByAccountId: owner.id },
+      { folderId: child.id, principalKind: 'account', accountId: jo.id, accessLevel: 'edit', createdByAccountId: owner.id },
+    ] });
+    const plain = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+    const artifact = await db.artifact.create({ data: {
+      id: randomUUID(), accountId: owner.id, sharedFolderId: child.id,
+      kind: deriveArtifactStoredKindV1({ kind: 'markdown' }),
+      header: plain({ title: 'Folder document', kind: 'markdown' }), body: plain({ body: 'Document' }),
+      dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
+    } });
+    const headersFor = (id: string) => ({
+      'x-test-user-id': id,
+      'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+    });
+    const app = createAuthenticatedTestApp();
+    artifactsRoutes(app);
+    await app.ready();
+    const parentRoute = `/v1/artifact-folders/${child.id}/parent`;
+    const exact = (id: string) => app.inject({ url: `/v1/artifacts/${artifact.id}`, headers: headersFor(id) });
+    const home = await serveActionHomes({
+      homes: [{ key: 'owner', serverUrl: 'https://folder-parent-owner.test', accountId: owner.id, currentAccount: true }],
+      route: async request => {
+        if (!request.path.startsWith('/v1/artifact-folders')) return undefined;
+        const response = await app.inject({
+          method: request.method, url: request.url.pathname + request.url.search,
+          headers: headersFor(request.accountId ?? ''),
+          ...(request.body === undefined ? {} : { payload: request.body }),
+        });
+        return new Response(response.body || null, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
+      },
+    });
+    try {
+      const currentParent = async () => (await db.artifactSharedFolder.findUniqueOrThrow({ where: { id: child.id } })).parentId;
+      expect((await exact(pat.id)).statusCode).toBe(200);
+      const preview = await app.inject({
+        method: 'POST', url: parentRoute, headers: headersFor(owner.id), payload: { parentId: null },
+      });
+      expect(preview.statusCode, preview.body).toBe(200);
+      expect(preview.json()).toMatchObject({ currentFolderId: parent.id, losesAccess: true,
+        accessLost: [{ accountId: pat.id, displayName: 'Pat Viewer' }],
+      });
+      const screen = await renderScreen(<>
+        <SharedFolderShareSheet scope={{ serverId: home.homes.owner!.id, accountId: owner.id }} folderId={child.id} />
+        <PresentationNoticeHost />
+      </>);
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('shared-folder-share.parent.top')).not.toBeNull());
+        modal.facts = '';
+        modal.confirm = false;
+        await screen.pressByTestIdAsync('shared-folder-share.parent.top');
+        await vi.waitFor(() => expect(modal.facts).toContain('Pat Viewer'));
+        expect(await currentParent()).toBe(parent.id);
+        expect(modal.facts).toContain('Jo Editor');
+        expect((await exact(pat.id)).statusCode).toBe(200);
+
+        modal.confirm = true;
+        await screen.pressByTestIdAsync('shared-folder-share.parent.top');
+        await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
+        expect(await currentParent()).toBeNull();
+        expect((await exact(pat.id)).statusCode).toBe(404);
+        expect((await exact(jo.id)).statusCode).toBe(200);
+
+        const refused = await app.inject({
+          method: 'POST', url: parentRoute, headers: headersFor(pat.id), payload: { parentId: parent.id },
+        });
+        expect(refused.statusCode).toBe(404);
+        expect(refused.json()).toEqual({ error: 'artifact_folder_not_found' });
+        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+        await vi.waitFor(async () => expect(await currentParent()).toBe(parent.id));
+        expect((await exact(pat.id)).statusCode).toBe(200);
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      modal.confirm = true;
+      await home.dispose();
+      await app.close();
+      await standardCleanup();
+    }
+  });
 
   it('moves as the addressed requester and refuses cross-person Undo after its admin grant is withdrawn', async () => {
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -70,6 +166,8 @@ describe('Document shared-folder Actions through the real folder route and SQLit
     artifactsRoutes(app);
     await app.ready();
     const placements: Array<{ accountId: string | null; status: number; body: unknown }> = [];
+    let previewUnavailable = true;
+    let unavailablePreviews = 0;
     // Substitute HTTP/authentication only, exactly as the existing machine-sharing composed test does.
     // Every folder read, preview, permission decision and mutation below is the real server owner.
     const home = await serveActionHomes({ homes: [
@@ -77,6 +175,10 @@ describe('Document shared-folder Actions through the real folder route and SQLit
       { key: 'installed', serverUrl: 'https://document-folder-installed.test', accountId: installed.id, currentAccount: true },
     ], route: async request => {
       if (!request.path.startsWith('/v1/artifact-folders') && !request.path.startsWith('/v1/artifacts/')) return undefined;
+      if (previewUnavailable && request.method === 'POST' && request.path === `/v1/artifacts/${artifact.id}/folder/preview`) {
+        unavailablePreviews += 1;
+        return Response.json({}, { status: 404 });
+      }
       const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
         headers: {
           'x-test-user-id': request.accountId ?? '',
@@ -99,10 +201,26 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         await vi.waitFor(() => expect(screen.findByTestId(`document-shared-folder.option.${folder.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
         await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
+        expect(unavailablePreviews).toBe(1);
         expect(placements).toHaveLength(1);
         expect(placements[0]).toMatchObject({ accountId: requester.id, status: 200 });
         expect(ArtifactSharedFolderPlaceArtifactResponseV1Schema.parse(placements[0]!.body)).toMatchObject({ folder: { id: folder.id } });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(folder.id);
+
+        await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
+        await vi.waitFor(() => expect(placements).toHaveLength(2));
+        expect(placements[1]).toMatchObject({ accountId: requester.id, status: 200 });
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBeNull();
+
+        previewUnavailable = false;
+        await vi.waitFor(() => {
+            const option = screen.findByTestId(`document-shared-folder.option.${folder.id}`);
+            expect(option).not.toBeNull();
+            expect(option?.props.disabled).not.toBe(true);
+        });
+        await screen.pressByTestIdAsync(`document-shared-folder.option.${folder.id}`);
+        await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice-undo')).not.toBeNull());
+        expect(placements).toHaveLength(3);
 
         // The owner withdraws the separate admin grant. Inherited folder edit still permits reading,
         // but the next placement request must refuse management; ambient installed ownership cannot substitute.
@@ -114,9 +232,9 @@ describe('Document shared-folder Actions through the real folder route and SQLit
         expect(revoked.statusCode, revoked.body).toBe(200);
         await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
         await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
-        expect(placements).toHaveLength(2);
-        expect(placements[1]).toMatchObject({ accountId: requester.id, status: 403 });
-        expect(ArtifactSharedFolderFailureV1Schema.parse(placements[1]!.body)).toEqual({ error: 'artifact_folder_access_forbidden' });
+        expect(placements).toHaveLength(4);
+        expect(placements[3]).toMatchObject({ accountId: requester.id, status: 403 });
+        expect(ArtifactSharedFolderFailureV1Schema.parse(placements[3]!.body)).toEqual({ error: 'artifact_folder_access_forbidden' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).sharedFolderId).toBe(folder.id);
       } finally {
         await screen.unmount();

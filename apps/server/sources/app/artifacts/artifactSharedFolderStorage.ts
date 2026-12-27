@@ -79,14 +79,18 @@ export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolde
     };
 }
 
-export function resolveArtifactSharedFolderAccess(path: ArtifactSharedFolderPath, actorAccountId: string) {
+export function artifactSharedFolderGrantFacts(path: ArtifactSharedFolderPath): ResourceGrantAccessFacts {
     const [folder, ...ancestors] = path;
     const own = projectResourceGrantRows(folder.grants);
     const inherited = artifactFolderInheritedGrants(ancestors);
-    return resolveResourceGrantAccessFromFacts({ ownerAccountId: folder.accountId, encryptionMode: null,
+    return { ownerAccountId: folder.accountId, encryptionMode: null,
         accountGrants: [...own.accountGrants, ...inherited.accountGrants], teamGrants: [...own.teamGrants, ...inherited.teamGrants],
         groupGrants: [...own.groupGrants, ...inherited.groupGrants],
-    }, actorAccountId);
+    };
+}
+
+export function resolveArtifactSharedFolderAccess(path: ArtifactSharedFolderPath, actorAccountId: string) {
+    return resolveResourceGrantAccessFromFacts(artifactSharedFolderGrantFacts(path), actorAccountId);
 }
 
 /** Admit an exact list selector and pass its folder facts to paging and coverage. */

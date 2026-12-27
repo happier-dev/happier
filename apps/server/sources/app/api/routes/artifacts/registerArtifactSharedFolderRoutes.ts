@@ -9,14 +9,14 @@ import {
     ArtifactSharedFolderParentInputV1Schema, ArtifactSharedFolderPlaceArtifactInputV1Schema,
     ArtifactSharedFolderPlaceArtifactResponseV1Schema, ArtifactSharedFolderPlacementPreviewV1Schema,
     ArtifactSharedFolderPlacementPreviewQueryV1Schema,
-    ArtifactSharedFolderPlacementV1Schema, ArtifactSharedFolderReparentResponseV1Schema,
+    ArtifactSharedFolderPlacementV1Schema, ArtifactSharedFolderReparentPreviewV1Schema, ArtifactSharedFolderReparentResponseV1Schema,
     ArtifactSharedFolderV1Schema, type ArtifactSharedFolderFailureV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { Fastify } from '@/app/api/types';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import {
     createArtifactSharedFolderInTx, listArtifactSharedFoldersInTx, moveArtifactSharedFolderInTx,
-    moveArtifactToSharedFolderInTx, mutateArtifactSharedFolderGrantInTx, previewArtifactSharedFolderPlacementInTx,
+    moveArtifactToSharedFolderInTx, mutateArtifactSharedFolderGrantInTx, previewArtifactSharedFolderMoveInTx, previewArtifactSharedFolderPlacementInTx,
     readArtifactSharedFolderGrantsInTx, readArtifactSharedFolderPlacementInTx,
 } from '@/app/artifacts/artifactSharedFolderService';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -52,6 +52,14 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
         preHandler, schema: { body: ArtifactSharedFolderCreateInputV1Schema, response: { 200: ArtifactSharedFolderV1Schema, ...failure } },
     }, async (request, reply) => {
         const result = await inTx(tx => createArtifactSharedFolderInTx(tx, { ...request.body, actorAccountId: request.userId }), mutation);
+        return result.ok ? reply.send(result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
+    });
+
+    app.post(operations[action.reparent].path, {
+        preHandler, schema: { params: folderParams, body: ArtifactSharedFolderParentInputV1Schema, response: { 200: ArtifactSharedFolderReparentPreviewV1Schema, ...failure } },
+    }, async (request, reply) => {
+        const result = await inReadSnapshot(tx => previewArtifactSharedFolderMoveInTx(tx, { ...request.body, folderId: request.params.folderId,
+            actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request) }));
         return result.ok ? reply.send(result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
     });
 

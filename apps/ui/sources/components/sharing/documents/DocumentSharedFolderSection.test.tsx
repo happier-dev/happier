@@ -451,6 +451,9 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifact-folders/folder-3/access/grants' && request.method === 'GET') {
           return Response.json({ folder: folder3, grants: [] });
         }
+        if (request.path === '/v1/artifact-folders/folder-3/parent' && request.method === 'POST') {
+          return Response.json({ currentFolderId: folder3.parentId, losesAccess: false, accessLost: [], accessGained, insideOthersFolder });
+        }
         if (request.path === '/v1/artifact-folders/folder-3/parent' && request.method === 'PUT') {
           parentWrites += 1;
           const { parentId } = request.body as { parentId: string | null };
@@ -741,6 +744,9 @@ describe('DocumentSharedFolderSection', () => {
           const change = ArtifactSharedFolderGrantSetInputV1Schema.parse(request.body);
           grant = { ...grant, accessLevel: change.accessLevel };
           return Response.json({ folder, grants: [grant], prepare: [] });
+        }
+        if (request.path === '/v1/artifact-folders/folder-1/parent' && request.method === 'POST') {
+          return Response.json({ currentFolderId: folder.parentId, losesAccess: false, accessLost: [] });
         }
         if (request.path === '/v1/artifact-folders/folder-1/parent' && request.method === 'PUT') {
           writes.push(request);

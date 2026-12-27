@@ -1,8 +1,11 @@
 import * as React from 'react';
-import type { ArtifactSharedFolderGrantsV1, ArtifactSharedFolderPersonV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ArtifactSharedFolderGrantsV1, ArtifactSharedFolderPersonV1, ArtifactSharedFolderPlacementPreviewV1Schema } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ResourceContributedAccessLevelV1Schema, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
+import type { z } from 'zod/mini';
+import { Modal } from '@/modal';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import {
@@ -90,6 +93,65 @@ export const listSharedFolderPeople = (people: readonly ArtifactSharedFolderPers
 /** Names the people the Home lists for a folder although the owner hasn't shared it with them. */
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
+
+function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
+  switch (access) {
+    case 'view': return t('shareSheet.levels.canView');
+    case 'comment': return t('shareSheet.folders.levels.canComment');
+    case 'edit': return t('shareSheet.folders.levels.canEdit');
+    case 'admin': return t('shareSheet.folders.levels.admin');
+  }
+}
+
+export function confirmSharedFolderAccessChange(
+  previousName: string | undefined,
+  preview: z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema> & { losesAccess?: boolean },
+): Promise<boolean> {
+  const losses = [
+    ...preview.accessLost.map(person => listSharedFolderPeople([person])),
+    ...(preview.accessDowngraded ?? []).map(person =>
+      `${listSharedFolderPeople([person])} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`),
+  ];
+  if (!preview.losesAccess && losses.length === 0) return Promise.resolve(true);
+  return Modal.confirm(
+    previousName ? t('shareSheet.folders.moveOut.title', { name: previousName }) : t('common.confirm'),
+    [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.accessWaiting)].join(' '),
+    {
+      destructive: true,
+      confirmText: t('shareSheet.folders.moveOut.confirm'),
+      facts: [
+        ...(losses.length ? [{ label: t('shareSheet.folders.moveOut.loses'), value: losses.join(', ') }] : []),
+        ...(preview.accessGained?.length ? [{ label: t('shareSheet.folders.moveOut.gains'), value: listSharedFolderPeople(preview.accessGained) }] : []),
+        ...(preview.accessRetained?.length ? [{ label: t('shareSheet.folders.moveOut.retains'), value: listSharedFolderPeople(preview.accessRetained) }] : []),
+      ],
+    },
+  );
+}
+
+export function useSharedFolderMoveNotice(key: string) {
+  const active = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    active.current = key;
+    return () => {
+      active.current = null;
+      retirePresentationNotice(key);
+    };
+  }, [key]);
+  return React.useCallback((input: Readonly<{
+    name: string; movedInto: boolean; gained?: readonly ArtifactSharedFolderPersonV1[]; undo?: () => void;
+  }>) => {
+    if (active.current !== key) return;
+    const { name, movedInto, gained, undo } = input;
+    publishPresentationNotice({
+      key,
+      severity: 'info',
+      message: [t(movedInto ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name }),
+        ...(gained?.length ? [t('shareSheet.folders.gained', { people: listSharedFolderPeople(gained) })] : [])].join(' · '),
+      emphasis: name,
+      ...(undo ? { undo: { label: t('common.undo'), run: undo } } : {}),
+    });
+  }, [key]);
+}
 
 type PendingKeyPreparation = Readonly<{
   outcome: SharedFolderKeyPreparationOutcome;

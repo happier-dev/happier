@@ -8,6 +8,7 @@ import {
   ArtifactSharedFolderGrantsV1Schema,
   ArtifactSharedFolderListResponseV1Schema,
   ArtifactSharedFolderPlacementPreviewV1Schema,
+  ArtifactSharedFolderReparentPreviewV1Schema,
   ArtifactSharedFolderPlacementV1Schema,
   ArtifactSharedFolderV1Schema,
   type ArtifactSharedFolderCreateInputV1,
@@ -121,9 +122,19 @@ async function requestSharedFolder<T>(
   signal?: AbortSignal,
   account?: LazyActionAccountContext,
 ): Promise<ArtifactSharedFolderResult<T>> {
-  const { method, path, body } = bindArtifactSharedFolderActionV1(actionId, input);
+  return requestSharedFolderHttp(scope, bindArtifactSharedFolderActionV1(actionId, input), schema, signal, account);
+}
+
+async function requestSharedFolderHttp<T>(
+  scope: ServerAccountScope,
+  { method, path, body }: ReturnType<typeof bindArtifactSharedFolderActionV1>,
+  schema: z.ZodMiniType<T>,
+  signal?: AbortSignal,
+  account?: LazyActionAccountContext,
+  preview = false,
+): Promise<ArtifactSharedFolderResult<T>> {
   const isConditionalGet = method === 'GET' && body === undefined;
-  if (!isConditionalGet) {
+  if (!isConditionalGet && !preview) {
     invalidateConditionalHttpCacheForServerAccount(
       ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
       scope.serverId,
@@ -169,7 +180,7 @@ async function requestSharedFolder<T>(
     if (resolvedScope && cacheKey) {
       const etag = response.headers?.get?.('etag')?.trim();
       writeConditionalHttpCache(resolvedScope, cacheKey, etag ? { etag, value: parsed.data } : null);
-    } else {
+    } else if (!preview) {
       invalidateConditionalHttpCacheForServerAccount(
         ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
         scope.serverId,
@@ -345,6 +356,15 @@ export function createArtifactSharedFolder(
 
 /** Who can open it now, and whom the Home lists although the owner hasn't shared it with them. */
 type SharedFolderAudienceChange = Readonly<{ accessGained?: readonly ArtifactSharedFolderPersonV1[]; accessWaiting?: readonly ArtifactSharedFolderPersonV1[] }>;
+
+export function previewArtifactSharedFolderReparent(
+  scope: ServerAccountScope,
+  folderId: string,
+  parentId: string | null,
+) {
+  const request = bindArtifactSharedFolderActionV1(action.reparent, { folderId, parentId });
+  return requestSharedFolderHttp(scope, { ...request, method: 'POST' }, ArtifactSharedFolderReparentPreviewV1Schema, undefined, undefined, true);
+}
 
 export async function reparentArtifactSharedFolder(
   scope: ServerAccountScope,

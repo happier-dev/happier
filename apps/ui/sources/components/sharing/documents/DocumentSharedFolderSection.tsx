@@ -2,17 +2,15 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import type { SelectionListOption, SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 import type { ArtifactSharedFolderPersonV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
-import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Modal } from '@/modal';
 import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { explainWaitingPeople, listSharedFolderPeople, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { confirmSharedFolderAccessChange, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -32,17 +30,6 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
 }>;
-
-function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
-  switch (access) {
-    case 'view': return t('shareSheet.levels.canView');
-    case 'comment': return t('shareSheet.folders.levels.canComment');
-    case 'edit': return t('shareSheet.folders.levels.canEdit');
-    case 'admin': return t('shareSheet.folders.levels.admin');
-  }
-}
-
-const personName = (person: ArtifactSharedFolderPersonV1) => listSharedFolderPeople([person]);
 
 /**
  * The share sheet's "Shared folder" section: placement & inherited-access visibility for one Artifact (Plan B UB5),
@@ -70,14 +57,7 @@ export function useDocumentSharedFolderSections(
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   const noticeKey = `document-shared-folder:${JSON.stringify([serverId, accountId, artifactId])}`;
-  const activeNoticeKey = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    activeNoticeKey.current = noticeKey;
-    return () => {
-      activeNoticeKey.current = null;
-      retirePresentationNotice(noticeKey);
-    };
-  }, [noticeKey]);
+  const showMoveNotice = useSharedFolderMoveNotice(noticeKey);
 
   React.useEffect(() => {
     const requestScope: ServerAccountScope = { serverId, accountId };
@@ -129,36 +109,14 @@ export function useDocumentSharedFolderSections(
         if (!undoing) {
           const preview = await previewArtifactSharedFolderPlacement(scope, artifactId, targetFolderId);
           if (!preview.ok) {
-            setErrorMessage(presentSharedFolderFailure(preview.code).message);
-            return;
-          }
-          gained = preview.value.accessGained ?? [];
-          lost = preview.value.accessLost;
-          const affectedPeople = [
-            ...lost.map(personName),
-            ...(preview.value.accessDowngraded ?? []).map((person) => {
-              return `${personName(person)} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`;
-            }),
-          ];
-          if (affectedPeople.length > 0) {
-            const names = affectedPeople.join(', ');
-            const retainedPeople = (preview.value.accessRetained ?? []).map(personName);
-            const confirmed = await Modal.confirm(
-              currentFolder
-                ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })
-                : t('common.confirm'),
-              [t('shareSheet.folders.moveOut.message'), ...explainWaitingPeople(preview.value.accessWaiting)].join(' '),
-              {
-                destructive: true,
-                confirmText: t('shareSheet.folders.moveOut.confirm'),
-                facts: [
-                  { label: t('shareSheet.folders.moveOut.loses'), value: names },
-                  ...(gained.length > 0 ? [{ label: t('shareSheet.folders.moveOut.gains'), value: listSharedFolderPeople(gained) }] : []),
-                  ...(retainedPeople.length > 0 ? [{ label: t('shareSheet.folders.moveOut.retains'), value: retainedPeople.join(', ') }] : []),
-                ],
-              },
-            );
-            if (!confirmed) return;
+            if (preview.code !== 'unavailable') {
+              setErrorMessage(presentSharedFolderFailure(preview.code).message);
+              return;
+            }
+          } else {
+            gained = preview.value.accessGained ?? [];
+            lost = preview.value.accessLost;
+            if (!await confirmSharedFolderAccessChange(currentFolder?.name, preview.value)) return;
           }
         }
         const placed = await placeArtifactInSharedFolder(scope, artifactId, targetFolderId,
@@ -170,22 +128,18 @@ export function useDocumentSharedFolderSections(
         const destination = placed.value.folder;
         setCurrentFolder(destination);
         showKeyPreparation(placed.value.keyPreparation, undefined, placed.value.accessWaiting);
-        if (!undoing && activeNoticeKey.current === noticeKey) {
-          const subject = destination ?? currentFolder;
-          if (subject) publishPresentationNotice({
-            key: noticeKey,
-            severity: 'info',
-            message: [t(destination ? 'shareSheet.folders.movedInto' : 'shareSheet.folders.movedOut', { name: subject.name }),
-              ...(gained.length > 0 ? [t('shareSheet.folders.gained', { people: listSharedFolderPeople(gained) })] : [])].join(' · '),
-            emphasis: subject.name,
-            undo: { label: t('common.undo'), run: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }) },
-          });
-        }
+        const subject = destination ?? currentFolder;
+        if (!undoing && subject) showMoveNotice({
+          name: subject.name,
+          movedInto: destination !== null,
+          gained,
+          undo: () => void move(previousFolderId, { restores: lost.map((person) => person.accountId) }),
+        });
       } finally {
         setBusy(false);
       }
     },
-    [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation],
+    [artifactId, busy, currentFolder, noticeKey, scope, showKeyPreparation, showMoveNotice],
   );
 
   const createFolder = React.useCallback(async (name: string) => {
