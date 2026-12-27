@@ -9,7 +9,7 @@ import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams
 import type { TeamCredentialDirectMaterialReconcileOutputV1 } from '@happier-dev/protocol/teams';
 
 import { logger } from '@/utils/logger';
-import type { TeamCredentialSourceSnapshot } from '@/providers/broker/teamCredentialSourceSnapshot';
+import type { TeamCredentialSourceSnapshot, TeamCredentialSourceStatus } from '@/providers/broker/teamCredentialSourceSnapshot';
 import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedError, type AdmittedTeamCredentialSource,
   type TeamCredentialShareAdmission } from '@/providers/broker/teamCredentialShareAdmission';
 import { prepareTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialProducer';
@@ -161,49 +161,54 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       if (computeTeamCredentialSourceMemberKeyV1(sourceSnapshot.currentness.sourceMember) !== input.sourceMemberKey) {
         return { ok: false, reason: 'source_changed', prepared };
       }
-      if (!await sourceSnapshot.currentness.isCurrent()) {
-        await withdrawPublication();
-        return { ok: false, reason: 'source_changed', prepared };
-      }
+      const { readCurrentness, sourceVersion } = sourceSnapshot.currentness;
+      const rejectSource = async (status: Exclude<TeamCredentialSourceStatus, 'current'>): Promise<TeamCredentialDirectMaterialReconcileResult> => {
+        if (input.signal?.aborted) return { ok: false, reason: 'cancelled', prepared };
+        if (status === 'changed' || publishedSourceVersion !== sourceVersion) await withdrawPublication();
+        return { ok: false, reason: status === 'changed' ? 'source_changed' : 'source_unavailable', prepared };
+      };
+      const sourceStatus = await readCurrentness();
+      if (sourceStatus !== 'current') return await rejectSource(sourceStatus);
+
       const fail = async (reason: ReconcileFailure): Promise<TeamCredentialDirectMaterialReconcileResult> => {
         if (reason !== 'cancelled' && (
-          publishedSourceVersion !== sourceSnapshot.currentness.sourceVersion
-          || !await sourceSnapshot.currentness.isCurrent()
+          publishedSourceVersion !== sourceVersion
+          || await readCurrentness() === 'changed'
         )) await withdrawPublication();
         return { ok: false, reason, prepared };
       };
       let items: TeamCredentialDirectMaterialUpsertRequestV1['items'] = [];
       let budget = createServerHttpRequestBodyItemBudgetV1({ items });
       const preparedRecipients = new Map(page.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
-      const flush = async (): Promise<ReconcileFailure | null> => {
+      const flush = async (): Promise<TeamCredentialDirectMaterialReconcileResult | null> => {
         if (!items.length) return null;
+        // Confirm the capture before reading the current Home bindings.
+        const status = await readCurrentness();
+        if (status !== 'current') return await rejectSource(status);
         let response: TeamCredentialDirectMaterialUpsertResponseV1;
         try {
-          // Confirm the local capture, then read current Home recipient
-          // bindings before any sealed bytes leave this Machine. Home owns
-          // the final recipient/resource/source CAS for the whole write.
-          if (!await sourceSnapshot.currentness.isCurrent()) return 'source_changed';
+          // Home owns the final recipient/resource/source CAS for the whole write.
           const current = await readPage();
           if (current.teamId !== page.teamId || current.resourceId !== page.resourceId
             || current.homeServerIdentityId !== page.homeServerIdentityId || current.resourceRevision !== page.resourceRevision
             || computeTeamCredentialSourceMemberKeyV1(current.sourceMember) !== input.sourceMemberKey
             || current.sourceCredentialIncarnation !== page.sourceCredentialIncarnation
-            || current.publishedSourceVersion !== publishedSourceVersion) return 'source_changed';
+            || current.publishedSourceVersion !== publishedSourceVersion) return await fail('source_changed');
           const currentRecipients = new Map(current.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
           for (const item of items) {
             const recipient = currentRecipients.get(item.recipientAccountId);
             if (!recipient || recipient.recipientMode !== item.recipientMode
               || recipient.recipientContentPublicKeyFingerprint !== item.recipientContentPublicKeyFingerprint
               || recipient.recipientContentPublicKey !== preparedRecipients.get(item.recipientAccountId)?.recipientContentPublicKey
-              || recipient.expectedStoredSourceVersion !== item.expectedStoredSourceVersion) return 'source_changed';
+              || recipient.expectedStoredSourceVersion !== item.expectedStoredSourceVersion) return await fail('source_changed');
           }
           input.signal?.throwIfAborted();
           response = await input.upsert({ items });
         } catch (error) {
           if (!input.signal?.aborted && error instanceof TeamCredentialDirectMaterialHttpContractError) throw error;
-          if (input.signal?.aborted) return 'cancelled';
+          if (input.signal?.aborted) return { ok: false, reason: 'cancelled', prepared };
           const refusal = TeamCredentialResourceErrorV1Schema.safeParse(error);
-          return refusal.success ? refusal.data.error : 'source_unavailable';
+          return await fail(refusal.success ? refusal.data.error : 'source_unavailable');
         }
         if (response.results.length !== items.length) throw new TeamCredentialDirectMaterialHttpContractError();
         let reason: ReconcileFailure | null = null;
@@ -222,7 +227,7 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         }
         items = [];
         budget = createServerHttpRequestBodyItemBudgetV1({ items });
-        return reason;
+        return reason ? await fail(reason) : null;
       };
       // A missing/stale census, not a whole-audience repair (child 06
       // L10D-R13): a tuple the Home reports current for the version this
@@ -276,15 +281,15 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
           ? result.item
           : { ...result.item, expectedPublishedSourceVersion: publishedSourceVersion };
         if (!budget.tryAdmit(item)) {
-          const reason = await flush();
-          if (reason) return await fail(reason);
+          const failure = await flush();
+          if (failure) return failure;
           item = { ...item, expectedPublishedSourceVersion: publishedSourceVersion };
           if (!budget.tryAdmit(item)) return await fail('upload_failed');
         }
         items.push(item);
       }
-      const reason = await flush();
-      if (reason) return await fail(reason);
+      const failure = await flush();
+      if (failure) return failure;
       if (page.nextCursor === null) break;
       cursor = page.nextCursor;
     } catch (error) {

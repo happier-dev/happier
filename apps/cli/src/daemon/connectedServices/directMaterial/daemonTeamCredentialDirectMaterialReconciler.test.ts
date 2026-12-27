@@ -185,6 +185,7 @@ const sourceSnapshot = {
   currentness: {
     sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_source', credentialSlotId: 'apiKey' },
     sourceVersion: 'source-v1',
+    readCurrentness: async () => 'current',
     isCurrent: async () => true,
   },
   material: {

@@ -76,6 +76,7 @@ describe('Muse access-only Team delivery', () => {
             expiresAtMsKey: 'expiresAtMs',
             metadataKeys: ['credentialMode'],
           },
+          readCurrentness: async () => credentialRevision === currentCredentialRevision ? 'current' : 'changed',
           isCurrent: async () => credentialRevision === currentCredentialRevision,
         } satisfies QualifiedConnectedAccountMaterialSnapshot;
         const snapshot = createConnectedAccountTeamCredentialSourceSnapshot({

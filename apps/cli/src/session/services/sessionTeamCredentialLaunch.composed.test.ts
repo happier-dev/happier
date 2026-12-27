@@ -859,6 +859,7 @@ describe('Direct Team purpose selection through Agent preflight', () => {
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
         contributionContractVersion: 'fixture-service-contract',
         directExport: { contractVersion: 'happier.team-credential-manual-connected-account-direct.v1' },
+        readCurrentness: async () => 'current',
         isCurrent: async () => true }, isPersistedSourceCurrent: () => true });
     if (!sourceSnapshot) throw new Error('Declared manual export required');
     const recoverySecret = new Uint8Array(32).fill(29);

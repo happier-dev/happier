@@ -67,6 +67,8 @@ type RevisionedQualifiedConnectedAccountConfigurationSnapshotV4 = Extract<
   { revisionSemantics: 'revisioned' }
 >;
 
+export type ConnectedAccountMaterialCurrentness = 'current' | 'changed' | 'unavailable';
+
 export type QualifiedConnectedAccountMaterialSnapshot = Readonly<{
   accessOnlyExport?: import('@happier-dev/protocol').PluginConnectedAccountAccessOnlyExportV1;
   directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
@@ -83,6 +85,7 @@ export type QualifiedConnectedAccountMaterialSnapshot = Readonly<{
   /** Present when credential keys are Saved Secret held; changes when one of those records rotates. */
   credentialSecretFingerprint?: string;
   contributionContractVersion: string;
+  readCurrentness(): Promise<ConnectedAccountMaterialCurrentness>;
   isCurrent(): Promise<boolean>;
 }>;
 
@@ -744,6 +747,48 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       );
     }
     assertNotAborted(input.signal);
+    async function readCurrentness(): Promise<ConnectedAccountMaterialCurrentness> {
+      if (input.signal?.aborted) return 'unavailable';
+      try {
+        return await runMaterialization(async () => {
+          const latest = await readExactSnapshots(input.account, input.signal);
+          if (
+            latest.credential.credentialRevision
+              !== snapshots.credential.credentialRevision
+            || latest.credential.configurationRevision
+              !== snapshots.credential.configurationRevision
+            || latest.credential.authenticationModeId !== authenticationModeId
+          ) {
+            return 'changed';
+          }
+          const latestConfiguration = await resolveConfiguration(latest);
+          if (JSON.stringify(latestConfiguration) !== JSON.stringify(resolvedConfiguration)) {
+            return 'changed';
+          }
+          if (resolvedCredential.fingerprints.length > 0) {
+            const latestCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
+            if (JSON.stringify(latestCredential.fingerprints) !== JSON.stringify(resolvedCredential.fingerprints)) return 'changed';
+          }
+          const latestRegistryLease = await params.reloadController.acquireRuntimeRegistry();
+          try {
+            const latestContribution = latestRegistryLease.registry.connectedAccountContributions?.describe(
+              input.account.service,
+            );
+            return latestContribution
+              && latestContribution.occurrenceId === contributionOccurrenceId
+              && latestContribution.isCurrent()
+              && params.reloadController.isRuntimeRegistryCurrent(latestRegistryLease.registry)
+              ? 'current' : 'changed';
+          } finally {
+            await latestRegistryLease.release();
+          }
+        }, input.signal);
+      } catch (error) {
+        // The exact credential reader returns absence only for a missing row.
+        return error instanceof QualifiedConnectedAccountMaterialError && error.code === 'credential_snapshot_unavailable'
+          ? 'changed' : 'unavailable';
+      }
+    }
     return Object.freeze({
       credential,
       configuration,
@@ -760,46 +805,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           'happier.connected-account-credential-secret-records.v1', [...resolvedCredential.fingerprints]),
       } : {}),
       contributionContractVersion,
-      async isCurrent(): Promise<boolean> {
-        if (input.signal?.aborted) return false;
-        try {
-          return await runMaterialization(async () => {
-            const latest = await readExactSnapshots(input.account, input.signal);
-            if (
-              latest.credential.credentialRevision
-                !== snapshots.credential.credentialRevision
-              || latest.credential.configurationRevision
-                !== snapshots.credential.configurationRevision
-              || latest.credential.authenticationModeId !== authenticationModeId
-            ) {
-              return false;
-            }
-            const latestConfiguration = await resolveConfiguration(latest);
-            if (JSON.stringify(latestConfiguration) !== JSON.stringify(resolvedConfiguration)) {
-              return false;
-            }
-            if (resolvedCredential.fingerprints.length > 0) {
-              const latestCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
-              if (JSON.stringify(latestCredential.fingerprints) !== JSON.stringify(resolvedCredential.fingerprints)) return false;
-            }
-            const latestRegistryLease = await params.reloadController.acquireRuntimeRegistry();
-            try {
-              const latestContribution = latestRegistryLease.registry.connectedAccountContributions?.describe(
-                input.account.service,
-              );
-              return Boolean(
-                latestContribution
-                && latestContribution.occurrenceId === contributionOccurrenceId
-                && latestContribution.isCurrent()
-                && params.reloadController.isRuntimeRegistryCurrent(latestRegistryLease.registry),
-              );
-            } finally {
-              await latestRegistryLease.release();
-            }
-          }, input.signal);
-        } catch {
-          return false;
-        }
+      readCurrentness,
+      async isCurrent() {
+        return await readCurrentness() === 'current';
       },
     });
   }

@@ -18,6 +18,7 @@ const material = Object.freeze({
   credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
   configurationRevision: 'configuration-4',
   contributionContractVersion: 'contribution-generation-8',
+  readCurrentness: async () => 'current' as const,
   isCurrent: vi.fn(async () => true),
 });
 const parsedAccountSource = TeamCredentialSourceBindingV1Schema.parse({
