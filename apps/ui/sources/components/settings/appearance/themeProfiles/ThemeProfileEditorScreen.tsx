@@ -168,11 +168,6 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         if (initialSource.current && !sourceDocument && (!isNewProfile || sourceRead.state !== 'missing')) return;
         initialized.current = true;
         retainedDocument.current = sourceDocument;
-        if (previewSource.snapshot?.document) {
-            setDraft({ ...previewSource.snapshot.document.profile, assetAppearance: previewSource.snapshot.mode });
-            setMode(previewSource.snapshot.mode);
-            return;
-        }
         if (!isNewProfile) {
             setDraft(sourceProfile);
             if (sourceProfile && (sourceProfile.assetAppearance !== undefined || profileHasAnyColorOverrides(sourceProfile)))
@@ -183,8 +178,13 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             name: createProfileName(entries.filter(entry => entry.source.kind === 'yours').length + 1),
             now: nowThemeProfileTimestamp() });
         const next = sourceDocument ? mergeThemeProfileDocumentEdit(sourceDocument, {
-            id: profile.id, name: profile.name, createdAt: profile.createdAt, updatedAt: profile.updatedAt, source: { kind: 'yours' },
+            id: profile.id, name: previewSource.snapshot ? sourceDocument.profile.name : profile.name, createdAt: profile.createdAt, updatedAt: profile.updatedAt, source: { kind: 'yours' },
         }).profile : { ...profile, assetAppearance: initialMode };
+        if (previewSource.snapshot) {
+            setDraft({ ...next, assetAppearance: previewSource.snapshot.mode });
+            setMode(previewSource.snapshot.mode);
+            return;
+        }
         setDraft(next);
         if (sourceDocument) setMode(resolveThemePresetSourcePreferredMode(sourceDocument.profile));
     }, [presented, entries, initialMode, isNewProfile, previewRef, previewSource, sourceDocument, sourceProfile, sourceRead.state]);
@@ -210,7 +210,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     const codeEditorRef = React.useRef<CodeEditorHandle>(null);
     const [invalidByToken, setInvalidByToken] = React.useState<Readonly<Record<string, boolean>>>({});
 
-    const profileDisplayName = builtInDefinition ? t(builtInDefinition.translationKey) : draft?.name;
+    const profileDisplayName = builtInDefinition && !isNewProfile ? t(builtInDefinition.translationKey) : draft?.name;
     const assetAppearance = React.useMemo(() => (
         draft ? resolveThemeProfileAssetAppearance(draft) : mode
     ), [draft, mode]);

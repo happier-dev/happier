@@ -220,6 +220,12 @@ function themeImportCarriesCss(input: unknown): boolean {
   return envelope.success && hasThemeAuthorCss(envelope.data.profile);
 }
 
+/** Switching the stylesheet off adds nothing to the page, and it is the way back from CSS that hides it. */
+function customCssIsWrittenOrEnabled(input: unknown): 'authority' | false {
+  const { enabled, css } = readRecord(input);
+  return enabled === false && css === undefined ? false : 'authority';
+}
+
 function createThemeActionSpecs() {
   return THEME_ACTION_ID_LIST.map((id): Omit<PreNormalizedActionSpec, 'id'> & { id: ThemeActionId } => ({
     returnsContent: 'none',
@@ -228,7 +234,6 @@ function createThemeActionSpecs() {
       : 'Use the answering client’s shared theme library and temporary preview owner. Try on before Keep; immutable themes must be duplicated before editing. Connected client routing never queues offline effects.',
     approval: { result: 'required' },
     approvalPolicy: id === THEME_ACTION_IDS.delete || id === THEME_ACTION_IDS.uninstall || id === THEME_ACTION_IDS.sharePlugin
-      || id === THEME_ACTION_IDS.setCustomCss
       ? { agentDefault: 'authority', uiConfirmation: 'direct',
         // Installing the theme again brings it back.
         ...(id === THEME_ACTION_IDS.uninstall ? { directSurfaces: ['mcp'] as const } : {}) }
@@ -238,7 +243,9 @@ function createThemeActionSpecs() {
           ...(id === THEME_ACTION_IDS.tryOn || id === THEME_ACTION_IDS.save
             ? { agentDefaultForInput: themeDocumentCarriesCss } : {}),
           ...(id === THEME_ACTION_IDS.import
-            ? { agentDefaultForInput: themeImportCarriesCss } : {}) },
+            ? { agentDefaultForInput: themeImportCarriesCss } : {}),
+          ...(id === THEME_ACTION_IDS.setCustomCss
+            ? { agentDefaultForInput: customCssIsWrittenOrEnabled } : {}) },
     safety: 'safe',
     ...(id === THEME_ACTION_IDS.sharePlugin ? { hostReviewedChildren: themeSharePluginReviewedChildren } : {}),
     sideEffectClass: id === THEME_ACTION_IDS.list || id === THEME_ACTION_IDS.get || id === THEME_ACTION_IDS.storeGet

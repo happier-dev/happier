@@ -100,7 +100,8 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
         const current = summary ? await artifacts.get(document.profile.id) : null;
         if (summary && !current) throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_not_found', error: 'Theme not found' });
         if (current && sameContent(current.document, document)) return { result: unchanged(summary), createdRecord: undefined };
-        if (current && operation === 'keep') throw new Error('Save deliberate edits before applying this theme');
+        if (current && operation === 'keep') throw createActionExecuteFailureError({ ok: false, errorCode: 'theme_already_saved',
+            error: 'This theme is already saved with other content. Save the change with its ref, then apply it.' });
         const id = current || ArtifactCreateIdV1Schema.safeParse(document.profile.id).success ? document.profile.id : context.createId();
         const next = mergeThemeProfileDocumentEdit(document, { id, ...(current ? { updatedAt: new Date(context.now()).toISOString() } : {}) });
         const written = await artifacts.save(next, current?.revision);

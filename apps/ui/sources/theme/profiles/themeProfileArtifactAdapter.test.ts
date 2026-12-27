@@ -80,6 +80,20 @@ describe('captured theme Artifact adapter', () => {
         expect(result).toMatchObject({ ok: true, result: { entry: { reference: ref }, document: { profile: { id: first } } } });
         expect(home.requests.slice(agentReadsBefore).filter(request => request.path.startsWith('/v1/artifacts')))
             .toMatchObject([{ method: 'GET', path: `/v1/artifacts/${first}` }]);
+        // A save names the theme it changes, also on a client that has not opened it. (An agent's save of CSS asks first.)
+        store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
+        const saveReads = home.requests.length;
+        const missing = '66666666-6666-4666-8666-666666666666';
+        expect(await agent.execute(THEME_ACTION_IDS.save, { ref: { kind: 'artifact', id: missing }, document: document(missing) },
+            { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'theme_not_found' });
+        expect(home.boundary.read(missing)).toBeNull();
+        const originalDocument = document(first);
+        for (const name of ['Changed name', first]) {
+            store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
+            expect(await agent.execute(THEME_ACTION_IDS.save, { ref, document: mergeThemeProfileDocumentEdit(originalDocument, { name }) },
+                { surface: 'ui' })).toMatchObject({ ok: true, result: { entry: { reference: ref, name } } });
+        }
+        expect(home.requests.slice(saveReads).some(request => request.method === 'POST' && request.path === '/v1/artifacts')).toBe(false);
         store.setState({ ...createArtifactsDomain({ set: store.setState, get: store.getState }) }, true);
 
         const fresh = adapter();

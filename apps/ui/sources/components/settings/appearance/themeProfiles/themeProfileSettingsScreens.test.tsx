@@ -1049,6 +1049,31 @@ describe('Theme profile editor', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { origin: 'a saved theme', source: undefined },
+        { origin: 'a plugin theme', source: { kind: 'plugin', pluginId: 'acme.themes', contributionId: 'ocean' } as const },
+    ])('saves an agent\'s change to $origin as a new theme and leaves the original alone', async ({ source }) => {
+        const original = baseProfile('ocean');
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [original] });
+        const parsed = parseThemeProfileDocument({ ...original, name: 'Changed by agent', ...(source ? { source } : {}) });
+        if (!parsed.ok) throw new Error(parsed.error);
+        const preview = getThemeTryOnOwner().begin({ document: parsed.document, mode: 'light', origin: { kind: 'agent' } });
+        shared.params = { profileId: 'new', previewRef: preview.previewRef };
+        const screen = await renderSettingsView(<ThemeProfileEditorScreen />);
+        await saveEditor(screen);
+        const { profiles } = getThemeProfiles();
+        expect(profiles.map(profile => profile.name)).toEqual([original.name, 'Changed by agent']);
+        expect(profiles[0]?.id).toBe('ocean');
+        expect(profiles[1]?.id).not.toBe('ocean');
+    });
+
+    it('names a new theme started from a built-in after its draft', async () => {
+        shared.params = { profileId: 'new', startFrom: 'premiumDark' };
+        const screen = await renderSettingsView(<ThemeProfileEditorScreen />);
+        await act(async () => { screen.changeTextByTestId('settings-theme-profile-name', 'My night'); });
+        expect(screen.findAllByProps({ testID: 'settings-theme-profile-header' }).find((node: any) => node.props.title)?.props.title).toBe('My night');
+    });
+
     it('opens a new unsaved theme draft and saves it as a custom profile', async () => {
         const screen = await renderEditorScreen('new');
 

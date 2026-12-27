@@ -70,6 +70,7 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
     const retired = React.useRef(false);
     const saving = React.useRef(false);
     const previewReceipt = React.useRef<string | null>(null);
+    const previewLeave = React.useRef<(() => void) | null>(null);
     const previewRead = React.useRef<AbortController | null>(null);
     const isCurrent = React.useCallback(() => {
         const current = storage.getState().settingsScope;
@@ -100,6 +101,7 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         if (!receipt) return;
         try { getThemeTryOnOwner().revert(receipt); }
         catch (error) { if (readActionErrorCodeV1(error) !== 'theme_preview_stale') throw error; }
+        finally { previewLeave.current?.(); previewLeave.current = null; }
     }, []);
     React.useEffect(() => {
         if (isCurrent()) return;
@@ -139,8 +141,16 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         const mode = resolveThemeRuntimeVisualTheme(theme, readSystemTheme());
         const reference = readThemeProfileReferenceSelection(storage.getState().localSettings.themeProfileSelection)[mode];
         const owner = getThemeTryOnOwner();
+        // This page shows the preview's controls itself, so the shared Keep/Revert bar stays away.
+        const hold = (choice: Pick<Parameters<typeof owner.begin>[0], 'document' | 'selection'>) => {
+            const { previewRef } = owner.begin({ ...choice, mode, origin: { kind: 'editor' } });
+            const leave = previewLeave.current;
+            previewReceipt.current = previewRef;
+            previewLeave.current = owner.present(previewRef);
+            leave?.();
+        };
         if (!reference) {
-            previewReceipt.current = owner.begin({ document: null, selection: null, mode, origin: { kind: 'editor' } }).previewRef;
+            hold({ document: null, selection: null });
             return;
         }
         const controller = new AbortController();
@@ -148,8 +158,8 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         void getSyncSingleton().withThemeProfileLibrary(async library => {
             const document = await library.get(reference);
             if (controller.signal.aborted) return;
-            if (!document) throw new Error('Theme not found');
-            previewReceipt.current = owner.begin({ document, selection: reference, mode, origin: { kind: 'editor' } }).previewRef;
+            // A deleted theme shows its mode's base, as everywhere else.
+            hold(document ? { document, selection: reference } : { document: null, selection: null });
         }, { expectedScope: launchingScope, signal: controller.signal }).catch(() => {
             if (!controller.signal.aborted && isCurrent()) setStatus('failed');
         });

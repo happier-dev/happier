@@ -164,6 +164,10 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     if (request.input.ref && request.input.ref.kind !== 'artifact') {
                         return { ok: false as const, errorCode: 'theme_immutable_source', error: 'theme_immutable_source' };
                     }
+                    // A save that names a theme changes that theme; it never creates one, also when this client had not opened it.
+                    if (request.input.ref && !await library.get(request.input.ref)) {
+                        return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
+                    }
                     const document = request.input.ref
                         ? mergeThemeProfileDocumentEdit(request.input.document, { id: request.input.ref.id })
                         : request.input.document;
@@ -206,7 +210,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
 function themeGuide(surfaceMap: readonly ThemeSurfacePaintDescriptor[]): string {
     return [
         'Try a theme on this device in the requested mode before keeping it. Ask how it looks. Revert restores the saved appearance and selection. A null document tries the mode\'s base theme.',
-        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference.',
+        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference. To change a saved theme, save the document with its ref, then apply it: Keep refuses changed content under an existing id.',
         'Prefer editable colour tokens to CSS. CSS supports the published surface hooks; coverage reports which rules also work on native devices.',
         JSON.stringify({ tokens: THEME_PROFILE_TOKEN_DEFINITIONS, surfaceMap }),
     ].join('\n');

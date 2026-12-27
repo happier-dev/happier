@@ -285,7 +285,8 @@ describe('theme profile library', () => {
         await state.library.save({ document: imported });
         expect(state.records.get(ids.first)?.document.profile.updatedAt).toBe(imported.profile.updatedAt);
         const writes = state.counts().writes;
-        await expect(state.library.keep({ document: document(ids.first, { name: 'Changed in preview' }), mode: 'dark' })).rejects.toThrow();
+        await expect(state.library.keep({ document: document(ids.first, { name: 'Changed in preview' }), mode: 'dark' }))
+            .rejects.toMatchObject({ errorCode: 'theme_already_saved' });
         expect(state.counts().writes).toBe(writes);
         expect(state.records.get(ids.first)?.document.profile.name).toBe(imported.profile.name);
         expect(state.selection.dark).toBeNull();
