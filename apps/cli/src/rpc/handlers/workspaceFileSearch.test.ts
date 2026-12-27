@@ -194,6 +194,22 @@ describe('workspace file content search through the registered daemon owner', ()
         expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
     });
 
+    it('keeps other results when repeated previews exceed the reply budget', async () => {
+        const shortLine = 'needle '.repeat(68).trimEnd();
+        const longLine = 'x'.repeat(2 * 1024 * 1024);
+        await writeFile(join(root, 'dense.txt'), [shortLine, shortLine, longLine, shortLine, shortLine, ''].join('\n'));
+        await writeFile(join(root, 'ordinary.txt'), 'needle\n');
+
+        const control = await handler({ rootPath: root, query: 'needle', contextLines: 0 });
+        expect(control).toMatchObject({ ok: true, coverage: 'complete',
+            files: expect.arrayContaining([{ path: 'ordinary.txt', matches: expect.any(Array) }]) });
+
+        const result = DaemonWorkspaceFileSearchResponseSchema.parse(await handler({ rootPath: root, query: 'needle', contextLines: 2 }));
+        expect(result).toMatchObject({ ok: true, coverage: 'partial', hasMore: false,
+            files: [{ path: 'ordinary.txt', matches: [{ text: 'needle' }] }] });
+        expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES);
+    });
+
     it('budgets a thousand matching files with serialization proportional to the returned page', async () => {
         const count = 1000;
         await Promise.all(Array.from({ length: count }, (_, index) =>

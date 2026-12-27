@@ -21,7 +21,7 @@ const EndRecord = z.extend(PathRecord, { binary_offset: z.optional(z.nullable(z.
 const RecordEnvelope = z.object({ type: z.enum(['begin', 'match', 'context', 'end', 'summary']), data: z.unknown() });
 
 type Match = WorkspaceFileSearchFileV1['matches'][number];
-type ActiveFile = { path: string; lines: Map<number, string>; matches: Match[]; minimumBytes: number; oversized: boolean };
+type ActiveFile = { path: string; lines: Map<number, { text: string; bytes: number }>; matches: Match[]; minimumBytes: number; oversized: boolean };
 
 function textValue(value: z.infer<typeof TextField>): string | null {
     return 'text' in value ? value.text : null;
@@ -152,20 +152,22 @@ export function registerWorkspaceFileSearchHandler(
                 if (record.type === 'end') {
                     if (EndRecord.parse(record.data).binary_offset != null) coverage = 'partial';
                     if (!active.oversized && active.matches.length > 0) {
+                        let contextBytes = 0;
                         for (const match of active.matches) {
                             for (let offset = contextLines; offset > 0; offset--) {
                                 const before = active.lines.get(match.line - offset);
-                                if (before !== undefined) match.before.push(before);
+                                if (before !== undefined) { match.before.push(before.text); contextBytes += before.bytes; }
                             }
                             for (let offset = 1; offset <= contextLines; offset++) {
                                 const after = active.lines.get(match.line + offset);
-                                if (after !== undefined) match.after.push(after);
+                                if (after !== undefined) { match.after.push(after.text); contextBytes += after.bytes; }
                             }
                         }
                         const file = { path, matches: active.matches };
                         // Reserve the longer boolean representation so both an
                         // exhausted scan and an early-stopped page fit the ceiling.
-                        const fileBytes = responseBytes(file);
+                        // Repeated context alone can exceed what one string may hold, so it is summed first.
+                        const fileBytes = contextBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES ? contextBytes : responseBytes(file);
                         const overheadBytes = responseOverheadBytes[coverage];
                         const separatorBytes = files.length > 0 ? 1 : 0;
                         if (overheadBytes + fileBytes > WORKSPACE_FILE_SEARCH_MAX_RESPONSE_UTF8_BYTES) {
@@ -188,8 +190,9 @@ export function registerWorkspaceFileSearchHandler(
                 const rawText = textValue(data.lines);
                 if (rawText === null) { coverage = 'partial'; return true; }
                 const text = rawText.replace(/\r?\n$/u, '');
-                active.lines.set(data.line_number, text);
-                if (record.type === 'context') active.minimumBytes += responseBytes(text);
+                const textBytes = responseBytes(text);
+                active.lines.set(data.line_number, { text, bytes: textBytes });
+                if (record.type === 'context') active.minimumBytes += textBytes;
                 if (record.type === 'match') {
                     if (!data.submatches) throw new Error('Ripgrep match without submatches');
                     const bytes = Buffer.from(text, 'utf8');
