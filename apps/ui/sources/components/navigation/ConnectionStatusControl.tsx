@@ -6,7 +6,7 @@ import { HappierPressable, type HappierFocusable } from '@happier-dev/plugin-ui/
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { Popover } from '@/components/ui/popover';
+import { CONTENT_SIZED_POPOVER_WIDTH, Popover } from '@/components/ui/popover';
 import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { storage, useSocketStatus, useSyncError, useLastSyncAt } from '@/sync/domains/state/storage';
@@ -91,8 +91,8 @@ type Variant = 'sidebar' | 'header' | 'page' | 'fullScreen';
 const RELAY_SETTINGS_ROUTE = '/settings/server';
 const SETTINGS_ROUTE = '/settings';
 const DENSE_POINTER_TARGET_SIZE = 24;
-/** A1 · Identity & Homes is drawn 300 wide, and keeps that width on its steps (long values wrap). */
-const ACCOUNT_POPOVER_WIDTH = 300;
+/** Keep identity, Home status and actions at the same width when moving between steps. */
+const ACCOUNT_POPOVER_WIDTH = CONTENT_SIZED_POPOVER_WIDTH.maxPx;
 
 type ConnectionStatusKey = 'connected' | 'connecting' | 'disconnected' | 'error' | 'action_required' | 'unknown';
 
@@ -1081,7 +1081,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                             native: true,
                             matchAnchorWidth: false,
                             // The content sets the width (A1 · Identity & Homes), within the shared bounds.
-                            sizeToContent: true,
+                            sizeToContent: 'available',
                             anchorAlign: 'start',
                             anchorAlignVertical: 'end',
                         }}

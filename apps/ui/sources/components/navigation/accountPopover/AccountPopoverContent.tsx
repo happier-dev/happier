@@ -11,6 +11,7 @@ import {
 } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
 import type { MachineConnectionSummary } from '@/components/navigation/connectionStatus/resolveMachineConnectionSummary';
 import { AccountServiceMark } from '@/components/settings/account/AccountServiceMark';
+import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
 import { ThisComputerServersMenuSection } from '@/components/settings/machines/localControl/ThisComputerServersMenuSection';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
 import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -244,12 +245,13 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
                         testID: 'connection-popover-add-device',
                         label: t('accountPopover.addDevice'),
                         icon: <Icon name="device-mobile" size={16} color={secondaryIconColor} />,
-                        onPress: async () => {
-                            const targetProfileId = props.displayServerId;
-                            props.onClose();
-                            const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
-                            showHomePairingModal('phone', targetProfileId);
-                        },
+                        renderItem: (item, renderRow) => (
+                            <AccountAddDeviceAction accountRow={{
+                                targetProfileId: props.displayServerId,
+                                onClose: props.onClose,
+                                render: (onPress, expanded) => renderRow({ ...item, onPress, expanded }),
+                            }} />
+                        ),
                     },
                     {
                         id: 'manage-homes',

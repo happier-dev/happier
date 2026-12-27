@@ -50,6 +50,10 @@ What happens next depends on the device and whether Happier already knows the ex
 - **Desktop / larger web layouts with a verified saved Home:** the signed-out desktop can display a temporary QR for a device already enrolled in that same Home to scan
 - **A completely new desktop that does not know the Home:** use the secret-key recovery path, or enter a temporary link from the signed-in Home when that input is available
 
+If your browser already shows a code, open **Your account → Add a device → Scan QR code**
+on your signed-in phone in 0.3 development. Scan the browser's code or paste its link.
+Choose **Show QR code** when you want the other device to scan your phone instead.
+
 The requester-displayed QR is deliberately limited to a Home profile Happier already saved and can
 verify. The enrolled phone resolves that exact Home, starts the request there, and returns a
 credential sealed for the requesting desktop. A fresh desktop cannot discover an unknown Home by

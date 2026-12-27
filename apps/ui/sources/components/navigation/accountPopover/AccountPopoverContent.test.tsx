@@ -11,6 +11,10 @@ import { AccountPopoverContent } from './AccountPopoverContent';
 
 installAccountCommonModuleMocks();
 
+// Mount the menu at the portal boundary without requiring native window measurement.
+vi.mock('@/components/ui/popover/Popover', async importOriginal =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({});
@@ -24,7 +28,10 @@ describe('AccountPopoverContent pairing entry', () => {
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 404 }));
     });
 
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
 
     it('visibly distinguishes an unnamed peer while keeping each Home health subtitle', async () => {
         const servers: ServerProfile[] = ['home-a', 'home-b'].map((id) => ({
@@ -71,8 +78,7 @@ describe('AccountPopoverContent pairing entry', () => {
         expect(onOpenSettings).toHaveBeenCalledWith('/settings/account');
     });
 
-    it('closes the popover and opens the shared pairing modal for the displayed Home', async () => {
-        const { Modal } = await import('@/modal');
+    async function renderOtherHome() {
         const onClose = vi.fn();
         const screen = await renderScreen(<AccountPopoverContent
             step="root" onStepChange={() => {}}
@@ -87,14 +93,40 @@ describe('AccountPopoverContent pairing entry', () => {
             onClose={onClose} renderDetails={() => null}
         />);
 
-        const row = screen.findByTestId('connection-popover-add-device');
-        expect(row).not.toBeNull();
-        await row?.props.onPress();
+        return { screen, onClose };
+    }
+
+    it('opens the displayed Home’s pairing code directly on a computer', async () => {
+        const { Modal } = await import('@/modal');
+        const { screen, onClose } = await renderOtherHome();
+        await screen.pressByTestIdAsync('connection-popover-add-device');
 
         expect(onClose).toHaveBeenCalled();
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
             props: { purpose: 'phone', targetProfileId: 'home-b' },
         }));
         expect(onClose.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(Modal.show).mock.invocationCallOrder[0]);
+    });
+
+    it('lets a phone scan the new device’s code or show one for the displayed Home', async () => {
+        vi.stubGlobal('navigator', { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)' });
+        const { Modal } = await import('@/modal');
+        const { router } = await import('expo-router');
+        const { screen, onClose } = await renderOtherHome();
+        await screen.pressByTestIdAsync('connection-popover-add-device');
+        expect(Modal.show).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-link-new-device')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-account-link-new-device');
+        await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith('/scan/account'));
+        expect(onClose).toHaveBeenCalled();
+        expect(Modal.show).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('connection-popover-add-device');
+        await vi.waitFor(() => expect(screen.findByTestId('settings-account-show-qr')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-account-show-qr');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            props: { purpose: 'phone', targetProfileId: 'home-b' },
+        })));
     });
 });
