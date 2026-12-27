@@ -1,5 +1,6 @@
 import { normalizeVoiceAgentTurnTranscriptText, type HappierReplayDialogItem } from '@happier-dev/agents';
 import type { BackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { SessionSynopsisV1Schema } from '@happier-dev/protocol/messages/structured/sessionSynopsisV1';
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 
@@ -8,7 +9,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
+import { decryptTranscriptRows, type DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
 import { fetchEncryptedTranscriptMessages } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { fetchLatestMemorySynopsisSystemRecord } from '@/session/systemRecords/memory/fetchMemorySystemRecords';
@@ -34,6 +35,16 @@ function truncateReplayText(text: string, maxTextChars?: number): string {
     return text.slice(0, normalizedMax);
   }
   return text.slice(0, normalizedMax - suffix.length) + suffix;
+}
+
+/**
+ * The App stores what the person says in a Local Voice call as an ordinary Voice-marked message; only the
+ * computer's answer carries a Forget number. A realtime provider names itself as the source of its turns.
+ */
+function isLocalVoicePersonRow(row: DecryptedTranscriptRow): boolean {
+  if (row.role !== 'user') return false;
+  const origin = readConversationTurnOriginV1FromMessageMeta(row.meta);
+  return origin?.channel === 'realtime_conversation' && !origin.source;
 }
 
 async function tryHydrateSynopsisFromSystemRecord(params: Readonly<{
@@ -125,7 +136,11 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   let bestSynopsis: { synopsis: string; updatedAtMs: number; seqTo: number } | null = null;
   const dialog: HappierReplayDialogItem[] = [];
 
-  for (const row of decryptedRows) {
+  // The Forget number only grows, so words stored after an answer with the current number were said after the last
+  // Forget. At zero nobody ever pressed it. Words before the first such answer can't be told apart and stay out.
+  let saidSinceForget = transcriptEpoch === 0;
+
+  for (const row of decryptedRows.sort((left, right) => left.seq - right.seq)) {
     const happier = row.meta && typeof row.meta === 'object' ? (row.meta as any).happier : null;
     if (happier?.kind === 'session_synopsis.v1') {
       const parsedSynopsis = SessionSynopsisV1Schema.safeParse(happier.payload);
@@ -141,9 +156,15 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
       }
     }
 
-    if (happier?.kind !== 'voice_agent_turn.v1') continue;
-    const parsedTurn = VoiceAgentTurnV1Schema.safeParse(happier.payload);
-    if (!parsedTurn.success || parsedTurn.data.epoch !== transcriptEpoch) continue;
+    let role: HappierReplayDialogItem['role'];
+    if (happier?.kind === 'voice_agent_turn.v1') {
+      const parsedTurn = VoiceAgentTurnV1Schema.safeParse(happier.payload);
+      if (!parsedTurn.success || parsedTurn.data.epoch !== transcriptEpoch) continue;
+      saidSinceForget = true;
+      role = parsedTurn.data.role === 'assistant' ? 'Assistant' : 'User';
+    } else if (saidSinceForget && isLocalVoicePersonRow(row)) {
+      role = 'User';
+    } else continue;
 
     const extracted = extractSemanticTranscriptItemFromDecryptedPayload({
       decrypted: {
@@ -169,7 +190,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
     if (!text) continue;
 
     dialog.push({
-      role: parsedTurn.data.role === 'assistant' ? 'Assistant' : 'User',
+      role,
       createdAt: row.createdAtMs,
       text: truncateReplayText(text, params.maxTextChars),
     });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import nacl from 'tweetnacl';
 import { deriveAccountMachineKeyFromRecoverySecret, FeaturesResponseSchema, projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -9,9 +9,20 @@ import { createVoiceSettingsOwner } from '@happier-dev/protocol/voice/settings/v
 import { createVoiceSettingsPersistenceOwner, readLegacyVoiceTranscriptEpoch } from '@happier-dev/protocol/voice/settings/voiceSettingsPersistence';
 import { encodeBase64, encrypt } from '@/api/encryption';
 
+import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 import { createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+
+// The App writes the person's rows here. It runs without its native platform in this process.
+vi.mock('expo-updates', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-file-system', async () => (await import('../../../../ui/sources/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
+vi.mock('react-native-typography', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')).createReactNativeTypographyMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 
 type PlainTranscriptRow = Readonly<{
   seq: number;
@@ -117,6 +128,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server!.close((error) => (error ? reject(error) : resolve()));
@@ -311,6 +323,100 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
       credentials, previousSessionId: sessionId, transcriptEpoch: readLegacyVoiceTranscriptEpoch(saved.raw), limit: 50, wantSynopsisText: false,
     });
     expect(result?.dialog.map(turn => turn.text)).toEqual(['Turn after Forget']);
+  });
+
+  /** Rows as the App stores the person's words of a Local Voice call, and the computer its own answers. */
+  async function createLocalVoiceCallWriters() {
+    installVitestRnShim();
+    await import('../../../../ui/sources/sync/syncEngine');
+    const [{ sync }, { voiceTextTurnPendingPort }, { buildOutgoingUserTextRecord }, { startVoiceAgentTurnStream }] = await Promise.all([
+      import('../../../../ui/sources/sync/sync'),
+      import('../../../../ui/sources/voice/binding/sendVoiceSessionComposerText'),
+      import('../../../../ui/sources/sync/domains/messages/outgoingUserMessage'),
+      import('@/agent/runtime/bridges/executionRun/voiceAgentTurnStreams'),
+    ]);
+    const rows: PlainTranscriptRow[] = [];
+    const append = (v: unknown) => { rows.push({ seq: rows.length + 1, createdAt: (rows.length + 1) * 1000, content: { t: 'plain', v } }); };
+    // The Home is the boundary: it stores the record the App sends as it is.
+    vi.spyOn(sync, 'enqueuePendingMessage').mockImplementation(async (_sessionId, text, _displayText, metaOverrides, options) => {
+      append(buildOutgoingUserTextRecord({ text, agentId: 'claude', permissionMode: 'default', metaOverrides,
+        hostAdmissionOrigin: options?.hostAdmissionOrigin }));
+      return { localId: options!.localId!, accepted: true, externalHandoffClaimed: true };
+    });
+    return {
+      rows,
+      personSays: async (text: string, source?: Readonly<{ pluginId: string; contributionId: string }>) => {
+        await voiceTextTurnPendingPort.enqueuePendingMessage({
+          conversationSessionId: 'voice-call', text, localId: `said-${rows.length}`, ...(source ? { source } : {}),
+        });
+      },
+      computerAnswers: async (text: string, epoch: number) => {
+        const started = await startVoiceAgentTurnStream({
+          runId: 'run-1',
+          params: { message: 'prompt', userTranscript: { mode: 'suppress' } },
+          runs: new Map([['run-1', { status: 'running', intent: 'voice_agent', ioMode: 'streaming' } as ExecutionRunState]]),
+          controllers: new Map([['run-1', { kind: 'voice_agent', voiceAgentId: 'voice-agent-1',
+            transcript: { persistenceMode: 'persistent', epoch }, pendingTranscriptTurnByExternalStreamId: new Map(),
+            externalStreamIdByInternal: new Map(), internalStreamIdByExternal: new Map() } as unknown as ExecutionRunController]]),
+          // The model is the boundary: it answers with these words.
+          voiceAgentManager: { startTurnStream: async (turn: { onTurnFinal?: (text: string) => Promise<void> }) => {
+            await turn.onTurnFinal?.(text);
+            return { streamId: `answer-${rows.length}` };
+          } } as unknown as VoiceAgentManager,
+          transcriptWriter: {
+            commitVoiceAgentTranscriptTurn: async () => { throw new Error('The App stores the person\'s words'); },
+            appendAssistantTextCommitted: async (message, { meta }) => {
+              append({ role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'message', message } }, meta });
+              return { persisted: true, delivered: true };
+            },
+          },
+        });
+        expect(started).toMatchObject({ ok: true });
+      },
+    };
+  }
+
+  async function readEarlierWords(rows: readonly PlainTranscriptRow[], transcriptEpoch: number) {
+    const credentials = await serveVoiceReplaySource({ sessionId: 'voice-call', rows });
+    const { hydrateVoiceReplayDialogFromTranscript } = await import('./hydrateVoiceReplayDialogFromTranscript');
+    const result = await hydrateVoiceReplayDialogFromTranscript({
+      credentials, previousSessionId: 'voice-call', transcriptEpoch, limit: 50, wantSynopsisText: false,
+    });
+    return result?.dialog.map(turn => `${turn.role}: ${turn.text}`);
+  }
+
+  it('gives back both sides of a Local Voice call in order', async () => {
+    const call = await createLocalVoiceCallWriters();
+    await call.personSays('My bike is green.');
+    await call.computerAnswers('Noted, a green bike.', 0);
+    await call.personSays('What colour is it?');
+    await call.computerAnswers('Green.', 0);
+
+    expect(await readEarlierWords(call.rows, 0)).toEqual([
+      'User: My bike is green.', 'Assistant: Noted, a green bike.', 'User: What colour is it?', 'Assistant: Green.',
+    ]);
+  });
+
+  it('gives back nothing the person said before Forget', async () => {
+    const call = await createLocalVoiceCallWriters();
+    await call.personSays('My bike is green.');
+    await call.computerAnswers('Noted, a green bike.', 3);
+    await call.personSays('This one was never answered.');
+
+    expect(await readEarlierWords(call.rows, 4)).toEqual([]);
+  });
+
+  it('keeps what the person said after Forget', async () => {
+    const call = await createLocalVoiceCallWriters();
+    await call.personSays('This one was never answered.');
+    await call.computerAnswers('Hello.', 4);
+    await call.personSays('My boat is red.');
+    // A realtime provider's answers aren't part of this memory, so neither is what was said to it.
+    await call.personSays('Said to another Voice service.', { pluginId: 'happier.voice', contributionId: 'realtime' });
+    await call.computerAnswers('A red boat.', 4);
+
+    // Nothing in the first row tells whether it was said before or after Forget, so it stays out.
+    expect(await readEarlierWords(call.rows, 4)).toEqual(['Assistant: Hello.', 'User: My boat is red.', 'Assistant: A red boat.']);
   });
 
   it('replays a previous Voice Session visible to the reader through a Team', async () => {
