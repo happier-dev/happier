@@ -1651,7 +1651,7 @@ describe('Growth worker SQLite execution', () => {
                         refuseActivation = false;
                         try {
                             const result = await reconcileAutomationDefinition({ accountId: owner.id, automationId: current.id, input: {
-                                expectedTemplateVersion: expectedRevision, name: current.name, description: current.description,
+                                expectedTemplateVersion: expectedRevision ?? current.templateVersion, name: current.name, description: current.description,
                                 enabled: patch.enabled ?? current.enabled, assignments: [], cloudGrowth: patch.cloudGrowth,
                                 triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(triggerId),
                                     expectedRevision: trigger.revision + (invalidated ? 1 : 0), trigger: patch.trigger }],
