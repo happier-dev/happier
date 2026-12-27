@@ -2,6 +2,7 @@ import type { LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/l
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
 import { describeStorageFailure } from './storageViewModel';
 
@@ -9,6 +10,20 @@ export type LocalHistorySourceStatus = LocalHistoryStatusResultV1['sources'][num
 
 export function localHistorySourceKey(source: LocalHistorySourceStatus['source']): string {
     return JSON.stringify([source.agentId, source.sourceKey]);
+}
+
+/** The sources worth a row: those with sessions or a period to set. Two stores of one Agent carry their own names. */
+export function presentLocalHistorySources(sources: readonly LocalHistorySourceStatus[]): readonly LocalHistorySourceStatus[] {
+    const shown = sources.filter(row => row.count !== 0 || row.retention || row.unavailableCode);
+    const kindOf = (row: LocalHistorySourceStatus) => row.source.sourceKey.split(':', 1)[0];
+    return shown.map(row => {
+        const siblings = shown.filter(other => other.source.agentId === row.source.agentId);
+        if (siblings.length < 2 || siblings.filter(other => kindOf(other) === kindOf(row)).length > 1) return row;
+        const { agentId } = row.source;
+        const label = resolveAgentUiBehavior(agentId).externalSessions?.browse?.getSourceOptions?.({ agentId, profile: null, labelsByKey: {} })
+            .find(option => option.source.kind === kindOf(row))?.label;
+        return label ? { ...row, label } : row;
+    });
 }
 
 export function formatLocalHistoryDays(days: number): string {

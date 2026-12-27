@@ -279,6 +279,31 @@ describe('MachineStorageTab', () => {
         expect(totalsReads(), 'returning to overview reuses the same totals').toHaveLength(1);
     });
 
+    it('lists only Agents with sessions or a period to set, and tells two stores of one Agent apart', async () => {
+        const store = (agentId: string, sourceKey: string, label: string, count: number): LocalHistoryStatusResultV1['sources'][number] => ({
+            source: { agentId, sourceKey }, label, storage: 'files', canKeep: false, retention: null, olderThanDays: null, count, sizeBytes: null,
+        });
+        const status: LocalHistoryStatusResultV1 = { keptDueAtMs: null, sources: [
+            store('cursor', 'cursorHome:/home/dev/.cursor', 'Cursor', 3), store('cursor', 'cursorApp:/home/dev/.config/Cursor', 'Cursor', 1),
+            store('grok', 'grokHome:', 'Grok', 0),
+            { ...store('claude', 'claudeConfig:/home/dev/.claude:', 'Claude', 0), canKeep: true, retention: {
+                currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30, 90], neverDays: 36_500, writable: true } },
+        ] };
+        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+        }, true);
+        const expectSources = () => {
+            const text = screen.getTextContent();
+            for (const label of [t('externalSessions.browseSourceCursorCli'), t('externalSessions.browseSourceCursorApp'), 'Claude']) expect(text).toContain(label);
+            expect(text).not.toContain('Grok');
+        };
+        await vi.waitFor(expectSources);
+        await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
+        await vi.waitFor(expectSources);
+    });
+
     it('opens Agent sessions again after leaving for the disk view', async () => {
         const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {

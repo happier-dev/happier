@@ -25,7 +25,7 @@ import { t } from '@/text';
 import { AgentRetentionRow } from './AgentRetentionRow';
 import { StorageDueReadNotice, StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { formatLocalHistoryCount, localHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { formatLocalHistoryCount, localHistorySourceKey, presentLocalHistorySources, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StoragePageHead } from './StoragePageHead';
 import { formatStorageDay } from './storageCategoryText';
 import { describeStorageFailure, formatStorageSize } from './storageViewModel';
@@ -55,7 +55,8 @@ export function StorageAgentSessionsPage(props: Readonly<{
     const list = useLocalHistoryPage(target, query, revision);
     const rows = list.value?.rows ?? NO_ROWS;
     const unavailable = list.value?.unavailableSources;
-    const sources = totals.value?.sources ?? NO_SOURCES;
+    const statuses = totals.value?.sources ?? NO_SOURCES;
+    const sources = React.useMemo(() => presentLocalHistorySources(statuses), [statuses]);
     const sourcesByKey = React.useMemo(() => new Map(sources.map(row => [localHistorySourceKey(row.source), row])), [sources]);
     const refreshInventory = () => {
         totals.retry();
@@ -161,7 +162,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                             {unavailable.map(row => <SurfaceStateCard key={localHistorySourceKey(row.source)}
                                 testID={`local-history-unavailable-${row.source.agentId}-${row.source.sourceKey}`}
                                 kind="warning" size="line" lineLayout="notice"
-                                title={row.label} reason={t('machineStorage.localHistory.sourceUnavailable')} diagnosticCode={row.code} />)}
+                                title={sourcesByKey.get(localHistorySourceKey(row.source))?.label ?? row.label} reason={t('machineStorage.localHistory.sourceUnavailable')} diagnosticCode={row.code} />)}
                         </ItemGroup>
                     ) : null}
                     {rows.length || cursorHistory.length || list.value?.nextCursor ? (
