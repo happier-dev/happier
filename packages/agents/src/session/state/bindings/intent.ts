@@ -254,10 +254,7 @@ export function writeAcpSessionModeIntentToMetadata(
   }) as SessionMetadata;
 }
 
-function readAcpConfigOptionRoot(metadata: SessionMetadata): {
-  updatedAt: number;
-  overrides: Record<string, { updatedAt: number; value: string | number | boolean | null }>;
-} | null {
+export function readAcpConfigOptionOverridesFromMetadata(metadata: SessionMetadata): AcpConfigOptionOverridesV1 | null {
   const record = metadata as MetadataRecord;
   const parsedRoots = [
     AcpConfigOptionOverridesV1Schema.safeParse(record[SESSION_CONFIG_OPTION_OVERRIDES_KEY]),
@@ -284,6 +281,7 @@ function readAcpConfigOptionRoot(metadata: SessionMetadata): {
   }
 
   return {
+    v: 1,
     updatedAt: rootUpdatedAt,
     overrides,
   };
@@ -295,7 +293,7 @@ export function readAcpConfigOptionIntentFromMetadata(
 ): AcpConfigOptionIntentV1 | null {
   const normalizedConfigId = readNonBlankOpaqueIdentifier(configId);
   if (!normalizedConfigId) return null;
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const entry = root?.overrides[normalizedConfigId];
   return entry
     ? {
@@ -310,7 +308,7 @@ export function readAcpConfigOptionIntentFromMetadata(
 export function readLatestAcpConfigOptionIntentFromMetadata(
   metadata: SessionMetadata,
 ): AcpConfigOptionIntentV1 | null {
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   if (!root) return null;
 
   let latest: AcpConfigOptionIntentV1 | null = null;
@@ -338,7 +336,7 @@ export function writeAcpConfigOptionIntentToMetadata(
   if (!configId) return metadata;
   const value = update.value;
 
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const currentEntry = root?.overrides[configId];
   const result = resolveTimestampedFieldUpdate({
     current: currentEntry
@@ -376,7 +374,7 @@ export function clearMatchingAcpConfigOptionIntentFromMetadata(
   metadata: SessionMetadata,
   expected: Readonly<{ configId: string; value: string | number | boolean | null; updatedAt: number }>,
 ): SessionMetadata {
-  const root = readAcpConfigOptionRoot(metadata);
+  const root = readAcpConfigOptionOverridesFromMetadata(metadata);
   const current = root?.overrides[expected.configId];
   if (!root || !current || current.updatedAt !== expected.updatedAt || !Object.is(current.value, expected.value)) return metadata;
   const overrides = { ...root.overrides };

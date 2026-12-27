@@ -1,7 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { ToolTranscriptEnvelopeV2Schema } from './meta.js';
 
-export const ScriptToolInputV2Schema = lazyZodSchema(() => z.strictObject({
+export const ScriptToolInputV2Schema = lazyZodSchema(() => z.looseObject({
+  ...ToolTranscriptEnvelopeV2Schema.shape,
   code: z.string(),
   language: z.optional(z.enum(['javascript', 'typescript'])),
   title: z.optional(z.string()),
@@ -10,7 +12,8 @@ export const ScriptToolInputV2Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ScriptToolInputV2 = z.infer<typeof ScriptToolInputV2Schema>;
 
-export const ScriptToolResultV2Schema = lazyZodSchema(() => z.strictObject({
+export const ScriptToolResultV2Schema = lazyZodSchema(() => z.looseObject({
+  ...ToolTranscriptEnvelopeV2Schema.shape,
   output: z.optional(z.unknown()),
   stdout: z.optional(z.string()),
   stderr: z.optional(z.string()),

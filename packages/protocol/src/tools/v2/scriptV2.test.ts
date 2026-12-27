@@ -12,4 +12,14 @@ describe('Script tool contract', () => {
     expect(getToolResultSchemaV2(name).safeParse({ ...result, calls: [{ tool: 'lookup', status: 'guessed' }] }).success).toBe(false);
     expect(resolveToolMutationClassification(name)).toBe(resolveToolMutationClassification('Bash'));
   });
+
+  it('reads transcript-enveloped script inputs and results while validating nested calls', () => {
+    const meta = { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'Script', canonicalToolName: 'Script' };
+    const envelope = { _happier: meta, _acp: {} };
+    const input = { code: 'return 2;', title: 'Calculate', language: 'typescript', ...envelope, locations: [] };
+    const result = { output: 2, stdout: 'running', calls: [{ tool: 'lookup', status: 'completed' }], ...envelope };
+    expect.soft(getToolInputSchemaV2('Script').parse(input)).toMatchObject(input);
+    expect.soft(getToolResultSchemaV2('Script').parse(result)).toMatchObject(result);
+    expect(getToolResultSchemaV2('Script').safeParse({ ...result, calls: [{ tool: 'lookup', status: 'guessed' }] }).success).toBe(false);
+  });
 });

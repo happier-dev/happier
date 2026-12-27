@@ -53,6 +53,11 @@ export const ToolEnvelopeMetaContainerSchema = lazyZodSchema(() => z.looseObject
   _happy: z.optional(ToolHappyMetaV2Schema),
 }));
 
+export const ToolTranscriptEnvelopeV2Schema = lazyZodSchema(() => z.looseObject({
+  ...ToolEnvelopeMetaContainerSchema.shape,
+  _raw: z.optional(z.unknown()),
+}));
+
 /** Historical provider tags carry no qualified contribution identity. */
 export type LegacyToolEnvelopeMeta = Readonly<Pick<ToolHappierMetaV2,
   'v' | 'provider' | 'rawToolName' | 'canonicalToolName'> & {

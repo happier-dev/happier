@@ -204,7 +204,7 @@ describe('native Agent work-state measurement boundary', () => {
 });
 
 describe('native Agent work-state transcript step boundaries', () => {
-    type Step = Readonly<{ title: string; status: 'pending' | 'active' | 'complete' }>;
+    type Step = Readonly<{ title: string; status: 'pending' | 'active' | 'complete' | 'cancelled' }>;
     type StampedItem = Readonly<{ title: string; status: string; startedSeq?: number; completedSeq?: number }>;
 
     function createStepHarness(initialMetadata?: Record<string, unknown>) {
@@ -254,6 +254,13 @@ describe('native Agent work-state transcript step boundaries', () => {
         return {
             setTranscriptSeq: (seq: number) => { transcriptSeq = seq; },
             publishPlan: (steps: readonly Step[]) => publishPlan(steps),
+            publishVendorTodo: (id: string, title: string, status: Step['status']) => service.publisher('todos').publish({
+                sourceSequence: transcriptSeq,
+                observedAtMs: transcriptSeq,
+                items: [{
+                    localId: id, providerRef: id, kind: 'todo', origin: 'vendor', title, status, updatedAtMs: transcriptSeq,
+                }],
+            }),
             publishHappierTasks: (steps: readonly Step[]) => publishHappierTasks(steps),
             items,
             readMetadata: () => metadata,
@@ -274,6 +281,40 @@ describe('native Agent work-state transcript step boundaries', () => {
         expect(harness.items()).toEqual([
             { title: 'Reproduce', status: 'complete', startedSeq: 4, completedSeq: 9 },
             { title: 'Fix', status: 'active', startedSeq: 9 },
+        ]);
+    });
+
+    it('starts a new span for a different provider ID and retains it through a rename', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(4);
+        await harness.publishVendorTodo('first', 'Build', 'active');
+        harness.setTranscriptSeq(7);
+        await harness.publishVendorTodo('first', 'Build', 'complete');
+        harness.setTranscriptSeq(10);
+        await harness.publishVendorTodo('second', 'Build', 'active');
+        expect.soft(harness.items()).toEqual([{ title: 'Build', status: 'active', startedSeq: 10 }]);
+        harness.setTranscriptSeq(13);
+        await harness.publishVendorTodo('second', 'Build and verify', 'complete');
+        expect(harness.items()).toEqual([
+            { title: 'Build and verify', status: 'complete', startedSeq: 10, completedSeq: 13 },
+        ]);
+    });
+
+    it('ends a cancelled task span and starts a fresh span for a renamed task in its position', async () => {
+        const harness = createStepHarness();
+        harness.setTranscriptSeq(4);
+        await harness.publishHappierTasks([{ title: 'Build', status: 'active' }, { title: 'Verify', status: 'active' }]);
+        harness.setTranscriptSeq(9);
+        await harness.publishHappierTasks([{ title: 'Build', status: 'cancelled' }, { title: 'Verify', status: 'active' }]);
+        expect.soft(harness.items('task')).toEqual([
+            { title: 'Build', status: 'cancelled', startedSeq: 4, completedSeq: 9 },
+            { title: 'Verify', status: 'active', startedSeq: 4 },
+        ]);
+        harness.setTranscriptSeq(15);
+        await harness.publishHappierTasks([{ title: 'Publish', status: 'active' }, { title: 'Verify', status: 'active' }]);
+        expect(harness.items('task')).toEqual([
+            { title: 'Publish', status: 'active', startedSeq: 15 },
+            { title: 'Verify', status: 'active', startedSeq: 4 },
         ]);
     });
 

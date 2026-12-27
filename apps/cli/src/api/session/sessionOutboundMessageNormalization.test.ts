@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { readHappierActionToolResultCandidates } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { resolveCodeBuddyAcpToolName } from '../../../../../packages/plugins/codebuddy/src/agent/runtime/factory';
+import { ScriptToolInputV2Schema, ScriptToolResultV2Schema } from '@happier-dev/protocol/tools/v2';
+import { createCodexAppServerToolEventProjector } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/projection/toolEvents';
 import { buildAcpToolNameResolverInput } from '@/agent/acp/toolCalls/toolNameResolverInput';
 
 import {
@@ -13,6 +15,35 @@ const SOURCE = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: '
 const NATIVE_SOURCE = { ...SOURCE, protocol: 'native' } as const;
 
 describe('normalizeAcpSessionMessageBody', () => {
+  it('preserves a native Script result for the transcript readers after outbound normalization', () => {
+    const projector = createCodexAppServerToolEventProjector();
+    const project = (item: Record<string, unknown>) => projector.project({
+      method: 'rawResponseItem/completed', scopeId: 'turn', notificationParams: { item },
+    });
+    const code = 'text(6 * 7);';
+    const output = 'Script completed\n42';
+    const events = [
+      ...project({ type: 'custom_tool_call', call_id: 'exec', name: 'exec', input: code }),
+      ...project({ type: 'custom_tool_call_output', call_id: 'exec', output }),
+      ...projector.project({ method: 'turn/completed', scopeId: 'turn', notificationParams: {} }),
+    ];
+    const caches = {
+      toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),
+      permissionToolCallRawInputByProviderAndId: new Map<string, unknown>(),
+      toolCallInputByProviderAndId: new Map<string, unknown>(),
+    };
+    const normalized = events.flatMap(event => event.type === 'tool-call' || event.type === 'tool-result'
+      ? [normalizeAcpSessionMessageBody({ ...caches, source: NATIVE_SOURCE, provider: 'codex', body: { ...event, id: event.callId } })]
+      : []);
+    const call = normalized.find(event => event.type === 'tool-call' && event.name === 'Script');
+    const result = normalized.find(event => event.type === 'tool-result' && event.callId === 'exec');
+
+    expect.soft(ScriptToolInputV2Schema.safeParse(call?.type === 'tool-call' ? call.input : undefined))
+      .toMatchObject({ success: true, data: { code, language: 'javascript', origin: 'native' } });
+    expect(ScriptToolResultV2Schema.safeParse(result?.type === 'tool-result' ? result.output : undefined))
+      .toMatchObject({ success: true, data: { output } });
+  });
+
   it.each(['acp', 'codex'] as const)(
     'keeps webhook capability URLs and setup secrets out of %s Session transcripts while retaining endpoint metadata', protocol => {
       for (const actionId of ['plugin.webhook.endpoint.ensure', 'plugin.webhook.endpoint.read'] as const) {

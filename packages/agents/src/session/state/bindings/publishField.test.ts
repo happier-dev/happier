@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { createSessionOwnerMetadataV1, type SessionMetadata } from '@happier-dev/protocol';
+import { readSessionAuthoredDisplayV1, writeSessionAgentStatusV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 
 import { clearSessionStateFieldFromMetadata, createSessionStateFieldMetadataUpdater, readSessionStateFieldFromMetadata, writeSessionStateFieldToMetadata } from './publishField.js';
 
@@ -102,7 +103,6 @@ describe('readSessionStateFieldFromMetadata', () => {
     const updated = writeSessionStateFieldToMetadata(metadata, 'display.statusReason', 'Waiting for build');
     expect(updated).toEqual({ ...metadata, work: { memoryEnabled: true, statusReason: 'Waiting for build', statusReasonSetAt: expect.any(Number) } });
     expect(readSessionStateFieldFromMetadata(updated, 'display.statusReason')).toBe('Waiting for build');
-    expect(writeSessionStateFieldToMetadata(updated, 'display.statusReason', 'Waiting for build')).toBe(updated);
     const cleared = { ...metadata, work: { memoryEnabled: true, statusReasonSetAt: expect.any(Number) } };
     expect(clearSessionStateFieldFromMetadata(updated, 'display.statusReason')).toEqual(cleared);
     // What the Agent wrote beside it may be older than this clear, so the time stays even when nothing else was there.
@@ -110,11 +110,37 @@ describe('readSessionStateFieldFromMetadata', () => {
     const progress = { done: 2, total: 4, label: 'Build' };
     const counted = writeSessionStateFieldToMetadata(updated, 'display.statusProgress', progress);
     expect(readSessionStateFieldFromMetadata(counted, 'display.statusProgress')).toEqual(progress);
-    expect(writeSessionStateFieldToMetadata(counted, 'display.statusProgress', { ...progress })).toBe(counted);
     expect(counted.work).toMatchObject({ statusProgressSetAt: expect.any(Number) });
     expect(writeSessionStateFieldToMetadata(counted, 'display.statusProgress', 'clear'))
       .toEqual({ ...cleared, work: { ...cleared.work, statusProgressSetAt: expect.any(Number) } });
   });
+  it('shows a repeated owner status publication after a newer Agent status', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10);
+    try {
+      const ownerProgress = { done: 1, total: 4 };
+      const publishOwnerStatus = (metadata: SessionMetadata) =>
+        createSessionStateFieldMetadataUpdater('display.statusProgress', ownerProgress)(
+          createSessionStateFieldMetadataUpdater('display.statusReason', 'Building')(metadata),
+        );
+      const original = publishOwnerStatus({});
+      const agentProgress = { done: 2, total: 4 };
+      const agentState = writeSessionAgentStatusV1(
+        writeSessionAgentStatusV1({}, { fieldId: 'display.statusReason', value: 'Testing' }, 20),
+        { fieldId: 'display.statusProgress', value: agentProgress }, 20,
+      );
+      expect(readSessionAuthoredDisplayV1(original.work, agentState)).toEqual({
+        statusReason: 'Testing', statusReasonSetAt: 20, statusProgress: agentProgress, statusProgressSetAt: 20,
+      });
+      now.mockReturnValue(30);
+      const republished = publishOwnerStatus(original);
+      expect(readSessionAuthoredDisplayV1(republished.work, agentState)).toEqual({
+        statusReason: 'Building', statusReasonSetAt: 30, statusProgress: ownerProgress, statusProgressSetAt: 30,
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('reads a bound field through the canonical binding', () => {
     expect(readSessionStateFieldFromMetadata({
       summary: { text: 'Canonical title', updatedAt: 12 },

@@ -34,11 +34,13 @@ export function readStepSeq(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function isTerminalStepStatus(status: WorkStateItemV1['status']): boolean {
+    return status === 'complete' || status === 'cancelled';
+}
+
 /**
- * Pairs each published item with the same step in the source's previous snapshot.
- * Identity: same id (position for checklist publishers) and title, then the same title
- * (a re-plan inserted or reordered steps), then the same id (the step was renamed in place).
- * A finished step is never renamed in place: a different title in its position is a new plan's step.
+ * Pairs items in one source by provider ID when present. For positional checklists, pair by
+ * position and title, then title alone for reorders, then position alone for unfinished steps.
  */
 function matchPreviousSteps(
     items: readonly WorkStateItemV1[],
@@ -49,13 +51,18 @@ function matchPreviousSteps(
     const rules: Array<(item: WorkStateItemV1, prior: WorkStateItemV1) => boolean> = [
         (item, prior) => prior.id === item.id && prior.title === item.title,
         (item, prior) => prior.title === item.title,
-        (item, prior) => prior.id === item.id && prior.status !== 'complete',
+        (item, prior) => prior.id === item.id && !isTerminalStepStatus(prior.status),
     ];
-    for (const rule of rules) {
+    for (const [pass, rule] of rules.entries()) {
         items.forEach((item, index) => {
             if (matches[index]) return;
             for (const prior of unmatched) {
-                if (prior.kind !== item.kind || !rule(item, prior)) continue;
+                if (prior.kind !== item.kind) continue;
+                if (item.vendorRef !== undefined || prior.vendorRef !== undefined) {
+                    if (pass !== 0 || item.vendorRef !== prior.vendorRef) continue;
+                } else if (!rule(item, prior)) {
+                    continue;
+                }
                 matches[index] = prior;
                 unmatched.delete(prior);
                 return;
@@ -67,7 +74,7 @@ function matchPreviousSteps(
 
 /**
  * Stamps task/todo steps with the transcript position current at publication: `startedSeq`
- * when a step first becomes active, `completedSeq` when it completes. Stamps carry across
+ * when a step first becomes active, `completedSeq` when it completes or is cancelled. Stamps carry across
  * replacement snapshots; an unchanged status is never restamped. One span per step: a step
  * that returns to active keeps its first `startedSeq` and drops `completedSeq`. A pending step has not
  * started, so it carries no span and owns no transcript rows.
@@ -86,9 +93,9 @@ function stampStepBoundaries(params: Readonly<{
         const transitionSeq = prior?.status === item.status ? undefined : params.transcriptSeq;
         const startedSeq = readStepSeq(prior?.startedSeq)
             ?? (item.status === 'active' ? transitionSeq : undefined);
-        const completedSeq = item.status !== 'complete'
-            ? undefined
-            : readStepSeq(prior?.completedSeq) ?? transitionSeq;
+        const completedSeq = isTerminalStepStatus(item.status)
+            ? transitionSeq ?? readStepSeq(prior?.completedSeq)
+            : undefined;
         return {
             ...item,
             ...(startedSeq === undefined ? {} : { startedSeq }),
