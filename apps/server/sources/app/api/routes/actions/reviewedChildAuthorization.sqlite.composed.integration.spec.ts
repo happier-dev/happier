@@ -88,6 +88,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { verifyExternalActionDomainExecutionRequest, verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { registerWorkflowRunStorageRoutes } from '../automations/registerWorkflowRunStorageRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
@@ -2316,15 +2317,55 @@ describe('public roots through real reviewed-child packet producers', () => {
             expect((await send({ ...get, operation: 'cancel', expectedRevision: 0 })).statusCode).toBe(401);
             expect((await send({ machineId: receiver.id },
                 { path: `/v3/automations/runs/${runId}/requester-custody-unavailable` })).statusCode).toBe(401);
+            const invocationId = crypto.randomUUID();
+            const failureCode = 'workflow_step_timeout';
+            const parentRecordId = crypto.randomUUID();
+            const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: f.account.id, runId,
+                    recordId: invocationId, sequence: '1', parentRecordId, memberOrdinal: '0', attempt: '0' },
+                progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'setup-0', scope: [] },
+                    blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocationId, reason: { code: failureCode } },
+            }));
+            const detail = { ...get, operation: 'invocations.get', invocationId };
+            const retainedRun = {
+                originKind: 'direct', causeKind: null, workflowAcceptedSnapshotEnvelope: '{}',
+                workflowCustodyState: 'pending' as const, scheduledAt: new Date(), dueAt: new Date(),
+                assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } },
+            };
             const otherAccount = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
-            await db.automationRun.create({ data: { id: runId, accountId: otherAccount.id, linkedAccountId: otherAccount.id, originKind: 'direct', causeKind: null,
-                workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date(),
-                assignments: { create: { machineId: receiver.id, admittedMachineInstallationId: receiver.installationId } } } });
+            await db.automationRun.create({ data: { ...retainedRun, id: runId, accountId: otherAccount.id, linkedAccountId: otherAccount.id } });
             try {
                 expect((await send(get)).statusCode).toBe(401);
+                expect((await send(detail)).statusCode).toBe(401);
             } finally {
                 await db.account.delete({ where: { id: otherAccount.id } });
             }
+
+            // Re-enter with the original signed Setup after the failed step has settled.
+            await db.automationRun.create({ data: { ...retainedRun, id: runId, accountId: f.account.id, linkedAccountId: f.account.id,
+                state: 'interrupted', errorCode: failureCode, workflowInvocations: { create: {
+                    id: invocationId, sequence: 1n, parentRecordId, memberOrdinal: 0n, lifecycle: 'failed', contentEnvelope,
+                } } } });
+            const otherRun = await db.automationRun.create({ data: { ...retainedRun, accountId: f.account.id, linkedAccountId: f.account.id } });
+            const reentered = await send({ ...get, projection: 'revision' });
+            expect(reentered.statusCode, reentered.body).toBe(200);
+            expect(reentered.json()).toMatchObject({ run: { state: 'interrupted' } });
+            const listed = await send({ ...get, operation: 'invocations.list', lifecycles: ['failed'],
+                progressEnvelopes: true, pageByteLimit: 4096 });
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json()).toMatchObject({ invocations: [{ id: invocationId, runId, lifecycle: 'failed' }],
+                progressEnvelopesByInvocationId: { [invocationId]: contentEnvelope } });
+            expect((await send({ ...detail, runId: otherRun.id })).statusCode).toBe(401);
+
+            const opened = await send(detail);
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json()).toMatchObject({
+                invocation: { index: { id: invocationId, runId, lifecycle: 'failed' }, contentEnvelope },
+                keyCensus: { ownerAccountId: f.account.id, encryptionMode: 'plain' },
+            });
+            const missing = await send({ ...detail, invocationId: crypto.randomUUID() });
+            expect(missing.statusCode, missing.body).toBe(404);
+            expect(missing.json()).toEqual({ error: 'run_not_found' });
             await db.machine.update({ where: { id: receiver.id }, data: { revokedAt: new Date() } });
             expect((await send(get)).statusCode).toBe(401);
         } finally { await f.close(); }
