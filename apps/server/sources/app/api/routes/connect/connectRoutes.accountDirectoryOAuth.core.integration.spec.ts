@@ -146,6 +146,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         vi.unstubAllGlobals();
         globalThis.fetch = originalFetch;
         await db.repeatKey.deleteMany();
+        await db.homeSettings.deleteMany();
         await db.simpleCache.deleteMany({ where: { key: "server_identity_id" } }).catch(() => undefined);
         await db.accountIdentity.deleteMany();
         await deleteAccountFixtures();
@@ -731,6 +732,60 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         }]);
 
         await app.close();
+    });
+
+    it.each(["keyless", "keyed"] as const)("finishes a %s Directory sign-in when only the Home's settings hold its address", async (mode) => {
+        applyDirectoryOAuthEnv(harness, { HAPPIER_PUBLIC_SERVER_URL: undefined });
+        stubGithubProviderNetwork({ id: 795, login: "directory-saved-address" });
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: SERVING_ENDPOINT_URL } } });
+        const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        if (mode === "keyless") await seedLinkedAccount({ providerUserId: "795" });
+        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+        const app = createTestApp();
+        connectRoutes(app as any);
+        await app.ready();
+
+        const startAndReturn = async () => {
+            const paramsRes = await requestDirectoryParams(app, {
+                purpose: "account_directory",
+                mode,
+                ...(mode === "keyed"
+                    ? { publicKey: privacyKit.encodeBase64(new Uint8Array(keyPair.publicKey)) }
+                    : { proofHash: DIRECTORY_PROOF_HASH }),
+                endpointUrl: SERVING_ENDPOINT_URL,
+                endpointServerIdentityId: serverIdentityId,
+            });
+            expect(paramsRes.statusCode, paramsRes.body).toBe(200);
+            const callbackRes = await runCallback(app, (paramsRes.json() as { url: string }).url);
+            return new URL(callbackRes.headers.location!).searchParams.get("pending")!;
+        };
+        const finalize = async (pending: string) => await app.inject({
+            method: "POST",
+            url: `/v1/auth/external/github/${mode === "keyed" ? "finalize" : "finalize-keyless"}`,
+            headers: { "content-type": "application/json" },
+            payload: {
+                pending,
+                ...(mode === "keyed"
+                    ? await signExternalOAuthFinalize({ providerId: "github", pending, signingKeyPair: keyPair, credentialKind: "account_directory" })
+                    : { proof: DIRECTORY_PROOF }),
+            },
+        });
+
+        const finalized = await finalize(await startAndReturn());
+        expect(finalized.statusCode, finalized.body).toBe(200);
+        const verified = await auth.verifyToken((finalized.json() as { token: string }).token);
+        expect(verified).toMatchObject({ authTokenKind: "account_directory", authority: "present_user" });
+        expect(await db.accountHomeDirectoryEntry.findMany({
+            where: { accountId: verified!.userId }, select: { homeServerIdentityId: true },
+        })).toEqual([{ homeServerIdentityId: serverIdentityId }]);
+
+        const pendingBeforeMove = await startAndReturn();
+        await db.homeSettings.update({
+            where: { id: "home" }, data: { revision: 2, values: { HAPPIER_PUBLIC_SERVER_URL: "https://changed.example.test" } },
+        });
+        const refused = await finalize(pendingBeforeMove);
+        expect(refused.statusCode).toBe(400);
+        expect(refused.json()).toEqual({ error: "invalid-pending" });
     });
 
     it("rejects keyed finalization after the current Directory target changes", async () => {

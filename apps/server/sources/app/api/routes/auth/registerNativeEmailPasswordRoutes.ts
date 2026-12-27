@@ -108,7 +108,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         }
         // A new account-service Account on a server that is also its own Home gets that Home's
         // directory entry in the creating transaction, as the Key Challenge finalizer does.
-        const sameServicePreparation = directoryCredential ? await prepareSameServiceHomeEntry({}) : null;
+        const sameServicePreparation = directoryCredential ? await prepareSameServiceHomeEntry({ env: requestHomeEnv }) : null;
         if (sameServicePreparation?.status === "not_dual_role"
             && sameServicePreparation.reason === "server_identity_mismatch") {
             throw new Error("Same-service Home descriptor identity mismatch");

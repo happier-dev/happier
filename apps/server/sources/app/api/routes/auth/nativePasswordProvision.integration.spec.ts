@@ -51,6 +51,7 @@ describe("native fresh Account admission through the registered method", () => {
     afterEach(async () => {
         harness.resetEnv();
         await db.homeGovernancePolicy.deleteMany();
+        await db.homeSettings.deleteMany();
         await db.team.deleteMany();
         // A committed sign-in writes its Inbox notice after the response; the notice keeps its Account.
         await vi.waitFor(async () => {
@@ -293,12 +294,16 @@ describe("native fresh Account admission through the registered method", () => {
         } finally { await server.close(); }
     });
 
-    it("adds the same-service Home in the Account Service provisioning transaction", async () => {
+    it.each(["deployment", "Home settings"])("adds the same-service Home in the Account Service provisioning transaction, with the address from the %s", async (source) => {
+        const address = "https://cloud.example.test";
         harness.resetEnv({
             HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "self",
-            HAPPIER_CANONICAL_SERVER_URL: "https://cloud.example.test",
-            HAPPIER_PUBLIC_SERVER_URL: "https://cloud.example.test",
+            HAPPIER_CANONICAL_SERVER_URL: address,
+            HAPPIER_PUBLIC_SERVER_URL: source === "deployment" ? address : undefined,
         });
+        if (source === "Home settings") {
+            await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: address } } });
+        }
         const issued = await proof("new-service@example.test");
         const server = app();
         try {

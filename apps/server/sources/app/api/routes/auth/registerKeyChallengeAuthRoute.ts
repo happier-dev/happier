@@ -325,7 +325,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
 
         async function prepareDirectorySignInHome() {
             if (purpose.tokenKind !== "account_directory") return null;
-            const preparation = await prepareSameServiceHomeEntry({});
+            const preparation = await prepareSameServiceHomeEntry({ env: requestHomeEnv });
             if (preparation.status === "not_dual_role" && preparation.reason === "server_identity_mismatch") {
                 throw new Error("Same-service Home descriptor identity mismatch");
             }

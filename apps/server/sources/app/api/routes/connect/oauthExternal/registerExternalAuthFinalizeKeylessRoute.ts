@@ -134,7 +134,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
         }
         if (
             isAccountDirectory
-            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue)
+            && !await isCurrentAccountDirectoryOAuthTarget(parsedValue, requestHomeEnv)
         ) {
             await deleteOAuthPendingBestEffort(pendingKey);
             return reply.code(400).send({ error: "invalid-pending" });
@@ -306,7 +306,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 throw error;
             }
             const preparation = isAccountDirectory
-                ? await prepareSameServiceHomeEntry({})
+                ? await prepareSameServiceHomeEntry({ env: requestHomeEnv })
                 : null;
             if (
                 preparation?.status === "not_dual_role"

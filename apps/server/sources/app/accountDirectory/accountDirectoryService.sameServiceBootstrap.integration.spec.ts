@@ -49,7 +49,7 @@ async function ensureSameServiceHomeEntry(params: {
     env?: NodeJS.ProcessEnv;
     resolveHomeConnectionDescriptor?: HomeConnectionDescriptorResolver;
 }) {
-    const preparation = await prepareSameServiceHomeEntry(params);
+    const preparation = await prepareSameServiceHomeEntry({ ...params, env: params.env ?? process.env });
     return inTx((tx) => ensureSameServiceHomeEntryInTx(tx, {
         accountId: params.accountId,
         preparation,
@@ -331,7 +331,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
             data: { publicKey: "same-service-bootstrap-write-boundary" },
             select: { id: true },
         });
-        const preparation = await prepareSameServiceHomeEntry({});
+        const preparation = await prepareSameServiceHomeEntry({ env: process.env });
         expect(preparation.status).toBe("ready");
         harness.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: "disabled" });
         const outcome = await inTx((tx) => ensureSameServiceHomeEntryInTx(tx, {
@@ -357,7 +357,7 @@ describe("Account Directory same-service Home bootstrap (integration)", () => {
 
         // The preflight sees only the deployment, which is still `self`; the
         // narrowing is applied where the write is authorized.
-        const preparation = await prepareSameServiceHomeEntry({});
+        const preparation = await prepareSameServiceHomeEntry({ env: process.env });
         expect(preparation.status).toBe("ready");
 
         const outcome = await ensureSameServiceHomeEntry({ accountId: account.id });

@@ -581,11 +581,11 @@ function isSameServiceSignInSelfForDeployment(env: NodeJS.ProcessEnv): boolean {
 }
 
 export async function prepareSameServiceHomeEntry(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
+    env: NodeJS.ProcessEnv;
     /** Narrow canonical-owner seam for owner tests; production resolves the live Home descriptor. */
     resolveHomeConnectionDescriptor?: HomeConnectionDescriptorResolver;
 }>): Promise<SameServiceHomeEntryPreparation> {
-    const env = params.env ?? process.env;
+    const { env } = params;
     // Signing metadata is read first: the effective sign-in-service decision
     // also withholds `self` when the Account Service cannot sign, and that
     // shared cause keeps its own diagnostic reason here.

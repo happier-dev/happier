@@ -105,6 +105,7 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
         await db.keyChallengeV2.deleteMany();
         await db.accountDirectoryLink.deleteMany();
         await db.accountHomeDirectoryEntry.deleteMany();
+        await db.homeSettings.deleteMany();
         // A Home sign-in leaves its Inbox notice.
         await db.artifact.deleteMany();
         await db.account.deleteMany();
@@ -155,6 +156,23 @@ describe("key-challenge account_directory same-service bootstrap (integration)",
             select: { preferredHomeServerIdentityId: true },
         });
         expect(persisted.preferredHomeServerIdentityId).toBe(serverIdentityId);
+    });
+
+    it.each([
+        ["address", "HAPPIER_PUBLIC_SERVER_URL"],
+        ["sign-in service", "HAPPIER_AUTH_SIGN_IN_SERVICE_MODE"],
+    ] as const)("adds the same-service Home when only the Home's settings hold its %s", async (_label, key) => {
+        harness.resetEnv({ ...DUAL_ROLE_ENV, [key]: undefined });
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { [key]: DUAL_ROLE_ENV[key] } } });
+        const signingKeyPair = tweetnacl.sign.keyPair();
+        const { statusCode, json } = await authenticateWithKey({
+            app, signingKeyPair, directoryPurpose: true,
+            content: contentKeyBinding({ signingKeyPair, contentKeyPair: tweetnacl.box.keyPair() }),
+        });
+        expect(statusCode).toBe(200);
+        const accountId = (await auth.verifyToken(json.token))!.userId;
+        expect(await db.accountHomeDirectoryEntry.findMany({ where: { accountId }, select: { homeServerIdentityId: true } }))
+            .toEqual([{ homeServerIdentityId: await getOrCreateServerIdentityId(process.env) }]);
     });
 
     it("never bootstraps trust for an ordinary Home key account on the same dual-role server", async () => {
