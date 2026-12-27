@@ -23,7 +23,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createTrashStore, resolveTrashOsUserId, type TrashStore, type TrashSelection } from './trash/trashStore';
 import { readStoragePathIdentity } from './trash/removeStoragePath';
-import { classifyPath, classifyPaths, type StoragePathClassification, type StorageProtectionFacts } from './protection/protectedPaths';
+import { classifyPath, classifyPaths, createStoragePathClassifier, type StoragePathClassification, type StorageProtectionFacts } from './protection/protectedPaths';
 import { createStorageSuggestions, recognizeStorageCandidate, storageCandidateRepositoryFacts } from './suggestions/recognizers';
 import { readRepositoryIgnoredPaths } from '@/scm/readRepositoryIgnoredPaths';
 import type { SizedStorageCategoryItem, StorageCategoryVerdict, StorageCleanupItem, StoragePathUse } from './categories/types';
@@ -169,12 +169,14 @@ export function createStorageOperations(input: Readonly<{
         return { facts, discovered, use, projectRoots };
     }
     async function protectionFacts(): Promise<StorageProtectionFacts> { return (await protectionSnapshot()).facts; }
-    async function classifyItem(item: StorageCleanupItem, path = item.path, facts?: StorageProtectionFacts): Promise<StorageCategoryVerdict> {
-        const scope = { ...(facts ?? await protectionFacts()),
-            ...(item.categoryId === undefined ? {} : { managedItemPath: item.path }) };
-        const classification = await classifyPath(path, scope);
-        if (item.additionalPaths?.length) {
-            const associated = await classifyPaths(item.additionalPaths.map(path => ({ path, managedItemPath: path })), scope);
+    /** Items of one read share its classifier: resolving every folder in use again per item costs seconds on a busy computer. */
+    async function classifyItem(item: StorageCleanupItem, path = item.path,
+        classify?: ReturnType<typeof createStoragePathClassifier>): Promise<StorageCategoryVerdict> {
+        const [classification, ...associated] = await (classify ?? createStoragePathClassifier(await protectionFacts()))([
+            { path, ...(item.categoryId === undefined ? {} : { managedItemPath: item.path }) },
+            ...(item.additionalPaths ?? []).map(path => ({ path, managedItemPath: path })),
+        ]);
+        if (associated.length) {
             const primary = classifiedItemVerdict(item, classification);
             const holds = associated.flatMap(value => value.tier === 'keep' || value.tier === 'forbidden'
                 ? [{ ...item, verdict: value.tier, reason: value.reason!, loses: value.loses }]
@@ -287,7 +289,7 @@ export function createStorageOperations(input: Readonly<{
                     needsInventory = false;
                 }
                 return { resolve: (ref: PileItemRefV1) => resolveRef(ref, actor, snapshot, true),
-                    classify: async (path: string, item: StorageCleanupItem) => classifyItem(item, path, snapshot.facts),
+                    classify: async (path: string, item: StorageCleanupItem) => classifyItem(item, path, createStoragePathClassifier(snapshot.facts)),
                     cleanupLimitation: async (path: string, items: readonly StorageCleanupItem[]) =>
                         catalog.groupedCleanupLimitation(path, snapshot.discovered) ?? await catalog.cleanupLimitation(path, items) };
             },
@@ -469,11 +471,12 @@ export function createStorageOperations(input: Readonly<{
         },
         async projectAgentSessionItems(rows: readonly AgentSessionInventoryItem[]): Promise<readonly Readonly<{ item: StorageItemV1; ref: StorageItemRefV1 } | null>[]> {
             const snapshot = await protectionSnapshot([], []);
+            const classify = createStoragePathClassifier(snapshot.facts);
             const context = { inUseIndex: indexStoragePathUse(snapshot.use), sessions: deps.catalog.readTrackedSessions?.() ?? [] };
             return Promise.all(rows.map(async row => {
                 const item = await projectAgentSessionCategoryItem(row, context);
                 if (!item) return null;
-                const verdict = await classifyItem(item, item.path, snapshot.facts);
+                const verdict = await classifyItem(item, item.path, classify);
                 const size = { allocatedBytes: row.sizeBytes ?? 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: true, atLeast: row.sizeBytes === null };
                 return { item: publicStorageItem({ ...item, ...verdict, size }), ref: { itemId: item.itemId, path: item.path } };
             }));
@@ -486,11 +489,12 @@ export function createStorageOperations(input: Readonly<{
             // proof before any caller-supplied path can trigger SCM inspection.
             const snapshot = request.add?.length
                 ? await protectionSnapshot(actor.sessionIds === undefined ? request.add.map(ref => ref.path) : []) : undefined;
+            const classify = snapshot && createStoragePathClassifier(snapshot.facts);
             const additions: StorageCleanupItem[] = [];
             const fingerprints = new Map<string, string | undefined>();
             for (const ref of request.add ?? []) {
                 const resolved = await resolveRef(ref, actor, snapshot);
-                if (!resolved || !(await classifyItem(resolved.item, resolved.item.path, snapshot?.facts)).collectable) {
+                if (!resolved || !(await classifyItem(resolved.item, resolved.item.path, classify)).collectable) {
                     throw Object.assign(new Error('Storage item cannot be collected'), { code: 'storage_item_not_collectable' });
                 }
                 additions.push(resolved.item);

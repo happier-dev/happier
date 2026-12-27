@@ -14,7 +14,7 @@ import { createStorageService, type StorageServiceDeps } from './storageService'
 // Hold and count only OS boundaries; catalog, measurement and publication stay real.
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof filesystem>();
-    return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat) };
+    return { ...actual, readdir: vi.fn(actual.readdir), lstat: vi.fn(actual.lstat), realpath: vi.fn(actual.realpath) };
 });
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof childProcess>();
@@ -60,6 +60,36 @@ async function holdDirectory(path: string, fail?: () => boolean) {
     return { entered, release, restore: () => read.mockImplementation(actual.readdir) };
 }
 const measurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+
+it('reads the folders in use once for a whole page of Agent Session logs', async () => {
+    const home = join(scratch, 'session-page'); const used = join(home, 'used');
+    await mkdir(used, { recursive: true }); await mkdir(join(home, 'logs'));
+    const policy = await createStoragePolicyFixture();
+    const service = createStorageService({ resourcesPolicy: policy,
+        catalog: { happyHomeDir: join(home, 'data'), activeServerDir: join(home, 'data'), tempRoot: join(home, 'tmp'),
+            readProjects: () => ({ status: 'ready', projects: [] }),
+            readInUsePaths: () => ({ reliable: true, paths: [join(home, 'logs', '0.jsonl')], cwdPaths: [used] }) },
+        readVolumes: () => [{ id: 'main', label: 'Main', mount: home, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+    const rows = await Promise.all(Array.from({ length: 6 }, async (_, index) => {
+        const path = join(home, 'logs', `${index}.jsonl`); await writeFile(path, '{}\n');
+        const subagents = join(home, 'logs', `${index}-subagents`); await mkdir(subagents);
+        return { paths: [path, subagents], agentId: 'claude', sourceKey: 'source', remoteSessionId: String(index), title: null, project: null,
+            updatedAtMs: 1, sizeBytes: 3, subagentTranscripts: 0, keptAtMs: null, linkedSessionId: null,
+            annotation: 'clear' as const, leavesAtMs: null };
+    }));
+    const reads = async (page: typeof rows) => {
+        vi.mocked(filesystem.realpath).mockClear();
+        const items = await service.projectAgentSessionItems(page);
+        return { items, used: vi.mocked(filesystem.realpath).mock.calls.filter(([path]) => String(path) === used).length };
+    };
+    try {
+        const one = await reads(rows.slice(0, 1)); const all = await reads(rows);
+        expect(one.used).toBeGreaterThan(0);
+        expect(all.used).toBe(one.used);
+        expect(all.items.map(row => row?.item.reason.code)).toEqual(['in_use', ...Array(5).fill('facts_unavailable')]);
+        expect(all.items.every(row => row?.item.verdict === 'forbidden' && !row.item.collectable)).toBe(true);
+    } finally { service.dispose(); }
+});
 
 it('answers other requests while it reads a computer with many temporary folders', async () => {
     const { service, home } = await fixture('many-temporary-folders');
