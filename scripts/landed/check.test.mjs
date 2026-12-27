@@ -86,6 +86,11 @@ test('reads the small packages in one run, and one that ends early loses only wh
   const last = await types();
   assert.deepEqual(last.checked, ['packages/a', 'packages/b'], 'what ended a run comes last');
   assert.equal(Object.keys(last.failures).length, 5);
+  // The loops look every minute. In the real repository each reading of all imports takes a gigabyte of memory.
+  const trace = join(repo, 'trace');
+  process.env.GIT_TRACE = trace;
+  try { await types(); } finally { delete process.env.GIT_TRACE; }
+  assert.doesNotMatch(readFileSync(trace, 'utf8'), /git grep/u, 'nothing landed, so no file is read again');
 });
 
 // Its packages print what a compiler would.

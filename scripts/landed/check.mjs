@@ -207,24 +207,20 @@ export function packagesToCheck(packages, changed, importers = new Map()) {
   return new Set(packages.map(({ folder }) => folder).filter(folder => found.has(folder) || whole.has(folder)));
 }
 
-/** Reads the types of one group of large packages (`large`), each as a run on whichever worker has room, or of all others in
- *  one run. The launcher brings the packages and the database clients. */
-export async function types({ entry, sha, tell, large }) {
-  const { source } = entry; // another loop may set it meanwhile
+let revision;
+/** What the loops ask of a commit. They look every minute, and reading the imports of all files takes ten seconds and a
+ *  gigabyte, so the last commit asked for is read once for all of them. */
+function revisionOf(sha) {
+  if (revision?.sha === sha) return revision;
   const files = lines(git('ls-tree', '-r', '--name-only', sha, 'apps', 'packages'));
   const sources = files.filter(path => SOURCE.test(path));
-  const text = importLines(sha);
+  let texts;
+  const text = file => (texts ??= importLines(sha))(file);
   const packages = files.filter(path => /^(?:apps|packages|packages\/plugins)\/[^/]+\/package\.json$/u.test(path)).map(path => {
     const manifest = JSON.parse(git('show', `${sha}:${path}`));
     return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
-  delete entry.notRun;
-  const known = entry.packages ?? {};
-  entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
-  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
-  entry.sha = sha;
-  // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
   const changes = new Map();
   let importers;
   const since = from => {
@@ -236,6 +232,20 @@ export async function types({ entry, sha, tell, large }) {
     }
     return changes.get(from);
   };
+  return revision = { sha, packages, text, since };
+}
+
+/** Reads the types of one group of large packages (`large`), each as a run on whichever worker has room, or of all others in
+ *  one run. The launcher brings the packages and the database clients. */
+export async function types({ entry, sha, tell, large }) {
+  const { source } = entry; // another loop may set it meanwhile
+  const { packages, text, since } = revisionOf(sha);
+  delete entry.notRun;
+  const known = entry.packages ?? {};
+  entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => entry.packages[folder]));
+  entry.sha = sha;
+  // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
   let due = [];
   // Of those never read, the ones somebody works on come first.
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
