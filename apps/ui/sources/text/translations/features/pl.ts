@@ -2112,7 +2112,7 @@ const capabilityNoticeTranslations = {
     'nie udało się jej sprawdzić; ponowna próba przy następnym uruchomieniu',
     'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.',
     'jego zapisany sekret został zmieniony lub usunięty. Rozpocznij nową sesję, aby go użyć',
-    "Nie udało się uruchomić Twoich serwerów MCP", "nie udało się ich odczytać przy uruchamianiu", "Zmienne i konfiguracja projektu"]),
+    "Happier nie mógł wczytać na tym komputerze: {name}.", "nie udało się ich odczytać przy uruchamianiu", "Zmienne i konfiguracja projektu", "Prompty"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24749,7 +24749,7 @@ const pl: WorkflowTriggersCopy = {
         offStateDescription: "Gdy wyzwalacze są wyłączone, nic nie przechowuje dostępu tego workflow, więc nie uruchamia się sam. Włącz wyzwalacz i zapisz, aby skonfigurować go ponownie.",
         stepCannotRun: ({ step }: { step: string }) => `Tego wyzwalacza nie można tu włączyć z powodu kroku „${step}”.`,
         olderVersion: "Uruchamia starszą wersję tego przepływu pracy lub przepływu, który on zawiera, albo używa wcześniejszych ustawień jego akcji. Zapisz ten wyzwalacz ponownie, aby używać najnowszych.",
-        roleChanged: "Rola w tym harmonogramie się zmieniła. Zapisz harmonogram ponownie, aby użyć nowej wersji.",
+        roleChanged: "Rola w tym harmonogramie się zmieniła. Uruchomienia używają starej wersji, dopóki nie zapiszesz go ponownie.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: nie można użyć tej roli na tym komputerze.`,
         olderAccounts: "Niektóre konta AI lub własni agenci tego wyzwalacza zmienili się od czasu jego zapisania. Zapisz go ponownie, aby używać ich w obecnej postaci.",
         failingSteps: ({ steps }: { steps: string }) => `Ta maszyna nie może otworzyć Twoich projektów, ustawień powiadomień ani sesji z innych maszyn, więc te kroki się nie powiodą (${steps}).`,

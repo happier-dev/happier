@@ -71,7 +71,7 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installHomeGovernanceBoundaries(harness);
 // The Sentence view asks Sync for the Machines it names.
-beforeAll(loadSyncSingletonForTests);
+beforeAll(() => loadSyncSingletonForTests());
 
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -747,6 +747,28 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             await vi.waitFor(() => expect(page.getTextContent()).toContain(t('workflows.triggers.custody.heldByThisHome')));
             expect(page.getTextContent()).not.toContain(missing);
             expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('saves a schedule again from its changed-Role notice, with nothing else changed', async () => {
+        const home = await createArmingHome();
+        serveSavedWorkflows(home.serverId);
+        const definitionId = randomUUID();
+        try {
+            await createWorkflowDefinition({ definitionId, definition: agentWorkflow(), metadata: { title: 'Nightly check' },
+                schedule: { project, triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: schedule }] } });
+            readHeld(home)(definitionId);
+            home.rows.set(definitionId, { ...home.rows.get(definitionId)!, arming: { kind: 'hosted', scope: 'own' } });
+            const [set] = await listWorkflowTriggerSets({ workflow: definitionId });
+            const page = await renderScreen(triggerSection({ ...set!, armedRolesOutdated: true }));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(t('workflows.triggers.custody.roleChanged')));
+            const writes = home.writes.length;
+            await page.pressByTestIdAsync('editor-trigger-role-changed-action');
+            await vi.waitFor(() => expect(home.writes).toHaveLength(writes + 1));
+            expect(home.writes[writes]).toMatchObject({ method: 'PUT', input: { restrictedArmingGrant: expect.anything() } });
+            expect(home.rows.get(definitionId)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
         } finally {
             home.encryption.retireAccountMaterial();
         }

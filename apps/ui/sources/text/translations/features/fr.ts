@@ -2153,7 +2153,7 @@ const capabilityNoticeTranslations = {
     'il n’a pas pu être vérifié ; nouvel essai au prochain démarrage',
     'Le plugin {name} et ses outils sont absents', 'Les plugins n’ont pas pu être vérifiés ; leurs outils sont donc absents de cette session. Happier réessaiera au prochain démarrage.',
     'son secret enregistré a été modifié ou supprimé. Démarre une nouvelle session pour l’utiliser',
-    "Vos serveurs MCP n’ont pas pu démarrer", "ils n’ont pas pu être lus au démarrage", "Variables et configuration du projet"]),
+    "Happier n’a pas pu charger ceci sur cet ordinateur : {name}.", "ils n’ont pas pu être lus au démarrage", "Variables et configuration du projet", "Prompts"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24798,7 +24798,7 @@ const fr: WorkflowTriggersCopy = {
         offStateDescription: "Rien ne conserve l’accès de ce workflow tant que ses déclencheurs sont désactivés, il ne s’exécute donc pas seul. Activez un déclencheur et enregistrez pour le reconfigurer.",
         stepCannotRun: ({ step }: { step: string }) => `Ce déclencheur ne peut pas être activé ici à cause de l’étape « ${step} ».`,
         olderVersion: "Exécute une ancienne version de ce workflow ou d’un workflow qu’il contient, ou utilise les anciens réglages de ses actions. Enregistrez à nouveau ce déclencheur pour utiliser les plus récents.",
-        roleChanged: "Un rôle de cette planification a changé. Enregistrez-la de nouveau pour utiliser la nouvelle version.",
+        roleChanged: "Un rôle de cette planification a changé. Elle s’exécute avec l’ancienne version tant que vous ne l’enregistrez pas de nouveau.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps} : le rôle ne peut pas être utilisé sur cet ordinateur.`,
         olderAccounts: "Certains comptes IA ou agents personnalisés de ce déclencheur ont changé depuis son enregistrement. Enregistrez-le à nouveau pour les utiliser tels qu’ils sont maintenant.",
         failingSteps: ({ steps }: { steps: string }) => `Cette machine ne peut pas ouvrir vos projets, vos réglages de notifications ni vos sessions sur d’autres machines, donc ces étapes échoueront (${steps}).`,

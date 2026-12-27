@@ -1,6 +1,7 @@
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1, type RunStartContentOmissionsV1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 type NoticeItem = Pick<
   SessionCapabilityNoticeV1['items'][number],
@@ -69,13 +70,14 @@ export function describeCapabilityNoticeReason(
   }
 }
 
+/** What of the person's own a start left behind, in one sentence for a Session and a background Run alike. */
 export function describeRunStartContentOmissions(omissions: RunStartContentOmissionsV1): string {
   const labels = {
     skill: 'capabilities.notice.openSkills',
-    prompt_library: 'promptLibrary.library',
+    prompt_library: 'capabilities.notice.prompts',
     mcp_server: 'capabilities.notice.openMcp',
     git_identity: 'settingsSourceControl.gitIdentity.title',
     project_setup: 'capabilities.notice.projectSetup',
   } as const;
-  return t('capabilities.notice.couldntLoad', { name: omissions.map(kind => t(labels[kind])).join(', ') });
+  return t('capabilities.notice.contentNotLoaded', { name: joinList(omissions.map(kind => t(labels[kind]))) });
 }

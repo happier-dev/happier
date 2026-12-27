@@ -1050,6 +1050,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         || latestResultText !== null && showsConversation && findLast(runTranscriptMessages, message => message.kind === 'agent-text'
             && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text?.trim() === latestResultText) !== undefined;
 
+    const startContentNotice = modelRun?.startContentOmissions ? (
+        <SurfaceStateCard testID="session-run-start-content-warning" size="line" kind="warning"
+            title={describeRunStartContentOmissions(modelRun.startContentOmissions)} />
+    ) : null;
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
         // sized loading card narrates "Still waiting · N s" by itself once the wait runs long.
@@ -1120,6 +1124,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 )}
             <View style={{ flex: 1, minHeight: 0, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12, gap: theme.space.s12 }}>
             <View style={{ gap: theme.space.s8 }}>
+                {startContentNotice}
                 {/* A walkthrough or commit-proposal Run offers its own notification beside the output it writes. */}
                 {props.sessionId !== null && canMutateRunViaSessionRpc && state.run.status === 'running' && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary ? (
                     <SessionRunWorkNotifications sessionId={props.sessionId} runId={props.runId} serverId={explicitServerId} sheet />
@@ -1440,10 +1445,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             title={t('session.startFailure.defaultAccountsUnavailable')}
             reason={catalogWarning.catalogReason ?? catalogWarning.reason} />
     ) : null;
-    const startContentNotice = modelRun?.startContentOmissions ? (
-        <SurfaceStateCard testID="session-run-start-content-warning" size="line" kind="warning"
-            title={describeRunStartContentOmissions(modelRun.startContentOmissions)} />
-    ) : null;
     const reviewNotice = props.reviewersNotStarted?.length || props.narrationError ? (
         // A reviewer that didn't start failed (rose, lab flRun `partial`); the started ones keep running below.
         <SurfaceStateCard testID="session-run-details-review-partial" size="line" kind="error"
@@ -1457,14 +1458,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     ) : null;
     if (props.presentation === 'panel') {
         // A settled gone state is a short message: the panel (a dialog) takes its height, not the full card.
-        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{connectedAccountsNotice}{startContentNotice}{content}</View>;
+        return <View style={state.status === 'gone' ? undefined : { flex: 1 }}>{reviewNotice}{connectedAccountsNotice}{content}</View>;
     }
 
     return (
         <ConstrainedScreenContent style={{ flex: 1 }}>
             {reviewNotice}
             {connectedAccountsNotice}
-            {startContentNotice}
             {content}
         </ConstrainedScreenContent>
     );

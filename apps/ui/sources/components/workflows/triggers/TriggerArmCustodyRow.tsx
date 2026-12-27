@@ -23,6 +23,7 @@ import { useCloudRunsEndedByEncryption } from '@/components/settings/machines/ma
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -105,7 +106,8 @@ function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind {
 export type TriggerCustody = Readonly<{
   value: string;
   description: string;
-  roleChangeNotice?: string;
+  /** A Role changed since the save, so its runs use the old one; `action` saves it, while nothing else is being edited. */
+  roleChange?: Readonly<{ notice: string; action?: SurfaceFreshnessAction }>;
   /** A step, its account or the preset's setup certainly can't be used there, so the trigger can't be turned on; the description says which. */
   cannotStart?: true;
   action: Readonly<{ id: 'allow' | 'retry' | 'save' | 'preset'; title: string; loading: boolean; onPress: () => void }> | null;
@@ -165,7 +167,7 @@ export function readUnheldTriggerCustody({ saving, problem, save }: Readonly<{ s
   };
 }
 
-/** Saves a set that is on while nothing holds its start. The write publishes what holds it now. */
+/** Saves a set as it is: one that is on while nothing holds its start, or whose start holds an old Role. */
 function useSaveUnheldTrigger(set: WorkflowTriggerSetV1 | undefined, accountLifetime: ServerAccountScopeLifetime | null | undefined) {
   const activeLifetime = useActiveServerAccountScopeLifetime(set !== undefined && !accountLifetime);
   const lifetime = accountLifetime ?? activeLifetime;
@@ -239,6 +241,13 @@ export function TriggerCustodyItem(props: Readonly<{ testID: string; custody: Tr
   );
 }
 
+/** The changed Role's warning with the save that ends it, the same above the canvas's schedule and in its details. */
+export function TriggerRoleChangeLine(props: Readonly<{ testID: string; change: NonNullable<TriggerCustody['roleChange']> }>): React.ReactElement {
+  return <SurfaceFreshnessOnSheetProvider>
+    <SurfaceFreshnessLine testID={props.testID} tone="warning" reason={props.change.notice} action={props.change.action} />
+  </SurfaceFreshnessOnSheetProvider>;
+}
+
 /** The choice beside or beneath the custody text, at its own width. */
 export function TriggerCustodyAction(props: Readonly<{ testID: string; action: NonNullable<TriggerCustody['action']> }>): React.ReactElement {
   const { id, title, loading, onPress } = props.action;
@@ -299,7 +308,9 @@ export function useTriggerPresetCustody(props: Readonly<{
   const custody = useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined, props.off);
   const unheldSet = custody && !props.off && props.unchangedSet?.enabled && !props.unchangedSet.arming
     && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
-  const unheld = useSaveUnheldTrigger(unheldSet, accountLifetime);
+  const roleChanged = props.kept?.armedRolesOutdated === true && !props.off;
+  const oldRoleSet = roleChanged ? props.unchangedSet : undefined;
+  const unheld = useSaveUnheldTrigger(unheldSet ?? oldRoleSet, accountLifetime);
   const ownScope = props.kept?.context?.armedWorkflow?.ownAgents?.length ? scope : null;
   const readOwnAgents = () => ownScope ? getAcpCatalogSnapshot(ownScope)?.data?.definitions : undefined;
   const readOwnKeys = () => getSavedSecretCatalogSnapshot(ownScope)?.data;
@@ -337,15 +348,17 @@ export function useTriggerPresetCustody(props: Readonly<{
     const names = (steps: typeof failingSteps) => [...new Set(steps.map(workflowFailingStepName))].map(name => `“${name}”`);
     const otherSteps = names(failingSteps.filter(step => !step.roleUnavailable)).join(', ');
     const roleSteps = joinList(names(failingSteps.filter(step => step.roleUnavailable)));
-    const roleChangeNotice = props.kept?.armedRolesOutdated && !props.off ? t('workflows.triggers.custody.roleChanged') : undefined;
-    const outdated = roleChangeNotice ?? (props.outdated ? t('workflows.triggers.custody.olderVersion') : null);
-    const notes = [...(outdated && !props.off ? [outdated] : []),
+    const roleChange = roleChanged ? { roleChange: {
+      notice: [t('workflows.triggers.custody.roleChanged'), ...(unheld.problem ? [unheld.problem] : [])].join('\n'),
+      ...(oldRoleSet ? { action: { label: t('common.save'), busy: unheld.saving, disabled: unheld.saving, onPress: () => { void unheld.save(); } } } : {}),
+    } } : {};
+    const notes = [...(props.outdated && !roleChanged && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
       ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
       ...(otherSteps ? [t('workflows.triggers.custody.failingSteps', { steps: otherSteps })] : []),
       ...(roleSteps ? [t('workflows.triggers.custody.roleUnavailable', { steps: roleSteps })] : [])];
-    if (!custody) return requester && notes.length > 0
-      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), roleChangeNotice, action: null } : null;
-    const saved = notes.length ? { ...custody, description: [custody.description, ...notes].join('\n'), roleChangeNotice } : custody;
+    if (!custody) return requester && (roleChanged || notes.length > 0)
+      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), ...roleChange, action: null } : null;
+    const saved = { ...custody, ...roleChange, description: [custody.description, ...notes].join('\n') };
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
     if (signIns.ask) {

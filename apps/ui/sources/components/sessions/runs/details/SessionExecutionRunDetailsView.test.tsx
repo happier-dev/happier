@@ -1317,7 +1317,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         } });
         await mount(); await loaded();
         expect(screen.findAllHostsByTestId('session-run-start-content-warning')).toHaveLength(1);
-        expect(screen.getTextContent()).toContain('capabilities.notice.couldntLoad');
+        expect(screen.getTextContent()).toContain('capabilities.notice.contentNotLoaded');
         await vi.waitFor(() => expect(composer()[0]?.props.canSendMessages).toBe(true));
     });
     it('shows the default-account catalog warning while the Run stays usable', async () => {

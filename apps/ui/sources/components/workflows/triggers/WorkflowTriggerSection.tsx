@@ -55,7 +55,7 @@ import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { PluginTriggerSourceLine, PluginTriggersNeedComputerLine } from './PluginTriggerSourceLine';
 import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
-import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
+import { TriggerCustodyAction, TriggerCustodyItem, TriggerRoleChangeLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
@@ -708,8 +708,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     renderOutput: () => renderHistory(row),
                     historyHref,
                     renderRows: () => <>
-                        {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.roleChangeNotice
-                            ? <SurfaceFreshnessLine tone="warning" reason={shownCustody.roleChangeNotice} /> : null}
+                        {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.roleChange
+                            ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger:${row.key}-role-changed`} change={shownCustody.roleChange} /> : null}
                         {blocks[index]}
                         {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
@@ -968,13 +968,14 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
 type WorkflowTriggerCustodyProps = Readonly<{ testIDPrefix: string; custody: TriggerCustody | null }>;
 
 /**
- * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), and the custody row only while it
- * holds a choice for the person, the schedule needs saving again after a Role change, or a step can't run there.
+ * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), the custody row only while it
+ * holds a choice for the person or a step can't run there, and the warning of a changed Role.
  * The card states the custody in every case.
  */
 function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null }>) {
-    const custody = props.custody?.action || props.custody?.cannotStart || props.custody?.roleChangeNotice ? props.custody : null;
-    if (!props.pendingReason && !props.pendingWait && !custody) return null;
+    const custody = props.custody?.action || props.custody?.cannotStart ? props.custody : null;
+    const roleChange = props.custody?.roleChange;
+    if (!props.pendingReason && !props.pendingWait && !custody && !roleChange) return null;
     return (
         <WorkflowSentenceWhereStatusPlace>
             {props.pendingWait ?? (props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null)}
@@ -982,6 +983,7 @@ function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Read
             {custody ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" surface="none">
                 <TriggerCustodyItem testID={`${props.testIDPrefix}-trigger-custody`} custody={custody} />
             </ItemGroup></ListPresentationProvider> : null}
+            {roleChange ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger-role-changed`} change={roleChange} /> : null}
         </WorkflowSentenceWhereStatusPlace>
     );
 }
@@ -994,19 +996,20 @@ function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
     const { custody } = props;
     if (!custody) return null;
     const testID = `${props.testIDPrefix}-trigger-custody`;
-    return (
+    return (<>
         <View style={[workflowEditorStyles.actionFieldRow, styles.runsOn]} testID={testID}>
             <WorkflowFieldPair label={t('workflows.triggers.custody.rowTitle')} trackKey="trigger-custody"
-                note={<Text style={workflowEditorStyles.actionFieldNote}>
+                note={custody.description ? <Text style={workflowEditorStyles.actionFieldNote}>
                     {custody.description}
-                </Text>}>
+                </Text> : undefined}>
                 <View style={styles.runsOnValue}>
                     <Text style={workflowEditorStyles.actionFieldText}>{custody.value}</Text>
                     {custody.action ? <TriggerCustodyAction testID={testID} action={custody.action} /> : null}
                 </View>
             </WorkflowFieldPair>
         </View>
-    );
+        {custody.roleChange ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger-role-changed`} change={custody.roleChange} /> : null}
+    </>);
 }
 
 /**

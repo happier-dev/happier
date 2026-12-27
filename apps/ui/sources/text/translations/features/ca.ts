@@ -2135,7 +2135,7 @@ const capabilityNoticeTranslations = {
     'no s’ha pogut comprovar i es tornarà a provar en el pròxim inici',
     'Falten el plugin {name} i les seves eines', 'No s’han pogut comprovar els plugins, i per això falten les seves eines en aquesta sessió. Happier ho tornarà a provar en el pròxim inici.',
     'el seu secret desat ha canviat o s’ha eliminat. Inicia una sessió nova per utilitzar-lo',
-    "Els teus servidors MCP no s’han pogut iniciar", "no s’han pogut llegir en iniciar-ho", "Variables i configuració del projecte"]),
+    "Happier no ha pogut carregar el següent en aquest ordinador: {name}.", "no s’han pogut llegir en iniciar-ho", "Variables i configuració del projecte", "Prompts"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24738,7 +24738,7 @@ const ca: WorkflowTriggersCopy = {
         offStateDescription: "Res no conserva l’accés d’aquest workflow mentre els seus activadors estan desactivats, així que no s’executa sol. Activa un activador i desa per tornar-lo a configurar.",
         stepCannotRun: ({ step }: { step: string }) => `Aquest activador no es pot activar aquí a causa del pas «${step}».`,
         olderVersion: "Executa una versió anterior d’aquest flux de treball o d’un que conté, o fa servir la configuració anterior de les seves accions. Torna a desar aquest activador per fer servir el més nou.",
-        roleChanged: "Ha canviat un rol d’aquesta programació. Desa-la de nou per fer servir la nova versió.",
+        roleChanged: "Ha canviat un rol d’aquesta programació. Les execucions fan servir la versió antiga fins que la tornis a desar.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: el rol no es pot fer servir en aquest ordinador.`,
         olderAccounts: "Alguns comptes d’IA o agents personalitzats d’aquest activador han canviat des que es va desar. Torna’l a desar per fer-los servir tal com són ara.",
         failingSteps: ({ steps }: { steps: string }) => `Aquesta màquina no pot obrir els teus projectes, la configuració de notificacions ni les sessions d’altres màquines, així que aquests passos fallaran (${steps}).`,

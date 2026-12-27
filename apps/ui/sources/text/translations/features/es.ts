@@ -2034,7 +2034,7 @@ const capabilityNoticeTranslations = {
     'no se pudo comprobar y se volverá a intentar en el próximo inicio',
     'Faltan el plugin {name} y sus herramientas', 'No se pudieron comprobar los plugins, así que faltan sus herramientas en esta sesión. Happier lo volverá a intentar en el próximo inicio.',
     'su secreto guardado cambió o se eliminó. Inicia una sesión nueva para usarlo',
-    "Tus servidores MCP no pudieron iniciarse", "no se pudieron leer al iniciar", "Variables y configuración del proyecto"]),
+    "Happier no pudo cargar lo siguiente en este ordenador: {name}.", "no se pudieron leer al iniciar", "Variables y configuración del proyecto", "Prompts"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24660,7 +24660,7 @@ const es: WorkflowTriggersCopy = {
         offStateDescription: "Nada conserva el acceso de este workflow mientras sus disparadores están desactivados, así que no se ejecuta solo. Activa un disparador y guarda para volver a configurarlo.",
         stepCannotRun: ({ step }: { step: string }) => `Este disparador no se puede activar aquí por el paso «${step}».`,
         olderVersion: "Ejecuta una versión anterior de este flujo de trabajo o de uno que contiene, o usa los ajustes anteriores de sus acciones. Guarda de nuevo este activador para usar lo más reciente.",
-        roleChanged: "Ha cambiado un rol de esta programación. Vuelve a guardarla para usar la nueva versión.",
+        roleChanged: "Ha cambiado un rol de esta programación. Se ejecuta con la versión anterior hasta que vuelvas a guardarla.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: el rol no se puede usar en este equipo.`,
         olderAccounts: "Algunas cuentas de IA o agentes personalizados de este activador han cambiado desde que se guardó. Guárdalo de nuevo para usarlos como están ahora.",
         failingSteps: ({ steps }: { steps: string }) => `Esta máquina no puede abrir tus proyectos, tus ajustes de notificaciones ni tus sesiones de otras máquinas, así que estos pasos fallarán (${steps}).`,

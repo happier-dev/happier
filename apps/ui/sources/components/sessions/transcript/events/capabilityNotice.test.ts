@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
 import { t } from '@/text';
+import { describeRunStartContentOmissions } from '@/components/capabilities/status/capabilityNoticeReason';
 import { describeCapabilityNotice } from './capabilityNotice';
 
 const SKILL_ID = '736cb1a6-6067-4fe9-bce1-cb7a33e4feaf';
@@ -77,7 +78,20 @@ describe('describeCapabilityNotice reasons', () => {
     const presentation = describeCapabilityNotice(notice([{
       kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
     }]));
-    expect(presentation?.lines).toEqual(['Your MCP servers couldn’t start · they couldn’t be read when this was started']);
+    expect(presentation?.lines).toEqual([describeRunStartContentOmissions(['mcp_server'])]);
+  });
+
+  it('says once, as a background Run does, what of the person’s own did not come along', () => {
+    const presentation = describeCapabilityNotice(notice([
+      { kind: 'project_setup', name: 'stored', code: 'session_on_others_machine' },
+      { kind: 'git_identity', name: 'stored', code: 'content_unreadable' },
+    ]));
+    expect(presentation?.lines).toEqual([describeRunStartContentOmissions(['project_setup', 'git_identity'])]);
+    expect(describeCapabilityNotice(notice([
+      { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'requester_admitted_facts_unavailable' },
+    ]))?.lines).toEqual([describeRunStartContentOmissions(['skill'])]);
+    expect(describeRunStartContentOmissions(['skill', 'prompt_library', 'mcp_server']))
+      .toBe('Happier couldn’t load your Skills, prompts, and MCP servers on this computer.');
   });
 
   it('shows a distinct reason for each Pi MCP startup failure', () => {
@@ -139,7 +153,7 @@ describe('describeCapabilityNotice reasons', () => {
     const details = ['scope_retired', 'encryption_material_unavailable', 'skill_preparation_failed'];
     const presentation = describeCapabilityNotice(notice(details.map(detail => (
       { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail }))));
-    expect(presentation?.lines).toHaveLength(3);
+    expect(presentation?.lines).toHaveLength(1);
     for (const line of presentation?.lines ?? []) {
       expect(line).toContain('Skills');
       expect(line).not.toContain(' · ');

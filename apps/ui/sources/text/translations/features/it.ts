@@ -2128,7 +2128,7 @@ const capabilityNoticeTranslations = {
     'non è stato possibile verificarlo; si riprova al prossimo avvio',
     'Mancano il plugin {name} e i suoi strumenti', 'Non è stato possibile verificare i plugin, quindi in questa sessione mancano i loro strumenti. Happier riprova al prossimo avvio.',
     'il suo segreto salvato è cambiato o è stato eliminato. Avvia una nuova sessione per usarlo',
-    "Non è stato possibile avviare i tuoi server MCP", "non è stato possibile leggerli all’avvio", "Variabili e configurazione del progetto"]),
+    "Happier non ha potuto caricare quanto segue su questo computer: {name}.", "non è stato possibile leggerli all’avvio", "Variabili e configurazione del progetto", "Prompt"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24721,7 +24721,7 @@ const it: WorkflowTriggersCopy = {
         offStateDescription: "Niente conserva l’accesso di questo workflow mentre i suoi trigger sono disattivati, quindi non viene eseguito da solo. Attiva un trigger e salva per configurarlo di nuovo.",
         stepCannotRun: ({ step }: { step: string }) => `Questo trigger non può essere attivato qui a causa del passaggio “${step}”.`,
         olderVersion: "Esegue una versione precedente di questo workflow o di uno al suo interno, oppure usa le impostazioni precedenti delle sue azioni. Salva di nuovo questo trigger per usare le più recenti.",
-        roleChanged: "Un ruolo in questa pianificazione è cambiato. Salvala di nuovo per usare la nuova versione.",
+        roleChanged: "Un ruolo in questa pianificazione è cambiato. Viene eseguita con la versione precedente finché non la salvi di nuovo.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: il ruolo non può essere usato su questo computer.`,
         olderAccounts: "Alcuni account IA o agenti personalizzati di questo trigger sono cambiati da quando è stato salvato. Salvalo di nuovo per usarli come sono ora.",
         failingSteps: ({ steps }: { steps: string }) => `Questa macchina non può aprire i tuoi progetti, le impostazioni di notifica o le sessioni su altre macchine, quindi questi passaggi non riusciranno (${steps}).`,

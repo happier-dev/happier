@@ -76,6 +76,11 @@ describe('trigger Runs on', () => {
         await screen.pressByTestIdAsync('role-schedule-sentence-trigger:saved:timer-detail');
         const detail = screen.findHostByTestId('role-schedule-sentence-trigger:saved:timer-detail-step-io');
         expect(detail?.findAll(node => node.children.includes(warning)).length ?? 0).toBeGreaterThan(0);
+        // Both places show the same line, with the save that brings the new Role in.
+        for (const testID of ['role-schedule-trigger-role-changed', 'role-schedule-trigger:saved:timer-role-changed']) {
+            expect(screen.findHostByTestId(testID)).not.toBeNull();
+            expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
+        }
 
         await screen.update(render({ ...set, armedRolesOutdated: undefined }));
         expect(screen.getTextContent()).not.toContain(warning);
@@ -127,7 +132,7 @@ describe('trigger Runs on', () => {
                 return null;
             }
             await (await renderScreen(<Probe />)).unmount();
-            return custody.current?.description ?? null;
+            return custody.current ? custody.current.description || custody.current.roleChange?.notice : null;
         };
         expect(await read('studio', { outdated: true })).toBe(t('workflows.triggers.custody.olderVersion'));
         expect(await read('studio', {})).toBeNull();
@@ -159,7 +164,7 @@ describe('trigger Runs on', () => {
             '“Review with my Role” and “Check the release”: the Role can’t be used on this computer.',
         ].join('\n'));
         expect(await read('studio', { kept: { ...kept(null), armedRolesOutdated: true }, outdated: true })).toBe(
-            'A Role in this schedule changed. Save the schedule again to use the new version.');
+            t('workflows.triggers.custody.roleChanged'));
         // And for the person's own Agent, or its saved key, that changed since.
         const scope = { serverId: home.home.id, accountId: 'artifact-account' };
         const mine = (updatedAt: number, revision: number) => ({ enabled: true, placements: [{ machineId: 'studio' }],

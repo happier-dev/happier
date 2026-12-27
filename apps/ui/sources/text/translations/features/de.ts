@@ -2130,7 +2130,7 @@ const capabilityNoticeTranslations = {
     'es konnte nicht geprüft werden und wird beim nächsten Start erneut versucht',
     'Das Plugin {name} und seine Tools fehlen', 'Die Plugins konnten nicht geprüft werden, deshalb fehlen ihre Tools in dieser Session. Happier versucht es beim nächsten Start erneut.',
     'sein gespeichertes Secret wurde geändert oder gelöscht. Starte eine neue Session, um ihn zu verwenden',
-    "Deine MCP-Server konnten nicht starten", "sie konnten beim Start nicht gelesen werden", "Projektvariablen und -einrichtung"]),
+    "Happier konnte auf diesem Computer Folgendes nicht laden: {name}.", "sie konnten beim Start nicht gelesen werden", "Projektvariablen und -einrichtung", "Prompts"]),
 } as const;
 
 return { capabilityNoticeTranslations };
@@ -24236,7 +24236,7 @@ const de: WorkflowTriggersCopy = {
         offStateDescription: "Solange die Auslöser aus sind, verwahrt nichts den Zugriff dieses Workflows, also läuft er nicht von selbst. Schalte einen Auslöser ein und speichere, um ihn wieder einzurichten.",
         stepCannotRun: ({ step }: { step: string }) => `Dieser Auslöser lässt sich hier wegen des Schritts „${step}“ nicht einschalten.`,
         olderVersion: "Führt eine ältere Version dieses Workflows oder eines darin enthaltenen aus oder verwendet frühere Einstellungen für seine Aktionen. Speichere diesen Auslöser erneut, um den neuesten Stand zu verwenden.",
-        roleChanged: "Eine Rolle in diesem Zeitplan hat sich geändert. Speichere den Zeitplan erneut, um die neue Version zu nutzen.",
+        roleChanged: "Eine Rolle in diesem Zeitplan hat sich geändert. Er läuft mit der alten Version, bis du ihn erneut speicherst.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: Die Rolle kann auf diesem Computer nicht verwendet werden.`,
         olderAccounts: "Einige KI-Konten oder eigene Agenten dieses Auslösers haben sich seit dem Speichern geändert. Speichere ihn erneut, um sie in ihrem jetzigen Stand zu verwenden.",
         failingSteps: ({ steps }: { steps: string }) => `Weil dieser Computer deine Projekte, Benachrichtigungseinstellungen und Sessions auf anderen Computern nicht öffnen kann, schlagen diese Schritte fehl (${steps}).`,

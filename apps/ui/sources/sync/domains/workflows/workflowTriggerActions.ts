@@ -320,14 +320,17 @@ export async function updateWorkflowTrigger(request: z.input<typeof WorkflowTrig
 /**
  * A schedule can be on while nothing holds what its start needs, so its Run would fail when it is due. This saves such
  * a set as it is through the ordinary trigger save, which has its start held. The person's own press leads here, so
- * nothing more is asked. A set that needs no holding is left alone.
+ * nothing more is asked. A set that needs no holding is left alone, unless a Role changed since it was saved: its start
+ * holds the old one until this same save.
  */
 export async function saveUnheldTriggerSet(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime,
     only?: 'hosted'): Promise<WorkflowTriggerWriteResult | null> {
     // With every trigger off nothing may keep the access, also while the set itself still reads as on.
-    if (!set.enabled || !set.triggers.some(trigger => trigger.enabled) || set.arming || set.project?.sessionPlacement?.kind !== 'preset') return null;
+    if (!set.enabled || !set.triggers.some(trigger => trigger.enabled)) return null;
+    const holdsOldRole = set.armedRolesOutdated && !only;
+    if (!holdsOldRole && (set.arming || set.project?.sessionPlacement?.kind !== 'preset')) return null;
     const preset = await readWorkflowTriggerArmingPreset(set.project, accountLifetime.scope);
-    if (!preset || only && preset.custody !== only) return null;
+    if (!holdsOldRole && (!preset || only && preset.custody !== only)) return null;
     return writeTrigger('workflow.trigger.update', WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: set.automationId,
         expectedRevision: set.revision, patch: { enabled: true } }),
     { project: set.project, enabled: true, preset }, { accountLifetime, confirmed: true });
