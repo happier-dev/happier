@@ -151,7 +151,8 @@ it('reaches the last declared plan source through the real Compare plans sheet b
         const last = reached.rect('last-plan-source');
         const body = reached.rect('modal-card-body-scroll');
         expect(last.top).toBeGreaterThanOrEqual(body.top);
-        expect(last.bottom).toBeLessThanOrEqual(body.bottom);
+        // Chromium scrolls in fractions of a pixel (1/32 here): less than half a pixel isn't cut off.
+        expect(last.bottom).toBeLessThan(body.bottom + 0.5);
         expect(last.receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
