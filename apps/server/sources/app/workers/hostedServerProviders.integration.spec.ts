@@ -23,6 +23,7 @@ import { admitHostedPresetSandbox, findAndClaimStoppedHostedPresetMachineInTx, f
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { admitManagedControl, reportManagedAcquire, submitHomeManagedStopInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDeferred } from '@/testkit/createDeferred';
@@ -339,6 +340,12 @@ async function openServerJourney(name: HostedServerProviderName, options: Readon
 }
 
 it.each(names)('makes a %s server for a Run, signs it in and uses it again for the next one', async name => {
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+    process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://identity.example.test';
+    expect(await setHomeSettings({ actorAccountId: owner.id, write: {
+        expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' },
+    } })).toMatchObject({ status: 'applied' });
     const { web, ssh, preset, onError, startWorker, computers, placed } = await openServerJourney(name);
     const worker = startWorker();
     try {

@@ -46,6 +46,7 @@ import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/au
 import type { HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -2118,7 +2119,10 @@ export function startHostedPresetWorker(options: Readonly<{
             if (enrollment.nativeRegistration && enrollment.nativeRegistrationIntentRevision !== undefined) {
                 if (!nativeExecutor) throw new ManagedMachineError('provider_unavailable');
                 const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
-                const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+                const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({
+                    env: await readHomeConfigEnv(),
+                    continuityStore,
+                });
                 if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
                 await runHostedGuestBootstrap({
                     executor: nativeExecutor, service, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },

@@ -25,6 +25,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { auth } from '@/app/auth/auth';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { beginHostedSandboxLeaseInTx, readHomeProviderUsageInTx, reserveHostedSandboxLease, settleHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
@@ -497,6 +498,15 @@ it.each([
 it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reachUrl = 'https://reach.example.test';
+        let enrollmentHomeTarget: unknown;
+        if (scenario === 'consented') {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+            delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+            expect(await setHomeSettings({ actorAccountId: owner.id, write: {
+                expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: reachUrl },
+            } })).toMatchObject({ status: 'applied' });
+        }
         const resourceId = randomUUID();
         const presetId = randomUUID();
         const secret = 'e2b_hosted_worker_secret';
@@ -715,6 +725,10 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 const { process } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
                 let stdout: string;
                 const command = process.args.join(' ');
+                if (scenario === 'consented' && command.includes('enroll-remote')) {
+                    const stdin = Buffer.from(process.envs.HAPPIER_E2B_STDIN_B64, 'base64').toString('utf8');
+                    enrollmentHomeTarget = JSON.parse(stdin).homeTarget;
+                }
                 if (scenario === 'orphaned-bootstrap') stdout = answerPlatformProbe(command) ?? 'invalid-key';
                 else if (guestHome && command.includes('installation-public-key')) {
                     stdout = (await runGuestNode('./apps/cli/src/index.ts', 'machine', 'installation-public-key', '--format=installation')).stdout.trim();
@@ -1068,6 +1082,10 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             if (scenario === 'consented') {
                 expect(guest.commands).toEqual(['installation-public-key', 'installation-public-key', 'enroll-remote', 'daemon']);
+                expect(enrollmentHomeTarget).toMatchObject({
+                    kind: 'descriptor',
+                    descriptor: { homeServerIdentityId: homeId, endpoints: [{ kind: 'https', url: reachUrl }] },
+                });
                 const machine = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
                 expect(machine).toMatchObject({ active: true, accessClass: 'full', installationId: guest.facts.installationId });
                 expect(run.assignments[0]?.machineId).toBe(machine.id);

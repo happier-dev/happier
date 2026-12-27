@@ -4,6 +4,7 @@ import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/ma
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
@@ -11,7 +12,10 @@ import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 /** The Home's own identity and the address at which its computers reach it. */
 export async function readHostedHomeAddress(env: NodeJS.ProcessEnv) {
     const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({
+        env: await readHomeConfigEnv(env),
+        continuityStore,
+    });
     const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
     if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
     return { descriptor, applicationUrl };

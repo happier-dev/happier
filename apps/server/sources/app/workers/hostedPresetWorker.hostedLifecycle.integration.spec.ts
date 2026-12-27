@@ -23,6 +23,7 @@ import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -1318,13 +1319,24 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         const isPackage = (url: string) => new URL(url).pathname.startsWith('/v1/runtime/guest-cli/payloads/');
 
         it('gets the Home\'s Happier before it is stopped, on the included hours it already held', async () => {
-            const computer = await createQuietComputer();
+            const reachUrl = 'https://reach.example.test';
+            const payloadOrigins: string[] = [];
+            const computer = await createQuietComputer({ answer: async (url, _init, next) => {
+                if (isPackage(url)) payloadOrigins.push(new URL(url).origin);
+                return await next();
+            } });
             try {
+                const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+                delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+                expect(await setHomeSettings({ actorAccountId: owner.id, write: {
+                    expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: reachUrl },
+                } })).toMatchObject({ status: 'applied' });
                 const { expiresAt } = await computer.lease();
                 await computer.becomeQuiet();
                 await vi.waitFor(() => expect(computer.sandbox.state, computer.said()).toBe('paused'), { timeout: 20_000 });
                 await computer.worker.settled();
                 expect(computer.said()).toBe('');
+                expect(payloadOrigins).toEqual([reachUrl]);
                 expect(computer.restarts()).toHaveLength(1);
                 expect(computer.restarts()[0]).not.toContain('service');
                 expect(await computer.lease()).toMatchObject({ status: 'hibernated', expiresAt });
