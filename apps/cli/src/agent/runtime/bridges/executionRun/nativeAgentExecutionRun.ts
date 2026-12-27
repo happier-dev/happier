@@ -639,7 +639,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             if (selectedMcp.status === 'fulfilled') managedMcp = selectedMcp.value;
             if (selectedSkills.status === 'rejected') throw selectedSkills.reason;
             runnerSkills = selectedSkills.value;
-            const skillFailure = readRequiredRunSkillFailure(runnerSkills, params.capabilitySelection);
+            const skillFailure = readRequiredRunSkillFailure(runnerSkills, params.capabilitySelection, params.start.reopeningRetainedRun);
             if (skillFailure) {
                 throw createExecutionRunCodedError(skillFailure, `Detached Run skill preparation failed: ${skillFailure}.`);
             }

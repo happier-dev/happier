@@ -15100,6 +15100,7 @@ export async function startDaemonSessionControlRuntime(
                 bootstrap, signal, isCurrent, runId: attached?.runId, admittedSource, directory, agentId,
                 lifecycle: demand.kind === 'selected_skills' ? demand.lifecycle : undefined,
                 accountChangesCursor: demand.kind === 'selected_skills' ? demand.accountChangesCursor : undefined,
+                reopeningRetainedRun: attached?.reopeningRetainedRun,
                 ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                 ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
               }));

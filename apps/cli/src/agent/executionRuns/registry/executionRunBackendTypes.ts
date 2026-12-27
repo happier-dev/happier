@@ -1,4 +1,6 @@
 export type ExecutionRunBackendStartContext = Readonly<{
+  /** The Run was previously admitted. A fresh Run with a provider session handle does not set this. */
+  reopeningRetainedRun?: true;
   cwd?: string;
   capabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   allowedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['allowedTools'];

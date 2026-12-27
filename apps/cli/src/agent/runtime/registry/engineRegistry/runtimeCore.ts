@@ -836,6 +836,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                                     ? { capabilitySelection: options.start.capabilitySelection }
                                                     : {}),
                                                 ...(options.projectContext ? { projectContext: options.projectContext } : {}),
+                                                ...(options.start?.reopeningRetainedRun ? { reopeningRetainedRun: true } : {}),
                                                 runId: runScope.runId,
                                                 ...(runScope.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                                 ...(runScope.requesterAccountId ? { requesterAccountId: runScope.requesterAccountId } : {}),

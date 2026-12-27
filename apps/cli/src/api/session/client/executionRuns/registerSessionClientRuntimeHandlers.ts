@@ -710,6 +710,7 @@ export function registerSessionClientRuntimeHandlers(
                         agentId: request.agentId,
                         directory: request.cwd,
                         skills: readAdmittedSkills,
+                        ...(readAdmittedSkills && request.reopeningRetainedRun ? { reopeningRetainedRun: true } : {}),
                         ...(admittedMcpOccurrence ? { executionRunOccurrenceId: admittedMcpOccurrence.occurrenceId } : {}),
                         ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
                         ...(request.projectContext ? { projectContext: request.projectContext } : {}),
@@ -900,7 +901,7 @@ export function registerSessionClientRuntimeHandlers(
                         isCurrent: () => request.isCurrent() && !request.signal.aborted,
                     }) : null;
                 if (runSkills) {
-                    const failure = readRequiredRunSkillFailure(runSkills, request.capabilitySelection);
+                    const failure = readRequiredRunSkillFailure(runSkills, request.capabilitySelection, request.reopeningRetainedRun);
                     if (failure) throw new PluginError({ code: failure, message: 'Run skill preparation was refused' });
                     await publishRunnerSkillNotice(parentSessionForTools, runSkills);
                 }

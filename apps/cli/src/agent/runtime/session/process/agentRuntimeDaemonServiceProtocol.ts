@@ -206,6 +206,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
     capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilitySelectionV1Schema)),
     projectContext: z.optional(asHostProtocolZod(ProjectSessionDefaultsContextSelectionV1Schema)),
     skills: z.boolean(),
+    reopeningRetainedRun: z.optional(z.literal(true)),
   }).check(z.refine(demand => demand.skills || demand.executionRunOccurrenceId !== undefined,
     { message: 'Attached Run demand requires MCP or Skills' })),
   SelectedSkillReadDemandSchema,

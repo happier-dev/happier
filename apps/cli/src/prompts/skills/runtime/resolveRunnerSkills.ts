@@ -68,6 +68,8 @@ export type RunnerSkillsResult = Readonly<{
     /** The Project this preparation took from the Session; absent when the caller named one. */
     inheritedProject?: QualifiedProjectKeyV1 }>;
   selectedIds?: readonly string[];
+  /** Absent content is omitted from the plan. Runs can still require those selected IDs. */
+  missingSelectedIds?: ReadonlySet<string>;
   appliedSelection?: import('@happier-dev/protocol/reach/sessionCapabilitySelectionV1').SessionSkillSelectionV1;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
@@ -147,14 +149,16 @@ export function readExplicitRunSkillIds(selection: ResolveRunnerSkillsInput['cap
 }
 
 export function readRequiredRunSkillFailure(
-  result: RunnerSkillsResult, selection: ResolveRunnerSkillsInput['capabilitySelection'],
+  result: RunnerSkillsResult, selection: ResolveRunnerSkillsInput['capabilitySelection'], reopeningRetainedRun = false,
 ): string | undefined {
   if (result.unavailableReason === 'requester_account_context_unavailable' || result.unavailableReason === 'skill_rules_changed') {
     return result.unavailableReason;
   }
   const included = readExplicitRunSkillIds(selection);
   if (!included.length) return undefined;
-  return result.unavailableReason ?? result.plan.items.find(item => included.includes(item.skillId) && item.state === 'unavailable')?.reason;
+  return result.unavailableReason
+    ?? result.plan.items.find(item => included.includes(item.skillId) && item.state === 'unavailable')?.reason
+    ?? (!reopeningRetainedRun && included.some(id => result.missingSelectedIds?.has(id)) ? 'content_unreadable' : undefined);
 }
 
 /** Plans the selected Skills and puts their folder on this Machine, whoever's library they come from. */
@@ -173,11 +177,11 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
   detached: boolean;
   reach?: RunnerSkillsResult['reach'];
 }>, transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
-  const found = reach ? { reach } : {};
   const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
-  const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
+  const { plan, contents, nativeSkills, missingSelectedIds } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
     purpose: lifecycle, agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
     additionalProjectDirectories, home: input.home, assertCurrent: current }));
+  const found = { ...(reach ? { reach } : {}), ...(missingSelectedIds.size ? { missingSelectedIds } : {}) };
   await current();
   if (nativeSkills === null) return { ...found, selectedIds, plan, indexItems: [] };
   // Startup can deliver readable items, but a failed live read cannot withdraw the retained folder's content.

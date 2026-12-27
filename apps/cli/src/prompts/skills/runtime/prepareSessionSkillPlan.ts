@@ -129,9 +129,14 @@ export async function prepareSessionSkillPlan(input: Readonly<{
     const item = { ...content.frontmatter, skillId: skill.skillId, description: content.frontmatter.description ?? '', digest: content.digest };
     items.push(item); contents.set(item.skillId, { item, body: content.body });
   }
+  if (input.pluginSkills) {
+    for (const item of input.selected.items) {
+      if (item.selected && isPluginSkillIdV1(item.id) && !contents.has(item.id)) missing.add(item.id);
+    }
+  }
   await input.assertCurrent();
   const plan = resolveSessionSkillPlanV1({ items, selected: input.selected.items, excludeNativeSkillNames: input.selected.excludeNativeSkillNames,
     agentSkills: input.agentSkills, agentHasActionChannel: input.agentHasActionChannel, nativeSkills: nativeSkills ?? { status: 'ok', names: [] } });
   for (const item of plan.items) if (unreadable.has(item.skillId)) { item.state = 'unavailable'; item.reason = 'content_unreadable'; }
-  return { plan, contents, nativeSkills };
+  return { plan, contents, nativeSkills, missingSelectedIds: missing };
 }

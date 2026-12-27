@@ -850,6 +850,9 @@ An exact Artifact read confirming absence makes retained skill rules and Session
 includes inert: the deleted skill is not delivered and emits no load warning.
 Read failures and malformed existing content remain unavailable; a readable
 Artifact title supplies the warning's name when its skill content cannot be read.
+A fresh Run refuses a confirmed missing Skill that the requester explicitly
+included, even when it opens an existing provider session. Reopening an already
+admitted Run skips the missing Skill and still reports actual preparation failures.
 The synchronizer waits for a settled turn and uses P3's `reapplySessionSkills` for declared library-skill
 live reload. Native-skill overlay changes and MCP changes use the daemon's existing
 restart-with-resume owner with reason `capability_selection_change` and

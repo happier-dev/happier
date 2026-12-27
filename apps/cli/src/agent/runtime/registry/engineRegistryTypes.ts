@@ -55,6 +55,7 @@ export type NativeAgentSessionRunToolBindingRequest = Readonly<{
     /** Account of the person whose admitted start created this Run; absent when the Run has no recorded requester. */
     requesterAccountId?: string;
     unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
+    reopeningRetainedRun?: ExecutionRunBackendStartContext['reopeningRetainedRun'];
     /** Exact selection admitted for this child Run, never inferred from the parent Session. */
     capabilitySelection?: NonNullable<ExecutionRunBackendStartContext>['capabilitySelection'];
     /** Exact admitted Project association; resource preparation must not infer it from cwd. */

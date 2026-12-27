@@ -2763,7 +2763,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         : {}),
       ...(connectedServices !== undefined ? { connectedServices } : {}),
       ...(environment ? { secretReferenceEnvironment: environment.values, broughtPreset: environment.launchProfile } : {}),
-      start: { ...resumeOptions.start, ...opts.start },
+      start: { ...resumeOptions.start, ...opts.start, reopeningRetainedRun: true },
     });
     const launch = opts.projectLaunchContext;
     const resolveAccountSettingsSnapshot = opts.resolveAccountSettingsSnapshot;

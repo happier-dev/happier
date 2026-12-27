@@ -7,6 +7,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { projectAccountRowReadResponse } from '@/testkit/http/projectAccountRows';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
     AgentRuntime, AgentConversationOpener, AgentExecutionRunOpenRequest, AgentSessionSendRequest,
@@ -601,16 +604,25 @@ it('records an indexed skill in the starter\'s Account through the detached Run 
         }
     }));
 
+const removedPluginSkillId = pluginSkillIdV1({ pluginId: 'fixtures.tools', localId: 'removed' });
+
 it.each([
     ['refuses an explicitly selected skill whose admitted Artifact content is unavailable',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false],
-    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false],
-    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true, false],
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false, undefined],
+    ['refuses an explicitly selected skill whose Artifact was deleted',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false, false, 'artifact'],
+    ['reopens after its explicitly selected Skill Artifact is deleted',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), undefined, 1, false, false, 'artifact-on-resume'],
+    ['refuses an explicitly selected skill no longer supplied by its plugin',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: [removedPluginSkillId] } }), 'content_unreadable', 0, false, false, 'plugin'],
+    ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false, false, undefined],
+    ['keeps a deleted Skill selected by a rule as best effort', undefined, undefined, 1, false, false, 'artifact'],
+    ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true, false, undefined],
     ['refuses when native delivery rejects an explicitly selected skill',
-        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true],
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true, undefined],
     ['reports refused native delivery of an automatic skill and starts',
-        undefined, undefined, 1, false, true],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal) => {
+        undefined, undefined, 1, false, true, undefined],
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal, missingContent) => {
     if (nativeRefusal) {
         const directory = await createTempDir('happier-detached-skill-native-');
         const store = createSkillStore({ happyHomeDir: directory });
@@ -645,7 +657,7 @@ it.each([
         scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
         promptLibraryCatalog: { status: 'ready', diagnostics: [], rows: [{ revision: 1,
-            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: 'library',
+            record: { key: 'skill-rules', value: { v: 1, rules: [{ id: 'library-on', skillId: missingContent === 'plugin' ? removedPluginSkillId : 'library',
                 target: withdrawRules ? { t: 'project', projectKey: projectRef.projectKey } : { t: 'allMachines' },
                 enabled: true, createdAt: 1, updatedAt: 1 }] } } }], tombstones: [] } };
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot,
@@ -655,16 +667,14 @@ it.each([
         if (request?.mcpServerCatalog) mcpDemands++;
         return snapshot;
     }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
-    // Artifact persistence is the actual selected-skill boundary. Its rejection
-    // leaves the resolved item unavailable without substituting a Session owner.
-    let skillReadable: boolean = nativeRefusal;
+    let skillReadable: boolean = nativeRefusal || missingContent === 'artifact-on-resume';
     const skillMd = '---\nname: library\ndescription: The chosen skill.\n---\nChosen skill body';
     const artifact = { id: 'library', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'library', bundleSchemaId: 'skills.skill_md_v1' }),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: [
             { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillMd).toString('base64') },
         ] }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    let artifactReads = 0;
+    let skillReads = 0;
     const mcpDemandsWhenReadingSkill: number[] = [];
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         const { pathname } = new URL(url);
@@ -673,16 +683,23 @@ it.each([
         if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return projectAccountRowReadResponse([
             { key: organizationKey, revision: 1, content: { t: 'plain', v: { key: organizationKey, value: { label: 'Skill Project' } } } },
         ], body);
-        if (pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
-        artifactReads += 1;
+        const isPluginRead = pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+        if (!isPluginRead && pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Home post: ${pathname}`);
+        skillReads += 1;
         mcpDemandsWhenReadingSkill.push(mcpDemands);
+        if (isPluginRead) return { status: 200, data: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+            availabilityCursor: 1, inventoryComplete: true, releases: [], snapshots: [],
+        }) };
         if (withdrawRules) {
             await operationContext.commitPromptLibraryCatalog({ expectedSettingsVersion: 1, catalog: {
                 status: 'ready', diagnostics: [], tombstones: [],
                 rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [] } } }],
             } });
-        } else if (!skillReadable) throw new Error('artifact boundary unavailable');
-        return { status: 200, data: { items: [{ artifactId: 'library', ok: true, artifact, recipientCensus: null }] } };
+        } else if (!skillReadable) {
+            if (missingContent === 'artifact' || missingContent === 'artifact-on-resume') return artifactReadResponse(body, () => null);
+            throw new Error('artifact boundary unavailable');
+        }
+        return artifactReadResponse(body, id => id === artifact.id ? artifact : null);
     });
     const homeReads = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(url);
@@ -723,18 +740,21 @@ it.each([
         } satisfies AgentExecutionRunConversationRuntimeV1;
     } };
     const agent = readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId);
-    const openRun = () => createNativeAgentExecutionRunHostRuntime({
-        runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
-        openRun: native.openRun, lease, supportsResume: true,
-        services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
-        options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
-        createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
-            permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
-            directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
-            ...(capabilitySelection ? { capabilitySelection } : {}),
-            ...(withdrawRules ? { projectContext: { projectRef } } : {}), agent,
-        }),
-    });
+    const openRun = (reopeningRetainedRun?: true) => {
+        const start = { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable', reopeningRetainedRun } as const;
+        return createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
+            openRun: native.openRun, lease, supportsResume: true,
+            services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
+            options: { cwd: detachedMcpProjectCwd, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start },
+            createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start,
+                permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
+                directory: detachedMcpProjectCwd, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot,
+                ...(capabilitySelection ? { capabilitySelection } : {}),
+                ...(withdrawRules ? { projectContext: { projectRef } } : {}), agent,
+            }),
+        });
+    };
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     const host = openRun();
     const reopened: ReturnType<typeof openRun>[] = [];
@@ -743,7 +763,7 @@ it.each([
         if (expectedCode) await expect(provision).rejects.toMatchObject({ code: expectedCode });
         else await expect(provision).resolves.toMatchObject({ runtimeId: runId });
         expect(opens).toHaveLength(expectedOpens);
-        expect(artifactReads).toBe(1);
+        expect(skillReads).toBe(1);
         if (!withdrawRules) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
         if (nativeRefusal) {
             expect(opens[0]?.skills?.items).toContainEqual(expect.objectContaining({ skillId: 'library' }));
@@ -751,20 +771,34 @@ it.each([
                 expect.objectContaining({ runId, code: 'launch_path_unsupported', phase: 'open' }));
             return;
         }
-        if (!expectedCode || withdrawRules) return;
-        const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
+        const attemptOpen = async (readable: boolean, resumeRuntimeId?: string, reopeningRetainedRun?: true) => {
             skillReadable = readable;
-            const next = openRun();
+            const next = openRun(reopeningRetainedRun);
             reopened.push(next);
-            return await next.provisionRuntime({ initialPrompt: 'Read the admitted library skill.', ...(resumeRuntimeId ? { resumeRuntimeId } : {}) });
+            return await next.provisionRuntime(resumeRuntimeId
+                ? { resumeRuntimeId }
+                : { initialPrompt: 'Read the admitted library skill.' });
         };
+        if (missingContent === 'artifact-on-resume') {
+            expect(opens[0]).toMatchObject({ kind: 'create', input: { text: expect.stringContaining('The chosen skill.') } });
+            await host.dispose();
+            await expect(attemptOpen(false, 'native-library-run', true)).resolves.toMatchObject({ runtimeId: runId });
+            expect(opens).toMatchObject([{ kind: 'create' }, { kind: 'resume', checkpointId: 'native-library-run' }]);
+            return;
+        }
+        if (missingContent === 'artifact' && expectedCode) {
+            // A new Run can open an existing provider session, but still needs to admit its explicit Skills.
+            await expect(attemptOpen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
+            expect(opens).toHaveLength(0);
+        }
+        if (!expectedCode || withdrawRules || missingContent) return;
         // The same choice starts once the skill can be read.
-        await expect(reopen(true)).resolves.toMatchObject({ runtimeId: runId });
+        await expect(attemptOpen(true)).resolves.toMatchObject({ runtimeId: runId });
         expect(opens.map(request => request.kind)).toEqual(['create']);
         // A later reopen refuses again before the agent opens, then works when the skill returns.
-        await expect(reopen(false, 'native-library-run')).rejects.toMatchObject({ code: expectedCode });
+        await expect(attemptOpen(false, 'native-library-run', true)).rejects.toMatchObject({ code: expectedCode });
         expect(opens).toHaveLength(1);
-        await reopen(true, 'native-library-run');
+        await attemptOpen(true, 'native-library-run', true);
         expect(opens.map(request => request.kind)).toEqual(['create', 'resume']);
     } finally {
         for (const next of reopened) await next.dispose();
