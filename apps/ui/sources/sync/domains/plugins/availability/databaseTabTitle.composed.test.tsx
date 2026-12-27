@@ -10,16 +10,24 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiExecuteActionRequestV1Schema, type PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/hostApiRequests';
+import { PluginAvailabilityActionHttpPathsV1, PluginMachineMaterializationV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installHostResourceWatchSocket } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
-import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProviders';
+import { renderWithAppProviders, runWithReactScheduler } from '@/dev/testkit/render/renderWithAppProviders';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 
@@ -29,9 +37,11 @@ const INSTALLATION_ID = 'database-installation';
 const SERVER_IDENTITY = 'srv_database_tabs';
 /** The account harness's signed-in Account. */
 const ACCOUNT_ID = 'account-a';
+const PAIRING_ACCOUNT_ID = 'database-pairing-account';
 
 const packaged = vi.hoisted(() => ({
     files: [] as Uint8Array[],
+    useProjectionSocket: false,
     hostModules: new Set<string>(),
     machineRpc: vi.fn<(request: Readonly<{ method: string; payload: unknown }>) => unknown>(),
 }));
@@ -98,11 +108,11 @@ vi.mock('expo-file-system', () => ({ File: class {
 // Expo is the platform URL boundary; the workspace hosts every route below it.
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => route.pathname,
     params: () => ({}), segments: () => route.pathname.split('/').filter(Boolean) }).module);
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     const { createPluginArtifactTransferBoundary, isPluginArtifactTransferRpc } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
     let artifacts: ReturnType<typeof createPluginArtifactTransferBoundary> | undefined;
-    return createServerScopedMachineRpcBoundaryMock(async input => {
+    const boundary = createServerScopedMachineRpcBoundaryMock(async input => {
         if (!isPluginArtifactTransferRpc(input.method)) return packaged.machineRpc(input);
         artifacts ??= createPluginArtifactTransferBoundary(request => packaged.machineRpc(request), {
             homeId: SERVER_IDENTITY,
@@ -110,6 +120,15 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         });
         return artifacts.request(input);
     });
+    const machineRpc: typeof boundary.machineRpcWithServerScope = async <R, A>(input: Parameters<typeof boundary.machineRpcWithServerScope<R, A>>[0]) => {
+        if (packaged.useProjectionSocket && (input.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            || input.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)) {
+            const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
+            return actual.machineRpcWithServerScope<R, A>(input);
+        }
+        return boundary.machineRpcWithServerScope<R, A>(input);
+    };
+    return { machineRpcWithServerScope: machineRpc };
 });
 
 const account = createProviderSettingsAccountHarness();
@@ -145,6 +164,7 @@ let resourceSocket: ReturnType<typeof installHostResourceWatchSocket> | undefine
 afterEach(async () => {
     resourceSocket?.mockRestore();
     resourceSocket = undefined;
+    packaged.useProjectionSocket = false;
     packaged.machineRpc.mockReset();
     await account.reset();
 });
@@ -180,17 +200,20 @@ function answerAction(localId: string, _input: unknown, databases: readonly Data
 }
 
 /** One daemon that knows these databases; `hold` keeps one unanswered, as a page still loading sees it. */
-async function serveDatabases(databases: readonly DatabaseDescriptorV1[]) {
+async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundledInstallation = false) {
     const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const { encodeBase64 } = await import('@/encryption/base64');
     const { createHash } = await import('node:crypto');
-    const sourceCustody = { kind: 'development' as const, registeredRootId: 'database-source-root' };
+    const sourceCustody = bundledInstallation
+        ? { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'database-daemon-build' } }
+        : { kind: 'development' as const, registeredRootId: 'database-source-root' };
     const executionOrigin = { serverIdentityId: SERVER_IDENTITY, sourceRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody } };
     const declaration = await (BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0] as unknown as { loadDeclaration(): Promise<{ entriesById: Record<string, object>; pluginVersion: string;
         normalizedManifest: { contributes: { actions: readonly { id: string; title: unknown; scopes: unknown; surfaces: unknown; dangerLevel: unknown; confirmation?: unknown; execution?: { target?: string } }[] } } }> }).loadDeclaration();
     const wire = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
         installedPackagesById: { [PLUGIN_ID]: { id: PLUGIN_ID, displayName: 'Database Workbench', version: declaration.pluginVersion, enabled: true,
-            source: { kind: 'localPath', locator: sourceCustody.registeredRootId }, occurrenceId: 'database-install', executionOrigin, sourceCustody,
+            source: sourceCustody.kind === 'bundled_first_party' ? { kind: 'bundled', locator: PLUGIN_ID } : { kind: 'localPath', locator: sourceCustody.registeredRootId },
+            occurrenceId: 'database-install', executionOrigin, sourceCustody,
             declaresContributionPoints: false } },
         resourcesById: { [`${PLUGIN_ID}/${DATABASE_CONNECTION_RESOURCE_ID_V1}`]: { id: DATABASE_CONNECTION_RESOURCE_ID_V1, pluginId: PLUGIN_ID,
             occurrenceId: 'database-install', executionOrigin, resourceKind: 'config', scope: 'surface', execution: { target: 'daemon' }, contentType: 'application/json' } },
@@ -242,7 +265,7 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[]) {
             return result;
         },
     });
-    resourceSocket = installHostResourceWatchSocket(resource => {
+    if (!bundledInstallation) resourceSocket = installHostResourceWatchSocket(resource => {
         const { label, page } = pageFor(resource);
         const pending = held.get(label);
         return { actionId: ACTION_INVOKE_ACTION_ID_V1, digest: () => page.digest, holdOpen: Boolean(pending),
@@ -282,6 +305,96 @@ async function signIn() {
     return scope;
 }
 
+async function signInBeforePairing() {
+    const bundled = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
+    const materialization = PluginMachineMaterializationV1Schema.parse({
+        pluginId: PLUGIN_ID, version: bundled.pluginVersion, machineId: MACHINE_ID, serverIdentityId: SERVER_IDENTITY,
+        materializationId: 'database-install', sourceClass: 'bundledFirstParty', portableRelease: false,
+        enabled: true, trustState: 'trusted', observedAt: Date.now(), uiArtifacts: [],
+    });
+    const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    const machine = createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey,
+        active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
+    const secret = new Uint8Array(32).fill(93);
+    let paired = false;
+    const hint = { pluginDomain: 'availability' as const, pluginId: PLUGIN_ID };
+    const change = { cursor: 1, kind: 'pluginDomain' as const, entityId: buildPluginDomainAccountChangeEntityId(hint), hint, changedAt: Date.now() };
+    await account.restore({ accountId: PAIRING_ACCOUNT_ID, currentAccount: true, e2eeSecret: secret,
+        features: createRootLayoutFeaturesResponse({ features: {
+            plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
+            machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+        } }), serverIdentityId: SERVER_IDENTITY,
+        httpAnswers: {
+            [`POST ${PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']}`]: {
+                select: () => {
+                    const cursor = paired ? 2 : 1;
+                    return { body: { availabilityCursor: cursor, inventoryComplete: true, releases: [],
+                        snapshots: paired ? [{ serverIdentityId: SERVER_IDENTITY, machineId: MACHINE_ID, materializations: [materialization] }] : [] } };
+                },
+            },
+            '/v1/machines': { body: [] },
+            '/v2/changes': { select: (_input, request) => ({ body: {
+                changes: paired && Number(new URL(request.url).searchParams.get('after')) < change.cursor ? [change] : [],
+                nextCursor: paired ? change.cursor : 0,
+            } }) },
+        },
+    });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    return { scope, async pair(socket: import('socket.io-client').Socket) {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const writer = await Encryption.create(secret);
+        const key = writer.getContentPrivateKey();
+        const dataEncryptionKey = encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
+        await writer.initializeMachines(new Map([[MACHINE_ID, key]]));
+        const cipher = writer.getMachineEncryption(MACHINE_ID)!;
+        let described = false;
+        const emitWithAck = socket.emitWithAck.bind(socket);
+        const timeout = vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+        const ack = vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return emitWithAck(event, payload);
+            const rpc = payload as SocketRpcRequestPayload;
+            expect(rpc.method.startsWith(`${MACHINE_ID}:`)).toBe(true);
+            const method = rpc.method.slice(MACHINE_ID.length + 1);
+            const content = { mode: 'e2ee' as const, cipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, rpc.params, rpc.method);
+            const first = !described && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+            if (first) described = true;
+            const result = await packaged.machineRpc({ method, payload: request.params });
+            if (first) return { ok: false, error: 'Machine relay unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId, rpc.responseContentVersion) };
+        });
+        const now = Date.now();
+        const plain = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: PAIRING_ACCOUNT_ID, machine });
+        const row = { ...plain, storageMode: 'e2ee' as const, dataEncryptionKey,
+            metadata: await cipher.encryptMetadata(machine.metadata!),
+            daemonState: await cipher.encryptDaemonState(machine.daemonState!),
+            keyBasis: { dataEncryptionKey, metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
+            access: { ...plain.access, resourceMode: 'e2ee' as const },
+            active: false, activeAt: now, updatedAt: now, createdAt: now, presenceProtocolVersion: 1 as const,
+        };
+        let latest = row;
+        account.home.answer(scope.serverId, '/v1/machines', { select: () => ({ body: [latest] }) });
+        account.home.answer(scope.serverId, 'POST /v1/machines/read-batch', { select: async input =>
+            ({ body: await createMachineReadBatchResponseFixture(input, id => id === MACHINE_ID ? latest : null).json() }) });
+        deliverServerSocketUpdate(socket, { id: 'database-machine-registered', seq: 2, createdAt: now,
+            body: { ...row, t: 'new-machine', machineId: MACHINE_ID } });
+        function announceOnline(reportMaterialization = true) {
+            latest = { ...row, active: true, activeAt: Date.now() };
+            const activity = { type: 'machine-activity', id: MACHINE_ID,
+                active: true, activeAt: latest.activeAt, reconnected: true };
+            for (const listener of socket.listeners('ephemeral')) listener(activity);
+            for (const listener of socket.listenersAny()) listener('ephemeral', activity);
+            if (!reportMaterialization) return;
+            paired = true;
+            deliverServerSocketUpdate(socket, { id: 'database-materialization-reported', seq: change.cursor, createdAt: Date.now(),
+                body: { t: 'account-change', changeKinds: ['pluginDomain'], entityIds: [change.entityId],
+                    rows: { v: 1, after: 0, page: { changes: [change], nextCursor: change.cursor } } } });
+        }
+        return { announceOnline, restoreSocket: () => { ack.mockRestore(); timeout.mockRestore(); } };
+    } };
+}
+
 const hrefFor = (serverId: string, descriptor: DatabaseDescriptorV1, place = '') => buildPluginAppPageRoutePath({ pluginId: PLUGIN_ID, localId: 'database-workbench',
     subPath: encodeWorkbenchRootSubPath(descriptor.target, { engine: descriptor.engine, label: descriptor.label, origin: 'web' }) + place, view: null,
     machine: { serverId, machineId: MACHINE_ID, installationId: INSTALLATION_ID } });
@@ -297,7 +410,7 @@ function WorkspaceSceneTab({ tab, focused, navigation }: Readonly<{
     const { subPath } = tab.target.params;
     return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={`/${tab.id}/${String(subPath)}`} focused={focused}
         visible={focused} phone={false} navigation={navigation.navigationForTab(tab.id)}>
-        <PluginAppPageScreen pluginId={PLUGIN_ID} localId="database-workbench" subPath={Array.isArray(subPath) ? subPath.join('/') : subPath ?? null} />
+        <PluginAppPageScreen pluginId={PLUGIN_ID} localId="database-workbench" subPath={Array.isArray(subPath) ? subPath.join('/') : subPath ?? ''} />
     </DestinationInstanceHost>;
 }
 
@@ -592,5 +705,115 @@ describe('a details tab of the Database rail', () => {
             await host.settle(() => expect(host.row('INV-1'), JSON.stringify([daemon.seen, host.failures(), host.text()]).slice(0, 4000)).toBeDefined());
             expect(host.screen.tree.root.findByType('HostingTitle' as never).props.title).toBe('Build machine');
         } finally { await host.screen.unmount(); }
+    });
+});
+
+describe('the first global Database Connections read', () => {
+    it('recovers the first catalogue read when the newly paired Machine reconnects before a failed projection reply', async () => {
+        packaged.useProjectionSocket = true;
+        const { pair, scope } = await signInBeforePairing();
+        const daemon = await serveDatabases([], true);
+        const firstProjectionRequest = createDeferred<void>();
+        const releaseProjection = createDeferred<void>();
+        const describeMethod = RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE;
+        const answer = packaged.machineRpc.getMockImplementation()!;
+        let released = false;
+        let projectionRequests = 0;
+        packaged.machineRpc.mockImplementation(request => {
+            if (request.method !== describeMethod) return answer(request);
+            projectionRequests++;
+            if (released) return answer(request);
+            firstProjectionRequest.resolve();
+            return releaseProjection.promise.then(() => answer(request));
+        });
+
+        const originModule = await import('@/components/plugins/surfaces/pluginSurfaceExecutionOrigin');
+        const readOrigin = originModule.usePluginSurfaceExecutionOrigin;
+        const hostApiModule = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
+        const createHostApi = hostApiModule.createPluginSurfaceHostApi;
+        let administration: { state: string; loading: boolean; surfaceLoading: boolean } | undefined;
+        const originSpy = vi.spyOn(originModule, 'usePluginSurfaceExecutionOrigin').mockImplementation(params => {
+            const origin = readOrigin(params);
+            if (params.pluginId === PLUGIN_ID && params.enabled && params.entry) {
+                administration = { state: origin.selection.state.kind, loading: origin.selection.loading, surfaceLoading: origin.loading };
+            }
+            return origin;
+        });
+        const catalogue = (request: PluginUiHostApiRequestEnvelopeV1) => {
+            if (request.method !== 'executeAction') return;
+            const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
+            return parsed.success && parsed.data.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
+                ? parsed.data : undefined;
+        };
+        const actions: unknown[] = [];
+        const pending: unknown[] = [];
+        const settlements: unknown[] = [];
+        const hostApiSpy = vi.spyOn(hostApiModule, 'createPluginSurfaceHostApi').mockImplementation(input => {
+            const api = createHostApi({ ...input,
+                refuseRequest(request) {
+                    const action = catalogue(request);
+                    if (action) actions.push({ action, administration });
+                    return input.refuseRequest?.(request);
+                },
+                isConnectionPending(error, request, options) {
+                    const decision = input.isConnectionPending?.(error, request, options) === true;
+                    if (catalogue(request)) pending.push({ decision, error, administration });
+                    return decision;
+                },
+            });
+            const observedApi = Object.create(api) as typeof api;
+            Object.defineProperty(observedApi, 'handleRequest', { value: (...args: Parameters<typeof api.handleRequest>) => {
+                const result = api.handleRequest(...args);
+                if (!catalogue(args[0])) return result;
+                return Promise.resolve(result).then(value => {
+                    settlements.push(hostApiModule.readPluginSurfaceHostApiErrorPayload(value) ?? value);
+                    return value;
+                });
+            } });
+            return observedApi;
+        });
+
+        let workspace: Awaited<ReturnType<typeof openWorkspace>> | undefined;
+        let restoreSocket: (() => void) | undefined;
+        try {
+            workspace = await openWorkspace();
+            const [{ storage }, { isMachineOnline }, { apiSocket }, { readPluginAccountAvailability }] = await Promise.all([
+                import('@/sync/domains/state/storage'),
+                import('@/sync/domains/machines/reachability/machinePresence'),
+                import('@/sync/api/session/apiSocket'),
+                import('./projection'),
+            ]);
+            expect(storage.getState().machines[MACHINE_ID]).toBeUndefined();
+            const homeSocket: import('socket.io-client').Socket = Reflect.get(apiSocket, 'socket');
+            expect(homeSocket.connected).toBe(true);
+            const pairing = await pair(homeSocket);
+            restoreSocket = pairing.restoreSocket;
+            const machine = () => storage.getState().machines[MACHINE_ID];
+            await workspace.settle(() => expect(machine()?.daemonState).toEqual(pluginArtifactTransferDaemonState));
+            await act(async () => { pairing.announceOnline(); });
+            await workspace.settle(() => expect(machine() && isMachineOnline(machine()!)).toBe(true));
+            await workspace.open(buildPluginAppPageRoutePath({ pluginId: PLUGIN_ID, localId: 'database-workbench', subPath: '', view: null, machine: null }));
+            await runWithReactScheduler(() => firstProjectionRequest.promise);
+            await flushHookEffects();
+            expect(settlements).toEqual([]);
+            released = true;
+            // Home's ready announcement can overtake the held ACK for the previous read.
+            await act(async () => { pairing.announceOnline(false); });
+            await act(async () => { releaseProjection.resolve(); });
+            await workspace.settle(() => expect(readPluginAccountAvailability(scope).readMaterializations(PLUGIN_ID))
+                .toMatchObject({ kind: 'available', materializations: [expect.objectContaining({ machineId: MACHINE_ID })] }));
+            const trace = () => JSON.stringify({ actions, pending, settlements, projectionRequests, administration, seen: daemon.seen });
+            await workspace.settle(() => expect(settlements, trace()).toContainEqual({ targets: [], completeness: complete }));
+            expect(actions[0]).toMatchObject({ action: { input: { scope: { kind: 'catalog' } } } });
+            expect(projectionRequests).toBeGreaterThan(1);
+            expect(administration?.state).toBe('selected');
+            expect(settlements).not.toContainEqual(expect.objectContaining({ diagnostics: ['plugin_surface_action_projection_unavailable'] }));
+        } finally {
+            releaseProjection.resolve();
+            await workspace?.screen.unmount();
+            restoreSocket?.();
+            hostApiSpy.mockRestore();
+            originSpy.mockRestore();
+        }
     });
 });
