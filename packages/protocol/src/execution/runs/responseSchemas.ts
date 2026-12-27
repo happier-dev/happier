@@ -466,10 +466,12 @@ export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSche
 
 /**
  * Run state on the Session socket, which the server reads in clear in every
- * Account mode. Turns carry only their witness; results and errors stay on Run reads.
+ * Account mode. Turns carry only their witness; results, errors and Voice's policy
+ * (with the person's own greeting) stay on Run reads, also when an earlier computer sends them.
  */
 export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
   ...ExecutionRunPublicStateSchema.shape,
+  voicePolicy: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   error: z.optional(z.pipe(ExecutionRunErrorSchema, z.transform((error): ExecutionRunError => ({
     code: readSessionRuntimeIssueCode(error.code) ?? error.runtimeIssueV1?.source ?? 'unknown',
     ...(error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(error.runtimeIssueV1) } : {}),

@@ -118,7 +118,7 @@ function projectInputTurnWitness({ result: _result, error: _error, ...witness }:
 
 /** Clear Session socket frames use the Protocol owner's non-content error projection. */
 export function projectExecutionRunSessionUpdateState(run: ExecutionRunPublicState): ExecutionRunSessionUpdateState {
-  const { inputTurns, error, profileId: _profileId, profileSourceCustody: _profileSourceCustody, ...state } = run;
+  const { inputTurns, error, profileId: _profileId, profileSourceCustody: _profileSourceCustody, voicePolicy: _voicePolicy, ...state } = run;
   return { ...state,
     ...(error ? { error: ExecutionRunSessionUpdateStateSchema.shape.error.parse(error) } : {}),
     ...(inputTurns ? { inputTurns: {

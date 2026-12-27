@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunFollowFrontierResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunFollowFrontierResponseSchema, ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -188,6 +188,12 @@ describe('Machine Run get through the shared registered handler', () => {
         expect.soft(projectExecutionRunSessionUpdateState({ ...privateRead.run, error: {
             ...privateRead.run.error!, message: 'Native prose at /private/project', details: { reason: 'unavailable' },
         } }).error).toEqual({ code: 'usage_limit', runtimeIssueV1: recoveryIssue });
+        const voicePolicy = { assistantLanguage: null, welcome: { enabled: true, mode: 'immediate', text: 'Welcome to the private plan' } } as const;
+        const voiceRun = { ...privateRead.run, voicePolicy };
+        expect.soft(JSON.stringify(projectExecutionRunSessionUpdateState(voiceRun))).not.toContain(voicePolicy.welcome.text);
+        // A frame written by an earlier computer is cleaned where Home and App read it.
+        expect.soft(JSON.stringify(ExecutionRunSessionUpdateStateSchema.parse(voiceRun))).not.toContain(voicePolicy.welcome.text);
+        expect(ExecutionRunGetResponseSchema.parse({ run: voiceRun }).run.voicePolicy).toEqual(voicePolicy);
         // Removing the published registration must make this same front door
         // fail, even though the in-process handler remains available.
         published.delete(`machine:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);
