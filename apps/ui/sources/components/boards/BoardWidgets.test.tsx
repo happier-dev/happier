@@ -552,6 +552,35 @@ describe('WorkBoard widgets', () => {
         expect(onOpen).not.toHaveBeenCalled();
     });
 
+    it('offers Undo again for the arrivals a lost save left on the Board', async () => {
+        const agentA = placement(copy('agent-a', NOTES));
+        const agentB = placement(copy('agent-b', NOTES));
+        const b = boardStore(boardWith([]));
+        onTestFinished(b.store.retainView(() => () => {}, 'board:b1'));
+        await b.store.refresh();
+        let lost = true;
+        const dispatch = (intent: WorkBoardIntentV1) => lost && 'ref' in intent && intent.ref.instanceId === 'agent-a'
+            ? Promise.resolve({ status: 'unknown', code: 'board_write_unknown' } as const) : b.store.queue.dispatch(intent);
+        const ownAdds = new Set<string>();
+        const hook = await renderHook(() => {
+            const acknowledged = React.useSyncExternalStore(b.store.subscribe, b.store.getBoards, b.store.getBoards);
+            return useAcknowledgedBoardWidgetArrivals('b1', acknowledged.boards[0] ?? null, ownAdds, dispatch);
+        });
+        const external = createWorkBoardAccountStore(b.persistence.transport, () => true);
+        await external.refresh();
+        for (const placed of [agentA, agentB]) {
+            await external.queue.dispatch({ kind: 'widget_add', boardId: 'b1', ref: placed.ref, instance: placed.instance });
+        }
+        await act(async () => { await b.store.refresh(); });
+        await act(async () => { await hook.getCurrent().undo(); });
+        expect(b.board().widgets?.map(widget => widget.instance.id)).toEqual(['agent-a']);
+        expect(hook.getCurrent().pending.map(widget => widget.instance.id)).toEqual(['agent-a']);
+        lost = false;
+        await act(async () => { await hook.getCurrent().undo(); });
+        expect(b.board().widgets ?? []).toEqual([]);
+        expect(hook.getCurrent().pending).toEqual([]);
+    });
+
     it.each(['rename', 'inputs', 'size', 'frame', 'order', 'position'] as const)(
         'mounted arrival Undo preserves an acknowledged %s edit and removes the untouched arrivals', async (edit) => {
         const mine = placement(copy('mine', CHECKS, 'main'));

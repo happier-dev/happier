@@ -5,6 +5,7 @@ import { captureWorkBoardWidgetMoveV1 } from '@happier-dev/protocol/widgets';
 import { useSessionBoardArrivals } from '@/components/sessions/board/useSessionBoardArrivals';
 
 import { useAcknowledgedWorkBoard } from './useWorkBoards';
+import type { WorkBoardSaveOutcome } from './workBoardSaveQueue';
 
 /**
  * Which acknowledged widgets are arrival news: those that appeared while the Board was on screen
@@ -29,7 +30,7 @@ export function resolveBoardWidgetArrivals(input: Readonly<{
 export function useBoardWidgetArrivals(
     boardId: string,
     ownAdds: ReadonlySet<string>,
-    dispatch: (intent: WorkBoardIntentV1) => Promise<unknown>,
+    dispatch: (intent: WorkBoardIntentV1) => Promise<WorkBoardSaveOutcome>,
 ) {
     const acknowledged = useAcknowledgedWorkBoard(boardId);
     return useAcknowledgedBoardWidgetArrivals(boardId, acknowledged, ownAdds, dispatch);
@@ -39,7 +40,7 @@ export function useAcknowledgedBoardWidgetArrivals(
     boardId: string,
     acknowledged: WorkBoardV1 | null,
     ownAdds: ReadonlySet<string>,
-    dispatch: (intent: WorkBoardIntentV1) => Promise<unknown>,
+    dispatch: (intent: WorkBoardIntentV1) => Promise<WorkBoardSaveOutcome>,
 ) {
     const placements = acknowledged?.widgets;
     const ready = acknowledged !== null;
@@ -71,8 +72,13 @@ export function useAcknowledgedBoardWidgetArrivals(
             return arrival ? [arrival] : [];
         }).sort((left, right) => right.capture.expectedPresentation.nativeIndex - left.capture.expectedPresentation.nativeIndex);
         // Removing from the end preserves the captured indices of the remaining arrivals.
-        for (const { placement, capture } of removals) {
-            await dispatch({ kind: 'widget_remove', boardId, ref: placement.ref, ...capture });
+        for (const [index, { placement, capture }] of removals.entries()) {
+            const outcome = await dispatch({ kind: 'widget_remove', boardId, ref: placement.ref, ...capture });
+            if (outcome.status !== 'unknown') continue;
+            // The save was lost: this copy and those not tried yet are offered again.
+            const left = new Set(removals.slice(index).map(removal => removal.placement.instance.id));
+            setDismissed(previous => new Set([...previous].filter(id => !left.has(id))));
+            return;
         }
     }, [boardId, dismiss, dispatch, pending]);
     return { arrived, pending, dismiss, undo };

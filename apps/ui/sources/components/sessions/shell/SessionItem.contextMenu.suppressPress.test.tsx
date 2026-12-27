@@ -129,6 +129,7 @@ const metadataRequests: Array<{ url: string; patch: ReturnType<typeof SessionMet
 let piMachineRow: ReturnType<typeof createPlainMachineRowFixture> | undefined;
 let machineCensusRow: ReturnType<typeof createPlainMachineRowFixture> | undefined;
 const namedMachineReads: string[][] = [];
+let failNamedMachineReads = false;
 
 async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]) {
     // Test Renderer paints popovers inline. Supply the web frame and window ports without a DOM portal target.
@@ -193,6 +194,7 @@ describe('SessionItem context menu press suppression', () => {
         piMachineRow = undefined;
         machineCensusRow = undefined;
         namedMachineReads.length = 0;
+        failNamedMachineReads = false;
         account = await restoreServerAccountForTest({ serverUrl: 'https://server_a', accountId: 'row-account', request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
 
@@ -210,6 +212,7 @@ describe('SessionItem context menu press suppression', () => {
                     return id === machine.id ? machine : null;
                 });
                 namedMachineReads.push(ids);
+                if (failNamedMachineReads) return Response.json({ error: 'unavailable' }, { status: 503 });
                 return response;
             }
             if (machineCensusRow && url.pathname === '/v1/machines') return Response.json([machineCensusRow]);
@@ -374,6 +377,28 @@ describe('SessionItem context menu press suppression', () => {
         expect(storage.getState().machines[goneId]).toBeUndefined();
         await selection.rerender([...sessions, createSessionFixture({ id: 'unrelated-archived-session', serverId, archivedAt: 1 })]);
         expect(namedMachineReads).toEqual([[runnerId, goneId]]);
+    });
+
+    it('looks a temporary computer up again after a failed read, but not after a certain absence', async () => {
+        const runnerId = 'late-temporary-computer';
+        const goneId = 'gone-temporary-computer';
+        piMachineRow = { ...createPlainMachineRowFixture({ id: runnerId, accountId: 'row-account' }),
+            kind: 'ephemeral_session_runner', active: true, activeAt: Date.now() };
+        const { serverId } = account;
+        const both = [runnerId, goneId].map(machineId => ({ serverId, machineId }));
+        failNamedMachineReads = true;
+        const access = await renderHook((computers: typeof both) => useSessionStopComputers(computers), { initialProps: both });
+        await vi.waitFor(() => expect(namedMachineReads.length).toBeGreaterThan(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(access.getCurrent()).toEqual([null, null]);
+        failNamedMachineReads = false;
+        namedMachineReads.length = 0;
+        await access.rerender([...both]);
+        await vi.waitFor(() => expect(access.getCurrent()[0]).toBe(true));
+        expect(namedMachineReads).toEqual([[runnerId, goneId]]);
+        await access.rerender([...both]);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(namedMachineReads).toHaveLength(1);
     });
 
     it.each(['ios', 'android', 'web'] as const)('shows copy information with developer mode disabled on %s', async (platform) => {

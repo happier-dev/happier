@@ -45,8 +45,11 @@ export function useSessionStopComputers(computers: readonly (StopComputer | null
             ids.push(computer.machineId);
         });
         for (const [serverId, ids] of missing) {
-            fireAndForget(sync.refreshMachines({ serverId, machineIds: ids, reconcileMissing: true }),
-                { tag: 'sessionStopComputer' });
+            fireAndForget(sync.refreshMachines({ serverId, machineIds: ids, reconcileMissing: true }).catch(error => {
+                // A failed read says nothing about the computer; the next opening asks again.
+                for (const id of ids) requested.current?.get(serverId)?.delete(id);
+                throw error;
+            }), { tag: 'sessionStopComputer' });
         }
     }, [computers, access]);
     return access;
