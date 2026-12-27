@@ -541,6 +541,26 @@ describe('Automation event V1 contracts', () => {
       .toBe(false);
   });
 
+  it('round-trips an exact Folder Watch filename filter and selects only that spelling', () => {
+    const decomposed = 'cafe\u0301.pdf';
+    const composed = 'caf\u00e9.pdf';
+    const stored = JSON.stringify({
+      v: 1,
+      sourceInstanceId: 'folder:inbox',
+      sourceConfig: { v: 1, machineId: 'machine-1', directoryPath: '/work/inbox' },
+      displayLabel: 'Inbox',
+      filter: { v: 1, all: [{ op: 'eq', field: '/relativePath', value: decomposed }] },
+      maximumObservationAgeMs: null,
+    });
+    const definition = AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(JSON.parse(stored));
+    expect(definition.filter?.all).toEqual([{ op: 'eq', field: '/relativePath', value: decomposed }]);
+    const arrivals = [composed, decomposed].map(relativePath => ({
+      relativePath, sizeBytes: 42, arrivedAt: 10, sourceInstanceId: definition.sourceInstanceId,
+    }));
+    expect(arrivals.filter(payload => evaluateAutomationEventFilterV1(definition.filter, payload)))
+      .toEqual([arrivals[1]]);
+  });
+
   it('admits declared array membership with the item schema and matches exact members', () => {
     const payloadSchema: PluginJsonSchemaV2 = {
       type: 'object',
