@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { executeCommandPaletteAction, executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { executeCommandPaletteAction, executeCommandPaletteKeyboardCommand, isPaletteActionShortcutAvailable, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import type { Command } from './types';
 
 describe('mounted command palette Actions', () => {
@@ -42,6 +42,7 @@ describe('mounted command palette Actions', () => {
             { id: 'session.action:ui.session.rename', title: 'Rename', action: () => { invoked = 'rename'; } }];
         const release = registerCommandPaletteActionCatalog(() => commands);
         try {
+            expect(isPaletteActionShortcutAvailable('action:ui.voice_global.reset')).toBe(true);
             expect(executeCommandPaletteKeyboardCommand('action:ui.voice_global.reset')).toBe('handled');
             await Promise.resolve();
             expect(invoked).toBe('voice');
@@ -49,6 +50,8 @@ describe('mounted command palette Actions', () => {
             await Promise.resolve();
             expect(invoked).toBe('rename');
             commands = [];
+            expect(isPaletteActionShortcutAvailable('action:ui.voice_global.reset')).toBe(false);
+            expect(executeCommandPaletteKeyboardCommand('action:ui.voice_global.reset')).toBe('pass');
             expect(executeCommandPaletteKeyboardCommand('session.action:ui.session.rename')).toBe('pass');
         } finally { release(); }
     });

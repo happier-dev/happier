@@ -62,7 +62,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildCommandPaletteCommands, type FileViewCommandControls, type PetCommandControls } from './buildCommandPaletteCommands';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { executeCommandPaletteKeyboardCommand, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
+import { executeCommandPaletteKeyboardCommand, isPaletteActionShortcutAvailable, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
 import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
@@ -743,6 +743,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>
             <KeyboardShortcutProvider
                 handlers={keyboardHandlers}
+                isPaletteActionAvailable={isPaletteActionShortcutAvailable}
                 nativeDeliveryAvailable={keyboardDeliveryAvailable}
                 enabled={!inputPending}
             >

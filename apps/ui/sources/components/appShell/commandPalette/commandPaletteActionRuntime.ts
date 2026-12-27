@@ -28,20 +28,25 @@ export function registerCommandPaletteActionCatalog(
     };
 }
 
-/** A bound shortcut consumes the same current command and UI invocation as its palette row. */
-export function executeCommandPaletteKeyboardCommand(commandId: KeyboardCommandId,
-    invocation?: Parameters<Command['action']>[0]): 'handled' | 'pass' {
-    const catalog = mountedCatalog;
+function findPaletteKeyboardCommand(commandId: KeyboardCommandId): Command | undefined {
+    const commands = mountedCatalog?.read(commandId);
     const actionId = commandId.startsWith('action:') ? commandId.slice('action:'.length) : null;
     const pluginIdentity = actionId ? parseQualifiedPluginActionId(actionId) : null;
     const actionSpecId = pluginIdentity ? buildQualifiedPluginContributionKey(pluginIdentity) : actionId;
-    const find = () => {
-        const commands = catalog?.read(commandId);
-        return commands?.find(entry => entry.id === commandId)
-            ?? (actionSpecId ? commands?.find(entry => entry.actionSpecId === actionSpecId
-                || entry.id === `plugin-action:${actionSpecId}`) : undefined);
-    };
-    const command = find();
+    return commands?.find(entry => entry.id === commandId)
+        ?? (actionSpecId ? commands?.find(entry => entry.actionSpecId === actionSpecId
+            || entry.id === `plugin-action:${actionSpecId}`) : undefined);
+}
+
+/** Additional availability for catalog Actions. Other shortcuts retain their own owners. */
+export function isPaletteActionShortcutAvailable(commandId: KeyboardCommandId): boolean {
+    return !commandId.startsWith('action:') || findPaletteKeyboardCommand(commandId) !== undefined;
+}
+
+/** A bound shortcut consumes the same current command and UI invocation as its palette row. */
+export function executeCommandPaletteKeyboardCommand(commandId: KeyboardCommandId,
+    invocation?: Parameters<Command['action']>[0]): 'handled' | 'pass' {
+    const command = findPaletteKeyboardCommand(commandId);
     if (!command) return 'pass';
     fireAndForget(Promise.resolve().then(() => command.action(invocation)), { tag: 'CommandPalette.keyboard' });
     return 'handled';

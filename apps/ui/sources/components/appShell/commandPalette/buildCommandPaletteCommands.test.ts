@@ -1207,7 +1207,7 @@ describe('buildCommandPaletteCommands', () => {
     expect(new Set(previews.map(command => command.title)).size).toBe(previews.length);
   });
 
-  it('opens Review authoring globally while keeping plan runs Session-scoped', async () => {
+  it('opens Review globally and keeps a registered Delegate shortcut out of the palette without a Session', async () => {
     const alerts: Array<{ title: string; message: string }> = [];
     const pushes: string[] = [];
     mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: buildSettingsWithExecutionRunsEnabled() };
@@ -1217,6 +1217,10 @@ describe('buildCommandPaletteCommands', () => {
       isDev: false,
       activeSessionId: null,
       features: { executionRunsEnabled: true, voiceEnabled: false },
+      keyboardCommands: {
+        isAvailable: id => id === 'action:subagents.delegate.start',
+        execute: () => false,
+      },
       nav: {
       openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
         push: (path) => pushes.push(path),

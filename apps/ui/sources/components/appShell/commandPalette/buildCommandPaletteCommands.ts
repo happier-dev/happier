@@ -885,13 +885,14 @@ export function buildCommandPaletteCommands(
   // Bespoke presenters above retain their target derivation; every other mounted registry verb
   // uses the same keyboard owner as its binding, including commands with no default key.
   const represented = new Set([...cmds.map(command => command.shortcutCommandId ?? command.id), ...columnOwnedCommandIds]);
-  const representedActions = new Set(cmds.map(command => command.actionSpecId));
   const focusedSessionSource = readFocusedSessionActionCommandSource();
   for (const command of defaultKeyboardCommands) {
     const id = command.id;
-    if (represented.has(id) || (id.startsWith('action:') && representedActions.has(id.slice('action:'.length)))) continue;
+    if (represented.has(id)) continue;
     const admittedHandler = focusedSessionSource?.keyboardCommands?.[id];
-    if (!admittedHandler && !params.keyboardCommands?.isAvailable(id)) continue;
+    // Catalog Action shortcuts look up their presenter above. Their forwarding
+    // handler cannot supply a missing row.
+    if (!admittedHandler && (id.startsWith('action:') || !params.keyboardCommands?.isAvailable(id))) continue;
     const group = resolveKeyboardShortcutCommandGroupId(id);
     const category = t(KEYBOARD_COMMAND_GROUP_TITLE_KEYS[group]);
     cmds.push({ id, title: command.settingsTitle ?? t(command.settingsTitleKey), category,

@@ -16,10 +16,11 @@ import { t } from '@/text';
 import { splitKeybindingLabel } from '../shortcutLabels';
 import { resolveKeyboardCommands } from '../commands';
 import { usePluginKeyboardCommands } from '../usePluginKeyboardCommands';
-import type { KeyboardPlatform, KeyboardWebHost, KeybindingRule } from '../types';
+import type { KeyboardCommandId, KeyboardPlatform, KeyboardWebHost, KeybindingRule } from '../types';
 import { buildShortcutsSheetModel } from './shortcutsSheetModel';
 
 export type ShortcutsSheetProps = CustomModalInjectedProps & Readonly<{
+    isPaletteActionAvailable?: (commandId: KeyboardCommandId) => boolean;
     platform: KeyboardPlatform;
     host: KeyboardWebHost;
     singleKeyShortcutsEnabled: boolean;
@@ -31,10 +32,8 @@ export type ShortcutsSheetProps = CustomModalInjectedProps & Readonly<{
 const TWO_COLUMN_MIN_WIDTH_PX = 640;
 
 /**
- * The `?` sheet (lab ade-shell KB1): every bound command, grouped by the area it acts on, with the
- * keys as this device would press them. In a browser the segment shows the desktop app's keys too
- * (several chords differ where the browser owns them). Built from the command table and binding
- * policy Settings → Keyboard uses, so the two never disagree.
+ * The `?` sheet groups bindings by area and uses the same keys as Settings → Keyboard.
+ * For palette Actions it shows the commands available in the current context.
  */
 export function ShortcutsSheet(props: ShortcutsSheetProps) {
     const router = useRouter();
@@ -51,8 +50,9 @@ export function ShortcutsSheet(props: ShortcutsSheetProps) {
         overrides: props.overrides,
     }), [host, props.disabledCommandIds, props.overrides, props.platform, props.singleKeyShortcutsEnabled, commands]);
     const groups = React.useMemo(() => model.groups
-        .map(group => ({ ...group, rows: group.rows.filter(row => row.label) }))
-        .filter(group => group.rows.length > 0), [model.groups]);
+        .map(group => ({ ...group, rows: group.rows.filter(row => row.label
+            && props.isPaletteActionAvailable?.(row.commandId) !== false) }))
+        .filter(group => group.rows.length > 0), [model.groups, props.isPaletteActionAvailable]);
     const twoColumns = bodyWidthPx !== null && bodyWidthPx >= TWO_COLUMN_MIN_WIDTH_PX;
     const columns = React.useMemo(() => {
         if (!twoColumns) return [groups];

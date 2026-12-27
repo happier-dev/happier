@@ -361,10 +361,12 @@ function getWebKeyboardDispatchOptions(
 
 export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly<{
     handlers: KeyboardShortcutHandlers;
+    isPaletteActionAvailable?: (commandId: KeyboardCommandId) => boolean;
     nativeDeliveryAvailable?: boolean;
     enabled?: boolean;
 }>>) {
     const enabled = props.enabled !== false;
+    const { isPaletteActionAvailable } = props;
     const [gestures] = React.useState(() => ({ current: new Set<KeyboardGesture>() }));
     const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
         gestures.current.add(gesture);
@@ -495,11 +497,11 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         'shortcutsHelp.open': () => {
             void import('./shortcutsSheet/ShortcutsSheet').then(({ ShortcutsSheet }) => {
                 Modal.show({ component: ShortcutsSheet, props: {
-                    platform, host: webHost, singleKeyShortcutsEnabled, disabledCommandIds, overrides,
+                    platform, host: webHost, singleKeyShortcutsEnabled, disabledCommandIds, overrides, isPaletteActionAvailable,
                 } });
             });
         },
-    }), [disabledCommandIds, overrides, platform, rootHandlers, singleKeyShortcutsEnabled, webHost]);
+    }), [disabledCommandIds, isPaletteActionAvailable, overrides, platform, rootHandlers, singleKeyShortcutsEnabled, webHost]);
     const handlerKeySignature = buildHandlerKeySignature(handlers);
     const nativeKeyboardConfigurationKey = React.useMemo(() => [
         ownedCommandIdsKey,
@@ -601,8 +603,9 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         const focusRegion = PANE_FOCUS_REGION_BY_COMMAND_ID.get(commandId);
         return enabled && options.handlers[commandId] !== undefined
             && (focusRegion === undefined || isNamedPaneRegionVisible(focusRegion))
-            && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true);
-    }, [enabled]);
+            && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true)
+            && isPaletteActionAvailable?.(commandId) !== false;
+    }, [enabled, isPaletteActionAvailable]);
     const submitFindInput = React.useCallback((): boolean => {
         const currentOptions = dispatcherOptionsRef.current;
         const { 'find.next': next, 'find.previous': previous } = currentOptions.handlers;
