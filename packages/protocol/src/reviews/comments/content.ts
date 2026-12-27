@@ -983,6 +983,15 @@ export function reviewCommentMutationInputWithoutEventEnvelopeV1(
   return ReviewCommentEventPayloadV1Schema.parse(projectNativeJsonValueForTransport(logicalInput));
 }
 
+/** The scope a request itself named. A comment can hold more (its Project and folder), which its caller need not know. */
+export function readReviewCommentRequestScopeV1(input: Readonly<Record<string, unknown>>) {
+  return lazyZodSchema(() => ReviewCommentScopeV1Schema.check(z.superRefine(validateReviewCommentScopeV1))).parse({
+    reviewId: input.reviewId,
+    projectId: input.projectId,
+    workspace: input.workspace,
+  });
+}
+
 export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
   accountId: string;
   event?: ReviewCommentEventV1;
@@ -998,14 +1007,9 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
       randomBytes: (length: number) => Uint8Array;
     }>
 )): StoredJsonContentEnvelope {
-  const scope = lazyZodSchema(() => ReviewCommentScopeV1Schema.check(z.superRefine(validateReviewCommentScopeV1))).parse({
-    reviewId: params.input.reviewId,
-    projectId: params.input.projectId,
-    workspace: params.input.workspace,
-  });
   const requestBinding = buildReviewCommentEventRequestBindingV1({
     accountId: params.accountId,
-    ...scope,
+    ...readReviewCommentRequestScopeV1(params.input),
     actor: params.actor,
     actionId: params.actionId,
     input: params.input,
