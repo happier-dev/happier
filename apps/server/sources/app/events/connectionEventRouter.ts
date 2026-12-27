@@ -108,7 +108,7 @@ type AccountChangeRowsGroup = {
     sourceAuthentication?: TeamOperationAuthenticationContext;
 };
 
-class EventRouter {
+export class EventRouter {
     private accountChangeRowsTails = new Map<string, Promise<void>>();
     private accountChangeRowsDemandDelivery = new WeakMap<object, AccountChangeRowsDemandDelivery>();
     private userConnections = new Map<string, Set<ClientConnection>>();

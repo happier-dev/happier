@@ -4,10 +4,10 @@ import type { SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metad
 import { isFeatureId } from '@happier-dev/protocol/features/catalog';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
+import { eventRouter } from '@/app/events/eventRouter';
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
-import { subscribeToCommittedPendingChanges } from '@/app/session/pending/publishPendingMutation';
 import { inReadSnapshot } from '@/storage/inTx';
 
 import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
@@ -19,13 +19,19 @@ type RegistrationOptions = Parameters<typeof registerAdmittedHomeCloudPublisher>
 type Publisher = Awaited<ReturnType<typeof registerAdmittedHomeCloudPublisher>>;
 
 /** Hold the native operations for the publishers this process successfully registers. */
-export function createHomeCloudPublisherHost(params: Pick<RegistrationOptions,
-    'presence' | 'operations' | 'logSink' | 'classifyTurnFailure' | 'reportCleanupFailure'>) {
+export function createHomeCloudPublisherHost(
+    params: Pick<RegistrationOptions, 'presence' | 'operations' | 'logSink' | 'classifyTurnFailure' | 'reportCleanupFailure'>,
+    replyChanges: Pick<typeof eventRouter, 'onSessionInputReplyChange'> = eventRouter,
+) {
     const lifetime = new AbortController();
     const active = new Map<string, Publisher>();
     const opening = new Set<Promise<void>>();
-    const unsubscribePending = subscribeToCommittedPendingChanges(sessionId => {
-        active.get(sessionId)?.wakePending();
+    const unsubscribePending = replyChanges.onSessionInputReplyChange(change => {
+        if (change === null) {
+            for (const publisher of active.values()) publisher.wakePending();
+        } else if (change.queuedPending) {
+            active.get(change.sessionId)?.wakePending();
+        }
     });
 
     async function release(publisher: Publisher, mutationId: string,

@@ -47,6 +47,7 @@ import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
+import { EventEmitter } from 'node:events';
 import { Server, type Socket } from 'socket.io';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -70,6 +71,7 @@ import { auth } from '@/app/auth/auth';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { storePlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
 import { eventRouter } from '@/app/events/eventRouter';
+import { EventRouter } from '@/app/events/connectionEventRouter';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
@@ -78,13 +80,15 @@ import { readAdmittedHomeCloudOwnerMetadata } from '@/app/session/cloud/homeClou
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { SESSION_INPUT_REPLY_CHANGED_EVENT, registerSessionInputReplyChangedHandler, type SessionInputReplyChange } from '@/app/session/messages/sessionInputReplyWake';
 import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
@@ -162,7 +166,7 @@ const analyticsCase = { actionId: DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_
 
 // Real route registration and Zod serialization reproduce the live transport boundary.
 describe('External Home-domain reads on an encrypted Account', () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     let app: AppFastify;
     let presence: ReturnType<typeof createSessionPublisherPresence>;
     let homeCloud: ReturnType<typeof createHomeCloudPublisherHost>;
@@ -174,8 +178,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
     let fullBearer: Readonly<{ authorization: string }>;
     let classifyRuntimeIssue: Parameters<typeof createHomeCloudPublisherHost>[0]['operations']['host']['classifyRuntimeIssue'];
 
-    const createHomeCloud = () => createHomeCloudPublisherHost({
-        presence,
+    const createHomeCloud = (replyChanges?: EventRouter) => createHomeCloudPublisherHost({
+        presence: replyChanges ? createSessionPublisherPresence() : presence,
         operations: { host: { classifyRuntimeIssue, logger: {
             debug() {}, warn() {},
             infoFile(_message, fields) {
@@ -193,7 +197,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         reportCleanupFailure(error) {
             hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
         },
-    });
+    }, replyChanges);
     const installHomeCloud = (host: ReturnType<typeof createHomeCloudPublisherHost>) => {
         homeCloud = host;
         app.openHomeCloudPublisher = host.openPublisher;
@@ -237,7 +241,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     };
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1',
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
@@ -1219,6 +1223,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
         { name: 'delivers the accepted first input when the start connection closes', branch: 'start_disconnect' },
+        { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const takeUpFails = branch === 'take_up_failed';
@@ -1316,7 +1321,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && !rotated && branch !== 'embed' && !losesFirst) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                if (stream[1] === 'run-2' && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
+                    return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                }
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
@@ -1330,22 +1337,29 @@ describe('External Home-domain reads on an encrypted Account', () => {
         vi.stubGlobal('fetch', fetchVendor);
         try {
             let targetApp = app;
+            const publisherRouter = branch === 'replica_send' ? new EventRouter() : undefined;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
+            if (publisherRouter || rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
                 || losesFirst || branch === 'conversation_lost') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
                 server.setValidatorCompiler(validatorCompiler);
                 targetApp = server as unknown as AppFastify;
                 enableAuthentication(targetApp);
-                const closeSockets = startSocket(targetApp);
+                const publisherHost = publisherRouter ? createHomeCloud(publisherRouter) : undefined;
+                const closeHost = publisherHost ? publisherHost.close : startSocket(targetApp);
+                if (publisherHost) {
+                    targetApp.decorate('openHomeCloudPublisher', publisherHost.openPublisher);
+                    targetApp.decorate('stopHomeCloudPublisher', publisherHost.stopPublisher);
+                }
                 let closing: Promise<void> | undefined;
-                const shutdown = () => closing ??= closeSockets();
+                const shutdown = () => closing ??= closeHost();
                 closePublisherHost = shutdown;
                 onTestFinished(async () => {
                     try { await shutdown(); } finally { await server.close(); }
                 });
-                registerExternalActionRoutes(targetApp, { dispatch: targetApp.forwardExternalActionToMachine });
+                registerExternalActionRoutes(targetApp, { dispatch: publisherHost
+                    ? createExternalActionDaemonDispatcher({ io: new Server() }) : targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
                 if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn
                     || losesFirst || branch === 'conversation_lost') sessionPendingRoutes(targetApp);
@@ -1745,6 +1759,56 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(queued, 'The first accepted Turn must settle its Pending predecessor').toBe(0);
                 }
             }, { timeout: 30_000 });
+
+            if (publisherRouter) {
+                const readReadySequence = async () => (await db.session.findUniqueOrThrow({ where: { id: sessionId },
+                    select: { latestReadyEventSeq: true } })).latestReadyEventSeq;
+                await vi.waitFor(async () => expect(await readReadySequence()).toBeGreaterThan(0), { timeout: 30_000 });
+                const firstReadySequence = (await readReadySequence()) ?? 0;
+                const cluster = process.env.HAPPIER_DB_PROVIDER === 'postgres' && process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID
+                    ? await (await import('@/testkit/redisAdapterRecoveryCluster')).startRedisAdapterRecoveryCluster({
+                        redisUrl: process.env.REDIS_URL, adapterScope: `cloud-wake-${randomUUID()}`,
+                    }) : undefined;
+                const receiver = cluster?.nodes[0].io ?? new EventEmitter();
+                const sender = cluster?.nodes[1].io ?? new Server();
+                const notices: SessionInputReplyChange[] = [];
+                const unsubscribe = registerSessionInputReplyChangedHandler(receiver, notice => {
+                    notices.push(notice);
+                    publisherRouter.receiveSessionInputReplyChange(notice);
+                });
+                let canDeliver = true;
+                eventRouter.setIo(sender, cluster ? undefined : { broadcastServerSideEvent(event, ...args) {
+                    if (canDeliver && event === SESSION_INPUT_REPLY_CHANGED_EVENT) receiver.emit(event, ...args);
+                } });
+                try {
+                    const sendFromPeer = async (message: string) => {
+                        const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, startHeaders);
+                        expect(sent.json()).toMatchObject({ execution: { ok: true } });
+                    };
+                    await sendFromPeer('second prompt');
+                    await vi.waitFor(() => expect(notices).toContainEqual({ sessionId, queuedPending: true }));
+                    await waitForReply('reply from run-2');
+                    await vi.waitFor(async () => {
+                        expect(await readReadySequence()).toBeGreaterThan(firstReadySequence);
+                        expect(await db.sessionPendingMessage.count({ where: { sessionId, status: 'queued' } })).toBe(0);
+                    }, { timeout: 30_000 });
+                    expect(vendorSubmissions).toHaveLength(2);
+                    if (!cluster) {
+                        // Exercise the same recovery callback as a lost adapter publish.
+                        canDeliver = false;
+                        await sendFromPeer('third prompt');
+                        expect(vendorSubmissions).toHaveLength(2);
+                        publisherRouter.receiveSessionInputReplyChange(null);
+                        await waitForReply('reply from run-3');
+                        expect(vendorSubmissions).toHaveLength(3);
+                    }
+                } finally {
+                    eventRouter.clearIo();
+                    unsubscribe();
+                    await cluster?.close();
+                }
+                return;
+            }
 
             if (branch === 'conversation_lost') {
                 await endRuntime();

@@ -90,14 +90,6 @@ async function readPendingActivationPublicationStatesInTx(tx: Tx, sessionIds: re
     return result;
 }
 
-const committedPendingListeners = new Set<(sessionId: string) => void>();
-
-/** Wake local publishers after the canonical Pending owner commits a change. */
-export function subscribeToCommittedPendingChanges(listener: (sessionId: string) => void): () => void {
-    committedPendingListeners.add(listener);
-    return () => { committedPendingListeners.delete(listener); };
-}
-
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
 type PendingChangedPublication = {
@@ -122,10 +114,10 @@ export function emitPendingChanged(params: PendingChangedPublication): Promise<v
 async function publishPendingChanged(params: PendingChangedPublication): Promise<void> {
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
     // Held reply waits re-read their input's committed Pending delivery, e.g. a block.
-    eventRouter.announceSessionInputReplyChange({ sessionId: params.sessionId });
-    if (params.pendingCount > 0) {
-        for (const listener of committedPendingListeners) listener(params.sessionId);
-    }
+    eventRouter.announceSessionInputReplyChange({
+        sessionId: params.sessionId,
+        ...(params.pendingCount > 0 ? { queuedPending: true } : {}),
+    });
     if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     // Capture publication facts, activation state, and queued Execution Run targets in one
     // single-statement read without pinning a second interactive transaction on the common
