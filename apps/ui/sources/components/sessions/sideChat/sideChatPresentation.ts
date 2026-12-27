@@ -221,12 +221,12 @@ export function createSideChatPresentation(
             desktop = next;
             if (!desktop && chats.length > 1) update(chats.slice(-1));
         },
-        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef, draftFrame?: SideChatFrame): boolean {
+        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef | null, draftFrame?: SideChatFrame): boolean {
             if (target.serverId !== serverId || !target.sessionId.trim()) return false;
             const existing = chats.find(chat => chat.address.sessionId === target.sessionId);
             const address = existing?.address ?? target;
-            const pin = recordRef ?? existing?.recordRef;
-            const repinned = recordRef && (existing?.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id);
+            const pin = recordRef === undefined ? existing?.recordRef : recordRef ?? undefined;
+            const repinned = existing?.recordRef?.kind !== pin?.kind || existing?.recordRef?.id !== pin?.id;
             const recentsChanged = device.recents[0]?.sessionId !== address.sessionId;
             if (recentsChanged || draftFrame?.rect) {
                 remember({ ...device,
@@ -235,7 +235,7 @@ export function createSideChatPresentation(
                 });
             }
             if (draftFrame) {
-                show({ ...draftFrame, address, collapsed: false, ...(pin ? { recordRef: pin } : {}) });
+                show({ ...draftFrame, address, collapsed: false, recordRef: pin });
                 return true;
             }
             const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned;
@@ -246,7 +246,7 @@ export function createSideChatPresentation(
                         ...existing,
                         collapsed: false,
                         ...(alreadyFront ? {} : { zOrder: nextZOrder++ }),
-                        ...(pin ? { recordRef: pin } : {}),
+                        recordRef: pin,
                     };
                     if (alreadyFront) {
                         const nextChats = chats.slice();
@@ -261,7 +261,7 @@ export function createSideChatPresentation(
                     }
                 } else {
                     show(existing
-                        ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
+                        ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), recordRef: pin }
                         : { ...createFrame(), address, collapsed: false,
                             rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
                             ...(pin ? { recordRef: pin } : {}) });
@@ -287,16 +287,16 @@ export function createSideChatPresentation(
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
             let result: SideChatRouteClaimResult = { status: 'applied' };
-            if (!existing || (recordRef && (existing.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id))) {
+            if (!existing || recordRef) {
                 if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
                 result = await request.claim(target, recordRef);
             }
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
             if (isSideChatOpenPresented(result)) {
-                const savedRecord = existing ? existing.recordRef : request.readSavedRecord?.(target);
-                // Without the route the Session stays about its own record; the named one was not taken.
-                presentation.open(target, result.status === 'applied' ? recordRef ?? savedRecord : savedRecord ?? recordRef);
+                const acceptedPin = result.status === 'applied' ? recordRef : undefined;
+                const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
+                presentation.open(target, acceptedPin ?? savedPin);
             }
             return result;
         },

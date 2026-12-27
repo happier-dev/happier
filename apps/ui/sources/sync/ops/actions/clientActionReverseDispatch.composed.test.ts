@@ -1637,7 +1637,10 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     type RecordRef = Readonly<{ kind: 'studio'; id: string }>;
     const invoked: string[] = [];
     let sideChat: ReturnType<typeof useSideChat> = null;
-    function CurrentContextOwner({ record }: Readonly<{ record: RecordRef }>): React.ReactElement {
+    let showRecord: ((record: RecordRef) => void) | undefined;
+    function CurrentContextOwner({ initialRecord }: Readonly<{ initialRecord: RecordRef }>): React.ReactElement {
+      const [record, setRecord] = React.useState(initialRecord);
+      showRecord = setRecord;
       sideChat = useSideChat();
       const enrichment = React.useMemo(() => ({ recordRef: record, commands: [{ title: `Choose ${record.id}`, command: {
         kind: 'hostLocal' as const,
@@ -1647,7 +1650,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       return React.createElement(ClientActionReverseRuntime, { sideChatOnly: true });
     }
     const renderHost = (record: RecordRef) => renderMountedCurrentUiContext(React.createElement(SideChatHost, { enabled: true },
-      React.createElement(CurrentContextOwner, { record })));
+      React.createElement(CurrentContextOwner, { initialRecord: record })));
     const reverse = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
         || registered.has(`${machine.id}:${method}`),
@@ -1724,21 +1727,35 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       expect(secondRuntime.findAllHostsByTestId('side-chat-context-unavailable')).toHaveLength(1);
       await act(async () => { await reclaim.props.onPress(); });
       const reclaimed = await readPersistedRoute();
-      expect(reclaimed).toEqual({ rendererId: 'second-window', recordPin: secondRecord });
+      expect(reclaimed).toEqual({ rendererId: 'second-window', recordPin: firstRecord });
       expect(secondRuntime.findAllHostsByTestId('side-chat-context-unavailable')).toHaveLength(0);
       expect(secondRuntime.findAllHostsByTestId('side-chat-window-context')).toHaveLength(1);
-      const secondCommandId = await readCommandId(reclaimed, secondRecord);
-      expect(secondCommandId).not.toEqual(firstCommandId);
+      await expect(caller.execute('ui.current_context.read', {}, {
+        ...context, sideChatUiRouteV1: reclaimed,
+      })).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
       await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {
         ...context, sideChatUiRouteV1: reclaimed,
       })).resolves.toMatchObject({ ok: false });
-      await expect(caller.execute('ui.current_context.command.invoke', { commandId: secondCommandId }, {
+
+      if (!showRecord) throw new Error('Second mounted context owner was unavailable');
+      const setRecord = showRecord;
+      await act(async () => setRecord(firstRecord));
+      const reclaimedCommandId = await readCommandId(reclaimed, firstRecord);
+      expect(reclaimedCommandId).not.toEqual(firstCommandId);
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: reclaimedCommandId }, {
         ...context, sideChatUiRouteV1: reclaimed,
       })).resolves.toMatchObject({ ok: true });
-      expect(invoked).toEqual(['first-record', 'second-record']);
-      await expect(caller.execute('ui.current_context.read', {}, {
-        ...context, sideChatUiRouteV1: { ...reclaimed, recordPin: firstRecord },
-      })).resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
+      await act(async () => {
+        setRecord(secondRecord);
+        await expect(secondControls.open(target, secondRecord)).resolves.toEqual({ status: 'applied' });
+      });
+      const switched = await readPersistedRoute();
+      expect(switched).toEqual({ rendererId: 'second-window', recordPin: secondRecord });
+      const secondCommandId = await readCommandId(switched, secondRecord);
+      await expect(caller.execute('ui.current_context.command.invoke', { commandId: secondCommandId }, {
+        ...context, sideChatUiRouteV1: switched,
+      })).resolves.toMatchObject({ ok: true });
+      expect(invoked).toEqual(['first-record', 'first-record', 'second-record']);
     } finally {
       if (secondRuntime) await secondRuntime.unmount();
       if (!firstUnmounted) await firstRuntime.unmount();
