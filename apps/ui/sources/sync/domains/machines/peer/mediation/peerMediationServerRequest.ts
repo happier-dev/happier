@@ -42,6 +42,7 @@ export async function requestPeerMediationServerJsonForCredential(params: Readon
     if (!scope) throw new Error('Peer mediation request is missing a target Account scope');
     const authority = await captureServerRequestAuthorityForServerAccountScope({
         scope,
+        signal: params.init.signal ?? undefined,
         activeRequest: async (path, init) => await serverFetch(path, init, {
             ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
         }),
