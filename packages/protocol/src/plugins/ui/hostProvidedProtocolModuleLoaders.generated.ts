@@ -2410,6 +2410,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/prompts/library/contextSelectionsV1': () => require('@happier-dev/protocol/prompts/library/contextSelectionsV1'),
     '@happier-dev/protocol/prompts/library/happierGuideInstructionsV1': () => require('@happier-dev/protocol/prompts/library/happierGuideInstructionsV1'),
     '@happier-dev/protocol/prompts/library/memoryActionsV1': () => require('@happier-dev/protocol/prompts/library/memoryActionsV1'),
+    '@happier-dev/protocol/prompts/library/memoryDocFailureV1': () => require('@happier-dev/protocol/prompts/library/memoryDocFailureV1'),
     '@happier-dev/protocol/prompts/library/memoryDocV1': () => require('@happier-dev/protocol/prompts/library/memoryDocV1'),
     '@happier-dev/protocol/prompts/library/memoryFactCandidatesV1': () => require('@happier-dev/protocol/prompts/library/memoryFactCandidatesV1'),
     '@happier-dev/protocol/prompts/library/promptArtifactRefsV1': () => require('@happier-dev/protocol/prompts/library/promptArtifactRefsV1'),

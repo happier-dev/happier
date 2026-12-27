@@ -2409,6 +2409,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/prompts/library/contextSelectionsV1',
     '@happier-dev/protocol/prompts/library/happierGuideInstructionsV1',
     '@happier-dev/protocol/prompts/library/memoryActionsV1',
+    '@happier-dev/protocol/prompts/library/memoryDocFailureV1',
     '@happier-dev/protocol/prompts/library/memoryDocV1',
     '@happier-dev/protocol/prompts/library/memoryFactCandidatesV1',
     '@happier-dev/protocol/prompts/library/promptArtifactRefsV1',
