@@ -119,8 +119,14 @@ it('keeps the mounted thread out of unrelated pane, Session visibility and Discu
     const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionDetailsView active standaloneSurface
         target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('session-discussion-details')).not.toBeNull());
-    await flushHookEffects();
     const counter = counters.get('session-discussion-details')!;
+    const idle = { renders: 0, commits: 0 };
+    // Opening settles in several steps; measure from the first quiet moment.
+    await vi.waitFor(async () => {
+        counter.reset();
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+        expect(counter.read()).toEqual(idle);
+    }, { timeout: 10_000 });
     const before = homes.requestsFor('/v1/discussions/committed-thread').length;
     counter.reset();
     await act(async () => openBottom());
@@ -135,7 +141,6 @@ it('keeps the mounted thread out of unrelated pane, Session visibility and Discu
     const list = counter.read();
     const requests = homes.requestsFor('/v1/discussions/committed-thread').length - before;
     console.info('DISCUSSION_UNRELATED_SCOPE_COST', JSON.stringify({ pane, visibility, list, requests }));
-    const idle = { renders: 0, commits: 0 };
     expect({ pane, visibility, list, requests }).toEqual({ pane: idle, visibility: idle, list: idle, requests: 0 });
     await screen.unmount();
 });
