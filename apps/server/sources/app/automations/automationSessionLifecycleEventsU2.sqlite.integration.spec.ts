@@ -21,7 +21,9 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests, pauseSqliteRequest } from "@/testkit/observeSqliteRequests";
+
+import { updateAutomationTrigger } from "./automationCrudService";
 
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
 import { encodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
@@ -514,6 +516,44 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }]);
     });
 
+    it("admits a Session idle trigger enabled after placement preflight and before publisher expiry", async () => {
+        await db.automationTrigger.updateMany({
+            where: { kind: "sessionLifecycle", sessionLifecycleEventsJson: { contains: JSON.stringify("sessionIdle") } },
+            data: { enabled: false },
+        });
+        const source = await createSourceSession();
+        const trigger = await createLifecycleTrigger({ ...source, events: ["sessionIdle"] });
+        await db.automationTrigger.update({ where: { id: trigger.id }, data: { enabled: false } });
+        const observedFence = new Date(Date.now() - 15 * 60_000);
+        await db.session.update({
+            where: { id: source.sessionId },
+            data: { active: true, lastActiveAt: observedFence },
+        });
+
+        const pause = pauseSqliteRequest(({ model, action }) => model === "AutomationTrigger" && action === "findFirst", "after");
+        const expiry = expireSessionPublisherCandidates({
+            candidates: [{ sessionId: source.sessionId, observedFence }],
+            poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
+        });
+        try {
+            await Promise.race([pause.reached, expiry.then(() => { throw new Error("Expiry skipped placement preflight"); })]);
+            const updated = await updateAutomationTrigger({
+                accountId: source.accountId, automationId: trigger.automationId, triggerId: trigger.id,
+                expectedRevision: trigger.revision, enabled: true,
+            });
+            expect(updated?.triggers[0]?.enabled).toBe(true);
+        } finally {
+            pause.restore();
+            await expiry;
+        }
+
+        const runs = await db.automationRun.findMany({ where: { triggerId: trigger.id }, select: automationRunCauseSelect });
+        expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
+            kind: "trigger", triggerId: trigger.id, triggerKind: "sessionLifecycle",
+            evidence: { event: "sessionIdle", sourceSessionId: source.sessionId, sourceTurnId: source.turnId },
+        }]);
+    });
+
     it("FD3-4 reads idle demand once per publisher expiry transaction and skips candidate reads without demand", async () => {
         // Fixtures in this SQLite database can register idle triggers in other cases.
         await db.automationTrigger.updateMany({
@@ -536,14 +576,18 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             }
         } });
         try {
-            await expect(expireSessionPublisherCandidates({
-                candidates: sessionIds.map(sessionId => ({ sessionId, observedFence })),
-                poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
-            })).resolves.toMatchObject([{ status: "expired" }, { status: "expired" }]);
+            const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("AutomationTrigger", () =>
+                expireSessionPublisherCandidates({
+                    candidates: sessionIds.map(sessionId => ({ sessionId, observedFence })),
+                    poolTransport: { readMachinePresence: async () => ({ state: "known", machineIds: new Set<string>() }) },
+                }));
+            expect(result).toMatchObject([{ status: "expired" }, { status: "expired" }]);
+            expect(readSnapshots).toBe(1);
+            expect(writeTransactions).toBe(1);
         } finally {
             stop();
         }
-        expect(automationRequests).toEqual(["AutomationTrigger.findFirst"]);
+        expect(automationRequests).toEqual(["AutomationTrigger.findFirst", "AutomationTrigger.findFirst"]);
     });
 
     it("suppresses recursive U2 signal admission on workflow-originated turns", async () => {
