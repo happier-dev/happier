@@ -133,7 +133,7 @@ export async function completePolarAddOnChange(input: Readonly<{
     polar: PolarAddOnClient;
     addOns?: AddOnConfig;
     subscriptions: readonly PolarSubscription[];
-}>): Promise<'pending' | 'updated' | 'rejected'> {
+}>): Promise<'pending' | 'updated' | 'rejected' | 'payment_failed'> {
     const { addOns, change, polar, subscriptions } = input;
     const facts = readPolarAddOnEffect(change, subscriptions);
     const { primaryId, patchPrimary, lowering } = change.effect;
@@ -154,11 +154,11 @@ export async function completePolarAddOnChange(input: Readonly<{
             const result = await polar.changeSubscriptionUnits(primaryId, change.units);
             if (result.units !== change.units) return 'pending';
         } catch (error) {
-            // Polar rejects invalid PATCH bodies before mutation. An unclassified HTTP or
-            // transport failure may have reached Polar, so its target stays reserved.
-            if (error instanceof PolarRequestError && error.status === 422) {
+            // A declined payment (402) or invalid PATCH body (422) leaves the quantity
+            // unchanged. An unconfirmed PATCH keeps its target reserved for reconciliation.
+            if (error instanceof PolarRequestError && (error.status === 402 || error.status === 422)) {
                 await db.alwaysOnAddOnChange.deleteMany({ where: { id: change.id } });
-                return 'rejected';
+                return error.status === 402 ? 'payment_failed' : 'rejected';
             }
             throw error;
         }

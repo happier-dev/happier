@@ -741,7 +741,8 @@ describe("Polar billing end to end on a real database", () => {
         let holdRevocation: (() => Promise<void>) | undefined;
         let loseNextPatch = false;
         let loseNextRevoke = false;
-        let refuseNextPatch = false;
+        let refuseNextPatch: 402 | 422 | undefined;
+        let loseResponseAfterNextPatch = false;
         let finishLostPatch: (() => Promise<Response>) | undefined;
         const env = { ...CLOUD_ENV, HAPPIER_SERVER_IDENTITY_ID: serverId, HAPPIER_PLANS__CONFIG: JSON.stringify({
             v: 1, graceDays: 0, supporter: null, teams: null,
@@ -775,8 +776,16 @@ describe("Polar billing end to end on a real database", () => {
                 throw new Error("Polar connection closed before the response reached the Home");
             }
             if (init?.method === "PATCH" && refuseNextPatch) {
-                refuseNextPatch = false;
-                return Response.json({ detail: "invalid request" }, { status: 422 });
+                const status = refuseNextPatch;
+                refuseNextPatch = undefined;
+                const body = status === 402 ? { error: "PaymentFailed", detail: "Payment failed" } : { detail: "invalid request" };
+                return Response.json(body, { status });
+            }
+            if (init?.method === "PATCH" && loseResponseAfterNextPatch) {
+                loseResponseAfterNextPatch = false;
+                const committed = await polar.fetchImpl(input, init);
+                expect(committed.ok).toBe(true);
+                throw new Error("Polar connection closed after applying the quantity change");
             }
             return await polar.fetchImpl(input, init);
         };
@@ -1000,9 +1009,39 @@ describe("Polar billing end to end on a real database", () => {
 
             expect((await resize("managedServers", 2)).statusCode).toBe(200);
             expect((await update(true)).statusCode).toBe(200);
-            refuseNextPatch = true;
+            refuseNextPatch = 422;
             expect((await resize("managedServers", 1)).json()).toEqual({ ok: false, error: "provider_unavailable" });
             expect((await enroll(4)).statusCode).toBe(200);
+
+            refuseNextPatch = 402;
+            const writesBeforeDecline = polar.state.unitMutations.length;
+            const declined = await resize("managedServers", 3);
+            expect({ status: declined.statusCode, body: declined.json() }).toEqual({
+                status: 402, body: { error: "payment_failed" },
+            });
+            expect(replacement.units).toBe(2);
+            expect(polar.state.unitMutations).toHaveLength(writesBeforeDecline);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(0);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
+
+            const retried = await resize("managedServers", 3);
+            expect(retried.statusCode, retried.body).toBe(200);
+            expect(retried.json()).toEqual({ ok: true, kind: "updated", units: 3 });
+            expect(replacement.units).toBe(3);
+            expect(polar.state.unitMutations.slice(writesBeforeDecline)).toEqual([
+                { method: "PATCH", id: replacement.id, body: { units: 3 } },
+            ]);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(3);
+
+            loseResponseAfterNextPatch = true;
+            expect((await resize("managedServers", 2)).json()).toEqual({ ok: false, error: "add_on_change_pending" });
+            expect(replacement.units).toBe(2);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(1);
+            const writesAfterLostResponse = polar.state.unitMutations.length;
+            expect((await update(true)).statusCode).toBe(200);
+            expect(await db.alwaysOnAddOnChange.count({ where: { accountId, productId: managedSku } })).toBe(0);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
+            expect(polar.state.unitMutations).toHaveLength(writesAfterLostResponse);
 
             const polarConfig = readPolarConfig(env);
             if (!polarConfig) throw new Error("Expected test Polar configuration");
@@ -1135,7 +1174,7 @@ describe("Polar billing end to end on a real database", () => {
             expect(await db.accountChange.count({ where: { accountId } })).toBe(afterIncrease);
             expect(polar.state.unitMutations).toHaveLength(mutationsBefore + 1);
 
-            refuseNextPatch = true;
+            refuseNextPatch = 422;
             expect((await resize("serverMonitors", 3)).json()).toEqual({ ok: false, error: "provider_unavailable" });
             expect((await readPlan()).offers?.alwaysOn?.serverMonitors.addOnUnits).toBe(2);
             loseNextPatch = true;

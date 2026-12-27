@@ -522,7 +522,7 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each(["replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
+    it.each(["replaced-before-cancel", "two-live", "validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled", "unnamed-403", "timeout", "server-error", "unreadable", "unproven-422"])(
         "retries only the cancelled subscription's verified refund: %s", async (failure) => {
         const productId = "897b5f06-d925-45a8-8de7-af2815372d11";
         vi.stubEnv("HAPPIER_PLANS__CONFIG", JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
@@ -594,6 +594,10 @@ describe("Home billing mutations", () => {
                     if (failure === "missing-right") return Response.json({ error: "insufficient_scope" }, { status: 403 });
                     if (failure === "refunds-blocked") return Response.json({ error: "RefundsBlocked", detail: "Refunds are blocked" }, { status: 403 });
                     if (failure === "unnamed-403") return new Response("forbidden", { status: 403 });
+                    if (failure === "failed" || failure === "canceled") {
+                        return Response.json({ id: "refund-terminal", order_id, status: failure,
+                            amount: 1200, tax_amount: 200, currency: "usd", created_at: order.created_at }, { status: 201 });
+                    }
                     if (failure === "unproven-422") return new Response("unreadable error", { status: 422 });
                     // The payment was returned even though the provider's reads have yet to show it.
                     providerRefunded++;
@@ -661,10 +665,14 @@ describe("Home billing mutations", () => {
                 return;
             }
             const first = await cancel({ subscriptionId });
-            const retryable = ["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked"].includes(failure);
+            const retryable = ["validation", "bought-again", "token-rejected", "missing-right", "refunds-blocked", "failed", "canceled"].includes(failure);
             expect(first.statusCode, first.body).toBe(200);
             expect(first.json()).toMatchObject({ kind: "polar", subscriptionId: subscription.id,
                 refund: { status: retryable ? "refused" : "outcome_unknown" } });
+            if (failure === "failed" || failure === "canceled") {
+                expect(first.json().refund).toEqual({ status: "refused", reason: "provider_rejected" });
+                expect(providerRefunded).toBe(0);
+            }
             const person = await post("/v1/home/billing/people/get", {});
             expect(person.statusCode, person.body).toBe(200);
             expect(person.json().polarRefundRetrySubscriptionId).toBe(retryable ? subscription.id : undefined);
@@ -709,7 +717,7 @@ describe("Home billing mutations", () => {
             const retry = await retryRefund();
             expect(retry.statusCode, retry.body).toBe(retryable ? 200 : 409);
             if (retryable) expect(retry.json()).toMatchObject({ subscriptionId: subscription.id,
-                refund: { status: "submitted", orderId: order.id } });
+                refund: { status: "submitted", orderId: order.id, providerStatus: "succeeded", amountCents: 1400 } });
             expect(cancelled).toEqual([subscription.id]);
             expect(refunds).toEqual(retryable ? [order.id, order.id] : [order.id]);
             expect(providerRefunded).toBe(failure === "unproven-422" || failure === "unnamed-403" ? 0 : 1);
