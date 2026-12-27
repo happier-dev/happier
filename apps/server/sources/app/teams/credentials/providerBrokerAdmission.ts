@@ -21,6 +21,7 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/proto
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
+import { readQualifiedConnectedAccountGroupSourceSnapshotInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository';
 import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
 import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, getRunnerMachineRuntimePresence, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
@@ -1322,13 +1323,20 @@ async function resolveBorrowedPoolRequestInTx(
     });
     if (!admitted?.modelId || !admitted.teamCredentialSourceCredentialId) return failure('invalid_request');
     const memberKey = admitted.teamCredentialSourceCredentialId;
+    const pool = await readQualifiedConnectedAccountGroupSourceSnapshotInTx(tx, {
+        accountId: grant.target.custodianAccountId,
+        service: job.source.target.service,
+        groupId: job.source.target.groupId,
+    });
+    if (!pool || pool.incarnation !== job.source.poolIncarnation || pool.activeTeamCredentialMemberKey !== memberKey) {
+        return failure('access_removed');
+    }
     const member = await tx.connectedServiceAuthGroupMember.findFirst({
         where: {
             id: memberKey,
             accountId: grant.target.custodianAccountId,
             groupDbId: job.source.poolIncarnation,
             enabled: true,
-            group: { activeTeamCredentialMemberKey: memberKey },
         },
         select: { teamCredentialResource: { select: { id: true, revision: true } } },
     });

@@ -70,6 +70,8 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
+import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { emailPasswordAuthMethodModule } from '@/app/auth/methods/modules/emailPasswordAuthMethodModule';
 import { issuePasswordMutationKeyChallengeV1 } from '@/app/auth/keyChallengeV2';
 import {
@@ -4837,7 +4839,7 @@ describe('Team credential Provider broker admission', () => {
         },
     );
 
-    it.each(['session', 'execution_run'] as const)('uses the upstream broker as the actual %s requester after a shared pool switches to a borrowed member', async kind => {
+    it.each(['session', 'execution_run'] as const)('uses the upstream broker for a %s requester when a borrowed Pool member changes', async kind => {
         const fixture = await createBrokerFixture(`borrowed-pool-${kind}`);
         const sourceOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const upstreamTeam = await db.team.create({ data: { name: 'Borrowed pool upstream' } });
@@ -4916,23 +4918,23 @@ describe('Team credential Provider broker admission', () => {
         await db.connectedServiceAuthGroup.update({ where: { id: group.id }, data: {
             activeConnectedAccountId: null, activeTeamCredentialMemberKey: member.id,
         } });
-        const route = async (requestId: string) => {
-            const admitted = await fixture.admit({ authority: poolOpen.authority, resource: pool, requestId, generation: true, sourceMemberKey: member.id, resolveExecutionRunCurrentness });
+        const route = async (requestId: string, memberKey = member.id) => {
+            const admitted = await fixture.admit({ authority: poolOpen.authority, resource: pool, requestId, generation: true, sourceMemberKey: memberKey, resolveExecutionRunCurrentness });
             if (!admitted.ok || !admitted.usageEventId) throw new Error('expected shared pool admission');
             return admitted.usageEventId;
         };
         let upstreamProjections = 0;
-        const reopen = async (usageEventId: string) => await open({
+        const reopen = async (usageEventId: string, resourceId = upstream.id, connectedAccountId = borrowed.ref.accountId) => await open({
             poolMember: { authority: poolOpen.authority, usageEventId },
             async readPoolSourceEligibility(eligibility) {
-                expect(eligibility).toMatchObject({ resourceId: upstream.id, modelId: 'model-1', application: poolOpen.authority.payload.application });
+                expect(eligibility).toMatchObject({ resourceId, modelId: 'model-1', application: poolOpen.authority.payload.application });
                 expect(eligibility.sourceRevision).toBeUndefined();
                 return { eligibleMachineIds: new Set([upstreamBroker.id]), reasons: new Map() };
             },
             async readProviderProjection({ custodianAccountId }) {
                 expect(custodianAccountId).toBe(sourceOwner.id);
                 upstreamProjections += 1;
-                return fixtureProviderProjection('upstream-borrowed-leaf', ['model-1', 'model-2']);
+                return fixtureProviderProjection(connectedAccountId, ['model-1', 'model-2']);
             },
             async readCurrentPresence({ initiatorAccountId, brokerAccountId }) {
                 expect(initiatorAccountId).toBe(fixture.requester.id);
@@ -4985,7 +4987,40 @@ describe('Team credential Provider broker admission', () => {
                 executionRunId: consumer.kind === 'execution_run' ? consumer.executionRunId : null, turnId: 'borrowed-pool-turn' },
         ]);
         await db.teamCredentialResource.update({ where: { id: upstream.id }, data: { enabled: false } });
-        await expect(reopen(await route('borrowed-while-disabled'))).resolves.toEqual({ ok: false, reasonCode: 'disabled' });
+        const withdrawnReceipt = await route('borrowed-while-disabled');
+        await expect(reopen(withdrawnReceipt)).resolves.toEqual({ ok: false, reasonCode: 'disabled' });
+
+        const next = await credential(sourceOwner.id, 'upstream-surviving-leaf');
+        const survivor = await db.teamCredentialResource.create({ data: {
+            teamId: upstreamTeam.id, custodianAccountId: sourceOwner.id, displayName: 'Surviving source', enabled: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed',
+            ...(upstreamPlacementPool ? { brokerPoolId: upstreamPlacementPool.id } : { brokerMachineId: upstreamBroker.id }),
+            sourceBindingJson: JSON.stringify({ v: 1, kind: 'connected_account',
+                target: { kind: 'account', account: next.ref }, credentialIncarnation: next.token.id }),
+            memberGrants: { create: [borrower.id, recipient.id].map(teamMembershipId => ({ teamMembershipId, deliveryMode: 'brokered' })) },
+        } });
+        const survivorMember = await db.connectedServiceAuthGroupMember.create({ data: {
+            accountId: fixture.custodian.id, ...digests, groupDbId: group.id,
+            teamCredentialResourceId: survivor.id, priority: 0,
+        } });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: upstream.id } });
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async app => {
+            const response = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('teams.credentials.delete', 'POST'),
+                headers: { 'x-test-user-id': sourceOwner.id },
+                payload: { resourceId: upstream.id, expectedRevision: withdrawn.revision },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+        });
+        expect(await db.connectedServiceAuthGroup.findUnique({ where: { id: group.id } }))
+            .toMatchObject({ activeTeamCredentialMemberKey: member.id });
+        await expect(reopen(withdrawnReceipt)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        const survivorReceipt = await route('borrowed-survivor', survivorMember.id);
+        await expect(reopen(survivorReceipt, survivor.id, next.ref.accountId)).resolves.toMatchObject({
+            ok: true, authority: { payload: { resourceId: survivor.id,
+                poolRequest: { resourceId: pool.id, usageEventId: survivorReceipt },
+                initiator: { accountId: fixture.requester.id } } },
+        });
     });
 
     it('ends an admitted broker job when its Team membership is suspended', async () => {
