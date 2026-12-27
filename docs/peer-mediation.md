@@ -100,6 +100,8 @@ continuity, missing internal ingress and refused exposure proof report
 `continuity_metadata_unavailable`, `api_listen_port_unavailable` and
 `exposure_proof_missing`, respectively; an unexpected startup exception reports
 `native_error`. The Home reachability projection carries that same reason.
+The exposure check runs in `startComposedHomeIrohEndpoint`, which both startup and the owner's
+Reach control use, with the settings of that moment.
 
 The public `/v1/features` projection publishes the current Home Iroh descriptor without private
 direct-address hints. After Home authentication, `/v1/features/authenticated` returns the exact

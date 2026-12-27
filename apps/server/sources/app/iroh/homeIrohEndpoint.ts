@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { parseIrohEndpointDescriptorV1, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
-import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
+import { resolveBoundServerListener, type BoundServerListener } from '@/app/runtime/startupReceipt';
 import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { log } from '@/utils/logging/log';
 import { readHomeIrohEndpointConfigFromEnv, type HomeIrohEndpointEnvConfig } from './homeIrohEndpointConfig';
@@ -289,13 +289,14 @@ export function markHomeIrohEndpointStartupUnavailable(failureReason: HomeIrohEn
 }
 
 /**
- * The composition this server runs direct connections with: the listening API port and the outer
- * descriptor continuity chosen at startup. Registered only where Iroh is composed (a light Personal
- * Home whose exposure proof holds), so its presence is what "direct connections are available on
- * this Home" means to the owner console.
+ * The composition this server runs direct connections with: the listener, its internal ingress port
+ * and the outer descriptor continuity chosen at startup. Its presence is what "direct connections
+ * are available on this Home" means to the owner console; whether they may run now is decided at
+ * each start by `startComposedHomeIrohEndpoint` (startup.ts).
  */
 export type HomeIrohComposition = Readonly<{
     env: NodeJS.ProcessEnv;
+    listener: BoundServerListener | null;
     apiPort: number | null;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     /** Test-only native lifecycle boundary; production resolves the packaged binding. */
@@ -337,22 +338,6 @@ export async function retireHomeIrohEndpoint(): Promise<HomeIrohEndpointState> {
     }
     lifecycleState = RETIRED_STATE;
     return lifecycleState;
-}
-
-/**
- * Turns direct connections back on after an owner retirement. The retired key is gone, so the
- * endpoint starts with a new identity through the ordinary composition path.
- */
-export async function resumeHomeIrohEndpoint(): Promise<HomeIrohEndpointState> {
-    const current = composition;
-    if (!current) return lifecycleState;
-    if (lifecycleState.status === 'retired') lifecycleState = NOT_COMPOSED_STATE;
-    return await ensureHomeIrohEndpoint({
-        env: current.env,
-        apiPort: current.apiPort,
-        continuityStore: current.continuityStore,
-        ...(current.native !== undefined ? { native: current.native } : {}),
-    });
 }
 
 /**

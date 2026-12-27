@@ -10,10 +10,11 @@ import { resolveHomeIrohEndpointKeyPath } from "@happier-dev/cli-common/firstPar
 import { auth } from "@/app/auth/auth";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createFileHomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeGovernancePolicy, setHomeGovernancePolicy } from "@/app/home/governance/governancePolicy";
 import { readHomeConfigEnv, setHomeSettings } from "@/app/home/settings/homeSettings";
 import { readRequestHomeEnvAndSettingsRevision } from "@/app/home/settings/requestHomeEnv";
 import { resetPublicServerUrlInferenceCacheForTests } from "@/app/integrations/publicUrl/publicServerUrlInference";
-import { registerHomeIrohComposition, resetHomeIrohEndpointStateForTests } from "@/app/iroh/homeIrohEndpoint";
+import { markHomeIrohEndpointRetired, registerHomeIrohComposition, resetHomeIrohEndpointStateForTests } from "@/app/iroh/homeIrohEndpoint";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 
@@ -109,9 +110,12 @@ afterEach(async () => {
     await closeTrackedApps();
     await db.homeAdministrationEvent.deleteMany({});
     await db.homeSettings.deleteMany({});
+    await db.homeGovernancePolicy.deleteMany({});
     await db.account.deleteMany({});
     await rm(homeDir, { recursive: true, force: true });
 });
+
+const LISTENER = { host: "127.0.0.1", port: 43123 };
 
 describe("home.reachability routes", () => {
     it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("reports Iroh retirement pending when the committed disable cannot remove the key", async () => {
@@ -125,6 +129,7 @@ describe("home.reachability routes", () => {
         await writeFile(keyPath, Buffer.alloc(32, 7));
         registerHomeIrohComposition({
             env,
+            listener: LISTENER,
             apiPort: 43123,
             continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(homeDir, "descriptor.json")),
             native: null,
@@ -156,12 +161,47 @@ describe("home.reachability routes", () => {
         }
     });
 
+    it("judges a later start of direct connections by the settings of that moment", async () => {
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        // The Home started without direct connections: only this computer reaches it, and nobody can sign up.
+        registerHomeIrohComposition({
+            env: { ...process.env, HAPPIER_SERVER_LIGHT_DATA_DIR: homeDir, AUTH_ANONYMOUS_SIGNUP_ENABLED: "0" },
+            listener: LISTENER,
+            apiPort: 43123,
+            continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(homeDir, "descriptor.json")),
+            native: null,
+        });
+        markHomeIrohEndpointRetired();
+        const start = async () => {
+            const response = await post(app, "/v1/home/reachability/iroh/set", owner.token, { mode: "enabled" });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().iroh;
+        };
+        const allowSignup = async (value: boolean) => {
+            const { revision: expectedRevision } = await readHomeGovernancePolicy();
+            expect(await setHomeGovernancePolicy({ actorAccountId: owner.id, env: await readHomeConfigEnv(),
+                patch: { expectedRevision, confirmWidening: true, authenticationPolicy: { v: 1, anonymousSignup: value } } })).toMatchObject({ status: "applied" });
+        };
+
+        try {
+            await allowSignup(true);
+            expect(await start()).toMatchObject({ mode: "enabled", state: "unavailable", failureReason: "exposure_proof_missing" });
+            await allowSignup(false);
+            // Past the check, this test's missing native runtime is what stops it.
+            expect((await start()).failureReason).not.toBe("exposure_proof_missing");
+        } finally {
+            await resetHomeIrohEndpointStateForTests();
+        }
+    });
+
     it("does not apply Reach from a superseded settings revision", async () => {
         process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.test";
         const owner = await createAccount("owner");
         const env = { ...process.env, HAPPIER_SERVER_LIGHT_DATA_DIR: homeDir };
         registerHomeIrohComposition({
             env,
+            listener: LISTENER,
             apiPort: 43123,
             continuityStore: createFileHomeConnectionDescriptorContinuityStore(join(homeDir, "descriptor.json")),
             native: null,

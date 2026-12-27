@@ -12,6 +12,7 @@ import {
 } from '@/app/features/homeConnectionDescriptorPublication';
 
 import * as owner from './homeIrohEndpoint';
+import * as startup from './startup';
 
 vi.mock('@/utils/logging/log', () => ({ log: vi.fn() }));
 vi.mock('@/app/serverIdentity/serverIdentity', () => ({
@@ -50,6 +51,8 @@ function createNativeFake(endpointIds: string[]): NativeLifecycle {
     } as unknown as NativeLifecycle;
 }
 
+const LISTENER = { host: '127.0.0.1', port: 3005 };
+
 describe('owner-initiated Iroh retirement (plan §3.2, AM-2)', () => {
     let dataDir: string;
 
@@ -77,10 +80,10 @@ describe('owner-initiated Iroh retirement (plan §3.2, AM-2)', () => {
         const continuityPath = join(dataDir, 'runtime', 'iroh', 'home.descriptor.json');
         const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath);
         const native = createNativeFake([FIRST_ENDPOINT_ID, SECOND_ENDPOINT_ID]);
-        owner.registerHomeIrohComposition({ env, apiPort: API_PORT, continuityStore, native });
+        owner.registerHomeIrohComposition({ env, listener: LISTENER, apiPort: API_PORT, continuityStore, native });
         const publish = async () => await readHomeConnectionDescriptor({ env, continuityStore, visibility: 'authenticated' });
 
-        await expect(owner.resumeHomeIrohEndpoint()).resolves.toMatchObject({ status: 'active' });
+        await expect(startup.startComposedHomeIrohEndpoint(env)).resolves.toMatchObject({ status: 'active' });
         const active = await publish();
         expect(active?.endpoints.map((endpoint) => endpoint.kind)).toEqual(['https', 'iroh']);
         expect(JSON.parse(await readFile(continuityPath, 'utf8'))).toMatchObject({ irohEndpointId: FIRST_ENDPOINT_ID });
@@ -93,7 +96,7 @@ describe('owner-initiated Iroh retirement (plan §3.2, AM-2)', () => {
         expect(retired?.endpoints).toEqual([{ kind: 'https', url: 'https://ingress.example.test' }]);
         expect(JSON.parse(await readFile(continuityPath, 'utf8'))).not.toHaveProperty('irohEndpointId');
 
-        await expect(owner.resumeHomeIrohEndpoint()).resolves.toMatchObject({ status: 'active' });
+        await expect(startup.startComposedHomeIrohEndpoint(env)).resolves.toMatchObject({ status: 'active' });
         const renewed = await publish();
         expect(renewed?.revision).toBe((retired?.revision ?? 0) + 1);
         expect(renewed?.endpoints).toContainEqual(expect.objectContaining({ kind: 'iroh', endpointId: SECOND_ENDPOINT_ID }));

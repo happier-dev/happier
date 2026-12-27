@@ -306,6 +306,27 @@ describe('HomeAdministrationReachScreen', () => {
         expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]);
     });
 
+    it('names open sign-up as what keeps direct connections off and can start them again', async () => {
+        const projection = homeGovernanceProjectionFixture();
+        const home = await addHome({ ...projection, authenticationOptions: { ...projection.authenticationOptions, methods: [
+            { id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] },
+        ] } });
+        const reach = homeReachabilityFixture();
+        const local = { publicAddress: { url: null, source: 'none' }, hostAccess: null } as const;
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture({ ...local,
+            iroh: { ...reach.iroh, mode: 'enabled', state: 'unavailable', failureReason: 'exposure_proof_missing', endpointId: null },
+        }) });
+        harness.answer(home, IROH_SET, { body: homeReachabilityFixture({ ...local, iroh: { ...reach.iroh, mode: 'enabled', state: 'active' } }) });
+        const screen = await renderReach(home);
+
+        expect(screen.getTextContent()).toContain('homeGovernance.reach.exposureOpenSignup');
+        await screen.pressByTestIdAsync('home-reach-iroh-retry');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.reach.irohActive'));
+        expect(screen.getTextContent()).not.toContain('homeGovernance.reach.exposureOpenSignup');
+        expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'enabled' }]);
+    });
+
     it('confirms an explicit Ask policy locally before retiring direct connections', async () => {
         const home = await addHome();
         await harness.requireUiApproval(home, 'home.reachability.iroh.set');

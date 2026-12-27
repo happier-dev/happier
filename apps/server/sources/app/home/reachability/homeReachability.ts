@@ -14,10 +14,10 @@ import type { InferredPublicServerAccess } from "@/app/integrations/publicUrl/pu
 import {
     getHomeIrohEndpointState,
     readHomeIrohComposition,
-    resumeHomeIrohEndpoint,
     retireHomeIrohEndpoint,
     type HomeIrohEndpointState,
 } from "@/app/iroh/homeIrohEndpoint";
+import { startComposedHomeIrohEndpoint } from "@/app/iroh/startup";
 import {
     DEFAULT_WEBAPP_URL,
     resolveConfiguredPublicServerUrl,
@@ -179,7 +179,7 @@ export async function setHomeIrohMode(params: Readonly<{
     if (written.status !== "applied") return written;
     if (!composition) return { status: "not_available" };
 
-    const state = params.mode === "disabled" ? await retireHomeIrohEndpoint() : await resumeHomeIrohEndpoint();
+    const state = params.mode === "disabled" ? await retireHomeIrohEndpoint() : await startComposedHomeIrohEndpoint(params.env);
     log({ module: "iroh", status: state.status, reason: state.failureReason ?? undefined }, `Home direct connections turned ${params.mode === "disabled" ? "off" : "on"} by the owner`);
     await readHomeConnectionDescriptor({
         env: params.env,

@@ -347,7 +347,8 @@ describe("startServer managed Home Iroh composition", () => {
 
         const { initiateShutdown } = await import("@/utils/process/shutdown");
         await initiateShutdown("test");
-        expect(stopHomeIrohEndpoint).not.toHaveBeenCalled();
+        // The owner can start it later in this process, so shutdown always stops it.
+        expect(stopHomeIrohEndpoint).toHaveBeenCalledTimes(1);
     });
 
     it("fails closed for the managed bootstrap default: unset anonymous signup composes no Iroh", async () => {
@@ -360,7 +361,8 @@ describe("startServer managed Home Iroh composition", () => {
 
         const { initiateShutdown } = await import("@/utils/process/shutdown");
         await initiateShutdown("test");
-        expect(stopHomeIrohEndpoint).not.toHaveBeenCalled();
+        // The owner can start it later in this process, so shutdown always stops it.
+        expect(stopHomeIrohEndpoint).toHaveBeenCalledTimes(1);
     });
 
     it("fails closed on a malformed anonymous-signup value instead of composing Iroh", async () => {
@@ -374,7 +376,8 @@ describe("startServer managed Home Iroh composition", () => {
 
         const { initiateShutdown } = await import("@/utils/process/shutdown");
         await initiateShutdown("test");
-        expect(stopHomeIrohEndpoint).not.toHaveBeenCalled();
+        // The owner can start it later in this process, so shutdown always stops it.
+        expect(stopHomeIrohEndpoint).toHaveBeenCalledTimes(1);
     });
 
     it("keeps startup healthy and registers Iroh shutdown when the composed endpoint fails with signup closed", async () => {

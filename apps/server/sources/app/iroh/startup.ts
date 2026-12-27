@@ -13,11 +13,35 @@ import {
     markHomeIrohEndpointRetired,
     markHomeIrohEndpointStartupUnavailable,
     registerHomeIrohComposition,
+    readHomeIrohComposition,
+    readHomeIrohEndpointLifecycleState,
     stopHomeIrohEndpoint,
     subscribeHomeIrohEndpointStateChange,
+    type HomeIrohEndpointState,
 } from './homeIrohEndpoint';
 import { verifyPersonalHomeExposureProof } from './personalHomeExposureProof';
 import { readHomeIrohTopologyFailure } from './topology';
+
+/**
+ * Starts the registered composition, at startup and when the owner turns direct connections on.
+ * `env` is the Home's configuration at that moment, so exposure is judged by the current settings.
+ * After an owner retirement the key is gone and the endpoint starts with a new identity.
+ */
+export async function startComposedHomeIrohEndpoint(env: NodeJS.ProcessEnv): Promise<HomeIrohEndpointState> {
+    const composition = readHomeIrohComposition();
+    if (!composition) return readHomeIrohEndpointLifecycleState();
+    if (readHomeIrohEndpointLifecycleState().status === 'retired') beginHomeIrohEndpointStartup();
+    if (!verifyPersonalHomeExposureProof({ env, listener: composition.listener })) {
+        markHomeIrohEndpointStartupUnavailable('exposure_proof_missing');
+        return readHomeIrohEndpointLifecycleState();
+    }
+    return await ensureHomeIrohEndpoint({
+        env,
+        apiPort: composition.apiPort,
+        continuityStore: composition.continuityStore,
+        ...(composition.native !== undefined ? { native: composition.native } : {}),
+    });
+}
 
 /** API roles prepare before listen so discovery never mistakes startup for retirement. */
 export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
@@ -56,10 +80,6 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
                 markHomeIrohEndpointStartupUnavailable('api_listen_port_unavailable');
                 return;
             }
-            if (!retired && !verifyPersonalHomeExposureProof({ env, listener: params.listener })) {
-                markHomeIrohEndpointStartupUnavailable('exposure_proof_missing');
-                return;
-            }
             onShutdown('iroh', async () => {
                 unsubscribeEndpointStateChange?.();
                 unsubscribeEndpointStateChange = null;
@@ -67,19 +87,17 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
             });
             registerHomeIrohComposition({
                 env,
+                listener: params.listener,
                 apiPort: params.ingressPort,
                 continuityStore: params.continuityStore,
             });
             if (retired) markHomeIrohEndpointRetired();
-            const state = retired ? null : await ensureHomeIrohEndpoint({
-                env,
-                apiPort: params.ingressPort,
-                continuityStore: params.continuityStore,
-            });
-            if (retired || state?.status === 'active') {
+            const state = retired ? null : await startComposedHomeIrohEndpoint(env);
+            // The owner can still start it later when only exposure stands in the way.
+            if (retired || state?.status === 'active' || state?.failureReason === 'exposure_proof_missing') {
                 const continuityStore = params.continuityStore;
                 // Commit through the sole publisher before discovery.
-                await readHomeConnectionDescriptor({
+                if (state?.failureReason !== 'exposure_proof_missing') await readHomeConnectionDescriptor({
                     env,
                     continuityStore,
                     visibility: 'authenticated',
