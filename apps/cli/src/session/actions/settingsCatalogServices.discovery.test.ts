@@ -476,7 +476,7 @@ describe('Summary native model discovery', () => {
                     const start: ExecutionRunProfileStartParams = {
                         sessionId: null, runId, callId: 'summary-call', sidechainId: 'summary-sidechain',
                         intent: 'scm_diff_summary', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-                        instructions: prepared?.instructions ?? '', intentInput: prepared?.intentInput,
+                        instructions: typeof prepared?.instructions === 'string' ? prepared.instructions : '', intentInput: prepared?.intentInput,
                         permissionMode: 'no_tools', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', startedAtMs: 1,
                     };
                     const begun = await profile.onStarted!({ start, rawText: '', finishedAtMs: 1 });

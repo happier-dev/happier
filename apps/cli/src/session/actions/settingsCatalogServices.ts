@@ -1,4 +1,4 @@
-import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { isBackendTargetDisabledByAccountSettings, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -105,7 +105,7 @@ export function createCliVoiceSettingsBindingContext(): PortableVoiceSettingsBin
     } };
 }
 
-function buildTeamSummaryModels(backendTarget: BackendTargetRefV2, models: readonly TeamCredentialProviderModelCatalogEntryV1[]) {
+function buildTeamSummaryModels(backendTarget: Parameters<typeof buildScmDiffSummaryModelProfiles>[0]['backendTarget'], models: readonly TeamCredentialProviderModelCatalogEntryV1[]) {
     const backendTargetKey = buildBackendTargetKeyV2(backendTarget);
     return models.flatMap(({ descriptor, selection, application }) => {
         const { kind: _kind, ...ref } = selection;
@@ -162,7 +162,7 @@ export function createCliSettingsCatalogServices(params: Readonly<{
             authorizeRequest: params.authorizeConnectedAccountRequest, agentIds,
         }, readiness => consume(readiness, { serverId, serverHttpBaseUrl, executionMachineId, credentials })));
     };
-    const readSelectedSummaryCatalog = async (settings: AccountSettings, storedValue: string, capturedAcpCatalog?: AcpCatalogSnapshotV1, bypassCache = false) => {
+    const readSelectedSummaryCatalog = async (settings: AccountSettings, storedValue: string, capturedAcpCatalog?: AcpCatalogSnapshotV1, bypassCache = false): ReturnType<NonNullable<CliSettingsCatalogServicesV1['readScmDiffSummaryCatalog']>> => {
         const selector = decodeScmDiffSummaryModelOverride(storedValue);
         if (!selector?.backendTargetKey) return null;
         let executionTarget: ReturnType<typeof parseBackendTargetKeyV2>;
