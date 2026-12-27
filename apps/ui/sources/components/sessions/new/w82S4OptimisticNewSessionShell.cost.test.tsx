@@ -41,7 +41,8 @@ vi.mock("@/scm/scmRepositoryService", async () => {
   };
 });
 
-vi.mock("expo-router/build/react-navigation/native/index", () => ({
+vi.mock("expo-router/build/react-navigation/native/index", async (importOriginal) => ({
+  ...await importOriginal<typeof import("expo-router/build/react-navigation/native/index")>(),
   useIsFocused: () => true,
   useFocusEffect: () => {},
 }));

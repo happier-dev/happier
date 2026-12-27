@@ -1,7 +1,10 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import { useNewSessionRepoScmSnapshot } from './useNewSessionRepoScmSnapshot';
 import { flushHookEffects, renderHook } from '@/dev/testkit';
@@ -11,9 +14,6 @@ const readCachedSnapshotForMachinePathMock = vi.hoisted(() => vi.fn());
 const fetchSnapshotForMachinePathMock = vi.hoisted(() => vi.fn());
 const readCachedWorktreesEnrichmentMock = vi.hoisted(() => vi.fn());
 const fetchWorktreesEnrichmentMock = vi.hoisted(() => vi.fn());
-const focusEffectRunnerState = vi.hoisted(() => ({
-    callback: null as null | (() => void | (() => void)),
-}));
 
 vi.mock('@/scm/scmRepositoryService', async () => {
     const actual = await vi.importActual<typeof import('@/scm/scmRepositoryService')>(
@@ -29,13 +29,6 @@ vi.mock('@/scm/scmRepositoryService', async () => {
         },
     };
 });
-
-vi.mock('expo-router/build/react-navigation/native/index', () => ({
-    useIsFocused: () => true,
-    useFocusEffect: (callback: () => void | (() => void)) => {
-        focusEffectRunnerState.callback = callback;
-    },
-}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -83,6 +76,24 @@ function makeSnapshot(partial?: Partial<ScmWorkingSnapshot>): ScmWorkingSnapshot
             pendingRemoved: 0,
         },
         ...partial,
+    };
+}
+
+function createFocusFixture() {
+    let focused = true;
+    const isFocused = () => focused;
+    return {
+        setFocused(next: boolean) { focused = next; },
+        Wrapper({ children }: React.PropsWithChildren) {
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'checkout-picker',
+                ref: { kind: 'workflow', params: { id: 'checkout-picker' } },
+                pathname: '/workflows/checkout-picker',
+                visible: true,
+                focused,
+                isFocused,
+            }}>{children}</DestinationInstanceContext.Provider>;
+        },
     };
 }
 
@@ -148,9 +159,6 @@ describe('useNewSessionRepoScmSnapshot', () => {
             path: '/repo',
         }));
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
 
         expect(hook.getCurrent()).toEqual(cachedSnapshot);
 
@@ -173,22 +181,25 @@ describe('useNewSessionRepoScmSnapshot', () => {
         fetchWorktreesEnrichmentMock.mockResolvedValue(null);
         let renders = 0;
 
+        const destination = createFocusFixture();
         const hook = await renderHook(() => {
             renders += 1;
             return useNewSessionRepoScmSnapshot({ machineId: 'machine-a', path: '/repo' });
-        });
-        await act(async () => { focusEffectRunnerState.callback?.(); });
+        }, { wrapper: destination.Wrapper });
         await flushHookEffects();
         const published = hook.getCurrent();
         const rendersBeforeRefresh = renders;
 
         for (let focus = 0; focus < 3; focus += 1) {
-            await act(async () => { focusEffectRunnerState.callback?.(); });
-            await flushHookEffects();
+            destination.setFocused(false);
+            await hook.rerender();
+            destination.setFocused(true);
+            await hook.rerender();
         }
 
         expect(hook.getCurrent()).toBe(published);
-        expect(renders).toBe(rendersBeforeRefresh);
+        // Each blur/refocus above explicitly renders once. Publishing identical SCM facts must add no renders.
+        expect(renders - rendersBeforeRefresh).toBe(6);
         await hook.unmount();
     });
 
@@ -203,9 +214,6 @@ describe('useNewSessionRepoScmSnapshot', () => {
             path: '/repo',
         }));
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
         await flushHookEffects();
 
         expect(fetchSnapshotForMachinePathMock).toHaveBeenCalled();
@@ -292,9 +300,6 @@ describe('useNewSessionRepoScmSnapshot', () => {
             path: '/repo',
         }));
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
         await flushHookEffects();
 
         const final = hook.getCurrent();
@@ -372,9 +377,6 @@ describe('useNewSessionRepoScmSnapshot', () => {
             { initialProps: { machineId: 'machine-a', path: '/repo' } },
         );
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
         await flushHookEffects();
         expect(hook.getCurrent()?.repo.rootPath).toBe('/repo');
 
@@ -415,9 +417,6 @@ describe('useNewSessionRepoScmSnapshot', () => {
             (props: { machineId: string | null; path: string }) => useNewSessionRepoScmSnapshot(props),
             { initialProps: { machineId: 'machine-a', path: '/repo' } },
         );
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
         await flushHookEffects();
         expect(hook.getCurrent()?.repo.rootPath).toBe('/repo');
 
@@ -426,43 +425,33 @@ describe('useNewSessionRepoScmSnapshot', () => {
         await hook.unmount();
     });
 
-    it('refreshes the snapshot when the screen regains focus even if machine and path stay the same', async () => {
-        let readCount = 0;
-        const focusedSnapshot = makeSnapshot({ fetchedAt: 99 });
-        const refocusedSnapshot = makeSnapshot({ fetchedAt: 100, stashCount: 1 });
-        readCachedSnapshotForMachinePathMock.mockImplementation(() => {
-            readCount += 1;
-            if (readCount >= 3) {
-                return refocusedSnapshot;
-            }
-            return readCount >= 2 ? focusedSnapshot : null;
-        });
+    it('refreshes the snapshot when a workspace destination regains focus', async () => {
+        const first = makeSnapshot({ fetchedAt: 99 });
+        const refreshed = makeSnapshot({ fetchedAt: 100, stashCount: 1 });
+        readCachedSnapshotForMachinePathMock.mockReturnValue(null);
         readCachedWorktreesEnrichmentMock.mockReturnValue(null);
-        fetchSnapshotForMachinePathMock
-            .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce(focusedSnapshot)
-            .mockResolvedValueOnce(refocusedSnapshot);
+        fetchSnapshotForMachinePathMock.mockReset()
+            .mockResolvedValueOnce(first)
+            .mockResolvedValueOnce(refreshed);
         fetchWorktreesEnrichmentMock.mockResolvedValue(null);
 
+        const destination = createFocusFixture();
         const hook = await renderHook(() => useNewSessionRepoScmSnapshot({
             machineId: 'machine-a',
             path: '/repo',
-        }));
+        }), { wrapper: destination.Wrapper });
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(first));
+        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(1);
 
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
-        await flushHookEffects();
+        destination.setFocused(false);
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual(first);
+        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(1);
 
-        expect(hook.getCurrent()).toEqual(focusedSnapshot);
-
-        await act(async () => {
-            focusEffectRunnerState.callback?.();
-        });
-        await flushHookEffects();
-
-        expect(hook.getCurrent()).toEqual(refocusedSnapshot);
-        expect(fetchSnapshotForMachinePathMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+        destination.setFocused(true);
+        await hook.rerender();
+        await vi.waitFor(() => expect(hook.getCurrent()).toEqual(refreshed));
+        expect(fetchSnapshotForMachinePathMock).toHaveBeenCalledTimes(2);
         await hook.unmount();
     });
 });

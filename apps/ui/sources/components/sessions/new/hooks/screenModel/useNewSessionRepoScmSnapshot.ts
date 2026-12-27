@@ -1,6 +1,6 @@
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import * as React from 'react';
-import { useFocusEffect } from 'expo-router/build/react-navigation/native/index';
+import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 
 import {
     mergeWorktreesEnrichmentIntoSnapshot,

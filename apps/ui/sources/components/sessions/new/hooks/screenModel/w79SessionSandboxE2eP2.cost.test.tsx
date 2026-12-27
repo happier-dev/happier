@@ -1,5 +1,5 @@
 import * as React from "react";
-import { act } from "react-test-renderer";
+import { DestinationInstanceContext } from "@/components/appShell/workspace/destinationInstanceContext";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushHookEffects, renderHook } from "@/dev/testkit";
 
@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
     resolveMachinePickerPresence: vi.fn(),
     withNewSessionConfigOptionOverrides: vi.fn(),
     subscribeMachineRequestReachability: vi.fn((_listener?: unknown) => () => {}),
-    focusEffectHandlers: [] as Array<() => void | (() => void)>,
     currentBinding: null as any,
 }));
 
@@ -42,11 +41,6 @@ vi.mock("@/sync/api/ephemeralRunner/runnerActivationClient", () => ({
 
 vi.mock("expo-router/build/react-navigation/native/index", () => ({
     useIsFocused: () => true,
-    // Match real React Navigation useFocusEffect: invokes callback on mount and whenever callback identity changes.
-    useFocusEffect: (callback: () => void | (() => void)) => {
-        mocks.focusEffectHandlers.push(callback);
-        React.useEffect(() => callback(), [callback]);
-    },
 }));
 
 vi.mock("@/scm/scmRepositoryService", async () => {
@@ -160,7 +154,6 @@ import { useMachineDestinationWorkerStatus } from "../machines/useMachineDestina
 describe("W79 UI new-session & sandbox picker cost contracts", () => {
     afterEach(() => {
         vi.clearAllMocks();
-        mocks.focusEffectHandlers = [];
         mocks.currentBinding = null;
     });
 
@@ -197,11 +190,24 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
         await hook.unmount();
     });
 
-    it("useNewSessionRepoScmSnapshot fetches once (not twice) on mount and path change under real useFocusEffect semantics, while refocus still refreshes", async () => {
+    it("useNewSessionRepoScmSnapshot fetches once (not twice) on mount, path change and destination refocus", async () => {
         mocks.readCachedSnapshotForMachinePath.mockReturnValue(null);
         mocks.readCachedWorktreesEnrichment.mockReturnValue(null);
         mocks.fetchSnapshotForMachinePath.mockResolvedValue(null);
         mocks.fetchWorktreesEnrichment.mockResolvedValue(null);
+
+        let focused = true;
+        const isFocused = () => focused;
+        function Wrapper({ children }: React.PropsWithChildren) {
+            return <DestinationInstanceContext.Provider value={{
+                tabId: "new-session",
+                ref: { kind: "newSession", params: {} },
+                pathname: "/new",
+                focused,
+                visible: true,
+                isFocused,
+            }}>{children}</DestinationInstanceContext.Provider>;
+        }
 
         const hook = await renderHook(
             (props: { path: string }) =>
@@ -211,11 +217,11 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
                     path: props.path,
                     enabled: true,
                 }),
-            { initialProps: { path: "/repo-a" } },
+            { initialProps: { path: "/repo-a" }, wrapper: Wrapper },
         );
         await flushHookEffects();
 
-        // Real useFocusEffect runs on mount; must NOT fire a 2nd duplicate RPC on mount.
+        // The focused destination also activates the refresh on mount.
         // The read is scheduled after the composer's first paint, so wait for it.
         await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(1));
 
@@ -225,9 +231,11 @@ describe("W79 UI new-session & sandbox picker cost contracts", () => {
         await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2));
 
         // Genuine screen refocus later still refreshes (+1).
-        await act(async () => {
-            mocks.focusEffectHandlers.at(-1)?.();
-        });
+        focused = false;
+        await hook.rerender();
+        expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(2);
+        focused = true;
+        await hook.rerender();
         await flushHookEffects();
         await vi.waitFor(() => expect(mocks.fetchSnapshotForMachinePath).toHaveBeenCalledTimes(3));
 
