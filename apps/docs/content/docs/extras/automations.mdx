@@ -497,7 +497,7 @@ the Project Source. The Run investigates in the same work Session it uses for
 the fix and gives the reviewer its findings alongside the selected transcript.
 The handoff records the pull request and, when the Task has a supported linked
 error, the issue and deployment destination.
-For supported pull requests, **Watch CI** follows up in the selected Session
+For GitHub pull requests, **Watch CI** follows up in the selected Session
 when a check fails or the deadline arrives. Leave the deadline blank for an
 open-ended watch, or enter a Unix timestamp in milliseconds.
 
@@ -1653,8 +1653,8 @@ run the workflow twice.
 
 ### Watch a linked pull request
 
-In 0.3 development source, use `watch-pr` when a Session has one linked pull
-request. Choose a saved Workflow that can use that Session and pick
+In 0.3 development source, use `watch-pr` when a Session has one linked GitHub
+pull request. Choose a saved Workflow that can use that Session and pick
 `ciFailed` for failed checks or `prComment` for a pull request comment.
 
 ```bash
