@@ -198,6 +198,7 @@ type SessionExecutionRunDetailsViewProps = Readonly<{
     showInfoCard?: boolean;
     showSendComposer?: boolean;
     retryInputLocalId?: string;
+    inputFailure?: React.ComponentProps<typeof SessionParticipantComposer>['initialSendFailure'];
     initialText?: string;
     /** The name the opener already knows (the tab's title), so the wait says what is opening. */
     openingTitle?: string | null;
@@ -1188,6 +1189,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}
                     extraActionChips={executionRunRoutingControls.extraActionChips}
                     initialLocalId={props.retryInputLocalId}
+                    initialSendFailure={props.inputFailure}
                     browserContextState={browserContextRuntime?.composerContext.state ?? null}
                     {...(replyPlaceholder ? { placeholder: replyPlaceholder } : {})}
                     fixedEngine={walkthroughEngine}

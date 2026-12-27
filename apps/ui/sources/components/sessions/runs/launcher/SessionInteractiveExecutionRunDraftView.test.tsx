@@ -3194,7 +3194,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount({ onRunStarted: opened });
         const inputId = composer().initialLocalId;
         await send();
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: inputId }, { title: 'Inspect this' }));
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: inputId, inputFailure: expect.objectContaining({ errorCode: 'session_input_unauthorized' }) }, { title: 'Inspect this' }));
         expect(draft()?.document.composer.text.value).toBe('Inspect this');
     });
     it('keeps the quote with the question for the retry when the Run exists but its first message was refused', async () => {
@@ -3203,9 +3203,60 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await mount({ onRunStarted: opened, initialText: 'Selected discussion messages',
             launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1', messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
         await send('Why did this fail?');
-        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: expect.any(String) }, expect.anything()));
+        await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', { retryInputLocalId: expect.any(String), inputFailure: expect.objectContaining({ errorCode: 'session_input_unauthorized' }) }, expect.anything()));
         expect(emittedStarts).toHaveLength(1);
         expect(draft()?.document.composer.text.value).toBe('Selected discussion messages\n\nWhy did this fail?');
+    });
+    it('shows the refused first question in the Run pane and retries the same message', async () => {
+        admissionFailure = true;
+        const baseTransport = transport.call.getMockImplementation()!;
+        transport.call.mockImplementation(async request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
+            ? { run: {
+                ...run('run_1', emittedStarts[0]?.launchOrigin),
+                lifecycle: { v: 1, state: 'current' },
+                interaction: {
+                    kind: 'retained_agent_session.v1',
+                    capabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
+                },
+            } }
+            : baseTransport(request));
+        const { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } = await import('./executionRunLauncherModel');
+        const initial = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({
+            source: { kind: 'discussion', serverId, discussionId: 'discussion_1', messageIds: ['message_1'], draftCorrelationId: 'selection_1' },
+            sessionId: 'session_1', initialText: 'Selected discussion messages',
+        });
+        const scope = { kind: 'project' as const, workspaceRefId: 'workspace_1', serverId,
+            machineId: 'machine_1', rootPath: '/repo', activeRootPath: '/repo' };
+        const renderers = sessionRunSurfaces.createSessionDetailsSurfaceRenderers({
+            scopeId: 'session:session_1', sessionId: 'session_1', serverId, openFileTab: vi.fn(),
+            getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
+        });
+        function Host() {
+            const [tab, setTab] = React.useState<DetailsTab>({ ...initial, isPinned: true, isPreview: false });
+            const surfaceInput = { tab, scope, region: 'details' as const, active: true,
+                descriptor: { surfaceId: 'session:session_1:details:run', resourceKey: tab.key, scope,
+                    region: 'details' as const, status: 'available' as const },
+                callbacks: { replaceTab: (_key: string, next: DetailsTab) => setTab(next) } };
+            return <>{renderers.find(candidate => candidate.canRender(surfaceInput))?.render(surfaceInput)}</>;
+        }
+
+        screen = await renderScreen(<Host />);
+        await send('Why did this fail?');
+        const question = 'Selected discussion messages\n\nWhy did this fail?';
+        await waitFor(() => expect(input().props.value).toBe(question));
+        expect(screen.getTextContent()).toContain(t('session.pendingMessages.admissionRejected.unauthorized'));
+        expect(emittedStarts).toHaveLength(1);
+        expect(outbound).toHaveLength(1);
+
+        admissionFailure = false;
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
+        await act(async () => { await sendButton().props.onPress(); });
+        await waitFor(() => expect(outbound).toHaveLength(2));
+        expect(outbound[1]?.input).toMatchObject({ localId: outbound[0]?.input.localId, recipient: { kind: 'execution_run', runId: 'run_1' } });
+        expect(outboundText()).toContain('Selected discussion messages');
+        expect(outboundText()).toContain('Why did this fail?');
+        expect(emittedStarts).toHaveLength(1);
+        await waitFor(() => expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.admissionRejected.unauthorized')));
     });
     it('does not start from an ambient same-id Session in another Home', async () => {
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, serverId: 'wrong_home' } } }));

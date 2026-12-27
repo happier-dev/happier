@@ -100,6 +100,9 @@ import { buildSessionDraftSyncStatusBadge, selectSessionDraftSyncBadgeStatus } f
 import { useComposerPresentationInputEffects } from '@/components/sessions/presentation/useComposerPresentationInputEffects';
 import { useComposerScopePluginPresentation } from '@/components/sessions/presentation/useComposerScopePluginPresentation';
 import { Modal } from '@/modal';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { randomUUID } from '@/platform/randomUUID';
 import { ensureSessionDraftAddressesHydrated, getSessionDraftSnapshot, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -205,6 +208,7 @@ type SessionParticipantComposerProps = Readonly<{
     initialText?: string;
     /** Host-provided authoring identity for this draft and its retries. A new value starts a new attempt. */
     initialLocalId?: string;
+    initialSendFailure?: ActionExecuteFailure | string;
     /** Rowless first-send identity; a known Run naturally uses its Run id. */
     draftOccurrenceId?: string;
     /** Rowless Run authoring fields on the real parent Session draft. */
@@ -1096,6 +1100,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     ), [attachmentsUploadsEnabled, composerAttachmentRowItems, transferDraftManager.agentInputAttachments]);
 
     if (props.inputHidden) return null;
+    const initialSendFailure = initialLocalId !== null && draftIdentity.pendingLocalId === initialLocalId
+        && (document.text.trim() || document.attachments.length > 0) ? props.initialSendFailure : undefined;
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}
@@ -1106,6 +1112,13 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     </UserMessageBubble>
                 </View>
             )) : null}
+            {initialSendFailure !== undefined ? (
+                <SurfaceStateCard testID="execution-run-first-send-error" kind="error" size="line"
+                    title={t('common.error')} accessibilitySemantics="alert"
+                    reason={typeof initialSendFailure === 'string' ? initialSendFailure
+                        : resolveActionExecutionErrorMessage(initialSendFailure, t('errors.failedToSendMessage'))}
+                    diagnosticCode={typeof initialSendFailure === 'string' ? undefined : initialSendFailure.errorCode} />
+            ) : null}
             <ParticipantAgentInput
                 requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
                 statusRegions={participantComposerPresentation.statusRegions}

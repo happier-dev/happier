@@ -85,6 +85,7 @@ import {
     resolveExecutionRunLauncherActionId,
     resolveExecutionRunTargetFieldPath,
     type ExecutionRunIntent,
+    type ExecutionRunInputRecovery,
     type ExecutionRunReviewPresentation,
 } from './executionRunLauncherModel';
 import { createExecutionRunReportChip, createExecutionRunStartContentChip } from './executionRunStartChips';
@@ -268,7 +269,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     serverId?: string | null;
     onRunStarted: (
         runId: string,
-        recovery?: Readonly<{ retryInputLocalId: string; initialText?: string }>,
+        recovery?: ExecutionRunInputRecovery,
         presentation?: ExecutionRunStartedPresentation,
     ) => void;
     /** A modal host closes after a Review is accepted, before navigation to its Artifact. */
@@ -508,7 +509,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const notifiedRunIdRef = React.useRef<string | null>(null);
     const submitInFlightRef = React.useRef(false);
     const startedTitleRef = React.useRef<string | null>(null);
-    const notifyRunStarted = React.useCallback((runId: string, recovery?: Readonly<{ retryInputLocalId: string; initialText?: string }>) => {
+    const notifyRunStarted = React.useCallback((runId: string, recovery?: ExecutionRunInputRecovery) => {
         if (notifiedRunIdRef.current === runId) return;
         notifiedRunIdRef.current = runId;
         const presentation: ExecutionRunStartedPresentation = { title: startedTitleRef.current };
@@ -871,7 +872,16 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             notifyRunStarted(runId);
             setPhase('idle');
         } catch (cause) {
+            const failureLabelKey = getSessionInputFailureLabelKey(cause);
+            const actionFailure = readActionFailureEnvelope(cause);
+            const message = failureLabelKey ? t(failureLabelKey)
+                : cause instanceof Error ? cause.message : t('errors.failedToSendMessage');
             if (runIdRef.current) {
+                const inputFailure = cause instanceof ParticipantComposerSubmissionHeld ? undefined
+                    : actionFailure
+                        ?? (failureLabelKey && cause !== null && typeof cause === 'object' && 'code' in cause && typeof cause.code === 'string'
+                            ? { ok: false as const, errorCode: cause.code, error: cause.code }
+                            : message);
                 if (!handedOff && runDraftPromotion) {
                     const current = submission.readCurrentDraft();
                     const unsent = withSelectionContext(selectionContext, current);
@@ -886,6 +896,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     });
                 }
                 notifyRunStarted(runIdRef.current, handedOff ? undefined : { retryInputLocalId: submission.localId,
+                    ...(inputFailure === undefined ? {} : { inputFailure }),
                     ...(props.sessionId === null ? { initialText: submission.readCurrentDraft().text } : {}) });
                 setPhase('idle');
             } else if (!startIssued) {
@@ -895,11 +906,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 setPhase('idle');
             }
             if (cause instanceof ParticipantComposerSubmissionHeld) throw cause;
-            const failureLabelKey = getSessionInputFailureLabelKey(cause);
-            const message = failureLabelKey
-                ? t(failureLabelKey)
-                : cause instanceof Error ? cause.message : t('errors.failedToSendMessage');
-            setError(readActionFailureEnvelope(cause) ?? message);
+            setError(actionFailure ?? message);
             throw new ParticipantComposerSubmissionHeld();
         } finally {
             submitInFlightRef.current = false;

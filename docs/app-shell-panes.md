@@ -79,7 +79,9 @@ on phones. Partial starts name the reviewers that did not start in the accepted
 Run's result, while the existing group-findings owner keeps sibling findings
 accessible. Comparison acceptance also retains the originating SCM pane's reviewer
 links and requested walkthrough navigation. Accepted Run markers open the Run
-through the Details command owner.
+through the Details command owner. If a Run starts but refuses its first
+message, the Run pane shows the refusal above the kept draft. Send retries the
+same input, including its selected quote and question.
 
 Contextual Workflow starts use the same Start placement. Session and Discussion
 callers pass a definition reference to `WorkflowStartDetailsBody`; the mounted

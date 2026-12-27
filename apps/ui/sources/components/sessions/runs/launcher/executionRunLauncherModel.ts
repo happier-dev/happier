@@ -1,3 +1,4 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { resolveExecutionRunAvailableBackends, type ExecutionRunBackendCapabilityMap } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -6,6 +7,12 @@ import { t } from '@/text';
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol/execution/runs/index';
 import type { DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import type { ComparisonReviewDraftInput } from './useComparisonReviewDraft';
+
+export type ExecutionRunInputRecovery = Readonly<{
+    retryInputLocalId: string;
+    initialText?: string;
+    inputFailure?: ActionExecuteFailure | string;
+}>;
 
 export const EXECUTION_RUN_LAUNCH_INTENTS = ['review', 'plan', 'delegate'] as const;
 
@@ -154,7 +161,7 @@ export function createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab(
  */
 export function createExecutionRunDetailsTab(
     runId: string,
-    recovery?: Readonly<{ retryInputLocalId: string; initialText?: string }>,
+    recovery?: ExecutionRunInputRecovery,
     title?: string | null,
     detachedWorkspace?: Readonly<{ machineId: string; cwd: string }>,
     review?: ExecutionRunReviewPresentation,
