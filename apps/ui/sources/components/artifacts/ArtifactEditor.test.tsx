@@ -163,7 +163,7 @@ describe('ArtifactEditor', () => {
         const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
         if (!current) throw new Error('Expected the mounted context reader');
         const record = current.readCurrentRecordRef?.();
-        expect(record).toMatchObject({ kind: 'artifact-draft', id: expect.any(String) });
+        expect(record).toMatchObject({ kind: 'artifact', id: expect.any(String) });
         // What a Side Chat says it sees is the document, not the name of its text field.
         // The reference lets a transcript tell a rename from a move to another document.
         expect(current.readCurrentUiContext(record ?? undefined)?.entity).toMatchObject({ label: 'artifacts.untitled', reference: { draftId: record!.id } });
@@ -247,24 +247,18 @@ describe('ArtifactEditor', () => {
         navigation.pathname = '/artifacts/new';
         const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
-        const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
         const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
         let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
         function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
         const presentation = createSideChatPresentation(serverId, true);
         const chat = { serverId, sessionId: 'side-chat-a' };
-        const sideChat: NonNullable<React.ContextType<typeof SideChatContext>> = {
-            serverId, presentation, openDraft: () => false, toggleSwitcher: () => {},
-            open: async () => ({ status: 'applied' }),
-            promoteArtifactDraft: (_scope, draftId, artifactId) => presentation.updateRecord(chat,
-                { kind: 'artifact-draft', id: draftId }, { kind: 'artifact', id: artifactId }),
-        };
-        const screen = await renderMountedCurrentUiContext(<SideChatContext.Provider value={sideChat}>
-            <ReadContext /><ArtifactEditor artifact={null} mode="new" /></SideChatContext.Provider>);
+        const screen = await renderMountedCurrentUiContext(<>
+            <ReadContext /><ArtifactEditor artifact={null} mode="new" />
+        </>);
         const draft = (reader as ReturnType<typeof useOptionalCurrentUiContextReader>)?.readCurrentRecordRef?.() ?? undefined;
-        expect(draft).toMatchObject({ kind: 'artifact-draft' });
+        expect(draft).toMatchObject({ kind: 'artifact' });
         const composer = await renderMountedCurrentUiContext(<SideChatDraft scope={scope}
-            route={{ rendererId: null, recordPin: draft }} onCreated={address => presentation.open(address, draft)}
+            recordPin={draft} onCreated={address => { presentation.open(address, draft); }}
             onComposerAgentChange={() => {}} withdrawn={false} />);
         const host = composer.findByType(NewSessionEmbeddedHostProvider).props.host;
         // The Home indexes the association sent at Session birth, independently of later routing metadata.
@@ -405,7 +399,7 @@ describe('ArtifactEditor', () => {
         const { t } = await import('@/text');
         const undo = vi.fn(async (): Promise<'done' | 'approvalRequested'> => 'done');
         const redo = vi.fn(async (): Promise<'done' | 'unavailable'> => 'unavailable');
-        const enrichment = { recordRef: { kind: 'artifact-draft', id: 'mounted-draft' }, agentEdit: {
+        const enrichment = { recordRef: { kind: 'artifact', id: 'mounted-draft' }, agentEdit: {
             sessionId: 'side-chat-a', state: 'applied' as const, title: '3 layers changed', undo, redo } };
         function Publisher() { usePublishCurrentUiContext(enrichment); return null; }
         const screen = await renderMountedCurrentUiContext(<><Publisher /><SideChatAgentEditStrip sessionId="side-chat-a" /></>);
@@ -553,7 +547,7 @@ describe('ArtifactEditor', () => {
     it('guards the mounted artifact tab and navigation, preserving a cancelled or refused draft and saving before departure', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-guard.test');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-        const tabId = 'artifact-draft';
+        const tabId = 'unsaved-artifact-tab';
         const screen = await renderScreen(<DestinationInstanceHost tabId={tabId}
             ref={{ kind: 'artifacts', params: { workspacePathname: '/artifacts/new' } }} pathname="/artifacts/new" focused visible
             navigation={{ back: navigation.back, replace: navigation.replace, push: navigation.push,
@@ -595,7 +589,7 @@ describe('ArtifactEditor', () => {
     it('saves a guarded new artifact once and lets the save owner replace its destination', async () => {
         const serverId = await restoreEditorHome('https://artifact-editor-guard-save.test');
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-        const screen = await renderScreen(<DestinationInstanceHost tabId="artifact-draft"
+        const screen = await renderScreen(<DestinationInstanceHost tabId="unsaved-artifact-tab"
             ref={{ kind: 'artifacts', params: { workspacePathname: '/artifacts/new' } }} pathname="/artifacts/new" focused visible
             navigation={{ back: navigation.back, replace: navigation.replace, push: navigation.push,
                 canGoBack: () => navigation.canGoBack, pushRetainingCurrent: navigation.push }}>
@@ -603,7 +597,7 @@ describe('ArtifactEditor', () => {
         </DestinationInstanceHost>);
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Saved document'); });
         const close = vi.fn();
-        const pending = runGuardedTabNavigation(['artifact-draft'], close);
+        const pending = runGuardedTabNavigation(['unsaved-artifact-tab'], close);
         await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]).toBeDefined());
         await act(async () => {
             await vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === 'common.save')?.onPress?.();
@@ -809,17 +803,30 @@ describe('ArtifactEditor', () => {
             artifact = getStorage().getState().artifacts[artifactId]!;
         }
         await homes.requireUiApproval(serverId, mode === 'new' ? 'artifact.create' : 'artifact.update');
-        const screen = await renderScreen(<ModalProvider><ArtifactEditor artifact={artifact} mode={mode} /></ModalProvider>);
+        navigation.pathname = mode === 'new' ? '/artifacts/new' : `/artifacts/edit/${artifact!.id}`;
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const current = { reader: null as ReturnType<typeof useOptionalCurrentUiContextReader> };
+        function ReadContext() {
+            current.reader = useOptionalCurrentUiContextReader();
+            return null;
+        }
+        const screen = await renderMountedCurrentUiContext(<ModalProvider><ReadContext />
+            <ArtifactEditor artifact={artifact} mode={mode} /></ModalProvider>);
+        const record = current.reader?.readCurrentRecordRef?.();
+        expect(record).toMatchObject({ kind: 'artifact', id: expect.any(String) });
         await act(async () => { changeTextTestInstance(screen.findHostByTestId('artifact-editor:body:source'), 'Approval draft'); });
         await screen.pressByTestIdAsync('artifact-editor:save');
         await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
         expect(persisted.list()).toHaveLength(mode === 'new' ? 0 : 1);
+        expect(current.reader?.readCurrentRecordRef?.()).toEqual(record);
         if (artifact) expect(persisted.readPlainBody(artifact.id)).toBe('Opening body');
         await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await vi.waitFor(() => expect(persisted.list().some(row => persisted.readPlainBody(row.id) === 'Approval draft')).toBe(true));
         expect(persisted.list()).toHaveLength(1);
         const saved = persisted.list()[0]!;
         expect(persisted.readPlainBody(saved.id)).toBe('Approval draft');
+        expect(record).toEqual({ kind: 'artifact', id: saved.id });
         expect(navigation.push).not.toHaveBeenCalled();
         if (mode === 'new') expect(navigation.replace).toHaveBeenCalledWith(`/artifacts/${saved.id}`);
         else {

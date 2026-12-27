@@ -22833,6 +22833,7 @@ settingsSession: {
      screenNotShared: "未共享屏幕",
      onlyYourTurns: "只有你的回合会读取",
      notOnScreen: "不在屏幕上",
+     contextUnavailable: "上下文不可用",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => `已更改 ${count} 行`,
        readDraft: "读取草稿",

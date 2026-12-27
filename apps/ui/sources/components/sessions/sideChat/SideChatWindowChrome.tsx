@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { readCurrentUiContextLabel } from '@/components/appShell/currentUiContext/currentUiContextLabel';
+import { readSideChatRendererId, subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
@@ -11,6 +12,7 @@ import { isSessionBot } from '@/components/sessions/bots/face/sessionBotFaceFact
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverlayMetrics';
 import { SurfaceRim } from '@/components/ui/surfaces/SurfaceRim';
@@ -397,6 +399,33 @@ const OFF_SCREEN = '\u0000off-screen';
 
 /** A pinned record's own title from when it was on screen; the pin itself carries only its address. */
 export type SideChatPinTitle = Readonly<{ pin: CurrentUiContextRecordRef; label: string }>;
+
+export const SideChatSessionContext = React.memo(function SideChatSessionContext(props: Readonly<{
+  scope: ServerAccountScope;
+  address: SessionAddress;
+  pinTitle: React.RefObject<SideChatPinTitle | null>;
+  reclaim: () => void | Promise<void>;
+}>) {
+  const { address, scope, pinTitle, reclaim } = props;
+  const claimedBy = useSessionSelector(address.sessionId, address.serverId, session => {
+    const ownerMetadata = session && readSessionOwnerMetadataView(session);
+    return ownerMetadata ? ownerMetadata.sideChatUiRouteV1?.rendererId ?? null : undefined;
+  });
+  const rendererId = React.useSyncExternalStore(subscribeSideChatRendererId, readSideChatRendererId, noContextLabel);
+  const unavailable = claimedBy !== undefined && (!rendererId || claimedBy !== rendererId);
+  if (!unavailable) return <SideChatContextChip address={address} scope={scope} pinTitle={pinTitle} />;
+
+  const reclaimLabel = t('sideChat.reclaim');
+  return (
+    <View style={styles.contextRow}>
+      <View style={styles.contextChip} testID="side-chat-context-unavailable" accessibilityRole="text">
+        <Text variant="meta" emphasis="medium" style={styles.title}>{t('sideChat.contextUnavailable')}</Text>
+      </View>
+      {rendererId ? <IconButton iconName="link" variant="plain" accessibilityLabel={reclaimLabel}
+        tooltip={reclaimLabel} tooltipPlacement="bottom" onPress={reclaim} /> : null}
+    </View>
+  );
+});
 
 export const SideChatContextChip = React.memo(function SideChatContextChip(props: Readonly<{
   scope: ServerAccountScope;

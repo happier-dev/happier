@@ -43,10 +43,10 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
 // Match Metro's web extension resolution while keeping Vitest's lightweight router.
 vi.mock('./SideChatFloatingFrame', async () => import('./SideChatFloatingFrame.web'));
 vi.mock('./SideChatDraft', () => ({
-  SideChatDraft: ({ onCreated, route }: {
+  SideChatDraft: ({ onCreated, recordPin }: {
     onCreated: (target: { sessionId: string; serverId: string }) => void;
-    route: { recordPin?: { kind: string; id: string } };
-  }) => <div data-testid="mock-side-chat-draft" data-record={route.recordPin?.id} data-record-kind={route.recordPin?.kind}>
+    recordPin?: { kind: string; id: string };
+  }) => <div data-testid="mock-side-chat-draft" data-record={recordPin?.id} data-record-kind={recordPin?.kind}>
     <textarea aria-label="Draft text" />
     <button onClick={() => onCreated({ serverId: 'home', sessionId: 'created' })}>First send</button>
   </div>,
@@ -177,31 +177,19 @@ async function renderDesktopHost(children: React.ReactNode) {
 }
 
 describe('SideChatHost on a desktop window', () => {
-  it('carries the same unsent chat through the first Document save', async () => {
+  it('hands the unsaved Document pin to the new Session', async () => {
     let context: React.ContextType<typeof SideChatContext> = null;
     function CaptureContext() { context = React.useContext(SideChatContext); return null; }
     getPersistenceStorage().set(deviceKey, JSON.stringify({ recents: [], rects: {}, placement: 'floating' }));
     const host = await renderDesktopHost(<CaptureContext />);
-    const draftPin = { kind: 'artifact-draft', id: 'release-notes' };
+    const draftPin = { kind: 'artifact', id: 'release-notes' };
     const composer = () => host.container.querySelector('[data-testid="mock-side-chat-draft"]');
     try {
       await act(async () => {
         expect(context!.openDraft(scope, { params: {}, recordRef: draftPin })).toBe(true);
         await vi.dynamicImportSettled();
       });
-      const textarea = composer()!.querySelector('textarea')!;
-      textarea.value = 'Suggest a better title';
-      await act(async () => {
-        context!.promoteArtifactDraft?.(scope, 'a-different-document', 'a-different-document');
-      });
-      expect(composer()?.getAttribute('data-record-kind')).toBe('artifact-draft');
-
-      await act(async () => {
-        context!.promoteArtifactDraft?.(scope, 'release-notes', 'release-notes');
-      });
       expect(composer()?.getAttribute('data-record-kind')).toBe('artifact');
-      expect(composer()?.querySelector('textarea')).toBe(textarea);
-      expect(textarea.value).toBe('Suggest a better title');
       await act(async () => namedButton(composer()!, 'First send').click());
       expect(context!.presentation!.read()).toEqual([expect.objectContaining({
         address: { serverId: scope.serverId, sessionId: 'created' },

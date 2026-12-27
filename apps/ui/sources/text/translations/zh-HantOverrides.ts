@@ -17571,6 +17571,7 @@ settingsSession: {
     screenNotShared: "未共用螢幕",
     onlyYourTurns: "只有你的回合會讀取",
     notOnScreen: "不在螢幕上",
+    contextUnavailable: "無法使用上下文",
     agentEdit: {
       linesChanged: ({ count }: { count: number }) => `已變更 ${count} 行`,
       readDraft: "讀取草稿",

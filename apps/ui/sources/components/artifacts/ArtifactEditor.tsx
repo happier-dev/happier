@@ -8,7 +8,6 @@ import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifact
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
-import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
@@ -72,7 +71,6 @@ export function ArtifactEditor(props: Readonly<{
     agentEditRef.current = agentEdit;
     // Reserve the Artifact ID so a Session about the draft can link to the saved record at birth.
     const [draftId] = React.useState(() => artifact?.id ?? randomUUID());
-    const sideChat = useSideChat();
     const canEditText = mode === 'new' || (opening?.isDecrypted === true && typeof opening.body === 'string');
     const contextLabel = title.trim() || t('artifacts.untitled');
     // The command objects stay the same across agent edits, so the ids an agent holds keep working.
@@ -83,7 +81,7 @@ export function ArtifactEditor(props: Readonly<{
             ? unavailable() : { ok: false as const, code: 'denied' as const, errorCode: code };
         const reference: Readonly<Record<string, string>> = opening ? { artifactId: opening.id } : { draftId };
         return {
-            recordRef: opening ? { kind: 'artifact', id: opening.id } : { kind: 'artifact-draft', id: draftId },
+            recordRef: { kind: 'artifact', id: draftId },
             recordScope: scope,
             entity: { kind: 'artifact', label: contextLabel, reference },
             commands: [{
@@ -208,8 +206,6 @@ export function ArtifactEditor(props: Readonly<{
             ignoreRef.current = true;
             isDirtyRef.current = false;
             if (mode === 'new') {
-                // The draft a Side Chat was opened for is this document from now on.
-                if (scope) sideChat?.promoteArtifactDraft?.(scope, draftId, outcome.value.artifactId);
                 router.replace(artifactViewRoute(outcome.value.artifactId) as never);
             } else safeRouterBack({ router, fallbackHref: '/artifacts' });
             return true;
@@ -220,7 +216,7 @@ export function ArtifactEditor(props: Readonly<{
         } finally {
             setSaving(false);
         }
-    }, [opening, draftChanged, draftId, client, mode, router, saving, scope, sideChat, title]);
+    }, [opening, draftChanged, draftId, client, mode, router, saving, scope, title]);
 
     const leave = React.useCallback(() => {
         safeRouterBack({ router, fallbackHref: '/artifacts' });

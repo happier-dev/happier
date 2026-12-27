@@ -23122,6 +23122,7 @@ settingsSession: {
      screenNotShared: "画面は共有されていません",
      onlyYourTurns: "あなたのターンだけが読み取ります",
      notOnScreen: "画面に表示されていません",
+     contextUnavailable: "コンテキストを利用できません",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => `${count} 行を変更`,
        readDraft: "下書きを読む",

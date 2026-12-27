@@ -23209,6 +23209,7 @@ settingsSession: {
      screenNotShared: "Schermo non condiviso",
      onlyYourTurns: "Solo i tuoi turni lo leggono",
      notOnScreen: "non sullo schermo",
+     contextUnavailable: "Contesto non disponibile",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 riga modificata" : `${count} righe modificate`,
        readDraft: "Leggi bozza",

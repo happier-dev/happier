@@ -3,6 +3,7 @@ import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
+import { readSideChatRendererId, subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { ReportComposerBandHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
@@ -15,14 +16,14 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 
 export function SideChatDraft(props: Readonly<{
     scope: ServerAccountScope;
-    route: SideChatCurrentUiRouteV1;
+    recordPin?: SideChatCurrentUiRouteV1['recordPin'];
     params?: NewSessionHostParams;
     onCreated: (address: SessionAddress) => void | Promise<void>;
     onComposerAgentChange: NonNullable<NewSessionEmbeddedHost['onComposerAgentChange']>;
     withdrawn: boolean;
 }>) {
-    const { scope, route, onCreated, onComposerAgentChange } = props;
-    const { recordPin } = route;
+    const { scope, recordPin, onCreated, onComposerAgentChange } = props;
+    const rendererId = React.useSyncExternalStore(subscribeSideChatRendererId, readSideChatRendererId, () => null);
     const initial = React.useMemo(() => ({
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
@@ -41,15 +42,15 @@ export function SideChatDraft(props: Readonly<{
     }, [onCreated, scope.serverId]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...embedded, kind: 'sideChat', createdSessionPresentation: 'inPlace', onHandedOff: handoff, demanded: !props.withdrawn,
-        sideChatUiRouteV1: route, onComposerAgentChange,
+        sideChatUiRouteV1: { rendererId, ...(recordPin ? { recordPin } : {}) }, onComposerAgentChange,
         ...(recordPin ? {
             resolveRecordAssociationKey: (targetScope, signal) => resolveSessionRecordAssociationKey({
                 scope: targetScope,
-                record: recordPin.kind === 'artifact-draft' ? { kind: 'artifact', id: recordPin.id } : recordPin,
+                record: recordPin,
                 signal,
             }),
         } : {}),
-    }), [embedded, handoff, onComposerAgentChange, props.withdrawn, recordPin, route]);
+    }), [embedded, handoff, onComposerAgentChange, props.withdrawn, recordPin, rendererId]);
 
     return <View style={styles.root} testID="side-chat-new">
         {/* Nothing has been said yet: the composer stands at the foot, where the chat it becomes keeps it

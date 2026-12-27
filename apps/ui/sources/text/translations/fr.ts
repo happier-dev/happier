@@ -23086,6 +23086,7 @@ settingsSession: {
      screenNotShared: "Écran non partagé",
      onlyYourTurns: "Seuls vos tours le lisent",
      notOnScreen: "pas à l’écran",
+     contextUnavailable: "Contexte indisponible",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 ligne modifiée" : `${count} lignes modifiées`,
        readDraft: "Lire le brouillon",

@@ -390,6 +390,7 @@ const enSideChat = {
   screenNotShared: "Screen not shared",
   onlyYourTurns: "Only your turns read it",
   notOnScreen: "not on screen",
+  contextUnavailable: "Context unavailable",
   agentEdit: {
     linesChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'line', plural: 'lines' })} changed`,
     readDraft: "Read draft",

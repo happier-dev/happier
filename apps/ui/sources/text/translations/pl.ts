@@ -23022,6 +23022,7 @@ settingsSession: {
      screenNotShared: "Ekran nie jest udostępniany",
      onlyYourTurns: "Czytają go tylko Twoje tury",
      notOnScreen: "poza ekranem",
+     contextUnavailable: "Kontekst niedostępny",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "Zmieniono 1 wiersz" : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20)) ? `Zmieniono ${count} wiersze` : `Zmieniono ${count} wierszy`,
        readDraft: "Odczytaj szkic",

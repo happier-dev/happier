@@ -99,7 +99,7 @@ const SwitcherRow = React.memo(function SwitcherRow({ address, here, action, ren
  */
 export function SideChatSwitcher(props: SideChatSwitcherProps) {
     const { recordRef, recordScope } = props;
-    if (!recordRef || !recordScope || recordRef.kind === 'artifact-draft') return <SideChatSwitcherContent {...props} />;
+    if (!recordRef || !recordScope) return <SideChatSwitcherContent {...props} />;
     return <SideChatSwitcherWithHistory {...props} scope={recordScope} record={recordRef}
         key={JSON.stringify([recordScope.serverId, recordScope.accountId, recordRef.kind, recordRef.id])} />;
 }
@@ -144,7 +144,7 @@ function SideChatSwitcherContent({ active, anchorRef, onClose, onNew, open, rece
     const choose = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         if (presentSideChatOpenResult(await (record ? open(target, record) : open(target)))) onClose();
     }, [onClose, open]);
-    const actions = React.useMemo<readonly DropdownMenuItem[]>(() => onNew && (recordRef?.kind === 'artifact' || recordRef?.kind === 'artifact-draft') ? [{
+    const actions = React.useMemo<readonly DropdownMenuItem[]>(() => onNew && recordRef?.kind === 'artifact' ? [{
         id: 'new-for-record',
         testID: 'side-chat-switcher-new-for-record',
         title: t('sideChat.new'),

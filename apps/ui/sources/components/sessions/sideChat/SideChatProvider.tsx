@@ -18,7 +18,6 @@ type SideChatControls = Readonly<{
         onCreated?: (address: SideChatTarget) => void;
     }>): boolean;
     resumeDraft?(scope: ServerAccountScope, draftId: string): boolean;
-    promoteArtifactDraft?(scope: ServerAccountScope, draftId: string, artifactId: string): void;
     toggleSwitcher(anchorRef?: React.RefObject<unknown>): void;
 }>;
 

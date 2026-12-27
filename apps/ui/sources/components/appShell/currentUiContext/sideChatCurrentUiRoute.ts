@@ -20,10 +20,6 @@ export function subscribeSideChatRendererId(listener: () => void): () => void {
     });
 }
 
-export function captureSideChatCurrentUiRoute(recordPin?: SideChatCurrentUiRouteV1['recordPin']): SideChatCurrentUiRouteV1 {
-    return { rendererId: readSideChatRendererId(), ...(recordPin ? { recordPin } : {}) };
-}
-
 export type SideChatRouteClaimResult =
     | Readonly<{ status: 'applied' }>
     | Readonly<{ status: 'unavailable'; reason: string }>;

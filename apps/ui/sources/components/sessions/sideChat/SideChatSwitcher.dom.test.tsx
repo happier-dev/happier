@@ -130,7 +130,7 @@ it('opens an unpinned chat from a Design screen and keeps an occupied existing S
             <button ref={anchorRef}>Switcher</button>
             <SideChatSwitcher anchorRef={anchorRef} active={[target]} recents={[]} serverId={home} open={open} onClose={close}
                 onNew={newChat} recordRef={artifactDraft
-                    ? { kind: 'artifact-draft', id: 'open-artifact-draft' }
+                    ? { kind: 'artifact', id: 'unsaved-artifact' }
                     : { kind: 'design-work', id: 'foreground-design' }} />
         </>;
     }
@@ -158,7 +158,7 @@ it('opens an unpinned chat from a Design screen and keeps an occupied existing S
         const pinnedButton = document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-new-for-record"]');
         expect(pinnedButton).not.toBeNull();
         await act(async () => pinnedButton?.click());
-        expect(newChat.mock.calls).toEqual([[], [{ kind: 'artifact-draft', id: 'open-artifact-draft' }]]);
+        expect(newChat.mock.calls).toEqual([[], [{ kind: 'artifact', id: 'unsaved-artifact' }]]);
     } finally {
         await act(async () => root.unmount());
         alert.mockRestore();

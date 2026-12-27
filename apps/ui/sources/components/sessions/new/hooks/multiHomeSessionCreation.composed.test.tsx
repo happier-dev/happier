@@ -2760,7 +2760,7 @@ describe('multi-Home Session creation composition', () => {
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }]);
         const element = () => <InjectedAuthProvider credentials={arranged.credentials}>
-            <SideChatDraft scope={scope} route={{ rendererId: null }} params={{ draftId }}
+            <SideChatDraft scope={scope} params={{ draftId }}
                 onCreated={() => {}} onComposerAgentChange={() => {}} withdrawn={false} />
         </InjectedAuthProvider>;
         const screen = await renderScreen(element());

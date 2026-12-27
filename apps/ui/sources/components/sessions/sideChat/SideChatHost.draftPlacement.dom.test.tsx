@@ -76,6 +76,8 @@ vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
 }));
 vi.mock('./useSideChatSwitcherShortcut', () => ({ useSideChatSwitcherShortcut: () => {} }));
 
+import type { Socket } from 'socket.io-client';
+import { readSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
@@ -717,9 +719,27 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
     } });
   }
   const syncBridge = await loadSyncSingletonForTests();
+  const syncSockets: Socket[] = [];
+  let nextRendererId: string | undefined;
   const account = await restoreServerAccountForTest({ serverUrl, accountId, request: homes.request,
-    configureSocket: configureConnectedServerSocketBoundary,
+    configureSocket: socket => {
+      configureConnectedServerSocketBoundary(socket);
+      const auth = socket.auth;
+      if (typeof auth !== 'object' || auth.clientType !== 'user-scoped' || auth.clientPurpose !== 'sync') return;
+      syncSockets.push(socket);
+      socket.id = nextRendererId ?? `original-side-chat-window-${syncSockets.length}`;
+    },
     credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) } });
+  const reconnectRenderer = (id: string) => {
+    nextRendererId = id;
+    const socket = syncSockets.find(candidate => candidate.id === readSideChatRendererId());
+    if (!socket) throw new Error('Missing current sync socket');
+    socket.connected = false;
+    delete socket.id;
+    for (const listener of socket.listeners('disconnect')) listener('transport close');
+    socket.id = id;
+    socket.connect();
+  };
   installHomeGovernanceBoundaries(homes);
   const draftScope = captureActiveServerAccountScopeLifetime()!.scope;
   expect(draftScope).toEqual({ serverId, accountId });
@@ -728,10 +748,15 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
   const container = document.body.appendChild(document.createElement('div'));
   let root = createRoot(container);
   const heldStart = createDeferred<void>();
-  const submitted: { text: string | undefined; sessionId: string; creationKey: string }[] = [];
+  const submitted: {
+    text: string | undefined;
+    sessionId: string;
+    creationKey: string;
+    route: Parameters<SessionSpawnNewActionExecutor>[0]['sideChatUiRouteV1'];
+  }[] = [];
   const spawn: SessionSpawnNewActionExecutor = async input => {
     const sessionId = `created-from-${accountId}-${submitted.length + 1}`;
-    submitted.push({ text: input.initialInput?.text, sessionId, creationKey: input.creationKey });
+    submitted.push({ text: input.initialInput?.text, sessionId, creationKey: input.creationKey, route: input.sideChatUiRouteV1 });
     if (submitted.length === 1) await heldStart.promise;
     const born = createSessionFixture({ id: sessionId, serverId });
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [sessionId]: born }));
@@ -818,7 +843,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
     }
   };
   try { await render(); } catch (error) { await dispose(); throw error; }
-  return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession,
+  return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession, reconnectRenderer,
     expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
     dispose, reload: async () => {
       await flushSessionDraftLocally(draftTarget(draftId()));
@@ -828,6 +853,19 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
       await render();
     } };
 }
+
+it('sends the first turn to the reconnected renderer with the original record pin', async () => {
+  await withSeedLifecycle('side-chat-reconnected-send', false, async h => {
+    await h.open();
+    await act(async () => h.reconnectRenderer('reconnected-side-chat-window'));
+    expect(readSideChatRendererId()).toBe('reconnected-side-chat-window');
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted).toHaveLength(1));
+    expect(h.submitted[0]?.route).toEqual({ rendererId: 'reconnected-side-chat-window', recordPin: lifecycleRecord });
+    await act(async () => h.heldStart.resolve(undefined));
+    await h.waitForSession(0);
+  });
+});
 
 it.each([false, true])('opens and sends the same seed again after its first Session (sync enabled: %s)', async synced => {
   await withSeedLifecycle(synced ? 'repeat-synced' : 'repeat-local', synced, async h => {

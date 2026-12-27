@@ -23313,6 +23313,7 @@ settingsSession: {
      screenNotShared: "Bildschirm nicht geteilt",
      onlyYourTurns: "Nur deine Züge lesen ihn",
      notOnScreen: "nicht auf dem Bildschirm",
+     contextUnavailable: "Kontext nicht verfügbar",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 Zeile geändert" : `${count} Zeilen geändert`,
        readDraft: "Entwurf lesen",

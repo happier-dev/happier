@@ -1721,9 +1721,12 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       const reclaim = secondRuntime.findAll(node => node.props.accessibilityLabel === t('sideChat.reclaim'))
         .find(node => typeof node.props.onPress === 'function');
       if (!reclaim) throw new Error('Mounted Side Chat Reclaim control was unavailable');
+      expect(secondRuntime.findAllHostsByTestId('side-chat-context-unavailable')).toHaveLength(1);
       await act(async () => { await reclaim.props.onPress(); });
       const reclaimed = await readPersistedRoute();
       expect(reclaimed).toEqual({ rendererId: 'second-window', recordPin: secondRecord });
+      expect(secondRuntime.findAllHostsByTestId('side-chat-context-unavailable')).toHaveLength(0);
+      expect(secondRuntime.findAllHostsByTestId('side-chat-window-context')).toHaveLength(1);
       const secondCommandId = await readCommandId(reclaimed, secondRecord);
       expect(secondCommandId).not.toEqual(firstCommandId);
       await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {

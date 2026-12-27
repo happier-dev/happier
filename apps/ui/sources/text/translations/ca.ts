@@ -22074,6 +22074,7 @@ La meva pregunta: `,
      screenNotShared: "Pantalla no compartida",
      onlyYourTurns: "Només els teus torns la llegeixen",
      notOnScreen: "no és a la pantalla",
+     contextUnavailable: "Context no disponible",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 línia canviada" : `${count} línies canviades`,
        readDraft: "Llegeix l’esborrany",

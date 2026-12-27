@@ -23305,6 +23305,7 @@ settingsSession: {
      screenNotShared: "Ecrã não partilhado",
      onlyYourTurns: "Só os seus turnos o leem",
      notOnScreen: "fora do ecrã",
+     contextUnavailable: "Contexto indisponível",
      agentEdit: {
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 linha alterada" : `${count} linhas alteradas`,
        readDraft: "Ler rascunho",
