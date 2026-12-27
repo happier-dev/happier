@@ -2364,7 +2364,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
                 <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
                     resolveAssetUri={resolveReactionAssetUri}
-                    disabled={!reactable || reactionToggle.busy} onToggle={pickReaction} onOpenReactors={(key) => setReactorsTab({ key })} />
+                    disabled={reactionToggle.busy} onToggle={reactable ? pickReaction : undefined}
+                    onOpenReactors={(key) => setReactorsTab({ key })} />
             </View> : null}
             {/* Open run belongs to the Run: its header under the asking message carries it, and no reply repeats it
                 (a Session's answer in a round is that Session's words; a Workflow's result is its message). */}

@@ -476,6 +476,28 @@ describe('DiscussionDetailsView visible read', () => {
             'message-1', { operation: 'remove', equalityToken: own.equalityToken }, undefined);
     });
 
+    it.each(['member', 'guest'] as const)('opens reactors from an archived %s comment pill without offering a write', async (author) => {
+        const row = message(1, true);
+        const requests = installNetwork(() => [{ ...row,
+            ...(author === 'guest' ? { authorAccountId: null, accountActor: null,
+                producerV1: { v: 1 as const, kind: 'public_share_guest' as const, shareId: 'share-1' } } : {}),
+            reactions: [{ actorId: 'viewer', equalityToken: 'A'.repeat(43), reaction: { kind: 'unicode', emoji: '🚀' } }],
+        }], 1);
+        vi.mocked((network.client as unknown as DiscussionRepositoryClient).get).mockResolvedValue({
+            kind: 'succeeded', value: { v: 1, serverId: address.serverId,
+                discussion: { ...summary(1, 1), archivedAt: 123 } },
+        });
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        const pillId = 'session-discussion-reactions-message-1:pill:unicode:🚀';
+        await vi.waitFor(() => expect(screen.findByTestId(pillId)).not.toBeNull());
+        await act(async () => { await screen.findByTestId(pillId)?.props.onPress?.(); });
+        expect(screen.findByTestId('session-discussion-reactors-message-1:actor:viewer')).not.toBeNull();
+        expect(screen.findByTestId('session-discussion-reactors-message-1:remove:unicode:🚀')).toBeNull();
+        expect(requests.mutateReaction).not.toHaveBeenCalled();
+        expect(requests.post).not.toHaveBeenCalled();
+        expect(requests.readState).not.toHaveBeenCalled();
+    });
+
     it('replies to a message only through its explicit Reply action, and the Replying-to line clears it', async () => {
         installNetwork(() => [message(1, true)]);
         const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-1' }} active standaloneSurface />);
