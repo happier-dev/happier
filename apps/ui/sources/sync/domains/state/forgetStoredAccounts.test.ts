@@ -94,6 +94,60 @@ describe.each(['web', 'ios'] as const)('forgetting on %s', (os) => {
     });
 });
 
+describe('saved lists on a phone', () => {
+    async function openPhoneWithLists() {
+        const device = await openDevice('ios');
+        await (await import('./warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
+        const lists = await import('./warmCachePersistence');
+        const { MMKV } = await import('react-native-mmkv');
+        const cache = new MMKV({ id: lists.WARM_CACHE_STORAGE_ID });
+        cache.clearAll();
+        for (const scope of [a, b]) {
+            lists.saveUsageSummaryWarmCache(scope.serverId, scope.accountId, { v: 1, entries: [] });
+        }
+        return { ...device, MMKV, stored: () => cache.getAllKeys(), forgetStoredLists: (await import('./forgetStoredAccounts')).forgetStoredLists };
+    }
+    const erased = { homeIds: ['srv_a'], accountId: 'account-a' };
+
+    it.each(['delete', 'getAllKeys'] as const)('an erasure says when the phone refused %s, and removes them when asked again', async (refusal) => {
+        const phone = await openPhoneWithLists();
+        expect(phone.stored()).toHaveLength(2);
+        const original: (this: unknown, ...args: string[]) => unknown = phone.MMKV.prototype[refusal];
+        const saved = phone.stored();
+        const refused = vi.spyOn(phone.MMKV.prototype, refusal).mockImplementation(function (this: unknown, ...args: string[]) {
+            const keys = refusal === 'delete' ? args : original.apply(this, args) as string[];
+            if (keys.some(key => saved.includes(key))) throw new Error('storage refused');
+            return original.apply(this, args) as never;
+        });
+        // Leaving in the ordinary way stays best effort.
+        expect(() => phone.forgetStoredLists(erased)).not.toThrow();
+        expect(await phone.forgetStoredAccounts(erased).then(() => 'removed', () => 'refused')).toBe('refused');
+        // Everything else is gone all the same.
+        expect(await phone.held(a)).toEqual(nothing);
+        refused.mockRestore();
+        await phone.forgetStoredAccounts(erased);
+        expect(phone.stored()).toEqual([expect.stringContaining('account-b')]);
+    });
+
+    it('an erasure says when the key of the saved lists could not be read', async () => {
+        const device = await openDevice('ios');
+        const locked = vi.spyOn(await import('expo-secure-store'), 'getItemAsync').mockRejectedValue(new Error('keychain locked'));
+        try {
+            expect(await device.forgetStoredAccounts(erased).then(() => 'removed', () => 'refused')).toBe('refused');
+        } finally { locked.mockRestore(); }
+    });
+});
+
+it('finishes in an embedded page, which stores no lists', async () => {
+    vi.stubGlobal('window', { location: { pathname: '/embed/session' }, document: {} });
+    vi.stubGlobal('document', {});
+    vi.resetModules();
+    Object.defineProperty((await import('react-native')).Platform, 'OS', { configurable: true, value: 'web' });
+    expect((await import('@/embed/isEmbedWindowContext')).isEmbedWindowContext()).toBe(true);
+    const { forgetStoredAccounts } = await import('./forgetStoredAccounts');
+    await expect(forgetStoredAccounts({ homeIds: ['srv_a'], accountId: 'account-a' })).resolves.toBeUndefined();
+});
+
 it('says when the browser could not remove its records, and removes them when it is asked again', async () => {
     const device = await openDevice('web');
     // The browser gives up on one removal, as it does when its disk is full.

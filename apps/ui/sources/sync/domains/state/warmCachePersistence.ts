@@ -345,16 +345,21 @@ export function forgetAccountWarmCache(serverId: string, accountId: string): voi
     }
 }
 
-/** Everything saved here for the Accounts whose keys match; the caller removes the browser's own records. */
-export function forgetWarmCacheWhere(matches: (key: string) => boolean): void {
+/**
+ * Everything saved here for the Accounts whose keys match; the caller removes the browser's own records.
+ * False when something may still be stored: the store could not be opened or refused. An embedded page stores nothing.
+ */
+export function forgetWarmCacheWhere(matches: (key: string) => boolean): boolean {
     for (const [key, { serverId, accountId }] of pendingMachineDisplayWarmCacheSaves) {
         if (matches(`${serverId}:${accountId}`)) pendingMachineDisplayWarmCacheSaves.delete(key);
     }
     const storage = getWarmCacheStorage();
     const stored = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
+    let removed = stored.ok && (storage !== null || isEmbedWindowContext());
     for (const key of new Set([...warmCacheSavedValueByKey.keys(), ...(stored.ok ? stored.value : [])])) {
-        if (matches(key)) forgetScopedRecord(key);
+        if (matches(key) && !forgetScopedRecord(key) && storage) removed = false;
     }
+    return removed;
 }
 
 subscribeHomeCredentialMutations(event => {
@@ -1048,18 +1053,20 @@ function warnDerivedCacheDropped(key: string): void {
     console.warn('[warm-cache] Derived cache dropped.', { recordKey: key.split(':', 1)[0], reason: 'invalid_record' });
 }
 
-function forgetScopedRecord(key: string): void {
+/** Whether the store no longer holds it. */
+function forgetScopedRecord(key: string): boolean {
     // Keep a memory-only empty value until deletion succeeds, so failed removals cannot resurrect bytes.
     warmCacheSavedValueByKey.set(key, { raw: null, value: EMPTY_WARM_CACHE_ENTRIES });
     const storage = getWarmCacheStorage();
     if (!storage) {
         if (key.startsWith(HOME_HUB_LAYOUT_WARM_CACHE_PREFIX)) reportHomeLayoutCacheDrop('delete', 'storage_unavailable');
-        return;
+        return false;
     }
     const removed = attemptWarmCacheStorage('delete', () => {
         if (storage.getString(key) !== undefined) storage.delete(key);
     }, key);
     if (removed.ok) warmCacheSavedValueByKey.delete(key);
+    return removed.ok;
 }
 
 function saveScopedRecord<T extends Record<string, unknown>>(key: string | null, value: T, serialize?: (value: T) => string): void {

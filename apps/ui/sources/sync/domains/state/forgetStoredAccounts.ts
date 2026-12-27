@@ -25,7 +25,10 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
         && !excepted.some(({ serverId, accountId }) => storedKeyNamesAccount(key, serverId, accountId));
 }
 
-/** Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in. */
+/**
+ * Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in.
+ * Best effort: leaving never waits for them.
+ */
 export function forgetStoredLists(accounts: StoredAccounts): void {
     forgetWarmCacheWhere(storedKeysOf(accounts));
 }
@@ -46,7 +49,7 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
     for (const key of storage.getAllKeys()) if (matches(key)) storage.delete(key);
     // Right after a start the phone's cache opens only once its key is read.
     await prepareWarmCacheEncryptionKey();
-    forgetWarmCacheWhere(matches);
+    const listsRemoved = forgetWarmCacheWhere(matches);
     (await import('@/sync/domains/workflows/workflowPinnedOutputs')).forgetWorkflowPinnedOutputs(matches);
     // Projections that already read a removed value read the device again.
     publishPersistenceStorageCleared();
@@ -57,6 +60,6 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
         ]);
         await Promise.all([pictureStore.forgetAccounts(matches), notificationSoundRecords.forgetAccounts(matches)]);
     }
-    if (Platform.OS !== 'web' || usesVolatileBrowserStorage()) return;
-    await deleteBrowserRecordsWhere(matches);
+    if (Platform.OS === 'web' && !usesVolatileBrowserStorage()) await deleteBrowserRecordsWhere(matches);
+    if (!listsRemoved) throw new Error('Saved lists could not be removed from this device');
 }
