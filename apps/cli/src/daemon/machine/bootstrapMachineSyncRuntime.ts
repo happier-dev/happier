@@ -798,7 +798,6 @@ export async function bootstrapMachineSyncRuntime(
   let externalSessionPluginAdmissionOwner:
     ExternalSessionPluginAdmissionOwner | undefined;
   let externalSessionHostActionExecutor: RpcActionExecutor | undefined;
-  let sessionSpawnDirectTargetTransport: SessionSpawnDirectTargetTransport | undefined;
   let providerOperationsProducer: RuntimeProviderOperationsProducer | null = null;
   let roleActivations: MachineRoleActivationRuntime | null = null;
   let voiceBinaryAppendConsumer: PeerTcpTunnelVoiceBinaryAppendConsumer | undefined;
@@ -1606,7 +1605,6 @@ export async function bootstrapMachineSyncRuntime(
     // composes it; Machine-client fakes without an RPC composition leave the role with nothing to register.
     const sessionsRoleFamily = machineRpcLifecycleRegistration.sessionsRoleFamily;
     if (sessionsRoleFamily) await roleRuntime.provide('sessions', { family: sessionsRoleFamily });
-    sessionSpawnDirectTargetTransport = roleRuntime.get('sessions')?.sessionSpawnDirectTargetTransport;
     // Stable consumers follow live voice role toggles; they refuse typed while voice is off.
     voiceBinaryAppendConsumer = roleRuntime.voiceBinaryConsumers.append;
     voiceBinaryTerminalConsumer = roleRuntime.voiceBinaryConsumers.terminal;
@@ -2895,9 +2893,9 @@ export async function bootstrapMachineSyncRuntime(
   if (!params.isShuttingDown()) inactiveUsageLimitRecoveryScheduler.hydrate();
 
   return {
-    ...(sessionSpawnDirectTargetTransport
-      ? { sessionSpawnDirectTargetTransport }
-      : {}),
+    get sessionSpawnDirectTargetTransport() {
+      return roleActivations?.get('sessions')?.sessionSpawnDirectTargetTransport;
+    },
     ...(externalSessionHostActionExecutor
       ? { externalSessionHostActionExecutor }
       : {}),

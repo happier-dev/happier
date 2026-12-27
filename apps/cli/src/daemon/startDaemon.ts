@@ -1119,8 +1119,8 @@ export async function startDaemon(
     let externalSessionPluginAdmissionOwner:
       ExternalSessionPluginAdmissionOwner | null = null;
     let externalSessionHostActionExecutor: RpcActionExecutor | null = null;
-    let sessionSpawnDirectTargetTransport:
-      SessionSpawnDirectTargetTransport | null = null;
+    let readSessionSpawnDirectTargetTransport:
+      (() => SessionSpawnDirectTargetTransport | undefined) | null = null;
     const pluginAdmissionOwner: ExternalSessionPluginAdmissionOwner =
       Object.freeze({
         async materializeStart(input) {
@@ -3015,7 +3015,7 @@ export async function startDaemon(
       },
       externalSessionPluginAdmissionOwner: pluginAdmissionOwner,
       resolveSessionSpawnDirectTargetTransport: () =>
-        sessionSpawnDirectTargetTransport ?? undefined,
+        readSessionSpawnDirectTargetTransport?.(),
       externalSessionHostOperationOwner,
       runtimeId,
       credentials,
@@ -5281,8 +5281,8 @@ export async function startDaemon(
           machineSyncRuntime.externalSessionPluginAdmissionOwner ?? null;
         const attemptedExternalSessionHostActionExecutor =
           machineSyncRuntime.externalSessionHostActionExecutor ?? null;
-        const attemptedSessionSpawnDirectTargetTransport =
-          machineSyncRuntime.sessionSpawnDirectTargetTransport ?? null;
+        const attemptedReadSessionSpawnDirectTargetTransport =
+          () => machineSyncRuntime.sessionSpawnDirectTargetTransport;
         let attemptedManagedMachinePolicyRuntime: ReturnType<typeof createDaemonManagedMachinePolicyRuntime> | null = null;
         try {
           await managedMachinePolicyRuntime?.stop();
@@ -5332,8 +5332,8 @@ export async function startDaemon(
             attemptedExternalSessionPluginAdmissionOwner;
           externalSessionHostActionExecutor =
             attemptedExternalSessionHostActionExecutor;
-          sessionSpawnDirectTargetTransport =
-            attemptedSessionSpawnDirectTargetTransport;
+          readSessionSpawnDirectTargetTransport =
+            attemptedReadSessionSpawnDirectTargetTransport;
           resolveMachineProviderBindingSettled();
           // Direct-material preparation is woken by the relevant AccountChange
           // (grant, recipient, Team and connected-service changes) and by every
@@ -5452,10 +5452,10 @@ export async function startDaemon(
             externalSessionHostActionExecutor = null;
           }
           if (
-            sessionSpawnDirectTargetTransport
-            === attemptedSessionSpawnDirectTargetTransport
+            readSessionSpawnDirectTargetTransport
+            === attemptedReadSessionSpawnDirectTargetTransport
           ) {
-            sessionSpawnDirectTargetTransport = null;
+            readSessionSpawnDirectTargetTransport = null;
           }
           throw error;
         }

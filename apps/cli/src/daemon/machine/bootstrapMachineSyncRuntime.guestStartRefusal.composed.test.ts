@@ -3,10 +3,14 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PendingSessionActivationHintNotification } from '@/api/apiMachine';
+import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { createMachineRolesRuntime } from '@/daemon/roles/machineRolesRuntime';
 import type { RequesterSessionCredentialBindingsResult } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer, type SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
@@ -67,14 +71,28 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
     launches?: SessionLaunchActivity;
     resolveSignIn?: BootstrapMachineSyncRuntimeParams['resolveRequesterSessionRuntimeContext'];
     reopen?: BootstrapMachineSyncRuntimeParams['spawnSessionForInternalResume'];
+    roles?: ReturnType<typeof createMachineRolesRuntime>;
   }> = {}) {
     const refused: unknown[] = [];
     let onConnect: (() => void | Promise<void>) | undefined;
     let onHint: ((hint: PendingSessionActivationHintNotification) => void | Promise<void>) | undefined;
+    const socket = createApiMachineTransportFixture();
+    const rpc = socket.getMachineRoleRpcHandlerManager();
+    let registration: ReturnType<typeof registerMachineRpcHandlers> | undefined;
     const transport = {
-      ...createApiMachineTransportFixture(),
+      ...socket,
       connect: (input: { onConnect?: () => void | Promise<void> }) => { onConnect = input.onConnect; },
-      setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }),
+      setRPCHandlers: (handlers: Parameters<MachineClient['setRPCHandlers']>[0], deps: Parameters<MachineClient['setRPCHandlers']>[1]) => {
+        if (!options.roles) return { restoreSessionAccountUsageLimitRecovery: async () => {} };
+        registration = registerMachineRpcHandlers({ rpcHandlerManager: rpc, handlers, deps: {
+          ...deps,
+          sessionServerStart: { machineId, token: 'fixture', readCredentials: async () => null,
+            resolveAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
+            resolveAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+          },
+        } });
+        return registration;
+      },
       registerLiveStreamRelayRoutes: () => {},
       listPendingRequesterSessionBootstraps: async () => options.handOvers?.() ?? [],
       listWaitingGuestStarts: async () => { options.onWaitingStartsRead?.(); return [start]; },
@@ -100,6 +118,7 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       spawnSession: async () => { throw new Error('Nothing may start'); },
       spawnSessionForInternalResume: options.reopen ?? (async () => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage: 'not here' })),
       ...(options.launches ? { sessionLaunchActivity: options.launches } : {}),
+      ...(options.roles ? { machineRoles: options.roles } : {}),
       stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
       requesterServerId: configuration.activeServerId,
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId }),
@@ -110,13 +129,37 @@ describe('a computer that keeps no start of a guest Session says so to the Home'
       directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
       connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
-    retire = () => retireMachineSyncRuntimeAttempt(runtime);
-    return { refused,
+    retire = async () => {
+      try { await retireMachineSyncRuntimeAttempt(runtime); }
+      finally {
+        try { await registration?.dispose(); } finally { options.roles?.stop(); }
+      }
+    };
+    return { refused, runtime, rpc,
       reconnect: async () => { await onConnect!(); },
       hint: async (accountId = 'guest') => { await onHint!({ sessionId, requestId: start.requestId, requestedAt: start.requestedAt,
         pendingVersion: 1, source: 'live', target: { homeId: 'home', accountId, sessionId, machineId,
           installationId: readOrCreateInstallationIdentitySync().installationId } }); } };
   }
+
+  it('exposes direct start as the Sessions role is enabled and disabled', async () => {
+    const roles = createMachineRolesRuntime({ initialStoredRoles: ['memory'],
+      port: { read: async () => ({ status: 'unavailable' }), compareAndSwap: async () => ({ status: 'unavailable' }) } });
+    const { runtime, rpc } = await computer({ roles });
+    const changeRoles = (active: string[], metadataVersion: number) =>
+      roles.observe({ status: 'ready', metadata: { rolesV1: { active } }, metadataVersion });
+
+    expect(runtime.sessionSpawnDirectTargetTransport).toBeUndefined();
+    changeRoles(['sessions'], 1);
+    await vi.waitFor(() => expect(runtime.roleActivations?.get('sessions')).toBeTruthy(), { timeout: 10_000 });
+    expect(runtime.sessionSpawnDirectTargetTransport?.machineId).toBe(machineId);
+
+    changeRoles(['memory'], 2);
+    await vi.waitFor(() => expect(rpc.hasHandler(RPC_METHODS.SPAWN_HAPPY_SESSION)).toBe(false));
+    expect(runtime.sessionSpawnDirectTargetTransport).toBeUndefined();
+    await expect(rpc.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, {}))
+      .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE, roleId: 'sessions' });
+  });
 
   /** Without a signed start the marker is the one of a Session with another owner, such as a Review. */
   async function keepStart(signed = true, keptSessionId = sessionId, pid = 12_351) {
