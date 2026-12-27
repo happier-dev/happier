@@ -275,6 +275,7 @@ export interface TransportHandler {
 
   /** Session-owned native permission answers must not mutate or cancel a foreground turn. */
   getPermissionRequestScope?(): 'session' | 'turn';
+  projectAutomaticRefusalMeta?: NonNullable<AgentAcpRuntimeDefinition['permissions']>['projectAutomaticRefusalMeta'];
 
   projectPlanReview?: NonNullable<AgentAcpRuntimeDefinition['permissions']>['projectPlanReview'];
 

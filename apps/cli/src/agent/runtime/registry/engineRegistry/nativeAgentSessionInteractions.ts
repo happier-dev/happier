@@ -143,6 +143,7 @@ function readPluginGenerationState(isCurrent: (() => boolean) | undefined): Plug
 
 type NativePermissionPresentationContext = Readonly<{
     approvalInput?: PluginSessionApprovalRequest['subject']['input'];
+    notePersonRefusal?: () => void;
     permissionContext?: HostSessionInteractionOptions['permissionContext'];
     buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
 }>;
@@ -274,10 +275,13 @@ async function presentBoundPermissionRequest(
     if (request.kind === 'approval') {
         const nativeAnswer = result.nativeChoice ? { nativeChoice: result.nativeChoice } : {};
         if (decision === 'abort') return Object.freeze({ requestId: request.requestId, kind: 'approval', status: 'userCancelled', ...nativeAnswer });
-        if (decision === 'denied') return Object.freeze({
-            requestId: request.requestId, kind: 'approval', status: 'declined', ...nativeAnswer,
-            ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
-        });
+        if (decision === 'denied') {
+            if (result.personRefused) params.notePersonRefusal?.();
+            return Object.freeze({
+                requestId: request.requestId, kind: 'approval', status: 'declined', ...nativeAnswer,
+                ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+            });
+        }
         if (decision !== 'approved' && decision !== 'approved_for_session'
             && !(decision === 'approved_execpolicy_amendment' && result.nativeChoice)) {
             return unavailable(request, request.requestId);
@@ -392,7 +396,11 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
         const envelope = request.kind === 'approval' && input?.success
             ? { ...request, subject: { ...request.subject, input: null } }
             : request;
+        // The Protocol settlement holds the public answer. Its presenter also
+        // supplies the refusal's origin for this host-only approval call.
+        let personRefused = false;
         const presentationContext: NativePermissionPresentationContext = {
+            notePersonRefusal: () => { personRefused = true; },
             ...(input?.success ? { approvalInput: input.data } : {}),
             ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
             ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
@@ -403,6 +411,9 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
             presentationContext,
         }) as InteractionResult;
         if (result.status === 'unavailable') this.params.onUnavailable?.();
+        if (result.kind === 'approval' && result.status === 'declined' && personRefused) {
+            return Object.freeze({ ...result, personRefused: true });
+        }
         return result;
     }
 }

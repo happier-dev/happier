@@ -339,7 +339,7 @@ describe('createPublicAcpPermissionHandler', () => {
       expect(respond).toBeDefined();
       const nativeChoice = { requirementId: 'native-review', choiceId: 'deny' };
       await expect(respond!({ id, turnId: 'turn-1', nativeChoice })).resolves.toBeUndefined();
-      await expect(pending).resolves.toEqual({ decision: 'denied', nativeChoice });
+      await expect(pending).resolves.toEqual({ decision: 'denied', nativeChoice, personRefused: true });
     } finally { await permissionHandler.reset(); }
   });
 

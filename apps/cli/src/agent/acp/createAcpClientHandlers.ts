@@ -380,7 +380,10 @@ export function createAcpClientHandlers(params: Readonly<{
           } else if (tracksForeground) {
             params.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`);
           }
-          return { outcome };
+          const refusalMeta = result.decision === 'denied' && !result.personRefused && outcome.outcome === 'selected'
+            ? params.transport.projectAutomaticRefusalMeta?.()
+            : undefined;
+          return refusalMeta ? { outcome, _meta: refusalMeta } : { outcome };
         } catch (error) {
           if (abandonment?.signal.aborted) return { outcome: { outcome: 'cancelled' } };
           logger.warn('[AcpBackend] Permission policy failed; request withdrawn', {

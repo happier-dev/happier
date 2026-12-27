@@ -574,7 +574,7 @@ function readQuestionAnswers(input: unknown, labels: readonly string[]): Record<
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+  runOptions?: Readonly<{ bounded?: true; permissionMode?: 'read_only'; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
     /** The Workflow whose step started the Run. */
     workflowRunId?: string;
     /** The Home of the person who started it, which keeps their usage. */
@@ -658,7 +658,7 @@ export async function startRun(
       ? { intent: 'task', intentInput: { taskId: 'session_title', input: { userText: text, currentTitle: null } } } as const
       : { intent: 'agent' } as const),
     modelSelection: null, modelId: engine.model,
-    backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: 'default', sessionConfigOptionOverrides: options(engine),
+    backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: runOptions?.permissionMode ?? 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),

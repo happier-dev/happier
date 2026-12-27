@@ -170,7 +170,11 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
         });
 
         if (result.status === 'declined') {
-          return Object.freeze({ decision: 'denied' as const, ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}) });
+          return Object.freeze({
+            decision: 'denied' as const,
+            ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}),
+            ...(result.personRefused ? { personRefused: true } : {}),
+          });
         }
         if (result.status !== 'approved') {
           return abortDecision();

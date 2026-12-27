@@ -16,6 +16,7 @@ export type AcpPermissionDecisionResult = Readonly<{
   updatedPermissions?: unknown;
   execPolicyAmendment?: SessionPermissionRespondRpcParamsV1['execPolicyAmendment'];
   rationale?: string;
+  personRefused?: true;
   followUpPrompt?: SessionPermissionFollowUpPromptIntentV1;
 }>;
 

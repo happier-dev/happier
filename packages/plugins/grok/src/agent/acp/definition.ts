@@ -44,7 +44,13 @@ export function buildGrokAcpRuntimeDefinition(
     auth: {
       selectMethod: (context) => selectGrokAuthentication(context, launchEnvironment, providerBinding),
     },
-    permissions: { scope: 'session' as const },
+    permissions: {
+      scope: 'session' as const,
+      // Grok treats a plain rejection as Stop. This metadata declines the tool and resumes the prompt.
+      projectAutomaticRefusalMeta: () => ({
+        followup_message: 'Happier denied this tool call under its permission policy. Continue with permitted tools or explain the limitation.',
+      }),
+    },
     parameterizedModelPicker: true,
     // Grok then goes on with its built-in model, although the person may have another default.
     isProviderBindingModel: () => reopened.modelGone,

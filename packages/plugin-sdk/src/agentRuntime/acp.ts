@@ -374,6 +374,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
   permissions?: Readonly<{
     /** Native child requests use the root session; the provider settles the requesting tool. */
     scope?: 'session';
+    /** Add provider-specific ACP response metadata when the host declines a tool without a person's refusal. */
+    projectAutomaticRefusalMeta?(): Readonly<Record<string, string>>;
     /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
     projectPlanReview?(request: Readonly<{
       toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;

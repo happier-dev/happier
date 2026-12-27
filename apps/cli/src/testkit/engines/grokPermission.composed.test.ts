@@ -1,0 +1,63 @@
+import { expect, it, vi } from 'vitest';
+
+import { withGrokEngine } from './acp';
+import { openSession, startRun } from './host';
+import type { SimulatedEngine } from './types';
+
+const options = [
+  { optionId: 'always-allow', name: "Yes, and don't ask again for bash commands", kind: 'allow_always' },
+  { optionId: 'allow-once', name: 'Yes, proceed', kind: 'allow_once' },
+  { optionId: 'reject-once', name: 'No, and tell Grok what to do differently', kind: 'reject_once' },
+  { optionId: 'reject-always', name: "No, and don't ask again for this command", kind: 'reject_always' },
+];
+const denied = { outcome: 'selected', optionId: 'reject-once' };
+
+const askToRunShell = (engine: SimulatedEngine) => engine.vendor.requestAcpExtension!('session/request_permission', {
+  toolCall: {
+    toolCallId: 'shell-call',
+    kind: 'execute',
+    title: 'Run shell command',
+    rawInput: { command: 'git log -1; git show HEAD; ls; find . -maxdepth 1; touch marker' },
+  },
+  options,
+}) as Promise<{ outcome: unknown; _meta?: { followup_message?: string } }>;
+
+const permissionRejected = {
+  id: '$prompt', result: { stopReason: 'cancelled', _meta: {
+    cancellationCategory: 'PermissionRejected',
+    cancellationContext: { tool_name: 'run_terminal_command', reason: 'User rejected the execution' },
+  } },
+};
+
+it('lets Grok finish a read-only Run after the host refuses a shell command', () => withGrokEngine(async engine => {
+  const run = await startRun(engine, 'Inspect recent changes', { bounded: true, permissionMode: 'read_only' });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const reply = await askToRunShell(engine);
+    expect(reply.outcome).toEqual(denied);
+    // Grok 1.0.106 continues this prompt only when reject-once carries a follow-up.
+    if (reply._meta?.followup_message) {
+      await engine.vendor.say('Reviewed using read-only tools.');
+      await engine.vendor.finishTurn();
+    } else {
+      await engine.vendor.replay!([permissionRejected]);
+    }
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(run.shown()).toContain('Reviewed using read-only tools.');
+    expect(run.openAsks).toBe(0);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  } finally { await run.dispose(); }
+}));
+
+it('still stops a Grok Session when a person refuses the same command', () => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Inspect recent changes');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const reply = askToRunShell(engine);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await reply).toEqual({ outcome: denied });
+    await engine.vendor.replay!([permissionRejected]);
+    expect(await session.outcome()).toMatchObject({ status: 'cancelled', reason: '' });
+  } finally { await session.dispose(); }
+}));
