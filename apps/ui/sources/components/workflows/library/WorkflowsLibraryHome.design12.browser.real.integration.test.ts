@@ -1,6 +1,7 @@
 import { chromium, type Page } from 'playwright';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
 import { buildWorkspaceHistoryBrowser } from '@/dev/testkit/render/buildWorkspaceHistoryBrowser.mjs';
@@ -12,7 +13,7 @@ let script: string;
 let origin: string;
 const server = createWorkspaceBrowserServer(() => script);
 beforeAll(async () => {
-    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowLibraryBrowserApp.tsx',
+    script = await buildWorkspaceHistoryBrowser({ entryFile: 'sources/dev/testkit/render/workflowLibraryBrowserApp.tsx', lazy: false,
         // The editor graph includes unselected CLI acquisition. Reuse its existing Node IO boundaries.
         boundaryModules: workflowRouteStartupBrowserOptions.boundaryModules, boundaryFiles: {
         // This journey exercises the real dialog/focus/portal owner, unlike the guard fixture.
@@ -25,6 +26,15 @@ beforeAll(async () => {
 }, 600_000);
 afterAll(async () => { if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 type Harness = { libraryHttpTrace: string[]; libraryHarness: { mount(phone: boolean, theme: 'light' | 'dark', singleDefinition?: boolean, surface?: 'library' | 'artifacts', shell?: 'home' | 'destination', columnVisible?: boolean): Promise<void>; settleDeletion(success: boolean): void; deletionPending(): boolean; switchAccount(): Promise<void>; reactivateRuntime(): void } };
+
+function workflowCollectionRow(row: ReturnType<Page['getByTestId']>) {
+    return row.locator('xpath=ancestor-or-self::*[@role="row"][1]');
+}
+
+async function openWorkflowRowMenu(page: Page, row: ReturnType<Page['getByTestId']>) {
+    if (await page.evaluate(() => matchMedia('(hover: hover)').matches)) await row.hover();
+    await workflowCollectionRow(row).getByRole('button', { name: 'Workflow options', exact: true }).click();
+}
 
 async function settleDeletion(page: Page, success: boolean) {
     // UI busy precedes transport admission; acknowledge only the real delayed DELETE request.
@@ -42,7 +52,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         let diagnostics = () => '';
         try {
-            const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 } });
+            const page = await browser.newPage({ hasTouch: width === 390, viewport: { width, height: width === 390 ? 844 : 1000 } });
             diagnostics = collectBrowserDiagnostics({ page });
             await page.goto(`${origin}/workflows${cold ? '/10000000-0000-4000-8000-000000000001' : ''}`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
@@ -53,8 +63,16 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
             await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
             await page.getByTestId('workflow-editor-deleting').waitFor();
             expect(await page.getByTestId('workflows-home:deleted').count()).toBe(0);
-            if (cold) expect(await page.evaluate(() => (window as unknown as Harness).libraryHttpTrace))
-                .not.toContain('GET /v1/artifacts');
+            if (cold) {
+                const trace = await page.evaluate(() => (window as unknown as Harness).libraryHttpTrace);
+                expect(trace).toContain('GET /v1/artifacts/10000000-0000-4000-8000-000000000001');
+                const listReads = trace.filter(line => line === 'GET /v1/artifacts' || line.startsWith('GET /v1/artifacts?'));
+                // The editor's launch profile picker may read its own kind, without listing the account's workflows.
+                for (const read of listReads) {
+                    const url = new URL(read.slice('GET '.length), origin);
+                    expect(url.searchParams.get('kinds')).toBe(JSON.stringify([LAUNCH_PROFILE_ARTIFACT_KIND_V1]));
+                }
+            }
             await settleDeletion(page, true);
             await page.getByTestId('workflows-home:deleted').waitFor();
             expect(await page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001').count()).toBe(0);
@@ -68,7 +86,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
     ('keeps the related Artifacts List on its page edge at %i px in %s', async (width, theme) => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
-            const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 } });
+            const page = await browser.newPage({ hasTouch: width === 390, viewport: { width, height: width === 390 ? 844 : 1000 } });
             await page.goto(`${origin}/artifacts`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
             await page.evaluate(({ width, theme }) => (window as unknown as Harness).libraryHarness.mount(width === 390, theme, false, 'artifacts'), { width, theme });
@@ -76,7 +94,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
             await row.waitFor();
             await page.evaluate(() => document.fonts.ready);
             const geometry = async () => ({
-                row: (await row.boundingBox())!,
+                mark: (await row.locator('svg').first().boundingBox())!,
                 title: await page.getByTestId('artifacts:header').getByText('Artifacts', { exact: true }).evaluate(node => {
                     const range = document.createRange(); range.selectNodeContents(node);
                     return range.getBoundingClientRect().left;
@@ -88,7 +106,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                 await page.screenshot({ path: path.join(artifactDir, `collection-artifacts-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}.png`) });
             }
             console.log('Artifacts List page-edge geometry', width, theme, await geometry());
-            await expect.poll(async () => { const rect = await geometry(); return Math.abs(rect.row.x + 1 - rect.title); }).toBeLessThanOrEqual(1);
+            await expect.poll(async () => { const rect = await geometry(); return Math.abs(rect.mark.x - rect.title); }).toBeLessThanOrEqual(1);
         } finally { await browser.close(); }
     }, 180_000);
     it.each(['pending', 'receipt', 'pending after runtime reactivation'] as const)('retires deletion %s without stealing focus when a kept Library changes Account', async (phase) => {
@@ -103,8 +121,8 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
             if (phase === 'pending after runtime reactivation') {
                 await page.evaluate(() => (window as unknown as Harness).libraryHarness.reactivateRuntime());
             }
-            await page.getByRole('button', { name: 'Workflow options', exact: true }).first().click();
-            await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+            await openWorkflowRowMenu(page, row);
+            await page.getByRole('button', { name: 'Delete', exact: true }).click();
             await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
             await expect.poll(() => row.getAttribute('aria-busy')).toBe('true');
             await expect.poll(() => page.evaluate(() => {
@@ -132,7 +150,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         let diagnostics = () => '';
         try {
-            const page = await browser.newPage({ viewport: { width, height: 844 } });
+            const page = await browser.newPage({ hasTouch: width === 390, viewport: { width, height: 844 } });
             diagnostics = collectBrowserDiagnostics({ page });
             await page.goto(`${origin}/workflows`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
@@ -144,13 +162,9 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                 })));
                 throw error;
             });
-            await page.getByRole('button', { name: 'Workflow options', exact: true }).click();
-            await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-            await expect.poll(async () => {
-                const confirm = page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true });
-                if (await confirm.count()) await confirm.click();
-                return page.evaluate(() => (window as unknown as Harness).libraryHarness.deletionPending());
-            }).toBe(true);
+            await openWorkflowRowMenu(page, row);
+            await page.getByRole('button', { name: 'Delete', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
             await expect.poll(() => row.getAttribute('aria-busy')).toBe('true');
             await settleDeletion(page, true);
             await expect.poll(() => row.count()).toBe(0);
@@ -165,13 +179,13 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
     it('keeps Needs you on the phone row\'s own line, beside its one overflow column', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
-            const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+            const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } });
             await page.goto(`${origin}/workflows`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
             await page.evaluate(() => (window as unknown as Harness).libraryHarness.mount(true, 'light'));
             const row = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001');
-            const needsYou = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001:needsYou');
-            await needsYou.waitFor();
+            const needsYou = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001:state');
+            await needsYou.getByText('Needs you', { exact: true }).waitFor();
             // The shared adaptive owner commits after its platform layout measurement.
             await expect.poll(async () => (await row.boundingBox())!.width).toBeGreaterThan(250);
             const primaryRect = await row.boundingBox();
@@ -188,28 +202,29 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
     it('returns focus to the row after cancelling deletion', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
-            const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+            const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } });
             await page.goto(`${origin}/workflows`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
             await page.evaluate(() => (window as unknown as Harness).libraryHarness.mount(true, 'light'));
-            await page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001').waitFor();
-            await page.getByRole('button', { name: 'Workflow options', exact: true }).first().click();
-            await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-            await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+            const row = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001');
+            await row.waitFor();
+            await openWorkflowRowMenu(page, row);
+            await page.getByRole('button', { name: 'Delete', exact: true }).click();
+            await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
             await expect.poll(() => page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001').evaluate(node => node.contains(document.activeElement))).toBe(true);
         } finally { await browser.close(); }
     }, 180_000);
     it('keeps the workflow and returns focus after a failed deletion is acknowledged', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
-            const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+            const page = await browser.newPage({ hasTouch: true, viewport: { width: 390, height: 844 } });
             await page.goto(`${origin}/workflows`);
             await page.addScriptTag({ url: `${origin}/bundle.js` });
             await page.evaluate(() => (window as unknown as Harness).libraryHarness.mount(true, 'light'));
             const row = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000001');
             await row.waitFor();
-            await page.getByRole('button', { name: 'Workflow options', exact: true }).first().click();
-            await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+            await openWorkflowRowMenu(page, row);
+            await page.getByRole('button', { name: 'Delete', exact: true }).click();
             await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
             await expect.poll(() => row.getAttribute('aria-busy')).toBe('true');
             await settleDeletion(page, false);
@@ -224,7 +239,7 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
     ] as const)('fits its menu, preserves destructive semantics and returns focus after deletion at %i px in %s', async (width, theme) => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         try {
-                const page = await browser.newPage({ viewport: { width, height: width === 390 ? 844 : 1000 } });
+                const page = await browser.newPage({ hasTouch: width === 390, viewport: { width, height: width === 390 ? 844 : 1000 } });
                 await page.goto(`${origin}/workflows`);
                 await page.addScriptTag({ url: `${origin}/bundle.js` });
                 await page.evaluate(async ({ phone, theme }) => (window as unknown as Harness).libraryHarness.mount(phone, theme), { phone: width === 390, theme });
@@ -245,8 +260,10 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                     await mkdir(artifactDir, { recursive: true });
                     await page.screenshot({ path: path.join(artifactDir, `collection-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}-page.png`) });
                 }
-                await page.getByRole('button', { name: 'Workflow options', exact: true }).first().click();
-                const menu = page.getByRole('menu');
+                await openWorkflowRowMenu(page, row);
+                const menu = page.locator('[id^="popover-"][data-testid^="popover-"]').filter({
+                    has: page.getByRole('button', { name: 'Delete', exact: true }),
+                });
                 await menu.waitFor();
                 await expect.poll(() => menu.evaluate(node => {
                     for (let current: Element | null = node; current; current = current.parentElement) {
@@ -258,13 +275,13 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                     await mkdir(artifactDir, { recursive: true });
                     await page.screenshot({ path: path.join(artifactDir, `collection-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}.png`) });
                 }
+                const remove = menu.getByRole('button', { name: 'Delete', exact: true });
+                await expect.poll(async () => (await remove.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(36);
                 const rect = await menu.boundingBox();
                 expect(rect).not.toBeNull();
                 expect(rect!.x).toBeGreaterThanOrEqual(0);
                 expect(rect!.x + rect!.width).toBeLessThanOrEqual(width);
-                const remove = menu.getByRole('menuitem', { name: 'Delete', exact: true });
-                const run = menu.getByRole('menuitem', { name: 'Run now', exact: true });
-                expect((await remove.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+                const run = menu.getByRole('button', { name: 'Run now', exact: true });
                 expect(await remove.getByText('Delete', { exact: true }).evaluate(node => getComputedStyle(node).color))
                     .not.toBe(await run.getByText('Run now', { exact: true }).evaluate(node => getComputedStyle(node).color));
                 await remove.click();
@@ -272,8 +289,9 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                 await dialog.waitFor();
                 await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
                 await expect.poll(() => row.getAttribute('aria-busy')).toBe('true');
-                const pendingIndicator = row.getByRole('progressbar', { includeHidden: true });
-                await expect.poll(() => pendingIndicator.count()).toBe(1);
+                const pendingIndicator = workflowCollectionRow(row).getByRole('progressbar', { includeHidden: true });
+                await pendingIndicator.waitFor();
+                expect(await pendingIndicator.count()).toBe(1);
                 expect((await pendingIndicator.boundingBox())!.width).toBeGreaterThan(0);
                 if (artifactDir) await page.screenshot({ path: path.join(artifactDir, `collection-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}-pending.png`) });
                 await settleDeletion(page, true);
@@ -282,8 +300,8 @@ describe('real workspace workflow library row actions (DESIGN12)', () => {
                 const neighbor = page.getByTestId('workflows-home:row:10000000-0000-4000-8000-000000000002');
                 await expect.poll(() => neighbor.evaluate(node => node.contains(document.activeElement))).toBe(true);
                 if (artifactDir) await page.screenshot({ path: path.join(artifactDir, `collection-${process.env.HAPPIER_DESIGN12_CAPTURE_PHASE ?? 'after'}-${width}-${theme}-receipt.png`) });
-                await page.getByRole('button', { name: 'Workflow options', exact: true }).click();
-                await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+                await openWorkflowRowMenu(page, neighbor);
+                await page.getByRole('button', { name: 'Delete', exact: true }).click();
                 await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
                 await expect.poll(() => neighbor.getAttribute('aria-busy')).toBe('true');
                 expect(await page.getByTestId('workflows-home:deleted').count()).toBe(0);

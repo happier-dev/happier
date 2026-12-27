@@ -1,4 +1,5 @@
 import '@/unistyles';
+import '@/sync/syncEngine';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -62,14 +63,14 @@ async function mount(phone: boolean, theme: 'light' | 'dark', singleDefinition =
     const httpTrace: string[] = [];
     Object.assign(globalThis, { libraryHttpTrace: httpTrace });
     setRuntimeFetch(async (url, init) => {
-        httpTrace.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
+        const request = new URL(String(url));
+        httpTrace.push(`${init?.method ?? 'GET'} ${request.pathname}${request.search}`);
         try { return await transport.fetch(url, init); }
         catch (error) { httpTrace.push(String(error)); throw error; }
     });
     UnistylesRuntime.setAdaptiveThemes(false);
     UnistylesRuntime.setTheme(theme);
     const home = await upsertAndActivateServer({ serverUrl: 'http://library-browser.test', name: 'Library browser' });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const credentials = libraryCredentials['account-a'];
     await TokenStorage.setCredentialsForServerUrl('http://library-browser.test', { serverId: home.id }, credentials);
     primeServerFeaturesSnapshot({ serverId: home.id, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
@@ -78,6 +79,7 @@ async function mount(phone: boolean, theme: 'light' | 'dark', singleDefinition =
         settings: { ...settingsDefaults, experiments: true, featureToggles: { automations: true },
             ...(surface === 'artifacts' ? { collectionDisplayPreferencesV1: { artifact: { presentation: 'list' as const } } } : {}) },
         workflowRunListWindows: {}, workflowRunsById: {} });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     installUrlMirror();
     createRoot(document.getElementById('root')!).render(<WorkspaceBrowserPresentation><SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: innerWidth, height: innerHeight }, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
         <LibraryAuthBoundary><UniversalSearchRuntimeProvider value={search}>
@@ -107,7 +109,12 @@ async function switchAccount() {
     const scope = storage.getState().profileScope;
     if (!scope) throw new Error('Library Account scope unavailable');
     await TokenStorage.setCredentialsForServerUrl('http://library-browser.test', { serverId: scope.serverId }, libraryCredentials['account-b']);
-    storage.getState().activateProfileScope({ serverId: scope.serverId, accountId: 'account-b' });
+    const nextScope = { serverId: scope.serverId, accountId: 'account-b' };
+    storage.getState().activateProfileScope(nextScope);
+    storage.setState({ settingsScope: nextScope, settingsVersion: 1, settings: {
+        ...settingsDefaults, experiments: true, featureToggles: { automations: true },
+    } });
+    publishAppliedActiveServerSnapshot(getAppliedActiveServerSnapshot());
 }
 function reactivateRuntime() {
     publishAppliedActiveServerRuntimeAvailability(false);
