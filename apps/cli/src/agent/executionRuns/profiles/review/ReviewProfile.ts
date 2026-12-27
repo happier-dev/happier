@@ -72,7 +72,8 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     if (scmReviewScope && captured) {
       // The prepared round owns path selection; the Run observes its checkout at launch.
       const { checkout } = await resolveScope({ cwd,
-        intentInput: { comparisonId: captured.comparison.id, comparison: captured.comparison } });
+        intentInput: { comparisonId: captured.comparison.id, comparison: captured.comparison,
+          selectedPaths: scmReviewScope.selectedPaths } });
       scmReviewScope = { ...scmReviewScope, checkout };
     }
     scmReviewScope ??= await resolveScope({ cwd,

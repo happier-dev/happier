@@ -160,6 +160,37 @@ describe('ReviewProfile', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   }));
+  it('observes only the chosen files of a prepared round in the checkout', async () =>
+    runWithScmAccountScope('review-prepared-selection', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-prepared-selection-' });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.rootPath, encoding: 'utf8' }).trim();
+      let comparisonId: string | undefined;
+      try {
+        await writeFile(join(fixture.rootPath, 'selected.ts'), 'selected();\n');
+        await writeFile(join(fixture.rootPath, 'other.ts'), 'other();\n');
+        git('add', 'selected.ts', 'other.ts'); git('commit', '-m', 'Two files');
+        const registry = createDeploymentGitRegistry();
+        const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, registry,
+          source: { kind: 'revisionRange', baseOid: fixture.headCommit, headOid: git('rev-parse', 'HEAD') } });
+        comparisonId = comparison.id;
+        const preparedReviewScmScope = await resolveReviewScmScope({ cwd: fixture.rootPath, registry,
+          intentInput: { comparisonId, comparison, selectedPaths: ['selected.ts'] } });
+        const checkout = async () => (await ReviewProfile.prepareStartParams!({ cwd: fixture.rootPath, preparedReviewScmScope,
+          resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }), request: {
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, intent: 'review', instructions: 'Review.',
+            permissionMode: 'read_only', runClass: 'bounded', retentionPolicy: 'ephemeral', ioMode: 'request_response',
+            intentInput: { comparisonId } } }))?.intentInput;
+        await writeFile(join(fixture.rootPath, 'other.ts'), 'editedOther();\n');
+        expect(await checkout()).toMatchObject({ scmReviewScope: { selectedPaths: ['selected.ts'],
+          checkout: { status: 'committed', hasTrackedChanges: false } } });
+        await writeFile(join(fixture.rootPath, 'selected.ts'), 'editedSelected();\n');
+        expect(await checkout()).toMatchObject({ scmReviewScope: { checkout: { status: 'committed', hasTrackedChanges: true } } });
+      } finally {
+        if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId });
+        await rm(fixture.rootPath, { recursive: true, force: true });
+      }
+    })));
+
   it('retains the saved-result refusal when preparing a walkthrough from published findings', async () =>
     runWithScmAccountScope('review-walkthrough-missing', () => runWithRealGitScmRuntime(async () => {
       const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-walkthrough-missing-' });
