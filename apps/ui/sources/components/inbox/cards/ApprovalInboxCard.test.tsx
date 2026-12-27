@@ -33,6 +33,7 @@ installHomeGovernanceBoundaries(incomingHomes);
 const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
 // Install the real translation boundary before the store and approval runtime capture it.
 const { preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text/i18n');
+await import('@/sync/syncEngine');
 const { readOpenApprovalInboxEntry } = await import('@/sync/domains/artifacts/approvalArtifactAdmission');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
@@ -651,6 +652,39 @@ describe('ApprovalInboxCard', () => {
     expect(screen.getTextContent()).toContain('Home B');
   });
 
+  it('distinguishes identical Workflow approvals by Home in the row and its accessible name', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    await upsertServerProfile({ serverUrl: 'https://home-a.example.test', name: 'Home A' });
+    const profile = await setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_approval_home_a');
+    if (!profile) throw new Error('Expected the second approval Home profile');
+    try {
+      const row = (serverId: string) => {
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+          createdBy: { surface: 'system' }, actionId: 'machines.command.run', summary: getActionSpec('machines.command.run').title,
+          actionArgs: { command: 'list-files' },
+          executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', serverId,
+            requestId: 'step-1', actionId: 'machines.command.run', caller: { kind: 'workflowRun',
+              runId: '00000000-0000-4000-8000-000000000001',
+              authorization: { principal: { kind: 'api', accountId: 'account', principalId: 'account', credentialId: 'workflow-pat' },
+                admittedPermissionCeiling: 'default' } } } });
+        return <ApprovalInboxCard artifact={{ ...createApprovalArtifact(), id: serverId,
+          header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} onPress={() => {}} showHome />;
+      };
+      const screen = await renderScreen(<>{row(profile.id)}{row(serverIdB)}</>);
+      for (const [serverId, name, other] of [[profile.id, 'Home A', 'Home B'], [serverIdB, 'Home B', 'Home A']]) {
+        const rowId = `inbox.approval.${serverId}`;
+        const factsNode = screen.findHostByTestId(`${rowId}.summary:facts`);
+        expect(factsNode).not.toBeNull();
+        const facts = factsNode ? screen.getTextContent(factsNode) : '';
+        const label = screen.findByTestId(rowId)?.props.accessibilityLabel;
+        expect.soft(facts).toContain(name);
+        expect.soft(label).toContain(name);
+        expect.soft(facts).not.toContain(other);
+        expect.soft(label).not.toContain(other);
+      }
+    } finally { await removeServerProfile(profile.id); }
+  });
+
   it('says which file a Sync conflict answer replaces, on which machine, and which program asks', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
@@ -704,11 +738,15 @@ describe('ApprovalInboxCard', () => {
       },
     } satisfies DecryptedArtifact;
     const screen = await renderScreen(
-      <ApprovalInboxCard artifact={artifact} onPress={() => {}} />,
+      <ApprovalInboxCard artifact={artifact} onPress={() => {}} showHome />,
     );
 
     const text = screen.getTextContent();
     expect(text).toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+    expect(text.split('Home B')).toHaveLength(2);
+    const label = String(screen.findByTestId(`inbox.approval.${artifact.id}`)?.props.accessibilityLabel);
+    expect(label).toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+    expect(label.split('Home B')).toHaveLength(2);
     expect(text).not.toContain('cmv06zc2b003itmv4tsr5fin7');
     expect(text).not.toContain('home-b.example.test');
     expect(text).not.toContain(t('inbox.work.rows.approvalNeeded'));

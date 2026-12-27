@@ -17,6 +17,7 @@ import { describeResourceProposalInboxFacts } from '@/components/approvals/resou
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
   describeUnnamedApprovalRequester,
+  describeUnnamedApprovalSession,
   isHappierGuardApproval,
   readApprovalRequestViewerDecision,
   readDirectApprovalRequesterAccountId,
@@ -121,7 +122,7 @@ export const ApprovalInboxCard = React.memo(
       /** Testable awareness-projection time. */
       nowMs?: number;
       showDivider?: boolean;
-      /** The Inbox spans several Homes, so a row names the Home its session lives on. */
+      /** The Inbox spans several Homes, so a row names the Home the request belongs to. */
       showHome?: boolean;
       /** The request whose detail is open beside the list. */
       selected?: boolean;
@@ -282,7 +283,7 @@ export const ApprovalInboxCard = React.memo(
       actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine
         ? actionTitle
         : null,
-      props.showHome === true && sessionTitle ? homeName : null,
+      props.showHome && homeName && requester !== describeUnnamedApprovalSession(homeName) ? homeName : null,
     ].filter(isFact);
     const quickActions = React.useMemo(
       () =>
