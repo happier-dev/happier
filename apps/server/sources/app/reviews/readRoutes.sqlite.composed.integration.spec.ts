@@ -304,7 +304,11 @@ describe('Review read Actions through authenticated HTTP', () => {
                     expect(locator).toEqual(locator.repository === desktop.repository ? desktop : web);
                     const comparison = ScmComparisonSchema.parse({ id: observation.id, source,
                         repository: { rootPath: harness.baseDir }, endpoints: { before: base, after: observation.head },
-                        pullRequest: { baseOid: base, title: observation.title }, inventory: { state: 'complete', files: [], reasons: [] } });
+                        pullRequest: { baseOid: base, title: observation.title },
+                        inventory: { state: 'complete', reasons: [], files: [{
+                            path: 'settings.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                            evidence: { state: 'deferred', reason: 'index_projection' }, occurrences: [],
+                        }] } });
                     capturedIds.push(comparison.id);
                     return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison,
                         metadata: { source: comparison.source, sourceKey: comparison.id } });
@@ -318,7 +322,6 @@ describe('Review read Actions through authenticated HTTP', () => {
                 const result = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: harness.baseDir,
                     source: { kind: 'pullRequest', locator }, instructions: 'Review the PR.', reviewers },
                 { ...context, externalActionTarget: target });
-                expect(result).toMatchObject({ ok: true });
                 if (!result.ok) throw new Error(result.error);
                 const receipt = readReviewStartActionResultV1(result.result, { reviewers });
                 if (receipt.kind !== 'native' || !receipt.reviewRound) throw new Error('Expected the admitted Review');
@@ -659,7 +662,7 @@ describe('Review read Actions through authenticated HTTP', () => {
             source.setPullRequestNumber(18);
             const third = await claim(await admit('internal', headC, 18));
             const thirdResult = await coordinate(third);
-            expect(thirdResult).toMatchObject({ state: 'succeeded' });
+            expect(thirdResult, JSON.stringify(thirdResult)).toMatchObject({ state: 'succeeded' });
             const records = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(credentials)));
             const firstReview = await db.reviewWorkflowRun.findFirstOrThrow({ where: { runId: third.runId } });
             expect((await records().read(firstReview.reviewId))?.rounds[0]?.comparisonCapture).toMatchObject({

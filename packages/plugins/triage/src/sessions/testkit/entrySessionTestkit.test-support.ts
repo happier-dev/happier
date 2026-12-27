@@ -572,7 +572,10 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                     capturedComparison = { id: 'c'.repeat(64), source,
                         repository: { rootPath: preparedWorkspace.repositoryPath },
                         endpoints: { before: 'c'.repeat(40), after: revision.headSha },
-                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', files: [], reasons: [] } };
+                        pullRequest: { baseOid: revision.baseSha }, inventory: { state: 'complete', reasons: [], files: [{
+                            path: 'src/widget.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+                            evidence: { state: 'deferred', reason: 'index_projection' }, occurrences: [],
+                        }] } };
                     return { success: true, comparison: capturedComparison };
                 }
                 if (actionId === 'scm.file.read') {
