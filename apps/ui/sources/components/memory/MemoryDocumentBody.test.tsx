@@ -2828,8 +2828,9 @@ describe('MemoryDocumentBody', () => {
     expect(Boolean(screen.findByTestId('memory.topic.archive'))).toBe(true);
   });
 
-  it('remembers into an optional topic and re-reads the persisted fact', async () => {
+  it('keeps a reserved-topic Remember draft and saves it after the topic is corrected', async () => {
     const ref = await seedDocument({ v: 1, index: [], topics: [] });
+    const before = await readMemory(ref);
     const screen = await renderDocument(ref, { composing: true });
     await React.act(async () => {
       screen.changeTextByTestId(
@@ -2837,6 +2838,15 @@ describe('MemoryDocumentBody', () => {
         '  Ana reviews sync changes.  ',
       );
     });
+    await React.act(async () => {
+      screen.changeTextByTestId('memory.draftTopic', MEMORY_ARCHIVE_TOPIC_TITLE_V1);
+    });
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('  Ana reviews sync changes.  ');
+    expect(screen.findByTestId('memory.draftTopic')?.props.value).toBe(MEMORY_ARCHIVE_TOPIC_TITLE_V1);
+    expect(await readMemory(ref)).toEqual(before);
+    expect(storedBody(ref)).toEqual({ v: 1, index: [], topics: [] });
     await React.act(async () => {
       screen.changeTextByTestId('memory.draftTopic', 'reviews');
     });

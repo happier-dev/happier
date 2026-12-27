@@ -209,6 +209,10 @@ function memoryFailure(code: string, details?: Readonly<{ current: MemoryDocVers
   return new MemoryDocFailureV1(code, details);
 }
 
+function assertActiveMemoryTopic(topic: string | undefined) {
+  if (topic === MEMORY_ARCHIVE_TOPIC_TITLE_V1) throw memoryFailure('memory_restore_destination_invalid');
+}
+
 async function readMemoryArtifact(params: Readonly<{ store: Pick<PromptLibraryArtifactStore, 'read'>; artifactId: string; signal?: AbortSignal }>) {
   throwIfAborted(params.signal);
   const artifact = await params.store.read(params.artifactId, params.signal ? { signal: params.signal } : undefined);
@@ -323,6 +327,7 @@ export async function createMemoryDocInLibrary(params: MemoryFactAuthorParams & 
 }>): Promise<MemoryMutationResultV1> {
   throwIfAborted(params.signal);
   if (!params.store.create) throw memoryFailure('memory_doc_create_unavailable');
+  assertActiveMemoryTopic(params.request.topic);
   const fact = authorMemoryFact(params, params.request);
   const body = MemoryDocBodyV1Schema.parse(appendMemoryFact({ v: 1, index: [], topics: [] }, fact, params.request.topic));
   const header = MemoryDocArtifactHeaderV1Schema.parse({ v: 1, kind: 'memory_doc.v1', title: params.request.title });
@@ -355,6 +360,7 @@ export async function rememberMemoryFactInLibrary(params: MemoryMutationParams &
   request: MemoryDocMutationTargetV1 & Readonly<{ text: string; expiresAtMs?: number; duplicateChoice?: MemoryDuplicateChoiceV1 }>;
 }>) {
   const read = await readReviewedMemory(params);
+  assertActiveMemoryTopic(params.request.topic);
   const choice = params.request.duplicateChoice;
   const review = reviewMemoryFactWriteV1({ body: read.body, target: params.request, text: params.request.text,
     nowMs: (params.nowMs ?? Date.now)(), duplicateChoice: choice });
@@ -384,7 +390,7 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
   const read = await readReviewedMemory(params);
   if ('restore' in params.request) {
     const request = params.request;
-    if (request.restoreTopic === MEMORY_ARCHIVE_TOPIC_TITLE_V1) throw memoryFailure('memory_restore_destination_invalid');
+    assertActiveMemoryTopic(request.restoreTopic);
     const original = readRestorableMemoryFactV1(read.body, request.factId);
     const review = reviewMemoryFactWriteV1({ body: read.body, target: request, text: original.text,
       nowMs: (params.nowMs ?? Date.now)(), duplicateChoice: request.duplicateChoice });
@@ -401,6 +407,7 @@ export async function updateMemoryFactInLibrary(params: MemoryMutationParams & M
     return writeMemory(params, read, appendMemoryFact(body, original, request.restoreTopic),
       original.id, [{ kind: 'added', factId: original.id }], original.decision?.sourceMessageRef);
   }
+  assertActiveMemoryTopic(params.request.topic);
   const activeFacts = [...read.body.index, ...read.body.topics.filter(topic => topic.title !== MEMORY_ARCHIVE_TOPIC_TITLE_V1).flatMap(topic => topic.facts)];
   const previous = activeFacts.find(fact => fact.id === params.request.factId);
   if (!previous) throw memoryFailure('memory_fact_not_found');
