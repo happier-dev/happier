@@ -4,7 +4,7 @@
  * `work/read`, `system/list`) are placed on a Machine receiver. A page waiting on them waits on a Machine it never
  * needed (R2 M-N2, M-N7).
  */
-import { computeSha256HexDigest, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
@@ -20,6 +20,7 @@ import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { say } from './designText.js';
+import { readDesignCatalogPage } from './native/designCatalog.js';
 
 type ReadOptions = Readonly<{ signal: AbortSignal }>;
 export type DesignArtifactExecute = (
@@ -50,6 +51,23 @@ export function listDesignArtifacts(
     },
     options,
   );
+}
+
+/** Read a known System's catalog header independently of its position in the inventory. */
+export async function readListedDesignSystem(
+  execute: DesignArtifactExecute,
+  artifactId: string,
+  failure: string,
+  options: ReadOptions,
+) {
+  const listed = await execute('artifact.list', { artifactIds: [artifactId] }, options).catch(error => {
+    if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
+    return { items: [] };
+  });
+  const items = isRecord(listed) && Array.isArray(listed.items)
+    ? listed.items.filter(item => isRecord(item) && isRecord(item.header) && item.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
+    : undefined;
+  return readDesignCatalogPage('system', { items }, failure).rows.find(row => row.id === artifactId);
 }
 
 async function openArtifact(

@@ -877,6 +877,43 @@ describe('Design Home (native)', () => {
     expect(await teamOnly.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
   });
 
+  it('reopens the older personal Components shortcut after returning to Home', async () => {
+    const tab = keptTab(renderHome);
+    const team = { ...header('team-library', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Personal library'),
+      access: 'owner', owner: { kind: 'team', teamId: 'launch-team' } };
+    const personal = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }),
+      access: 'owner', owner: { kind: 'account', accountId: 'person' } };
+    let personalExists = true;
+    const view = await mount(tab.surface, (id, input) => {
+      if (id !== 'artifact.list') return catalog(id, input);
+      if (Array.isArray(input.artifactIds)) return list(personalExists && input.artifactIds.includes('personal') ? [personal] : []);
+      if (input.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return catalog(id, input);
+      if (input.cursor === 'older-systems') return list(personalExists ? [personal] : []);
+      return { ...list([team]), nextCursor: 'older-systems' };
+    }, {}, undefined, undefined, undefined, () => tab.present(false));
+    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    await view.press('Show more');
+    await view.press('Components');
+    act(() => tab.present(true));
+    await view.settle();
+    await view.press('Components');
+    expect(view.opened).toEqual([
+      studio('system/personal', { systemTab: 'components' }),
+      studio('system/personal', { systemTab: 'components' }),
+    ]);
+
+    act(() => tab.present(true));
+    await view.settle();
+    await view.press('Show more');
+    expect(document.querySelectorAll('[data-testid="design.home.system.personal:card"]')).toHaveLength(1);
+
+    await view.press('Components');
+    personalExists = false;
+    act(() => tab.present(true));
+    await view.settle();
+    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+  });
+
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {
     const view = await mount(renderHome, catalog);
     await view.pressStarting('Pricing');

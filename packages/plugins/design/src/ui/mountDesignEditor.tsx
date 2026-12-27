@@ -28,7 +28,7 @@ import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
-import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } from './designArtifactReads.js';
+import { listDesignArtifacts, readDesignSystemDocument, readListedDesignSystem, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
@@ -1958,14 +1958,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     };
     if (projectSystemId) {
       // Exact header lookup keeps the attached System independent of inventory position.
-      const listed = await input.executeAction('artifact.list', { artifactIds: [projectSystemId] }, { signal }).catch(error => {
-        if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
-        return { items: [] };
-      });
-      const items = isRecord(listed) && Array.isArray(listed.items)
-        ? listed.items.filter(item => isRecord(item) && isRecord(item.header) && item.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
-        : undefined;
-      const attached = readDesignCatalogPage('system', { items }, libraryListFailure).rows.find(row => row.id === projectSystemId);
+      const attached = await readListedDesignSystem(input.executeAction, projectSystemId, libraryListFailure, { signal });
       if (attached) return destinationPage([attached], nextPage(undefined, attached.id));
     }
     // Personal membership is private header metadata and cannot be selected by title.

@@ -62,7 +62,7 @@ import {
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { listDesignArtifacts } from '../designArtifactReads.js';
+import { listDesignArtifacts, readListedDesignSystem } from '../designArtifactReads.js';
 import { duplicateDesignArtifact } from '../designArtifactWrites.js';
 import { listDesignProjects } from '../designProjects.js';
 import {
@@ -165,8 +165,9 @@ function HomeCover(props: Readonly<{ row: HomeRow; covers: DesignCovers }>) {
 function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
   const [catalog, setCatalog] = useState<Catalog>(EMPTY_CATALOG);
   const catalogRead = useRef<AbortController | null>(null);
+  const personal = catalog.rows.find(row => row.personalLibrary);
   const load = useCallback(
-    async (lifetime?: AbortSignal, returned = false, after?: string) => {
+    async (lifetime?: AbortSignal, returned = false, after?: string, personalId?: string) => {
       catalogRead.current?.abort();
       const request = new AbortController();
       catalogRead.current = request;
@@ -178,20 +179,25 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
         error: undefined,
       }));
       try {
+        const execute = designExecute(hostApi);
         const result = await listDesignArtifacts(
-          designExecute(hostApi),
+          execute,
           KIND_ARTIFACT[kind],
           { includeBinaryBodyPresence: true, ...(after ? { cursor: after } : {}) },
           { signal },
         );
-        const { rows, cursor } = readDesignCatalogPage(
-          kind,
-          result,
-          listFailure(kind),
-        );
+        const { rows, cursor } = readDesignCatalogPage(kind, result, listFailure(kind));
         if (signal.aborted) return;
+        // A known library can move beyond the first page even when Home refreshes.
+        const library = personalId && cursor && !rows.some(row => row.personalLibrary)
+          ? await readListedDesignSystem(execute, personalId, listFailure(kind), { signal })
+          : undefined;
+        if (signal.aborted) return;
+        const refreshedRows = library?.personalLibrary ? [...rows, library] : rows;
         setCatalog((current) => ({
-          rows: after ? [...current.rows, ...rows] : rows,
+          rows: after
+            ? [...current.rows.filter(row => !row.personalLibrary || !rows.some(next => next.id === row.id)), ...rows]
+            : refreshedRows,
           pending: false,
           ...(cursor ? { cursor } : {}),
         }));
@@ -213,11 +219,16 @@ function useCatalog(hostApi: PluginUiHostApi, kind: DesignCatalogKind) {
     void load();
     return () => catalogRead.current?.abort();
   }, [load]);
-  useReadOnReturn((signal) => void load(signal, true));
+  useReadOnReturn((signal) => void load(signal, true, undefined, personal?.id));
   const loadMore = catalog.cursor && !catalog.pending && !catalog.error
     ? () => void load(undefined, false, catalog.cursor)
     : undefined;
-  return { catalog, load, loadMore };
+  return {
+    catalog,
+    personalLibrary: catalog.error ? undefined : personal,
+    load: () => load(undefined, false, undefined, personal?.id),
+    loadMore,
+  };
 }
 
 /** Linked Works name their Project the way the host's Project list does; read once, only when a Work is linked. */
@@ -774,7 +785,7 @@ export function DesignHomePage({
   const serverId = useSurfaceContext().accountScope?.serverId;
   const works = useCatalog(hostApi, 'work');
   const systems = useCatalog(hostApi, 'system');
-  const personalLibrary = systems.catalog.error ? undefined : systems.catalog.rows.find(row => row.personalLibrary);
+  const { personalLibrary } = systems;
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<DesignCatalogScope>('all');
   const [chosenOwner, setChosenOwner] = useState('all');
