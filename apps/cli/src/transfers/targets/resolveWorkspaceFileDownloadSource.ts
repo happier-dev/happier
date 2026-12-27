@@ -12,7 +12,7 @@ import {
     type ExactAllowedReadFile,
 } from '@/rpc/handlers/fileSystem/accessPolicy/exactAllowedReadFile';
 
-import type { DownloadTransferSource } from '@happier-dev/transfers/node';
+import { writeFileHandleFully, type DownloadTransferSource } from '@happier-dev/transfers/node';
 import { buildZipArchive } from '../download/buildZipArchive';
 import { createDownloadTransferTempPath } from '../download/createDownloadTransferTempPath';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -38,7 +38,7 @@ async function stageWorkspaceFileForDownload(workspace: WorkspaceSource, path: s
         for (let position = 0; ;) {
             const { bytesRead } = await input.read(chunk, 0, chunk.length, position);
             if (bytesRead === 0) break;
-            await output.write(chunk.subarray(0, bytesRead));
+            await writeFileHandleFully({ fileHandle: output, buffer: chunk.subarray(0, bytesRead), position });
             position += bytesRead;
         }
         return stagedPath;

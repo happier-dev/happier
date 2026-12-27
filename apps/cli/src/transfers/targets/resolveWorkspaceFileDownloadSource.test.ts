@@ -1,6 +1,7 @@
-import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -72,6 +73,39 @@ describe('resolveWorkspaceFileDownloadSource', () => {
         } finally {
             tempEnv.restore();
             await store.dispose();
+        }
+    });
+
+    it.each([
+        { disk: 'accepts two bytes at a time', accepted: 2 },
+        { disk: 'accepts nothing more', accepted: 0 },
+    ])('never hands out a shortened copy when the disk $disk', async ({ accepted }) => {
+        const workspace = createWorkspace();
+        writeFileSync(join(workspace, 'report.txt'), 'whole report');
+        const probe = await open(join(workspace, 'report.txt'), 'r');
+        const files = Object.getPrototypeOf(probe) as FileHandle;
+        await probe.close();
+        const write = files.write as (this: FileHandle, buffer: Uint8Array, offset: number, length: number, position: number | null) => ReturnType<FileHandle['write']>;
+        // The file system is the boundary: like a nearly full disk it may take part of a write without an error.
+        const spy = vi.spyOn(files, 'write').mockImplementation(async function (this: FileHandle, ...args: unknown[]) {
+            const [buffer, offset = 0, length, position = null] = args as [Uint8Array, number?, number?, (number | null)?];
+            const size = Math.min(accepted, length ?? buffer.byteLength - offset);
+            return size === 0 ? { bytesWritten: 0, buffer } : await write.call(this, buffer, offset, size, position);
+        } as never);
+        try {
+            const staged = runWithWorkspaceSource({ ...localWorkspaceSource, kind: 'target' as const, id: 'target:short-write' },
+                () => resolveWorkspaceFileDownloadSource({ workingDirectory: workspace, path: 'report.txt', asZip: false }));
+            if (accepted === 0) {
+                await expect(staged).rejects.toThrow();
+                return;
+            }
+            const result = await staged;
+            if (!result.success) throw new Error(result.error);
+            createdPaths.add(result.source.filePath);
+            expect(result.source.sizeBytes).toBe('whole report'.length);
+            expect(readFileSync(result.source.filePath, 'utf8')).toBe('whole report');
+        } finally {
+            spy.mockRestore();
         }
     });
 
