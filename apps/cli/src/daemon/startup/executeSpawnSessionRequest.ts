@@ -415,8 +415,6 @@ export async function executeSpawnSessionRequest(
     if (scopedSession) params = { ...params, sessionHost: undefined };
     // A person's start on another person's Machine brings the Agent entry and launch profile it selected.
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
-    const scopedWorkflowRunId = scopedStartAuthorization
-        ? readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep?.runId : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const followedApprovalProfile = scopedSessionRequester && options.scopedSessionReopen?.followedApprovalProfile;
     const suppliedStart = scopedSessionRequester?.startValues
@@ -476,7 +474,7 @@ export async function executeSpawnSessionRequest(
             connectedServicesMaterializationBaseDir: resolveRequesterSessionRuntimeDirectories({
                 activeServerDir: configuration.activeServerDir,
                 connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
-                attribution: { accountId: readAccountIdFromToken(params.credentials.token) ?? 'unknown' },
+                attribution: { accountId: scopedSessionRequester?.attribution.accountId ?? 'unknown' },
             }).connectedServicesMaterializationBaseDir,
             connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
             providerAccountUsageStore: undefined, predictiveSwitchGuard: undefined,
@@ -494,9 +492,10 @@ export async function executeSpawnSessionRequest(
         ? requesterRuntime.readAccountSettingsSnapshot()
         : scopedSession ? null : getActiveAccountSettingsSnapshot();
     const allowNativeAccountCredentials = allowsNativeAccountCredentials(options, { token: params.credentials.token });
-    const requesterAttribution = options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
+    const requesterAttribution = scopedSession ? scopedSessionRequester?.attribution
+        : options.requesterSessionBootstrap?.attribution ?? options.requesterWorkAttributionV1;
     const credentialAccountId = readAccountIdFromToken(params.credentials.token);
-    const requesterAccountId = requesterAttribution?.accountId ?? credentialAccountId;
+    const requesterAccountId = requesterAttribution?.accountId ?? (scopedSession ? null : credentialAccountId);
     const requesterAdmissionFailure = await resolveRequesterLaunchAdmissionFailure(options);
     if (requesterAdmissionFailure) {
         const detail = requesterAdmissionFailure.errorDetail;
@@ -1011,9 +1010,6 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
-            if (scopedSession && options.managedTargetPlacement && !scopedWorkflowRunId) {
-                return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
-            }
             // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
             // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
             const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')

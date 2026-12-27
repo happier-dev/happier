@@ -5524,6 +5524,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   }
   async function launchWithPickedAccount(input: Readonly<{ grant: 'served' | 'missing' | 'withheld';
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true;
+    openManagedSessionTarget?: Parameters<typeof executeSpawnSessionRequest>[0]['openManagedSessionTarget'];
     /** The start picks a Team's model; its Home records the pick unless it says otherwise. */
     teamModel?: 'direct' | 'brokered'; recorded?: false; subscriptionEndsAtMs?: number;
     /** The person has Restricted access here, so their sign-in stays on their device. */
@@ -5761,12 +5762,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
         connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
         ...(input.modelSelection || input.teamModel ? { resolveProvidersFeatureEnabled: () => true } : {}),
         resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
+        ...(input.openManagedSessionTarget ? { openManagedSessionTarget: input.openManagedSessionTarget } : {}),
         ...(input.resolveRequesterSessionRuntimeContext ? { resolveRequesterSessionRuntimeContext: input.resolveRequesterSessionRuntimeContext } : {}),
         sessionHost: { prestart: unusedHost, addSession: unusedHost, setIdleWarmth: unusedHost,
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
+          ...(input.openManagedSessionTarget ? { managedTargetPlacement: { managedId: 'picked-sandbox', workspaceRoot: '/workspace' } } : {}),
           ...(input.teamModel ? { modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...teamModelRow } } } : {}),
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
           connectedServices: { v: 2, bindingsByServiceId: input.teamModel ? {} : { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
@@ -5805,6 +5808,27 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerBootstrapPath = '';
     }
   }
+
+  it.each([['Restricted', true], ['sealed Full', undefined]] as const)(
+    'opens a sandbox as the guest after birth and cleans up a placement refusal with %s access',
+    async (_access, restricted) => {
+      const placements: Array<{ managedId: string; account: string; session?: string; run?: string; lifetime: AbortSignal }> = [];
+      const { result, homeCalls, launched } = await launchWithPickedAccount({
+        grant: 'served', restricted,
+        openManagedSessionTarget: async input => {
+          placements.push({ managedId: input.managedId, account: input.requesterAccountId,
+            session: input.committedSessionId, run: input.committedRunId, lifetime: input.lifetime });
+          throw Object.assign(new Error('Sandbox unavailable in fixture'), { code: 'managed_target_unavailable' });
+        },
+      });
+      expect(homeCalls[0], JSON.stringify(result)).toBe('birth');
+      expect(placements).toEqual([{ managedId: 'picked-sandbox', account: 'another-person',
+        session: 'cmemberpickedaccount00001', run: undefined, lifetime: expect.any(AbortSignal) }]);
+      expect(result).toMatchObject({ type: 'error', errorDetail: { code: 'managed_target_unavailable' } });
+      expect(placements[0]?.lifetime.aborted).toBe(true);
+      expect(launched).toBeUndefined();
+    },
+  );
 
   it("launches another person's Session with the account they picked, never the Machine owner's", async () => {
     const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served' });
