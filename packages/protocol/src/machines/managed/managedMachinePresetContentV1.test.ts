@@ -158,6 +158,30 @@ describe('managed machine preset content envelope', () => {
       openDataKey: async () => copyDataKey.slice() })).resolves.toBeNull();
   });
 
+  it('seals a mixed Team preset to its ready encrypted members', async () => {
+    const author = await enrollPresetRecipient(homeId, 'author', 81);
+    const member = await enrollPresetRecipient(homeId, 'member', 82);
+    const plainMember = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+      ...unavailableRecipientCensus('plain-member'),
+      readiness: { status: 'unavailable', reason: 'plain_account' },
+    });
+    const input = {
+      homeId, mode: 'e2ee' as const, content, teamId: 'team-1',
+      actor: { accountId: 'author', readXWingPublicKey: async () => author.recipient.publicKey },
+      randomBytes: randomBytesFactory(110),
+    };
+
+    const encryptedTeam = await sealManagedMachinePresetContentV1({
+      ...input, presetId: 'encrypted-team-preset', recipientCensus: [member.census, author.census],
+    });
+    expect(encryptedTeam.recipients.map(({ accountId }) => accountId).sort()).toEqual(['author', 'member']);
+
+    const mixedTeam = await sealManagedMachinePresetContentV1({
+      ...input, presetId: 'mixed-team-preset', recipientCensus: [plainMember, member.census, author.census],
+    });
+    expect(mixedTeam.recipients.map(({ accountId }) => accountId).sort()).toEqual(['author', 'member']);
+  });
+
   it('seals and repairs a preset for the current admitted Account recipients', async () => {
     const presetId = 'fresh-preset';
     const randomBytes = randomBytesFactory(110);

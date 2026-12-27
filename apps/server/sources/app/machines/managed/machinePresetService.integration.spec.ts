@@ -504,6 +504,41 @@ describe("Machine preset relational owner", () => {
         } });
     });
 
+    it('saves an encrypted Team preset when a plain member joins before Create', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const author = 'preset-mixed-mode-author';
+        const peer = 'preset-mixed-mode-peer';
+        const plainMember = 'preset-mixed-mode-plain';
+        const team = await db.team.create({ data: { name: 'Mixed Account modes' } });
+        await db.account.createMany({ data: [author, peer].map(id => ({
+            id, encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey),
+        })) });
+        await db.account.create({ data: { id: plainMember, encryptionMode: 'plain' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: author, role: 'owner' },
+            { teamId: team.id, accountId: peer, role: 'member' },
+        ] });
+        const keys = await enrollPresetAccounts(author, peer);
+        const id = 'preset-mixed-account-modes';
+        const controller = await seedCurrentProvisioner(author, homeId);
+        const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        const census = await readReadyPresetRecipientCensus(author, target);
+        const sealed = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, teamId: team.id,
+            actor: { accountId: author, readXWingPublicKey: async () => keys.publicKey(author) },
+            content: { v: 1, name: 'Mixed modes preset', launch },
+            recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes,
+        });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: plainMember, role: 'member' } });
+
+        const saved = await requestPreset(author, 'create', { ...target, id, contentEncryptionMode: 'e2ee', ...sealed });
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect(saved.json()).toMatchObject({ kind: 'saved', preset: { revision: 0 } });
+        const row = await db.managedMachinePreset.findUniqueOrThrow({ where: { id } });
+        expect(row.launch).toMatchObject({ recipients: sealed.recipients });
+    });
+
     it('admits a mixed Team preset, refuses missing ready peers, and repairs after enrollment', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const author = 'preset-partial-author';

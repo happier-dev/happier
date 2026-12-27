@@ -289,7 +289,7 @@ function requiresTeamResourceRecipientEnvelope(
     account: ResourceRecipientAccountRow | undefined,
     required: boolean,
 ): boolean {
-    return required || account?.sealRecipientRefusal?.reason !== 'encryption_setup_required';
+    return required || isResourceEnvelopeRecipientCandidate(account) && account?.sealRecipientRefusal?.reason !== 'encryption_setup_required';
 }
 
 type ResourceRecipientReadinessPurpose = 'classical' | 'seal';
@@ -396,7 +396,7 @@ export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
     });
 }
 
-/** An unenrolled Team peer can wait. Ready peers and custodians still need their current envelopes. */
+/** An unenrolled Team peer can wait, and a plain one gets no envelope. Ready peers and custodians still need their current envelopes. */
 export function readTeamResourceRecipientEnvelopeRejectionV1(
     input: Parameters<typeof validateTeamResourceRecipientEnvelopeCoverageV1>[0],
 ): RequiredResourceRecipientEnvelopeRejectionV1 | null {

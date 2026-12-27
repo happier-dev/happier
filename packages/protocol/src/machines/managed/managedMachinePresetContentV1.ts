@@ -265,9 +265,10 @@ function parsePresetRecipientCensus(
       ready.push(recipient);
       continue;
     }
-    const waitingPeer = homeId && actor !== undefined && actor?.accountId !== recipient.account.accountId
-      && recipient.readiness.reason === 'encryption_setup_required';
-    if (!waitingPeer) {
+    // The rest of the Team still gets its key. A plain Account stays in the Team and holds none.
+    const peerWithoutKey = homeId && actor !== undefined && actor?.accountId !== recipient.account.accountId
+      && (recipient.readiness.reason === 'encryption_setup_required' || recipient.readiness.reason === 'plain_account');
+    if (!peerWithoutKey) {
       throw new Error('managed_preset_recipient_census_incomplete');
     }
   }
