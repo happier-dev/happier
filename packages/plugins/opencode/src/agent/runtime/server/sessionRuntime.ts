@@ -320,6 +320,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       const promptProjection = buildOpenCodePromptParts({
         text: request.input.text,
         structuredInput: request.input.structuredInput,
+        modelImageInput: binding?.model.capabilities?.imageInput,
         ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
       });

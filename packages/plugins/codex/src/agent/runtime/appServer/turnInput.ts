@@ -4,7 +4,13 @@ import {
     sanitizeHappierStructuredInputV1,
     type HappierStructuredInputV1,
 } from '@happier-dev/plugin-sdk/sessions';
-import { readAgentInputImageReferences, resolveVerifiedAgentInputImages, type AgentSessionInputFilesService } from '@happier-dev/plugin-sdk/agents/runtime';
+import {
+    assertAgentModelAcceptsImageInput,
+    readAgentInputImageReferences,
+    resolveVerifiedAgentInputImages,
+    type AgentModelImageInput,
+    type AgentSessionInputFilesService,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 
 type MetadataRecord = Record<string, unknown>;
 
@@ -29,8 +35,8 @@ function asRecordArray(value: unknown): MetadataRecord[] {
  */
 export async function resolveCodexBrowserImageStructuredInput(
     value: unknown,
-    inputFiles?: AgentSessionInputFilesService,
-    signal?: AbortSignal,
+    inputFiles: AgentSessionInputFilesService | undefined,
+    options: Readonly<{ signal?: AbortSignal; modelImageInput?: AgentModelImageInput }>,
 ): Promise<unknown> {
     const envelope = asRecord(value);
     const listedImages = asRecordArray(envelope?.imageInputs);
@@ -42,6 +48,8 @@ export async function resolveCodexBrowserImageStructuredInput(
     const isBrowserImage = (image: unknown) =>
         asRecord(asRecord(image)?.provenance)?.kind === 'browserSessionMedia';
     const references = listedImages.some(isBrowserImage) ? readAgentInputImageReferences(envelope) : normalizedImages;
+    assertAgentModelAcceptsImageInput(references, { modelImageInput: options.modelImageInput });
+    const { signal } = options;
     const browserImages = references?.filter(isBrowserImage);
     const verifiedImages = await resolveVerifiedAgentInputImages(
         browserImages ? [...browserImages, ...localImages] : null, inputFiles, { signal },

@@ -19,6 +19,7 @@ import type {
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import {
@@ -159,7 +160,7 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
-  it('passes verified attachment bytes to the Unified Terminal and refuses unavailable bytes before launch', async () => {
+  it.each(['unknown', 'unsupported'] as const)('uses the selected model image support (%s) before Unified Terminal launch', async (imageInput) => {
     const native = createNativeOperations('terminal-attachments');
     const sendProviderTurnPrompt = vi.fn(native.runtime.sendProviderTurnPrompt);
     const beginProviderTurn = vi.fn(native.runtime.beginProviderTurn);
@@ -172,7 +173,15 @@ describe('createClaudeNativeRuntime', () => {
       setOnPromptAcceptedByProvider() {},
       setOnPromptTerminallyRejectedBeforeProvider() {},
       setOnPromptDeliveryOutcome() {},
-    }, { kind: 'create', sessionId: 'terminal-attachments', cwd: '/repo' }, {
+    }, {
+      kind: 'create', sessionId: 'terminal-attachments', cwd: '/repo',
+      providerBinding: {
+        connectionId: ProviderConnectionIdSchema.parse('pc_claude'),
+        model: { id: 'terminal-model', name: 'Terminal model', capabilities: { imageInput } },
+        upstream: { protocol: 'anthropic', normalizedUrl: 'http://127.0.0.1:4141', credential: 'none' },
+        materialization: { v: 1, kind: 'spawnEnv' },
+      },
+    }, {
       ...context,
       session: { ...context.session, services: { ...context.session.services, inputFiles } },
     });
@@ -185,6 +194,15 @@ describe('createClaudeNativeRuntime', () => {
       delivery: { kind: 'newTurn', turnId: id },
     });
     try {
+      if (imageInput === 'unsupported') {
+        await expect(send('screenshot')).resolves.toMatchObject({
+          status: 'rejected', retryable: false,
+          diagnostic: { details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } } },
+        });
+        expect(beginProviderTurn).not.toHaveBeenCalled();
+        expect(sendProviderTurnPrompt).not.toHaveBeenCalled();
+        return;
+      }
       await expect(send('missing')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'browser_media_unavailable' } });
       expect(beginProviderTurn).not.toHaveBeenCalled();
       expect(sendProviderTurnPrompt).not.toHaveBeenCalled();

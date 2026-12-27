@@ -5,6 +5,11 @@ import { mergeAbortSignals } from '../abortSignals.js';
 import { mapWithConcurrency } from '../async/mapWithConcurrency.js';
 import { HappierStructuredInputV1Schema, type StructuredImageInputV1 } from '../services/sessions.js';
 import type { AgentSessionInputFilesService, AgentSessionVerifiedImageInput } from './context.js';
+import type { AgentSessionProviderBinding } from './session.js';
+
+export type AgentModelImageInput = NonNullable<AgentSessionProviderBinding['model']['capabilities']>['imageInput'];
+
+type AgentImageAdmission = Readonly<{ acceptsImageInput?: boolean; modelImageInput?: AgentModelImageInput }>;
 
 type VerifiedAgentImage = AgentSessionVerifiedImageInput & Readonly<{ base64: string }>;
 
@@ -56,7 +61,7 @@ export function readAgentInputImageReferences(value: unknown): readonly Structur
 async function resolveVerifiedAgentInputImage(
   image: StructuredImageInputV1,
   inputFiles: AgentSessionInputFilesService,
-  options?: Readonly<{ signal?: AbortSignal; acceptsImageInput?: boolean }>,
+  options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<VerifiedAgentImage> {
   const verified = await inputFiles.readVerifiedImage(image, options);
   if (!verified) throw new AgentInputImageUnavailableError();
@@ -65,16 +70,23 @@ async function resolveVerifiedAgentInputImage(
   return { ...verified, base64: verified.url.slice(prefix.length) };
 }
 
+export function assertAgentModelAcceptsImageInput(
+  images: readonly StructuredImageInputV1[] | null | undefined,
+  options?: AgentImageAdmission,
+): void {
+  if (images?.length && (options?.acceptsImageInput === false || options?.modelImageInput === 'unsupported')) {
+    throw new AgentInputImageUnavailableError('model');
+  }
+}
+
 /** Resolve the entire attachment batch before the Agent can submit a prompt. */
 export async function resolveVerifiedAgentInputImages(
   images: readonly StructuredImageInputV1[] | null | undefined,
   inputFiles: AgentSessionInputFilesService | undefined,
-  options?: Readonly<{ signal?: AbortSignal; acceptsImageInput?: boolean }>,
+  options?: AgentImageAdmission & Readonly<{ signal?: AbortSignal }>,
 ): Promise<readonly VerifiedAgentImage[]> {
   if (images === null) throw new AgentInputImageUnavailableError();
-  if (images?.length && options?.acceptsImageInput === false) {
-    throw new AgentInputImageUnavailableError('model');
-  }
+  assertAgentModelAcceptsImageInput(images, options);
   if (!images?.length) return [];
   if (typeof inputFiles?.readVerifiedImage !== 'function') {
     throw new AgentInputImageUnavailableError();

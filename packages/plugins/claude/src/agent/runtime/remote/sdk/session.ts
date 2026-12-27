@@ -4,6 +4,7 @@ import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/
 import {
     AgentRuntimeJsonValueSchema,
     canPublishSessionResumeIdentity,
+    type AgentModelImageInput,
     type AgentSessionHostServices,
     type AgentExecutionRunHooksServiceV1,
     type AgentSessionHookServerStartRequest,
@@ -665,11 +666,12 @@ async function* createPromptStream(prompt: SDKUserMessage['message']['content'],
 async function resolvePromptContent(
     prompt: string,
     structuredInput: unknown,
-    inputFiles?: AgentSessionInputFilesService,
+    inputFiles: AgentSessionInputFilesService | undefined,
+    modelImageInput: AgentModelImageInput,
 ): Promise<SDKUserMessage['message']['content']> {
     const references = readAgentInputImageReferences(structuredInput);
     if (references?.length === 0) return prompt;
-    const images = await resolveVerifiedAgentInputImages(references, inputFiles);
+    const images = await resolveVerifiedAgentInputImages(references, inputFiles, { modelImageInput });
     const content: Exclude<SDKUserMessage['message']['content'], string> = [{ type: 'text', text: prompt }];
     for (const image of images) {
         content.push({ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.base64 } });
@@ -3472,7 +3474,9 @@ export function createClaudeAgentSdkTurnOperations(
             pendingSubmission = submission;
             try {
                 lastTurnCompletionFailure = null;
-                const promptContent = await resolvePromptContent(prompt, meta?.structuredInput, params.ctx.agentRuntime.inputFiles);
+                const promptContent = await resolvePromptContent(
+                    prompt, meta?.structuredInput, params.ctx.agentRuntime.inputFiles, currentProviderModel?.capabilities?.imageInput,
+                );
                 reconcileProviderTaskRuntimeActivityForCurrentQuery('new-turn');
                 const completion = createDeferred(publishTurnTerminal);
                 completion.promise.catch(() => undefined);
@@ -3697,7 +3701,11 @@ export function createClaudeAgentSdkTurnOperations(
                 };
             }
             let content: SDKUserMessage['message']['content'];
-            try { content = await resolvePromptContent(message, meta?.structuredInput, params.ctx.agentRuntime.inputFiles); }
+            try {
+                content = await resolvePromptContent(
+                    message, meta?.structuredInput, params.ctx.agentRuntime.inputFiles, currentProviderModel?.capabilities?.imageInput,
+                );
+            }
             catch (error) {
                 if (!(error instanceof AgentInputImageUnavailableError)) throw error;
                 return projectClaudeImageInputRefusal(error);

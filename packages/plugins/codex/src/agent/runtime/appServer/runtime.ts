@@ -4184,7 +4184,11 @@ export function createCodexAppServerRuntime(
       }
       let structuredInput: unknown;
       try {
-        structuredInput = await resolveCodexBrowserImageStructuredInput(input.structuredInput, params.host.inputFiles, options?.signal);
+        const selectedProviderModel = params.initialProviderModel?.id === currentModelId ? params.initialProviderModel : undefined;
+        structuredInput = await resolveCodexBrowserImageStructuredInput(input.structuredInput, params.host.inputFiles, {
+          signal: options?.signal,
+          modelImageInput: selectedProviderModel?.capabilities?.imageInput,
+        });
       } catch (error) {
         if (!(error instanceof AgentInputImageUnavailableError)) throw error;
         const { status, diagnostic, retryable } = error.toSendResult();

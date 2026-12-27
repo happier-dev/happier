@@ -1,6 +1,7 @@
 import type {
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
+  AgentModelImageInput,
   AgentSessionInputFilesService,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -23,6 +24,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   operations: OpenCodeRuntimeTurnOperations;
   executionRunId: string;
   inputFiles?: AgentSessionInputFilesService;
+  modelImageInput?: AgentModelImageInput;
   disposeOperations(): Promise<void>;
 }>): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<(event: AgentExecutionRunConversationEventV1) => void>();
@@ -107,6 +109,7 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         const promptProjection = buildOpenCodePromptParts({
           text: request.input.text,
           structuredInput: request.input.structuredInput,
+          modelImageInput: params.modelImageInput,
           ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
         });

@@ -473,6 +473,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       : createOpenCodeExecutionRunConversation({
           operations,
           executionRunId: params.executionRunId,
+          modelImageInput: params.request.providerBinding?.model.capabilities?.imageInput,
           ...(params.inputFiles ? { inputFiles: params.inputFiles } : {}),
           disposeOperations: dispose,
         });

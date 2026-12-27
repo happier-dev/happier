@@ -70,6 +70,7 @@ import { PLUGIN_MANIFEST as GROK_PLUGIN_MANIFEST } from '../../../../../../../pa
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { readSubAgentToolSidechainId } from '@happier-dev/protocol/tools/v2';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
@@ -9059,7 +9060,7 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it('allows a provider-declared verified image-input override without weakening trusted media projection', async () => {
+  it.each(['unknown', 'unsupported'] as const)('uses the selected model image support (%s) with an ACP image-input override', async (imageInputCapability) => {
     await withTempDir('happier-public-acp-media-override-', async (dir) => {
       const uploadDir = path.join(dir, '.happier', 'uploads', 'messages', 'message-override');
       const uploadPath = path.join(uploadDir, 'image.png');
@@ -9079,6 +9080,12 @@ describe('createPublicAcpSession', () => {
       const fixture = createFixture(dir, 'media-override');
       const session = await createPublicAcpSession({
         kind: 'create', sessionId: 'host-media-override', cwd: dir,
+        providerBinding: {
+          connectionId: 'pc_acp',
+          model: { id: 'fixture-model', name: 'Fixture model', capabilities: { imageInput: imageInputCapability } },
+          upstream: { protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:4141/v1', credential: 'none' },
+          materialization: { v: 1, kind: 'spawnEnv' },
+        },
       }, {
         ...fixture.options,
         definition: {
@@ -9089,11 +9096,20 @@ describe('createPublicAcpSession', () => {
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = session.watch((event) => { events.push(event); });
       try {
-        await expect(session.send({
+        const result = await session.send({
           inputIds: ['input-media-override'],
           input: { text: 'look', structuredInput: { v: 1, imageInputs: [imageInput] } },
           delivery: { kind: 'newTurn', turnId: 'turn-media-override' },
-        })).resolves.toEqual({ status: 'admitted' });
+        });
+        if (imageInputCapability === 'unsupported') {
+          expect(result).toMatchObject({
+            status: 'rejected', retryable: false,
+            diagnostic: { details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } } },
+          });
+          expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted' }));
+          return;
+        }
+        expect(result).toEqual({ status: 'admitted' });
         await collectUntil(events, 'turn-complete');
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'message-delta',

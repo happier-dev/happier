@@ -16,6 +16,7 @@ import { createReducer, reducer } from '../../../../../../../session-core/src/re
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import { projectSessionProviderInputRuntimeIssue } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { projectClaudeJsonlLineRecord } from '../../../transcripts/projection.js';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1667,7 +1668,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.disposeProviderSession(); }
   });
 
-  it('delivers browser pixels in the SDK user message rather than only the text', async () => {
+  it.each(['unknown', 'unsupported'] as const)('admits browser pixels through the Claude SDK with model image input %s', async imageInput => {
     const exec = createSdkExecFixture();
     const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
@@ -1676,7 +1677,10 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       // Public host service boundary; real path/hash verification has host-owner coverage.
       inputFiles: { readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }) },
     } };
-    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'browser-session' });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'browser-session',
+      providerModel: { id: 'local-model', name: 'Local model', capabilities: { imageInput } },
+    });
     // These host registration ports are outside the Agent runtime; SDK image dispatch stays real.
     const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
       kind: 'create', sessionId: 'browser-session', cwd: '/tmp/claude-project',
@@ -1691,6 +1695,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         mimeType: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 68,
         provenance: { kind: 'browserSessionMedia', sessionId: 'browser-session', storage: 'daemon' },
       }] } } });
+      if (imageInput === 'unsupported') {
+        await expect(submitted).resolves.toMatchObject({ status: 'rejected', retryable: false, diagnostic: {
+          details: { failureCause: { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } },
+        } });
+        expect(exec.written).not.toContainEqual(expect.objectContaining({ type: 'user' }));
+        return;
+      }
       await vi.waitFor(() => expect(exec.written.some((row) => (row as { type?: string }).type === 'user')).toBe(true));
       expect(exec.written).toContainEqual(expect.objectContaining({ type: 'user', message: {
         role: 'user', content: [{ type: 'text', text: 'Inspect the page' },

@@ -1364,11 +1364,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     input: AgentSessionSendRequest['input'], signal?: AbortSignal,
   ): Promise<{ content: readonly ContentBlock[] } | { refusal: Exclude<AgentSessionSendResult, { status: 'admitted' }> }> {
     try {
+      const boundModel = request.providerBinding?.model;
+      const selectedModelId = currentConfiguration?.model.value ?? boundModel?.id;
       const content = await buildAcpPromptContentBlocks({
         inputFiles,
         text: readProviderInputText(input.text),
         structuredInput: input.structuredInput,
         acceptsImageInput: acceptsImageInput(),
+        modelImageInput: boundModel?.id === selectedModelId ? boundModel?.capabilities?.imageInput : undefined,
         signal,
       });
       if (content.length > 0) return { content };

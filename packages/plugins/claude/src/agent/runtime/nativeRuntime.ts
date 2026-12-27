@@ -3,6 +3,7 @@ import { readClaudeIdleReleaseMs } from '../../agentSettings/idleRelease.js';
 import type { ClaudeIssuedRequestIdentity } from '../auth/services/runtime/requestIdentity.js';
 import type {
   AgentConversationOpener,
+  AgentModelImageInput,
   AgentExecutionRunConversationEventV1,
   AgentExecutionRunConversationRuntimeV1,
   AgentExecutionRunOpenRequest,
@@ -20,7 +21,7 @@ import type {
   AgentSessionRuntimeContext,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError, assertAgentModelAcceptsImageInput, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -534,23 +535,27 @@ function acceptsClaudeImageInput(
 async function submitClaudeProviderInput(
   operations: ClaudeNativeSessionOperations,
   request: Parameters<AgentSessionRuntime['send']>[0],
-  inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'],
-  options?: Parameters<AgentSessionRuntime['send']>[1],
+  options?: Parameters<AgentSessionRuntime['send']>[1] & Readonly<{
+    inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
+    modelImageInput?: AgentModelImageInput;
+  }>,
 ): Promise<ClaudeRuntimePromptSubmissionOutcome> {
   const structuredInput = request.input.structuredInput;
   const structured = structuredInput && typeof structuredInput === 'object' && !Array.isArray(structuredInput)
     ? structuredInput as Readonly<Record<string, unknown>> : null;
   let terminalImages: ClaudeRuntimePromptSendMeta['terminalImages'];
   if (operations.promptCustody === 'unified_terminal') {
+    const { inputFiles, modelImageInput, signal } = options ?? {};
     const references = readAgentInputImageReferences(structuredInput);
-    if (references?.length && !acceptsClaudeImageInput(operations, inputFiles)) {
-      return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', reason: 'The terminal image service is unavailable.' };
-    }
-    if (references?.length && /^\s*[!/]/u.test(request.input.text)) {
-      return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', retryable: false, reason: 'Claude terminal commands cannot send image attachments.' };
-    }
     try {
-      const verifiedImages = await resolveVerifiedAgentInputImages(references, inputFiles, options);
+      assertAgentModelAcceptsImageInput(references, { modelImageInput });
+      if (references?.length && !acceptsClaudeImageInput(operations, inputFiles)) {
+        return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', reason: 'The terminal image service is unavailable.' };
+      }
+      if (references?.length && /^\s*[!/]/u.test(request.input.text)) {
+        return { kind: 'rejected_before_effect', code: 'claude_image_input_unsupported', retryable: false, reason: 'Claude terminal commands cannot send image attachments.' };
+      }
+      const verifiedImages = await resolveVerifiedAgentInputImages(references, inputFiles, { signal });
       terminalImages = verifiedImages.map(({ mimeType, base64 }) => ({ mimeType, base64 }));
     } catch (error) {
       if (!(error instanceof AgentInputImageUnavailableError)) throw error;
@@ -1090,7 +1095,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         emit(activity, emittedAtMs);
       };
       try {
-        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, context.session.services.inputFiles, options);
+        submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, {
+          ...options,
+          inputFiles: context.session.services.inputFiles,
+          modelImageInput: currentProviderBinding?.model.capabilities?.imageInput,
+        });
       } catch (error) {
         const replay = releaseBufferedEvents(sendEvents);
         if (terminalPromptDelivery?.decision) {
