@@ -45,6 +45,7 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 // order they asked (--queue-first): everybody needs their lists, and reads them here instead of making them again.
 const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
 export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
+const TURN = 600; // seconds, by what each package took the last time
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
@@ -291,10 +292,13 @@ export async function types({ entry, sha, tell, large }) {
   }
   if (!due.length) return;
   // Of the large ones the oldest reading comes first. Of the small ones, what may end the run again comes last, and
-  // first those with a change of their own, then those never read.
+  // first those with a change of their own, then those never read, then those read longest ago.
   const last = folder => entry.packages[folder];
   due = due.sort((a, b) => large ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0) || large.indexOf(a.folder) - large.indexOf(b.folder)
-    : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha)).map(({ folder }) => folder);
+    : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha) || (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)).map(({ folder }) => folder);
+  // The ordinary tests wait for the same place, and all small packages take 50 minutes.
+  let planned = 0;
+  if (!large) due = due.filter(folder => { const goes = planned < TURN; planned += last(folder).seconds ?? 10; return goes; });
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.

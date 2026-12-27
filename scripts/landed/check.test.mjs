@@ -144,7 +144,7 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', 'export const value = 2;\n');
   write('packages/c/src/own.ts', 'export const own = 2;\n');
   commit('feat: change two of the three', 'SIX');
-  assert.deepEqual((await types()).checked, ['packages/a', 'packages/c', 'packages/b'], 'packages with a change of their own come before those that only depend on one');
+  assert.deepEqual((await types()).checked, ['packages/c', 'packages/a', 'packages/b'], 'packages with a change of their own come before those that only depend on one, and the one read longest ago first');
 
 });
 
@@ -247,6 +247,25 @@ test('names a regular expression that the setup package refuses, with file, line
   write('packages/a/src/one.ts', "export const rule: RegExp = /\\u03c2/gu;\n");
   commit('fix: escape it', 'TWO');
   assert.deepEqual((await types()).failures, {});
+});
+
+test('a turn of the small packages ends after about ten minutes, and the next one begins with those read longest ago', async t => {
+  const { entry, write, commit, start, types } = repository(t);
+  const names = ['a', 'b', 'c', 'd'];
+  for (const name of names) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck: 'true' } }));
+  start();
+  await types();
+  for (const name of names) entry.packages[`packages/${name}`].seconds = 400;
+  write('pnpm-workspace.yaml', "packages: ['packages/*']\n");
+  for (const name of names) write(`packages/${name}/tsconfig.json`, '{}');
+  commit('chore: change all', 'TWO');
+  const first = (await types()).checked;
+  assert.equal(first.length, 2, first.join());
+  for (const name of names) entry.packages[`packages/${name}`].seconds = 400;
+  for (const name of names) write(`packages/${name}/tsconfig.json`, '{ }');
+  commit('chore: change all again', 'TWO');
+  const second = (await types()).checked;
+  assert.deepEqual([...first, ...second].sort(), names.map(name => `packages/${name}`));
 });
 
 test('reads first what was never read and changed lately', async t => {
