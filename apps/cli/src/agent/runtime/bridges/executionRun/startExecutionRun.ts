@@ -784,13 +784,12 @@ async function startAdmittedExecutionRunInWorkspace(
   }
   // A detached Action's requester catalog port is invocation-scoped. Consume
   // it at admission and give the later runtime only the admitted schema hint.
-  const scmSummary = args.params.intent === 'scm_diff_summary';
-  const usesStructuredOutputHint = scmSummary || args.params.intent === 'review';
+  const usesStructuredOutputHint = args.params.intent === 'scm_diff_summary' || args.params.intent === 'review';
   let admittedNativeSchemaSupport: boolean | undefined;
   if (usesStructuredOutputHint && args.params.sessionId === null
     && args.params.readNativeOfferedModel && !usesExecutionRunProviderModel(args.params)) {
     try {
-      admittedNativeSchemaSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, optionalCatalog: scmSummary });
+      admittedNativeSchemaSupport = await readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, optionalCatalog: true });
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -1074,7 +1073,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ...(sideQuestionNativeFork ? { sideQuestionNativeFork } : {}),
           ...(usesStructuredOutputHint ? {
             readSelectedModelStructuredOutputSupport: admittedNativeSchemaSupport === undefined
-              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal, optionalCatalog: scmSummary })
+              ? (signal: AbortSignal) => readExecutionRunSelectedModelStructuredOutputSupport({ ...args.params, profile, signal, optionalCatalog: true })
               : async () => admittedNativeSchemaSupport ?? false,
           } : {}),
           profileId: profileId ?? undefined,

@@ -2083,45 +2083,65 @@ describe('canonical review Run comments', () => {
 });
 
 it.each([
-  { name: 'streamed CodeRabbit findings', engine: 'coderabbit', coverage: 'partial' },
-  { name: 'a complete Agent document', engine: 'agent', coverage: 'complete' },
-  { name: 'an incomplete document', engine: 'agent', coverage: undefined },
-  { name: 'streamed findings with a refused write', engine: 'coderabbit', coverage: 'failed' },
-] as const)('stops a Review with $name', async ({ engine, coverage }) => runWithScmAccountScope('account', async () => {
+  { name: 'Stop with streamed CodeRabbit findings', engine: 'coderabbit', coverage: 'partial', status: 'cancelled' },
+  { name: 'Stop with a complete Agent document', engine: 'agent', coverage: 'complete', status: 'cancelled' },
+  { name: 'Stop with an incomplete document', engine: 'agent', coverage: undefined, status: 'cancelled' },
+  { name: 'Stop with a refused finding write', engine: 'coderabbit', coverage: 'failed', status: 'cancelled' },
+  { name: 'failure after a complete Agent document', engine: 'agent', coverage: 'complete', status: 'failed' },
+  { name: 'timeout after a complete Agent document', engine: 'agent', coverage: 'complete', status: 'timeout' },
+  { name: 'failure with an incomplete document', engine: 'agent', coverage: undefined, status: 'failed' },
+  { name: 'failure with a refused finding write', engine: 'agent', coverage: 'failed', status: 'failed' },
+  { name: 'timeout with a refused finding write', engine: 'agent', coverage: 'failed', status: 'timeout' },
+] as const)('settles a Review on $name', async ({ engine, coverage, status }) => runWithScmAccountScope('account', async () => {
   const records = createInMemoryReviewRecordPortV1();
-  const { reviewRound } = await records.start({ reviewId: 'stopped-review', title: 'Review', subjectKind: 'repository',
-    sourceKind: 'direct', reviewerIds: [engine], startedAt: 1 });
+  const reviewerId = 'step-1-reviewer-1';
+  const { reviewRound } = await records.start({ reviewId: 'interrupted-review', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'direct', reviewerIds: [reviewerId], startedAt: 1 });
   const initial = { ...run(), backendId: engine, intentInput: {
-    reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: engine,
+    scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: DEFAULT_AGENT_ID }],
+    reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: reviewerId,
   } };
   const runs = new Map([[initial.runId, initial]]);
   const buffer = engine === 'coderabbit' ? '{"findings":[' + JSON.stringify(findings[0])
     : coverage ? JSON.stringify({ reviewOutcome: 'complete', summary: 'Finding available', findings: findings.slice(0, 1) })
     : '{"findings":[{"title":"incomplete';
-  // The backend buffer is what the host received before the person pressed Stop.
+  // The backend buffer is what the host received before terminalization.
   const controller = { kind: 'backend', controllerOccurrenceId: 'stopped-review', cancelled: false,
     buffer, admittedLiveInterventions: [], resolveTerminal() {}, backend: { dispose: async () => {} },
   } as unknown as ExecutionRunBackendController;
   const controllers = new Map([[initial.runId, controller]]);
-  const execute: ReviewCommentActionExecutor = async () => ({ comments: [], nextCursor: null });
+  const persisted: ReviewCommentV1[] = [];
+  const execute: ReviewCommentActionExecutor = async () => ({ items: persisted, cursor: null });
   const write = vi.fn<NonNullable<ReviewCommentActionExecutor['createBatch']>>(async items => items.map(({ input }) => {
     if (coverage === 'failed') return { ok: false, errorCode: 'review_comment_permission_denied' };
-    return { ok: true, comment: commentForCreate(input), replayed: false };
+    const comment = commentForCreate(input);
+    persisted.push(comment);
+    return { ok: true, comment, replayed: false };
   }));
   execute.createBatch = write;
   const reviewComments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute, reviewRecords: records });
-  await expect(stopExecutionRun({ runId: initial.runId, runs, controllers, voiceAgentManager: null as never, getNowMs: () => 2,
-    finishRun: async (runId, next, toolResult) => { await finishExecutionRun({
-      runId, next, toolResult, runs, controllers, parentProvider: DEFAULT_AGENT_ID, budgetRegistry: null, sendAcp: async () => {},
-      enqueueMarkerWrite: async (_runId, persist) => { await persist(); }, terminalMarkerWritePromises: terminalWrites, reviewComments,
-    }); },
-  })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+  const finish = (next: Parameters<typeof finishExecutionRun>[0]['next'], toolResult: Parameters<typeof finishExecutionRun>[0]['toolResult']) =>
+    finishExecutionRun({ runId: initial.runId, next, toolResult, runs, controllers, parentProvider: DEFAULT_AGENT_ID,
+      budgetRegistry: null, sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, persist) => { await persist(); },
+      terminalMarkerWritePromises: terminalWrites, reviewComments });
+  const error = status === 'cancelled' ? undefined : status === 'timeout'
+    ? { code: 'execution_run_timeout', message: 'Reviewer took too long' }
+    : { code: coverage ? 'provider_exited' : 'error_execution_run_invalid_output', message: 'Reviewer could not finish' };
+  const summary = error?.message ?? 'Cancelled';
+  if (status === 'cancelled') {
+    await expect(stopExecutionRun({ runId: initial.runId, runs, controllers, voiceAgentManager: null as never, getNowMs: () => 2,
+      finishRun: async (_id, next, toolResult) => { await finish(next, toolResult); },
+    })).resolves.toMatchObject({ ok: true, status });
+  } else {
+    await finish({ status, summary, error, finishedAtMs: 2 }, { output: { status, summary, error }, isError: true });
+  }
   const stopped = runs.get(initial.runId)!;
-  expect(stopped).toMatchObject({ status: 'cancelled', latestToolResult: { status: 'cancelled', summary: 'Cancelled' } });
-  expect(stopped.error).toBeUndefined();
+  expect(stopped).toMatchObject({ status, latestToolResult: { status, summary, ...(error ? { error } : {}) } });
+  expect(stopped.error).toEqual(error);
+  const outcome = status === 'cancelled' ? 'cancelled' : 'failed';
   expect((await records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
-    state: 'cancelled', reviewerOutcomes: [{ outcome: 'cancelled',
-      ...(coverage && coverage !== 'complete' ? { reason: { reviewOutcome: coverage } } : {}) }],
+    state: outcome, reviewerOutcomes: [{ outcome, ...(error ? { reason: { errorCode: error.code } } : {}),
+      ...(coverage && coverage !== 'complete' ? { reason: { ...(error ? { errorCode: error.code } : {}), reviewOutcome: coverage } } : {}) }],
   });
   if (!coverage) {
     expect(write).not.toHaveBeenCalled();
@@ -2137,4 +2157,11 @@ it.each([
     materialization: { kind: 'failed' },
     materializationFailures: [{ findingId: 'file-finding', errorCode: 'review_comment_permission_denied' }],
   });
+  if (outcome === 'failed' && coverage === 'complete') {
+    const nextRound = await reviewComments.prepareNewRound(stopped);
+    expect(nextRound).toMatchObject({ reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 2 } });
+    expect(nextRound.earlierFindings?.map(finding => finding.id)).toEqual(['comment-file-finding']);
+    expect(persisted.map(comment => comment.id)).toEqual(['comment-file-finding']);
+    expect((await records.read(reviewRound.reviewId))?.rounds.map(round => round.state)).toEqual(['failed', 'running']);
+  }
 }));

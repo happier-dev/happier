@@ -1650,6 +1650,34 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       });
     });
 
+  it('keeps a Workflow reviewer failed while exposing the finding saved before it failed', async () => {
+    const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'finding-before-exit', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'a'.repeat(64), workspace: { machineId: workspace.machineId, path: workspace.directory },
+      body: 'Validate input', bodyVersion: 1,
+      edits: [], flags: {}, dispositions: {}, threadId: 'finding-before-exit', transitions: [],
+      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open', serverRevision: 3, createdAt: 1, updatedAt: 1 });
+    const h = harness({ comments: () => [comment], reviewCounts: { total: 1, needsDecision: 1 },
+      reviewerFailureCode: 'native_review_failed' });
+    const input = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review once',
+      reviewers: [{ kind: 'engine', engineId: engine }] });
+    const binding = await h.admitReview(input);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(input, binding);
+    const run = await h.runAccepted(await accepted(composed.definition, composed.inputs));
+    expect(run).toMatchObject({ state: 'failed', reason: 'native_review_failed' });
+    expect(h.store.list().find(row => row.blockId === 'step-1-reviewer-1')?.result).toMatchObject({
+      perEngineOutcome: [{ outcome: 'failed', errorCode: 'native_review_failed' }],
+    });
+    expect(h.store.list().find(row => row.blockId === 'settle')).toMatchObject({
+      lifecycle: 'failed', reason: 'native_review_failed',
+    });
+    expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: 'failed', reviewerOutcomes: [
+      { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'native_review_failed' } },
+    ] });
+    await expect(h.executeAction('review.get', { reviewId: binding.reviewId }, { surface: 'ui', serverId: 'home' }))
+      .resolves.toMatchObject({ ok: true, result: { review: { state: 'failed', counts: { total: 1 } } } });
+  });
+
   it('retries only the selected reviewer in a new round of the same Review', async () => {
     const h = harness({ workDepthLimit: 1, reviewCounts: { total: 0, needsDecision: 0 } });
     const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review once.', reviewers: [

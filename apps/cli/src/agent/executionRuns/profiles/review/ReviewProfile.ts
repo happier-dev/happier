@@ -176,15 +176,18 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
   },
   onTurnFailed: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTurnFailed!(params) : null,
   onTerminal: (params) => {
-    if (requestsWalkthrough(params.start.intentInput)) return ScmDiffSummaryProfile.onTerminal!(params);
-    if (params.status !== 'cancelled' || params.start.runClass !== 'bounded' || params.structuredMeta) return null;
+    if (requestsWalkthrough(params.start.intentInput)) {
+      return params.status === 'timeout' ? null : ScmDiffSummaryProfile.onTerminal!(params);
+    }
+    if (params.start.runClass !== 'bounded' || params.structuredMeta) return null;
     const rawText = params.rawText?.trim();
     if (!rawText) return null;
 
     let candidate = rawText;
     if (rawText.startsWith('{"findings":[')) {
       // The reviewer can leave its findings array open, with each entry already complete.
-      const closed = rawText + '],"reviewOutcome":"partial","summary":"Cancelled"}';
+      const summary = params.status === 'cancelled' ? 'Cancelled' : params.diagnostic?.message ?? 'Review ended early';
+      const closed = rawText + '],"reviewOutcome":"partial","summary":' + JSON.stringify(summary) + '}';
       try {
         JSON.parse(closed);
         candidate = closed;
@@ -199,7 +202,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     const { error: _documentError, ...output } = normalized.toolResultOutput;
     return {
       structuredMeta: meta,
-      toolResultOutput: { ...output, status: 'cancelled', summary: 'Cancelled', backendTarget: params.start.backendTarget },
+      toolResultOutput: { ...output, status: params.status, backendTarget: params.start.backendTarget },
     };
   },
   createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),

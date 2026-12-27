@@ -137,14 +137,20 @@ export async function finishExecutionRun(args: Readonly<{
     profile = args.profileCatalog
       ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, existing.intent, existing.profileId, existing.profileSourceCustody)
       : resolveExecutionRunIntentProfile(existing.intent);
-    if (next.status === 'failed' || next.status === 'cancelled') {
+    if (next.status === 'failed' || next.status === 'cancelled'
+      || (next.status === 'timeout' && existing.intent === 'review' && existing.runClass === 'bounded')) {
       const settled = await profile.onTerminal?.({ start: existing, status: next.status, finishedAtMs: next.finishedAtMs,
         structuredMeta: structuredMeta ?? existing.structuredMeta,
         ...(currentController?.kind === 'backend' ? { rawText: currentController.buffer } : {}),
         ...(next.error ? { diagnostic: next.error } : {}) });
       if (settled) {
         structuredMeta = settled.structuredMeta;
-        toolResult = { ...toolResult, output: settled.toolResultOutput,
+        // Recovered findings accompany the terminal envelope, which owns the status and cause.
+        const output = structuredMeta?.kind === 'review_findings.v2' && isRecordOutput(settled.toolResultOutput)
+          && isRecordOutput(toolResult.output)
+          ? { ...settled.toolResultOutput, ...toolResult.output }
+          : settled.toolResultOutput;
+        toolResult = { ...toolResult, output,
           meta: { ...toolResult.meta, ...(structuredMeta ? { happier: structuredMeta } : {}) } };
       }
     }
@@ -166,7 +172,7 @@ export async function finishExecutionRun(args: Readonly<{
     : await materializeReviewFindings({ run: existing, toolResult, structuredMeta,
     expectFindings: next.status === 'succeeded' || (next.status === 'failed'
       && (inputStructuredMeta?.kind === 'review_findings.v2' || inputStructuredMeta?.kind === 'review_findings.v1'))
-      || (next.status === 'cancelled' && structuredMeta !== inputStructuredMeta && structuredMeta?.kind === 'review_findings.v2'),
+      || (structuredMeta !== inputStructuredMeta && structuredMeta?.kind === 'review_findings.v2'),
     reviewComments: args.reviewComments, ...reviewContext });
   const materializationError = next.status === 'cancelled' ? undefined : readReviewFindingsMaterializationError(projected.materialization);
   toolResult = projected.toolResult;
@@ -187,7 +193,7 @@ export async function finishExecutionRun(args: Readonly<{
     ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}),
     terminalOccurrenceId: terminalEventId,
     ...(inputTurns ? { inputTurns } : {}),
-    status: materializationError ? 'failed' : next.status,
+    status: materializationError && next.status === 'succeeded' ? 'failed' : next.status,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
     error: next.error ?? materializationError,

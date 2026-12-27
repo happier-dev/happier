@@ -205,7 +205,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   /** Bind output revisions through the existing input owner before any provider effect. */
   onBeforeRetainedInput?: (params: Readonly<{ start: ExecutionRunProfileStartParams; localId: string }>) => Promise<void>;
   buildInitialInputContext?: (params: Readonly<{ start: ExecutionRunProfileStartParams; structuredMeta?: ExecutionRunStructuredMeta }>) => string;
-  onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled';
+  onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled' | 'timeout';
     finishedAtMs: number; rawText?: string; structuredMeta?: ExecutionRunStructuredMeta;
     diagnostic?: ExecutionRunProfileDiagnostic }>) =>
     Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |

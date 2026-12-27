@@ -38,6 +38,7 @@ import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepa
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { invokeCliPreflightMethod } from '@/capabilities/probes/agentPreflight';
 import { readNativeExecutionRunOfferedModel } from './structuredOutputAdmission';
+import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 
 const materialize = vi.hoisted(() => vi.fn());
 // Only daemon transport, external Agent process and persisted credentials are doubled.
@@ -191,8 +192,9 @@ function createHarness(detached = false, checkConnectedServicesGenerationCurrent
 }
 
 describe('retained Run provider-effect refusal', () => {
-  it.each(['missing_requester', 'native_unavailable', 'native_input_too_large', 'followup_unavailable', 'async_native_refused', 'initial', 'followup', 'publication_failed', 'active_host_refused', 'active_native_refused', 'active_unknown'] as const)(
+  it.each(['missing_requester', 'missing_review_requester', 'native_unavailable', 'native_input_too_large', 'followup_unavailable', 'async_native_refused', 'initial', 'followup', 'publication_failed', 'active_host_refused', 'active_native_refused', 'active_unknown'] as const)(
     'settles refused inputs and failed prior publication through the admitted Agent, saved SCM result and strict public consumer (%s)', async phase => {
+    const missingRequester = phase === 'missing_requester' || phase === 'missing_review_requester';
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const sent = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' }));
     let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
@@ -258,7 +260,7 @@ describe('retained Run provider-effect refusal', () => {
       const sourceCustody = fixture.registry.readPluginSourceCustody?.(agent.pluginId);
       if (!sourceCustody) throw new Error('Missing admitted Agent source');
       materialize.mockImplementation(async (request: { runId: string; connectedServices: unknown }) => {
-        if (phase === 'missing_requester') {
+        if (missingRequester) {
           return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };
         }
         return { ok: true, result: {
@@ -272,19 +274,19 @@ describe('retained Run provider-effect refusal', () => {
       sent.mockImplementation(async () => ({ status: 'admitted' }));
       let current = true;
       const generationSignals: (AbortSignal | undefined)[] = [];
-      const readNativeOfferedModel: NonNullable<Parameters<ExecutionRunHostBridge['start']>[0]['readNativeOfferedModel']>
-        = request => withAgentPreflightCatalog({ agentId }, context => readNativeExecutionRunOfferedModel({
-          ...request, ...context, ...(phase === 'missing_requester' ? {} : { promptCredentials: credentials }), accountSettings: {},
+      const readNativeOfferedModel = vi.fn<NonNullable<Parameters<ExecutionRunHostBridge['start']>[0]['readNativeOfferedModel']>>(
+        request => withAgentPreflightCatalog({ agentId }, context => readNativeExecutionRunOfferedModel({
+          ...request, ...context, ...(missingRequester ? {} : { promptCredentials: credentials }), accountSettings: {},
           preflightDependencies: { createApiClient: async () => api,
             activatePurposeBindings: requester.owner.activatePurposeBindings, connectedAccountsOwner: requester.owner },
-        }));
+        })));
       const harness = createHarness(false, async ({ signal }) => {
         generationSignals.push(signal);
         return { current };
       }, { engineRegistry, profileCatalog, readNativeOfferedModel });
       manager = harness.manager;
       const comparison = await inRequesterAccount(() => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' }));
-      if (phase === 'missing_requester') {
+      if (missingRequester) {
         // Missing requester credentials must fail closed before any native send.
         const response = await withAgentPreflightCatalog({ agentId }, context => invokeCliPreflightMethod(agentId, 'probeModels', {
           backendTarget: { kind: 'builtInAgent', agentId }, cwd: directory,
@@ -299,17 +301,23 @@ describe('retained Run provider-effect refusal', () => {
         }, {}));
         expect(response).toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
       }
-      const start = harness.manager.start({ sessionId: 'session-1', cwd: directory, intent: 'scm_diff_summary',
+      const start = harness.manager.start({ sessionId: 'session-1', cwd: directory,
+        intent: phase === 'missing_review_requester' ? 'review' : 'scm_diff_summary',
+        ...(phase === 'missing_review_requester' ? { resolvedRole: resolveExecutionRunRoleV1({
+          roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
+        }) } : {}),
         backendTarget: { kind: 'builtInAgent', agentId }, initialInput: { kind: 'deferred_session_pending' },
         modelId: 'fixture-model',
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         requesterWorkAttributionV1: REQUESTER,
         connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
           source: 'connected', selection: 'profile', profileId: 'fixture-profile' } } },
-        intentInput: { cwd: directory, source: comparison.comparison.source, comparisonId: comparison.comparison.id, outputs: ['commitPlan'] } });
+        intentInput: { cwd: directory, source: comparison.comparison.source, comparisonId: comparison.comparison.id,
+          outputs: phase === 'missing_review_requester' ? ['walkthrough'] : ['commitPlan'] } });
       const started = await start;
-      if (phase === 'missing_requester') {
+      if (missingRequester) {
         await harness.manager.waitForTerminal(started.runId);
+        expect(readNativeOfferedModel.mock.calls[0]?.[0]).toMatchObject({ modelId: 'fixture-model' });
         expect(harness.manager.get(started.runId)).toMatchObject({ status: 'failed',
           error: { code: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable } });
         expect(open).not.toHaveBeenCalled();

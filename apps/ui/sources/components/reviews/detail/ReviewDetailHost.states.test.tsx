@@ -234,6 +234,21 @@ it('says in one line that a failed round has no findings, under the verdict that
   }
 });
 
+it('shows the saved finding alongside the failed Review verdict', async () => {
+  const reviewId = 'failed-with-saved-finding';
+  const title = 'Validate input before use';
+  const finding = buildReviewCommentFixture({ id: 'saved-before-failure', reviewId, accountId: 'alice', roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64), finding: { id: 'f1', title, summary: 'Reject invalid input.',
+      severity: 'high', category: 'correctness' } });
+  const screen = await renderReview({ reviewId, state: 'failed', comments: [finding] });
+  try {
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed'));
+      expect(screen.getTextContent()).toContain(title);
+    });
+  } finally { await screen.unmount(); }
+});
+
 it('says in words why a round without a usable result failed, and leads to its run', async () => {
   const { router } = await import('expo-router');
   const { createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');

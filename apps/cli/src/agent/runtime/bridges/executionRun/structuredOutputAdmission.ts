@@ -22,7 +22,7 @@ type ModelAdmissionParams = Pick<ExecutionRunManagerStartParams,
   | 'accountSettings' | 'promptCredentials' | 'runtimeDescriptorV1' | 'readNativeOfferedModel' | 'nativeOfferedModel'
   | 'connectedServices' | 'secretReferenceOverlay' | 'signal'> & Readonly<{
     backendTarget: Parameters<ExecutionRunNativeOfferedModelReader>[0]['backendTarget'];
-    /** SCM can plan and generate from the prompt when catalog evidence is unavailable. */
+    /** Review and SCM analysis can use their prompt contracts when catalog evidence is unavailable. */
     optionalCatalog?: boolean;
     /** Already prepared for this exact Provider/Team runtime; never a new acquisition. */
     prepared?: Readonly<{ providerBinding?: Readonly<{

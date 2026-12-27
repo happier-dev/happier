@@ -1409,13 +1409,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
   });
 
   it.each([
-    { outcome: 'complete', operation: 'retire', holdPublication: false, narration: false },
-    { outcome: 'complete', operation: 'retire', holdPublication: true, narration: false },
-    { outcome: 'complete', operation: 'stop', holdPublication: false, narration: false },
-    { outcome: 'failed', operation: 'retire', holdPublication: false, narration: false },
-    { outcome: 'complete', operation: 'retire', holdPublication: false, narration: true },
-    { outcome: 'complete', operation: 'restart', holdPublication: false, narration: true },
-  ] as const)('resumes a completed idle retained review after runner disposal and replacement ($outcome, $operation, publication held=$holdPublication, narration=$narration)', async ({ outcome, operation, holdPublication, narration }) => runWithScmAccountScope('account-1', async () => {
+    { outcome: 'complete', operation: 'retire', holdPublication: false, narration: false, unavailableCatalog: true },
+    { outcome: 'complete', operation: 'retire', holdPublication: true, narration: false, unavailableCatalog: false },
+    { outcome: 'complete', operation: 'stop', holdPublication: false, narration: false, unavailableCatalog: false },
+    { outcome: 'failed', operation: 'retire', holdPublication: false, narration: false, unavailableCatalog: false },
+    { outcome: 'complete', operation: 'retire', holdPublication: false, narration: true, unavailableCatalog: true },
+    { outcome: 'complete', operation: 'restart', holdPublication: false, narration: true, unavailableCatalog: true },
+  ] as const)('resumes a completed idle retained review after runner disposal and replacement ($outcome, $operation, publication held=$holdPublication, narration=$narration, catalog unavailable=$unavailableCatalog)', async ({ outcome, operation, holdPublication, narration, unavailableCatalog }) => runWithScmAccountScope('account-1', async () => {
     execFileSync('git', ['init', directory], { stdio: 'ignore' });
     writeFileSync(join(directory, 'code.ts'), 'export const enabled = true;\n');
     const comparison = narration ? await captureScmComparison({ cwd: directory, source: { kind: 'workingTree' } }) : null;
@@ -1493,9 +1493,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const started = await original.manager.start({ sessionId: 'session-1', cwd: directory, intent: 'review',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelSelection: null, actionRequestAttributionV1: contributor,
       instructions: 'Review.', permissionMode: 'read_only',
+      ...(narration || unavailableCatalog ? { modelId: getAgentStaticModels('claude', { catalogOnly: true })[0]!.id,
+        readNativeOfferedModel: async () => {
+          throw Object.assign(new Error('Model catalog unavailable'), { code: 'model_catalog_unavailable' });
+        } } : {}),
       ...(comparison ? { intentInput: { comparisonId: comparison.comparison.id, outputs: ['walkthrough'] } } : {}),
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', localInputId: 'review-initial' });
-    await original.firstEnqueuedInput;
+    await Promise.race([original.firstEnqueuedInput, original.manager.waitForTerminal(started.runId).then(() => {
+      throw new Error(`Review ended before its first input: ${JSON.stringify(original.manager.get(started.runId)?.error)}`);
+    })]);
     const initialController = original.controllers.get(started.runId) as ExecutionRunBackendController;
     await initialController.provisioningPromise;
     expect(original.manager.getPublic(started.runId)).toMatchObject({ turnInFlight: true });

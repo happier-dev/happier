@@ -425,7 +425,7 @@ async function prepareExecutionRunManagerStartParams(
     ? params.intentInput as Readonly<Record<string, unknown>> : {};
   const offeredModel = (params.intent === 'scm_diff_summary'
     || (params.intent === 'review' && Array.isArray(input.outputs) && input.outputs.includes('walkthrough')))
-    ? await readExecutionRunOfferedModel({ ...params, cwd, optionalCatalog: params.intent === 'scm_diff_summary' }) : undefined;
+    ? await readExecutionRunOfferedModel({ ...params, cwd, optionalCatalog: true }) : undefined;
   const startProfilePatch = await runWithScmExecutionRunAccountScope({
     requesterWorkAttributionV1: params.requesterWorkAttributionV1,
     executionAuthorization: params.requesterExecutionAuthorization ?? params.projectLaunchContext?.ingress?.callerInputAuthorization,

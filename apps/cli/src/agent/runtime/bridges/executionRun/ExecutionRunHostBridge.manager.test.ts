@@ -1917,7 +1917,7 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(fileEdit.description).toBe('Edited README');
   });
 
-  it('repairs non-json review output by requesting a strict JSON reformat once', async () => {
+  it.each(['attached', 'detached'] as const)('repairs non-json output in a %s Review', async (kind) => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
     const prompts: string[] = [];
 
@@ -1940,6 +1940,12 @@ describe('ExecutionRunManager (review intent)', () => {
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
       createRuntime: () => runtime,
+      ...(kind === 'detached' ? { resolveExecutionRunProfileCatalog: () => ({
+        profileCatalog: buildExecutionRunProfileCatalog(), engineRegistry: defaultExecutionRunManagerEngineRegistry,
+        readNativeOfferedModel: async () => {
+          throw Object.assign(new Error('Model catalog unavailable'), { code: 'model_catalog_unavailable' });
+        },
+      }) } : {}),
       sendAcp: async (provider: string, body: ACPMessageData, opts?: { meta?: Record<string, unknown> }) => {
         sent.push({ provider, body, meta: opts?.meta });
       },
@@ -1947,10 +1953,10 @@ describe('ExecutionRunManager (review intent)', () => {
     });
 
     const started = await manager.start({
-      sessionId: 'parent_session_1',
+      sessionId: kind === 'detached' ? null : 'parent_session_1',
       intent: 'review',
       backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-      instructions: 'Review this repo.',
+      instructions: 'Review this repo.', modelId: 'named-review-model',
       permissionMode: 'read_only',
       retentionPolicy: 'ephemeral',
       runClass: 'bounded',
