@@ -742,12 +742,23 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             ...(effectSignal ? { signal: effectSignal } : {}) });
     };
 
+    const projectIssuedChildUncertainty = (error: unknown) => {
+        if (readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return failure(RPC_ERROR_CODES.OUTCOME_UNKNOWN, error);
+        if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
+    };
+
     // The existing Home stop marker withdraws only the child effect. The admitted
     // Deploy context remains live to read that child's result and sign settlement.
     const sendNativeDeployChild = async (job: Extract<DeploymentChildRpcV1, { kind: 'build' | 'member' }>,
         context: ActionExecutorContext) => {
         if (job.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1 || (job.kind === 'member' && job.phase !== 'activate')) {
-            return readChildResult(await sendChild(job, context));
+            try {
+                return readChildResult(await sendChild(job, context));
+            } catch (error) {
+                const uncertain = projectIssuedChildUncertainty(error);
+                if (uncertain) return uncertain;
+                throw error;
+            }
         }
         const stop = new AbortController();
         const signal = context.signal ? AbortSignal.any([context.signal, stop.signal]) : stop.signal;
@@ -786,9 +797,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             if (stop.signal.aborted) return failure('cancelled');
             return readChildResult(await sendChild(job, context, signal));
         } catch (error) {
-            if (readRpcErrorCode(error) === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return failure(RPC_ERROR_CODES.OUTCOME_UNKNOWN, error);
-            if (readRpcRequestDisposition(error) === 'outcomeUnknown') return failure('outcome_unknown', error);
-            return stop.signal.aborted ? failure('cancelled') : failure(errorCode(error), error);
+            return projectIssuedChildUncertainty(error) ?? (stop.signal.aborted ? failure('cancelled') : failure(errorCode(error), error));
         } finally {
             await settleDeploymentCleanup('native_deployment_stop_observation', async () => { unsubscribe?.(); }, 'deployment.cancel');
             await observed;

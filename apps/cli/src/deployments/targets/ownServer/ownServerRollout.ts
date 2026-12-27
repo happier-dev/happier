@@ -17,7 +17,7 @@ import { settleRunningDeploymentSteps } from '@/daemon/local/services/launch/nat
 import { createActionExecuteFailureError, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentUniformTargetLinkRevisionV1 } from '../../deploymentUniformProof';
-import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 
 export const OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID = 'own-server-candidate-cleanup';
@@ -234,7 +234,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             // child response carries the separate cleanup diagnostic.
             return phase === 'activate' && cleanup?.state === 'failed' ? dispatched : result();
         }
-        if (phase === 'activate' && !dispatched.ok) {
+        if (phase === 'activate' && request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !dispatched.ok) {
             const interruption = interruptedPreparation(childOutcome, target.machineId);
             if (interruption) return { ...dispatched, interruption };
         }

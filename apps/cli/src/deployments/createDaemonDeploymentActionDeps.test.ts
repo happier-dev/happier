@@ -82,6 +82,8 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { installationKeysAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { ArtifactAccessGrantSetInputV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -174,6 +176,7 @@ const pendingSocket = vi.hoisted(() => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
     const connections = new Set<(event: string, ...args: unknown[]) => void>();
     let nextConnection = 0;
+    const acknowledgements = { reply: undefined as ((event: string, packet: unknown) => Promise<unknown>) | undefined };
     const emit = (event: string, ...args: unknown[]) => {
         for (const receive of [...connections]) receive(event, ...args);
     };
@@ -186,6 +189,12 @@ const pendingSocket = vi.hoisted(() => {
             for (const listener of [...(listeners.get(key(event)) ?? [])]) listener(...args);
         };
         const socket = { connected: false, io: { opts: {}, timeout() {}, on() {}, off() {} },
+            sendBuffer: [],
+            timeout() { return socket; },
+            emitWithAck(event: string, packet: unknown) {
+                if (!acknowledgements.reply) throw new Error('Unexpected socket request');
+                return acknowledgements.reply(event, packet);
+            },
             on(event: string, listener: (...args: unknown[]) => void) {
                 const group = listeners.get(key(event)) ?? new Set(); group.add(listener); listeners.set(key(event), group);
             },
@@ -198,7 +207,7 @@ const pendingSocket = vi.hoisted(() => {
         };
         return socket;
     };
-    return { createSocket, emit, listeners };
+    return { createSocket, emit, listeners, acknowledgements };
 });
 vi.mock('socket.io-client', () => ({ io: () => pendingSocket.createSocket() }));
 
@@ -1430,20 +1439,32 @@ describe('installed deployment storage and target composition', () => {
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');
     });
 
-    it.each(['build', 'member', 'member after outages', 'member with a late result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
+    it.each(['build', 'member', 'member after outages', 'member with a late result', 'rollback with a recorded member result', 'rollback with a pending member result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
         const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const kind = scenario === 'build' ? 'build' : 'member';
+        const rollback = scenario.startsWith('rollback');
+        const actionId = rollback ? 'deployments.rollback' : 'deployments.deploy';
+        const remoteMember = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
+        const remoteKeys = tweetnacl.sign.keyPair();
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.owner = { kind: 'account', accountId: 'owner' };
         environment.environment.buildMachineId = 'future-builder';
         const link = environment.targetLinks[0].targetLink;
         delete link.activeDeploymentId;
+        if (rollback) {
+            link.machines = [remoteMember.machineId];
+            link.members = [remoteMember];
+        }
+        const retained = createDeploymentReceiptDetailV1();
+        retained.deployment = { ...retained.deployment, id: 'retained-release', contentArtifactId: 'retained-artifact' };
         const receipt = createDeploymentReceiptDetailV1();
         receipt.deployment = { ...receipt.deployment, state: 'queued', startedAtMs: undefined, settledAtMs: undefined,
+            ...(rollback ? { operation: 'rollback', rollbackOfDeploymentId: retained.deployment.id } : {}),
             acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' },
                 builder: { machineId: 'captured-builder', installationId: 'captured-installation' } } };
         receipt.content = { ...receipt.content, buildMachineId: 'captured-builder', machineResults: [],
+            ...(rollback ? { machines: link.machines, onFailure: 'keepPartial' } : {}),
             ownServer: { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
                 environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
                 targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
@@ -1460,6 +1481,10 @@ describe('installed deployment storage and target composition', () => {
         put(link.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
         put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
         let environmentReads = 0;
+        if (rollback) {
+            retained.content = { ...receipt.content, machineResults: retained.content.machineResults };
+            put(retained.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, retained.content);
+        }
         let receiptReadsAfterTransition = 0;
         let outageBeforeSettlement = false;
         let awayDuringChild = false;
@@ -1469,9 +1494,35 @@ describe('installed deployment storage and target composition', () => {
         const result = () => DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: environment.environment.id,
             deploymentId: receipt.deployment.id, revision: environment.environment.revision,
             deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
+        const recordRemoteResult = () => {
+            receipt.content = { ...receipt.content, machineResults: [{ machineId: remoteMember.machineId,
+                installationId: remoteMember.installationId, activation: 'succeeded', health: 'healthy', steps: [],
+                actionOperationId: receipt.deployment.actionOperationId, currentDeploymentId: receipt.deployment.id }] };
+            receipt.deployment = { ...receipt.deployment, revision: receipt.deployment.revision + 1,
+                contentBodyVersion: receipt.deployment.contentBodyVersion + 1 };
+            const id = receipt.deployment.contentArtifactId;
+            documents.set(id, { ...documents.get(id), provenance: null, bodyVersion: receipt.deployment.contentBodyVersion,
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(receipt.content) }) });
+        };
+        const issuedChildren: z.infer<typeof DeploymentChildRpcV1Schema>[] = [];
+        if (rollback) {
+            pendingSocket.acknowledgements.reply = async (_event, input) => {
+                const packet = z.object({ method: z.string(), params: z.unknown() }).parse(input);
+                expect(packet.method).toBe(`${remoteMember.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`);
+                const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);
+                const child = DeploymentChildRpcV1Schema.parse(decoded.params);
+                issuedChildren.push(child);
+                if (scenario === 'rollback with a recorded member result') recordRemoteResult();
+                throw new Error('socket has been disconnected');
+            };
+            onTestFinished(() => { pendingSocket.acknowledgements.reply = undefined; });
+        }
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(request.url!).pathname;
-            if (request.method === 'POST' && path.endsWith('/deploy')) return { status: 200, data: result() };
+            if (request.method === 'POST' && (path.endsWith('/deploy') || path.endsWith('/rollback'))) return { status: 200, data: result() };
+            if (rollback && request.method === 'GET' && path.endsWith(`/receipts/${retained.deployment.id}`)) {
+                return { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: retained.deployment }) };
+            }
             if (request.method === 'GET' && path.endsWith(`/receipts/${receipt.deployment.id}`)) {
                 dispatchTrace.push(`receipt:${receipt.deployment.revision}:${receipt.deployment.state}`);
                 receiptReadsAfterTransition++;
@@ -1520,14 +1571,14 @@ describe('installed deployment storage and target composition', () => {
                     }
                 }
                 if (!wire.contentUpdate) {
-                    receipt.deployment = { ...receipt.deployment, state: z.enum(['running', 'failed']).parse(wire.state), revision: receipt.deployment.revision + 1 };
+                    receipt.deployment = { ...receipt.deployment, state: z.enum(['running', 'failed', 'outcome_unknown', 'succeeded']).parse(wire.state), revision: receipt.deployment.revision + 1 };
                     receiptReadsAfterTransition = 0;
                     return { status: 200, data: result() };
                 }
                 const mutation = readCarrierMutation(wire.contentUpdate);
                 const body = z.string().parse(mutation.body);
                 const row = documents.get(receipt.deployment.contentArtifactId)!;
-                receipt.deployment = { ...receipt.deployment, state: z.enum(['running', 'failed']).parse(wire.state),
+                receipt.deployment = { ...receipt.deployment, state: z.enum(['running', 'failed', 'outcome_unknown', 'succeeded']).parse(wire.state),
                     revision: receipt.deployment.revision + 1, contentHeaderVersion: receipt.deployment.contentHeaderVersion + 1,
                     contentBodyVersion: receipt.deployment.contentBodyVersion + 1 };
                 documents.set(receipt.deployment.contentArtifactId, { ...row, ...mutation,
@@ -1554,6 +1605,13 @@ describe('installed deployment storage and target composition', () => {
                         receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: receipt.deployment.revision + 1 };
                     }
                 }
+                if (rollback && machineId === remoteMember.machineId) {
+                    return { status: 200, data: { machine: { id: machineId, installationId: remoteMember.installationId,
+                        ...installationKeysAnswerFixture(remoteKeys, remoteMember.installationId),
+                        installationPublicKey: Buffer.from(remoteKeys.publicKey).toString('base64'),
+                        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                        access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
+                }
                 // The actual transport owner refuses this server row before native acquisition.
                 return { status: 200, data: { machine: { id: machineId, revokedAt: 1 } } };
             }
@@ -1576,7 +1634,7 @@ describe('installed deployment storage and target composition', () => {
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
                 acquirePluginRuntimeRegistryLease: async () => { throw new Error('Transport refusal must not acquire native work'); } }) });
-        const input = DeploymentDeployInputV1Schema.parse({ serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
+        const input = DeploymentActionInputSchemasV1[actionId].parse({ ...(rollback ? { deploymentId: retained.deployment.id } : {}), serverId: 'home', environmentId: environment.environment.id, targetLinkId: link.id,
             expectedRevision: environment.environment.revision, expectedTargetLinkRevision: link.revision,
             requestKey: receipt.deployment.requestKey, contentArtifactId: receipt.deployment.contentArtifactId,
             contentHeaderVersion: 1, contentBodyVersion: 1 });
@@ -1586,10 +1644,10 @@ describe('installed deployment storage and target composition', () => {
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'dispatch-root', binding: {
             serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
             admittedMachineRole: 'manage',
-            custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId: 'deployments.deploy',
+            custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId,
             environmentId: environment.environment.id, deploymentChildRoot: true, requestId: envelope.requestId, accountEncryptionMode: 'plain', target, requestEnvelopeDigest,
             deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ accountId: 'owner', serverIdentityId: 'home',
-                actionId: 'deployments.deploy', requestId: envelope.requestId, requestEnvelopeDigest,
+                actionId, requestId: envelope.requestId, requestEnvelopeDigest,
                 environmentId: environment.environment.id, source: { id: environment.environment.projectSourceId, revision: 1 } }) } });
         const requester = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
             machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
@@ -1619,16 +1677,32 @@ describe('installed deployment storage and target composition', () => {
             expect(readRequesterAccountActionContext(dispatchAuthorization)).toBeNull();
         }
         try {
-            const child = DeploymentChildRpcV1Schema.parse({ v: 1, kind, actionId: 'deployments.deploy', input,
+            const child = DeploymentChildRpcV1Schema.parse({ v: 1, kind, actionId, input,
                 deploymentId: receipt.deployment.id, actionOperationId: receipt.deployment.actionOperationId,
-                machineId: kind === 'build' ? 'captured-builder' : 'machine-a',
-                installationId: kind === 'build' ? 'captured-installation' : 'installation-a',
+                machineId: kind === 'build' ? 'captured-builder' : rollback ? remoteMember.machineId : 'machine-a',
+                installationId: kind === 'build' ? 'captured-installation' : rollback ? remoteMember.installationId : 'installation-a',
                 ...(kind === 'member' ? { phase: 'activate', selectedDeploymentId: receipt.deployment.id } : {}) });
             expect(await isReviewedDeploymentChild({ authorization: requester.authorization, envelope,
-                actionId: 'deployments.deploy', machineId: child.machineId, params: child })).toBe(true);
-            const settled = await deps.deploymentAction('deployments.deploy', input, { externalActionExecutionAuthorization: dispatchAuthorization,
+                actionId, machineId: child.machineId, params: child })).toBe(true);
+            const settled = await deps.deploymentAction(actionId, input, { externalActionExecutionAuthorization: dispatchAuthorization,
                 ...(scenario === 'missing envelope' ? {} : { originalActionEnvelope: envelope }), externalActionTarget: target,
                 operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } });
+            if (rollback) {
+                const expectedState = scenario === 'rollback with a recorded member result' ? 'succeeded' : 'outcome_unknown';
+                expect(issuedChildren, JSON.stringify({ settled, dispatchTrace })).toMatchObject([
+                    { actionId, kind: 'member', phase: 'activate', machineId: remoteMember.machineId,
+                        installationId: remoteMember.installationId, actionOperationId: receipt.deployment.actionOperationId },
+                ]);
+                expect(receipt.deployment.state, JSON.stringify({ settled, dispatchTrace })).toBe(expectedState);
+                if (expectedState === 'succeeded') {
+                    expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
+                    expect(receipt.content.machineResults).toMatchObject([{ activation: 'succeeded', health: 'healthy' }]);
+                } else {
+                    expect(settled).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+                    expect(receipt.content.machineResults).toMatchObject([{ activation: 'outcome_unknown' }]);
+                }
+                return;
+            }
             if (scenario === 'missing custody') {
                 expect(settled).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
                 expect(childLookups).toEqual([]);
