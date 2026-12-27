@@ -743,14 +743,14 @@ describe('Environment deletion client over the Action owner', () => {
         expect(homes.requestsFor('/v1/actions/deployments.teardown')).toHaveLength(running ? 0 : 1);
     });
 
-    it('calls a lost answer while reading the volumes a dropped connection, not an unconfirmed change', async () => {
+    it.each(['outcome_unknown', 'action_outcome_unknown'])('calls a lost answer (%s) while reading the volumes a dropped connection, not an unconfirmed change', async (code) => {
         const { ModalProvider } = await import('@/modal');
         const { showDeploymentDispositionSheet } = await import('./DeploymentDispositionSheet');
         const screen = await renderScreen(React.createElement(ModalProvider));
         await act(async () => { showDeploymentDispositionSheet({
             subject: { kind: 'target', targetLinkId: 'link' }, name: 'Shop', machine: 'Server', running: true,
             hasRetainedAssociations: true, canRemove: true,
-            reviewVolumes: async () => { throw { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }; },
+            reviewVolumes: async () => { throw { ok: false, errorCode: code, error: code }; },
             run: async () => { throw new Error('Nothing was confirmed'); },
             onApproval: () => { throw new Error('Nothing was confirmed'); }, onDone: () => {},
         }); });

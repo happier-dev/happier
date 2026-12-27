@@ -20,6 +20,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
 import { Modal } from '@/modal';
@@ -143,7 +144,7 @@ function DeploymentDispositionSheet(
       if (controller.signal.aborted) return;
       const cause = normalizeActionExecutorThrownError(error, 'deployment.teardown.preview');
       // This only reads. A lost answer leaves no change to look for, so it is a dropped connection.
-      setVolumeError({ ok: false, ...(cause.errorCode === 'outcome_unknown'
+      setVolumeError({ ok: false, ...(isActionOutcomeUnknownErrorCodeV1(cause.errorCode)
         ? { errorCode: SERVER_UNREACHABLE_ERROR_CODE, error: SERVER_UNREACHABLE_ERROR_CODE } : cause) });
     });
     return () => controller.abort();
