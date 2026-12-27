@@ -1936,7 +1936,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Re
 }),
   "happier.voice.openai-compat": Object.freeze({
   "description": {
-    "fallback": "Batch speech-to-text and text-to-speech through a selected-machine OpenAI-compatible endpoint.",
+    "fallback": "Batch speech-to-text and text-to-speech through an OpenAI-compatible endpoint.",
     "key": "plugin.openaiCompat.description"
   },
   "displayName": {
