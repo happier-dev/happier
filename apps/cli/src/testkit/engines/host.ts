@@ -50,7 +50,9 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
-import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
+import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agent/runtime/session/loop/lifecycle';
+import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
+import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -346,11 +348,12 @@ export async function openSession(
   text: string | null,
   stored?: Metadata,
   authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
-  homeSession?: CloudHomeSession,
+  homeSession?: CloudHomeSession & Pick<SessionLoopLifecycleParams, 'readConnectedServiceReplacement'>,
   permissionMode: PermissionMode = 'default',
   closedTranscript: readonly unknown[] = [],
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
+  endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
@@ -493,10 +496,11 @@ export async function openSession(
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,
+    readConnectedServiceReplacement: homeSession?.readConnectedServiceReplacement,
     resolveFreshSessionSystemPrompt, runtimeDirectory: engine.cwd, initialResumeId: resume ?? '',
     setAbortRequestedCallback: callback => { stopTurn = callback; },
     config: { ...base.config, formatPromptErrorMessage: error => error instanceof Error ? error.message : String(error) },
-    deps: { ...base.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
+    deps: { ...base.deps, registerKillSessionHandlerFn: registerKillSessionHandler, cleanupBackendRunResourcesFn: cleanupBackendRunResources, registerRunnerTerminationHandlersFn: options =>
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
   });
   void running.catch(() => undefined);
@@ -523,9 +527,9 @@ export async function openSession(
     await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
     if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);
   };
-  const close = async () => {
+  const close = async (event: RunnerTerminationEvent = { kind: 'signal', signal: 'SIGTERM' }) => {
     await vi.waitFor(() => { if (!termination) throw new Error('The Session has not started'); });
-    termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+    termination!.requestTermination(event);
     await running.catch(() => undefined);
     stopIdentityEvents();
     identity();
@@ -558,6 +562,7 @@ export async function openSession(
     shown: () => JSON.stringify(written),
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
+    endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],
     readTranscriptSources,
     readAppTranscriptSources: readTranscriptSources,

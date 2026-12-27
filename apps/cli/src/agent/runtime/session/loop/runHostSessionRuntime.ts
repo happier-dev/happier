@@ -2994,9 +2994,10 @@ async function runHostedSessionRuntime(
   };
   await clearSessionGuardStateOnRunnerStart(guardNotice);
   recordStartupPhase('host_input_setup');
+  const runnerRestartAdmission = createSessionRunnerRestartAdmission(() => session.rpcHandlerManager);
   registerSessionProviderInputAdmissionRpc({
     consumer: inputConsumer,
-    runnerRestartAdmission: createSessionRunnerRestartAdmission(() => session.rpcHandlerManager),
+    runnerRestartAdmission,
     guardNotice,
     rpcHandlerRegistrar: currentControlRpcRegistrar.registrar,
     onApplicationSettled: async (request) => {
@@ -4825,6 +4826,7 @@ async function runHostedSessionRuntime(
   recordStartupPhase('runtime_controls');
   try {
     await runSessionLoopLifecycleFn({
+      readConnectedServiceReplacement: runnerRestartAdmission.readConnectedServiceReplacement,
       readReferenceAction,
       ...(publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts } : {}),
       readWidgetMentions,

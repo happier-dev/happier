@@ -34,6 +34,7 @@ import {
     type AgentSessionRuntime,
     type AgentSessionRuntimeContext,
     type AgentSessionRuntimeEvent,
+    type AgentSessionSendResult,
     type AgentSessionUsageLimitRecoveryControl,
     type AgentSessionUsageLimitRecoveryResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -774,6 +775,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             // Queue settlement owns retry/recovery. A consumer callback cannot corrupt runtime observation.
         }
     };
+    const isInputUnsettled = (inputId: string): boolean =>
+        !acceptedInputIds.has(inputId) && !rejectedInputIds.has(inputId) && !uncertainInputIds.has(inputId);
+    const canRecordSendRefusal = (inputId: string, status: AgentSessionSendResult['status']): boolean =>
+        isInputUnsettled(inputId)
+        // Unavailable can mean the transport closed without a receipt. Cleanup will settle that case.
+        && (!disposeStarted || (status !== 'unavailable' && inputCorrelations.has(inputId)));
     /** Not an outcome of the message: whoever handed it over lets it wait for its own turn. */
     const steerRequiresOwnTurn = (inputId: string) => new RuntimeInputRejectionError({
         kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(), inputIds: [inputId],
@@ -2442,12 +2449,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     if (activeTurnAuthority?.admitted.inputId === correlation.inputId) {
                         activeTurnAuthority = null;
                     }
-                    if (
-                        !acceptedInputIds.has(correlation.inputId)
-                        && !uncertainInputIds.has(correlation.inputId)
-                    ) {
+                    if (canRecordSendRefusal(correlation.inputId, result.status)) {
                         rejectedInputIds.add(correlation.inputId);
-                        uncertainInputIds.delete(correlation.inputId);
                         emitDeliveryOutcome({
                             type: 'input-rejected',
                             localInputId: correlation.inputId,
@@ -2539,11 +2542,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     inputCorrelations.delete(correlation.inputId);
                     throw steerRequiresOwnTurn(correlation.inputId);
                 }
-                if (
-                    !acceptedInputIds.has(correlation.inputId)
-                    && !rejectedInputIds.has(correlation.inputId)
-                    && !uncertainInputIds.has(correlation.inputId)
-                ) {
+                if (canRecordSendRefusal(correlation.inputId, result.status)) {
                     rejectedInputIds.add(correlation.inputId);
                     emitDeliveryOutcome({
                         type: 'input-rejected',
@@ -2747,17 +2746,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             laterAdmission?.abort.abort();
             nativeRealtimeInput?.dispose();
             disposePromise ??= Promise.resolve().then(async () => {
-                // Preserve exact unresolved custody before native cleanup can block or fail.
-                for (const correlation of inputCorrelations.values()) {
-                    if (acceptedInputIds.has(correlation.inputId)) continue;
-                    if (rejectedInputIds.has(correlation.inputId)) continue;
-                    if (uncertainInputIds.has(correlation.inputId)) continue;
-                    if (correlation.admissionAbortController) {
-                        retireUndispatchedInput(correlation,
-                            new Error('Native Agent runtime delivery was retired before dispatch'),
-                        );
-                        continue;
-                    }
+                const publishUnresolvedCustody = (correlation: NativeInputCorrelation): void => {
+                    if (!isInputUnsettled(correlation.inputId)) return;
                     uncertainInputIds.add(correlation.inputId);
                     emitDeliveryOutcome({
                         type: 'input-custody-unknown',
@@ -2769,6 +2759,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             severity: 'warning',
                         },
                     });
+                };
+                for (const correlation of inputCorrelations.values()) {
+                    if (correlation.admissionAbortController && isInputUnsettled(correlation.inputId)) {
+                        retireUndispatchedInput(correlation,
+                            new Error('Native Agent runtime delivery was retired before dispatch'),
+                        );
+                    } else if (turnCompletion?.dispatchedInput?.inputId === correlation.inputId
+                        && turnCompletion.dispatchedInput.admitted) {
+                        publishUnresolvedCustody(correlation);
+                    }
                 }
                 try {
                     abortSessionScope?.();
@@ -2780,6 +2780,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             : error;
                     }
                 } finally {
+                    // In-flight sends can return a definite refusal while native cleanup closes their transport.
+                    for (const correlation of inputCorrelations.values()) publishUnresolvedCustody(correlation);
                     inputCorrelations.clear();
                     acceptedInputIds.clear();
                     rejectedInputIds.clear();

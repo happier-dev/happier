@@ -846,7 +846,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly locallyAuthoredTranscriptObservationUserLocalIds = new Set<string>();
     private readonly pendingProviderInputSettlementWrites = new Set<Promise<void>>();
     private readonly dispatchedPendingProviderInputLocalIds = new Set<string>();
-    private providerInputClosing = false;
+    private providerInputClosing: boolean | ((signal: AbortSignal) => Promise<boolean>) = false;
     private readonly terminalPendingSettlementWrites = new Set<Promise<void>>();
     // Keep witnessed detail with the existing unresolved settlement custody across reconnects.
     private readonly terminalPendingSettlementLocalIds = new Map<string, RetainedProviderInputSettlement>();
@@ -6441,9 +6441,9 @@ export class ApiSessionClient extends EventEmitter {
      * while its runtime disposes. Idempotent, and it leaves settlement of already-dispatched inputs
      * to the normal close path.
      */
-    retireUndispatchedProviderInput(): void {
+    retireUndispatchedProviderInput(readConnectedServiceReplacement?: (signal: AbortSignal) => Promise<boolean>): void {
         if (this.providerInputClosing) return;
-        this.providerInputClosing = true;
+        this.providerInputClosing = readConnectedServiceReplacement ?? true;
         // Claiming Pending is host custody, not native dispatch. Preserve the
         // exact pre-effect fact before a successor inherits these claims.
         for (const localId of this.readUndispatchedProviderInputLocalIds()) {
@@ -7334,10 +7334,17 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private async blockPendingProviderInputDelivery(
-        outcome: Exclude<SessionProviderInputOutcome, { kind: 'accepted' | 'custody_observed' }>,
+        observedOutcome: Exclude<SessionProviderInputOutcome, { kind: 'accepted' | 'custody_observed' }>,
         executionRun?: ExecutionRunPendingInputBinding,
         signal: AbortSignal = this.socketAckAbortController.signal,
     ): Promise<void> {
+        const readReplacement = this.providerInputClosing;
+        const outcome = !executionRun
+            && observedOutcome.kind === 'rejected_before_effect' && observedOutcome.retryable
+            && observedOutcome.reason === 'provider_unavailable_before_acceptance'
+            && typeof readReplacement === 'function' && await readReplacement(signal)
+            ? { ...observedOutcome, reason: 'host_retired_before_dispatch' as const }
+            : observedOutcome;
         const localId = outcome.localId;
         const reason = resolveSessionProviderInputBlockReason(outcome);
         const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());

@@ -111,11 +111,14 @@ export async function requestPlannedRunnerRestart(
     promise?: Promise<RestartSessionRunnerCompletion>;
   } = {};
   let ownsReservation = false;
+  const plannedReason = params.deferral.kind === 'connected_service_switch'
+    ? { kind: params.deferral.kind, reason: params.reason }
+    : params.reason;
   const clearUnsignaledRequest = (message: string): void => {
     completionState.waiter?.cancel();
     if (!ownsReservation) return;
     ownsReservation = false;
-    if (params.tracked.plannedRestartReason === params.reason) delete params.tracked.plannedRestartReason;
+    if (params.tracked.plannedRestartReason === plannedReason) delete params.tracked.plannedRestartReason;
     params.restartRequestedSessions.delete(trackingKey);
     params.clearRestartIntent?.(trackingKey, message);
   };
@@ -260,7 +263,7 @@ export async function requestPlannedRunnerRestart(
             notSignaledReason = foreground.reasonCode;
             return false;
           }
-          params.tracked.plannedRestartReason = params.reason;
+          params.tracked.plannedRestartReason = plannedReason;
           completionState.waiter?.start();
           return true;
         },

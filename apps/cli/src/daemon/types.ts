@@ -136,9 +136,9 @@ export interface TrackedSession {
   controllerWorkspaceRelaySocketPath?: string;
   /** The live carrier for this placed Session's Provider loopback. Never marker-persisted. */
   sessionProviderTarget?: import('@/machines/managed/acquire').ManagedSessionTarget;
-  /** Requester reason for this occurrence's planned signal; diagnostics only, never persisted. */
-  plannedRestartReason?: string;
-  /** Request-owned planned-restart hold; read by the runner only to retire a lost cancellation. Never persisted. */
+  /** Reason for this occurrence's planned signal. Never persisted. */
+  plannedRestartReason?: string | Readonly<{ kind: 'connected_service_switch'; reason: string }>;
+  /** Request-owned planned-restart hold, scoped to the exact receiving runner. Never persisted. */
   plannedRestartAdmission?: import('./plannedRunnerRestart/sessionRunnerRestartAdmission').SessionRunnerRestartAdmissionAttempt;
   /**
    * A turn that was active when a prior daemon incarnation stopped observing

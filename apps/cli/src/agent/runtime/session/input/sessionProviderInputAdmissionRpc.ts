@@ -12,7 +12,7 @@ import { SessionInputLiveWorkSchema } from './sessionInputLiveWorkSchema';
 export { SessionInputLiveWorkSchema };
 import { registerSessionGuardNoticeRpc, type SessionGuardNoticeOwner } from './sessionGuardNoticeRpc';
 import { readSessionRunnerRestartAdmissionCurrent, SessionRunnerRestartAdmissionIdentitySchema,
-  type SessionRunnerRestartAdmissionAttempt, type SessionRunnerRestartAdmissionIdentity } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
+  type SessionRunnerRestartAdmissionAttempt, type SessionRunnerRestartAdmissionRead } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 
 // Load actionSpecs only on the first planned restart hold so Session startup
 // never pays for the full Action catalog module graph or normalization cost.
@@ -58,12 +58,13 @@ async function waitForPreparation<T>(ready: Promise<T>, signal: AbortSignal): Pr
 
 /** The receiving RPC owner closes admission before draining; the daemon owns physical replacement. */
 export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerManager, options: Readonly<{
-  readHoldCurrent?: (request: SessionRunnerRestartAdmissionIdentity, signal: AbortSignal) => Promise<boolean | null>;
-}> = {}):
-  (raw: unknown, signal?: AbortSignal) => Promise<z.infer<typeof restartAdmissionResponseSchema>> {
+  readHoldCurrent?: (request: SessionRunnerRestartAdmissionRead, signal: AbortSignal) => Promise<boolean | null>;
+}> = {}) {
+  const readHoldCurrent = options.readHoldCurrent ?? ((request, signal) =>
+    readSessionRunnerRestartAdmissionCurrent(request, { signal }));
   let held: { requestId: string; attached: boolean; ready: Promise<void>; resolve: () => void; reject: (error: unknown) => void;
     revalidate?: (signal: AbortSignal) => Promise<void> } | null = null;
-  return async (raw: unknown, signal?: AbortSignal) => {
+  const handle = async (raw: unknown, signal?: AbortSignal) => {
     const request = restartAdmissionRequestSchema.parse(raw);
     if (request.expectedPid !== process.pid || !signal || signal.aborted) return { status: 'unavailable' as const };
     if (held && held.requestId !== request.requestId) {
@@ -99,9 +100,7 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
       try {
         signal.throwIfAborted();
         const identity = { requestId: request.requestId, expectedPid: request.expectedPid };
-        const current = await waitForPreparation(options.readHoldCurrent
-          ? options.readHoldCurrent(identity, signal)
-          : readSessionRunnerRestartAdmissionCurrent(identity, { signal }), signal);
+        const current = await waitForPreparation(readHoldCurrent(identity, signal), signal);
         if (!signal.aborted && current === false && held === preparing) {
           release();
           held = null;
@@ -139,6 +138,16 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
       resolveReleased();
     }
   };
+  return Object.assign(handle, {
+    async readConnectedServiceReplacement(signal: AbortSignal): Promise<boolean> {
+      const current = held;
+      if (!current?.attached) return false;
+      const admitted = await readHoldCurrent({
+        requestId: current.requestId, expectedPid: process.pid, retirement: 'connected_service_switch',
+      }, signal).catch(() => null);
+      return admitted === true && held === current;
+    },
+  });
 }
 
 /** Readiness observes the same still-live hold request; no remote release message is needed. */

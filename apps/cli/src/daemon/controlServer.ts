@@ -62,7 +62,7 @@ import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentI
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { isConnectedServiceAccountRecoveryApplicable } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
-import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionIdentitySchema,
+import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionReadSchema,
   SessionRunnerRestartAdmissionCurrentSchema } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER } from '@happier-dev/protocol/connect/connected-account-request-auth';
@@ -2215,15 +2215,17 @@ export function createDaemonControlApp({
   });
 
   typed.post(SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, {
-    schema: { body: SessionRunnerRestartAdmissionIdentitySchema,
+    schema: { body: SessionRunnerRestartAdmissionReadSchema,
       response: { 200: SessionRunnerRestartAdmissionCurrentSchema, 401: authSchema401 } },
     preHandler: requireAuth,
   }, async request => {
-    const { expectedPid, requestId } = request.body;
+    const { expectedPid, requestId, retirement } = request.body;
     return { current: getChildren().some(tracked => {
       const attempt = tracked.plannedRestartAdmission;
       return (tracked.sessionRunnerPid ?? tracked.pid) === expectedPid
-        && attempt?.requestId === requestId && !attempt.signal.aborted;
+        && attempt?.requestId === requestId && !attempt.signal.aborted
+        && (retirement === undefined || (typeof tracked.plannedRestartReason === 'object'
+          && tracked.plannedRestartReason.kind === retirement));
     }) };
   });
 

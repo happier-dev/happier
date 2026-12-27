@@ -8464,6 +8464,8 @@ export async function startDaemonSessionControlRuntime(
           tracked.pid,
         )
       : undefined;
+    const plannedReason = tracked.plannedRestartReason;
+    const restartReason = typeof plannedReason === 'object' ? plannedReason.reason : plannedReason;
     const disposition = sessionRunnerRespawnManager.handleUnexpectedExit(
       tracked,
       exit,
@@ -8471,7 +8473,7 @@ export async function startDaemonSessionControlRuntime(
         forceRestart: params.connectedServicesRestartRequestedSessions.has(
           tracked.trackingKey,
         ),
-        ...(tracked.plannedRestartReason ? { restartReason: tracked.plannedRestartReason } : {}),
+        ...(restartReason ? { restartReason } : {}),
         ...(transientSpawnOptions
           ? { spawnOptionsOverride: transientSpawnOptions }
           : {}),
