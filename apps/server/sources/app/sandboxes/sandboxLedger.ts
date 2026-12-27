@@ -309,7 +309,7 @@ export async function areHostedSandboxHoursUsedUpInTx(tx: Tx, input: Readonly<{ 
     }
 }
 
-type ProviderUsage = { on: number; millicredits: number };
+type ProviderUsage = { on: number; millicredits: number; unusedHoldMillicredits: number };
 const erasedProviderSpendSchema = z.object({
     month: z.string().regex(/^\d{4}-\d{2}$/),
     millicredits: z.number().int().nonnegative(),
@@ -327,7 +327,8 @@ function readErasedProviderSpend(value: string) {
     return erasedProviderSpendSchema.parse(JSON.parse(value));
 }
 
-async function readMeasuredProviderUsageInTx(tx: Tx, now: Date, scope: { accountId: string } | { providers: readonly string[] }) {
+async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
+    scope: { accountId: string } | { providers: readonly string[]; includeUnusedHolds?: boolean }) {
     const monthStart = utcMonthStart(now);
     const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
     const account = 'accountId' in scope ? { accountId: scope.accountId } : {};
@@ -335,23 +336,25 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date, scope: { account
     const measured = await tx.sandboxCreditEntry.groupBy({ by: ['bucket'],
         where: { ...account, kind: measuredSpendKind, bucket: providerIds, createdAt: { gte: monthStart, lt: monthEnd } },
         _sum: { credits: true } });
+    const includeUnusedHolds = 'providers' in scope && scope.includeUnusedHolds === true;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
-        select: { provider: true, resourceTier: true, startedAt: true } });
+        select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds } });
     const usage = new Map<string, ProviderUsage>(measured.map(entry =>
-        [entry.bucket, { on: 0, millicredits: entry._sum.credits ?? 0 }]));
+        [entry.bucket, { on: 0, millicredits: entry._sum.credits ?? 0, unusedHoldMillicredits: 0 }]));
     for (const lease of active) {
-        const own = usage.get(lease.provider) ?? { on: 0, millicredits: 0 };
+        const own = usage.get(lease.provider) ?? { on: 0, millicredits: 0, unusedHoldMillicredits: 0 };
         own.on += 1;
         if (lease.startedAt) own.millicredits += sandboxCreditsForAwakeSeconds(Math.ceil(Math.max(0,
             now.getTime() - Math.max(monthStart.getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier);
+        if (includeUnusedHolds) own.unusedHoldMillicredits += lease.reservedCredits - usedOfHold(lease, now);
         usage.set(lease.provider, own);
     }
     return usage;
 }
 
 /** Use of each provider entry: computers that are on or starting, and standard hours of this UTC month in millicredits. */
-export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date) {
-    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers });
+export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: { includeUnusedHolds?: boolean }) {
+    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers, includeUnusedHolds: options?.includeUnusedHolds });
     const erased = await tx.simpleCache.findMany({
         where: { key: { in: providers.map(erasedProviderSpendKey) } },
         select: { key: true, value: true },
@@ -359,7 +362,7 @@ export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly stri
     const erasedByKey = new Map(erased.map(({ key, value }) => [key, readErasedProviderSpend(value)]));
     const month = monthOfProviderSpend(now);
     for (const provider of new Set(providers)) {
-        const own = usage.get(provider) ?? { on: 0, millicredits: 0 };
+        const own = usage.get(provider) ?? { on: 0, millicredits: 0, unusedHoldMillicredits: 0 };
         const previous = erasedByKey.get(erasedProviderSpendKey(provider));
         if (previous?.month === month) own.millicredits += previous.millicredits;
         usage.set(provider, own);

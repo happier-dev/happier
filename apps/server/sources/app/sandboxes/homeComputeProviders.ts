@@ -43,9 +43,9 @@ export function readHomeComputerLaunch({ entry, schemaVersion }: LoadedProvider,
     return choices ? { provider: { ...entry.provider }, schemaVersion, choices } : null;
 }
 
-function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number; millicredits: number }>): boolean {
+function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number; millicredits: number; unusedHoldMillicredits: number }>): boolean {
     return (entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce)
-        && withinHomeProviderMonthlySpend(entry, usage.millicredits);
+        && withinHomeProviderMonthlySpend(entry, usage.millicredits + usage.unusedHoldMillicredits);
 }
 
 /**
@@ -69,7 +69,7 @@ export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, i
         return launch ? [{ ...provider, launch }] : [];
     });
     if (offers.length === 0) throw new ManagedMachineError('provider_unavailable');
-    const usage = await readHomeProviderUsageInTx(tx, offers.map(({ entry }) => entry.id), input.now);
+    const usage = await readHomeProviderUsageInTx(tx, offers.map(({ entry }) => entry.id), input.now, { includeUnusedHolds: true });
     const chosen = offers.find(({ entry }) => withinLimits(entry, usage.get(entry.id)!));
     if (!chosen) throw new SandboxCreditError('spend_limit_reached');
     return { id: chosen.entry.id, launch: chosen.launch };
@@ -101,7 +101,7 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
     if (!lease) throw new SandboxCreditError('lease_unavailable');
     const entry = readHomeComputeProviders(env).find(item => item.id === lease.provider);
     if (!entry || entry.state === 'paused') throw new ManagedMachineError('acquisition_disabled');
-    if (!withinLimits(entry, (await readHomeProviderUsageInTx(tx, [entry.id], input.now)).get(entry.id)!)) {
+    if (!withinLimits(entry, (await readHomeProviderUsageInTx(tx, [entry.id], input.now, { includeUnusedHolds: true })).get(entry.id)!)) {
         throw new SandboxCreditError('spend_limit_reached');
     }
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,

@@ -11,6 +11,7 @@ import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpa
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { homeComputerContent, loadHomeCompute, reserveHomeComputerInTx, selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
+import { sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
@@ -259,6 +260,8 @@ Promise<ManagedAcquireAdmissionResult> {
         // KEY SHARE content admission (including provider-usage record work).
         // Account authority changes still take the conflicting exclusive intent.
         const homeCompute = params.hostedPreset || params.homeCreation ? await loadHomeCompute() : undefined;
+        // The preset's funding is resolved inside admission. Share reservation isolation whenever this transaction can place a Home hold.
+        const reservesHomeCompute = !privateAllocationId && (homeCompute?.providers.length ?? 0) > 0;
         const execute = () => inTx(async (tx) => {
             const declarationInput = isPresetAcquire(request.input) ? undefined
                 : { homeId: review.homeId, custodianAccountId: params.custodianAccountId, controller: review.controller,
@@ -623,7 +626,7 @@ Promise<ManagedAcquireAdmissionResult> {
             await invalidateManagedMachineInTx(tx, row);
             const machine = projectManagedMachineFull(row);
             return { machine, replayed: false };
-        }, { transactionClass: 'managed-machine-acquire' });
+        }, reservesHomeCompute ? sandboxReserveTx : { transactionClass: 'managed-machine-acquire' });
         // Entering this owner can submit a write even if Prisma later rejects its
         // COMMIT acknowledgement. Its rollback attempt may also fail silently.
         transactionStarted = true;
