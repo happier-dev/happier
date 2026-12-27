@@ -93,11 +93,14 @@ describe('redeemPlanReset', () => {
     ).toEqual([{ grantId: 'grant-1' }]);
   });
 
-  it('carries the Home’s refusal when the reset is gone, so nothing reads as applied', async () => {
+  it.each([
+    [410, 'reset_token_expired'],
+    [409, 'reset_meter_team_paid'],
+  ])('carries the Home’s %s reset refusal through the Action', async (status, code) => {
     const target = await scope();
     harness.answer(target.serverId, REDEEM_PATH, {
-      status: 410,
-      body: { error: 'reset_token_expired' },
+      status,
+      body: { error: code },
     });
 
     const outcome = await redeemPlanReset({
@@ -105,6 +108,6 @@ describe('redeemPlanReset', () => {
       grantId: 'grant-1',
     });
 
-    expect(outcome).toEqual({ kind: 'refused', code: 'reset_token_expired' });
+    expect(outcome).toEqual({ kind: 'refused', code });
   });
 });

@@ -9,22 +9,11 @@ import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
     readHostedAccountLimitsInTx, readHostedTeamLimitsInTx, type HostedAccountLimitsResult, TEAM_LIMIT_SCALING_DIMENSION } from './accountPlanEntitlement';
 import { resolveAccountAllowances } from './accountLimits';
+import { isPersonalAccountQuotaMeter, resolveAccountQuotaOwner } from './accountQuotaOwner';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS,
     utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
 type BucketMetric = typeof RESETTABLE_HOSTED_USAGE_BUCKET_METRICS[number];
-
-// Analytics charged to a Team resource is shown in that workspace's separate quota.
-export function isPersonalAccountQuotaMeter(meter?: string): boolean {
-    return meter === 'voice_seconds' || meter === 'analytics_events';
-}
-
-/** Hosted buckets follow the winning Team except for Account-scoped usage. */
-export function resolveAccountQuotaOwner(accountId: string, teamId: string | null, meter?: string) {
-    return teamId && !isPersonalAccountQuotaMeter(meter)
-        ? { ownerKind: 'team' as const, ownerId: teamId }
-        : { ownerKind: 'account' as const, ownerId: accountId };
-}
 
 export function bucketLimit(limits: AccountLimitsV1, metric: BucketMetric, selfHosted: boolean): number | null {
     if (metric === 'hosted_ingress_events') {
@@ -86,7 +75,8 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         ?? await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
     if (!entitlement.ok) return null;
     const { teamPool } = entitlement;
-    const owner = resolveAccountQuotaOwner(input.accountId, teamPool?.teamId ?? null);
+    const teamId = teamPool?.teamId ?? null;
+    const owner = resolveAccountQuotaOwner(input.accountId, teamId);
     const limits = teamPool?.limits ?? entitlement.limits;
     const { meters, voiceGrantSeconds } = await readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now,
         includeVoiceGrant: true,
@@ -111,8 +101,10 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const granted = voice.monthlyGrantSeconds;
     const limit = voice.balance.sessionLimitSeconds === undefined ? voice.balance.monthlyIncludedSeconds : null;
     return { period: formatUtcUsagePeriod(now), expiresAt: utcUsagePeriodExpiresAt(now).toISOString(),
-        resets: resets.flatMap(grant => grant.expiresAt ? [{ grantId: grant.id, meter: grant.meter,
-            amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }] : []),
+        resets: resets.flatMap(grant => grant.expiresAt
+            && resolveAccountQuotaOwner(input.accountId, teamId, grant.meter).ownerKind === 'account'
+            ? [{ grantId: grant.id, meter: grant.meter, amount: grant.amount, claimExpiresAt: grant.expiresAt.toISOString() }]
+            : []),
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Number.isFinite(wallet.availableIncluded)

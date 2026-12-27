@@ -2030,6 +2030,7 @@ export const it: TranslationStructure = {
             noCharge: 'Senza costi',
             use: ({ count }: { count: string }) => `Usa un reset · ne restano ${count}`,
             failed: 'Il reset non è stato applicato, quindi non è stato speso. Riprova.',
+            teamPaid: 'Il tuo team paga per questo utilizzo. Puoi usare il reset per il tuo utilizzo personale fino alla scadenza.',
             pending: 'In attesa della tua approvazione. Il reset si applica quando lo approvi.',
             openHint: 'Apre Usa un reset',
             nounInbound: 'eventi in ingresso',

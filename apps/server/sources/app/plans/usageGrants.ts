@@ -6,7 +6,8 @@ import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { publishTeamsChangedInTx } from '@/app/teams/teamChanges';
 import { markAccountChangedForPlanInTx, markAccountsChangedForPlanInTx } from './accountPlanState';
-import { resolveLimitTable } from './accountLimits';
+import { readHostedAccountLimitsInTx } from './accountPlanEntitlement';
+import { resolveAccountQuotaOwner } from './accountQuotaOwner';
 import { formatUtcUsagePeriod, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS, utcUsagePeriodExpiresAt } from './hostedUsageBucket';
 
 export const RESETTABLE_USAGE_METRICS = [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS, 'voice_seconds'] as const;
@@ -114,9 +115,9 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
 
 export type RedeemUsageResetResult =
     | Readonly<{ ok: true; amount: number; meter: string; period: string; expiresAt: Date }>
-    | Readonly<{ ok: false; error: 'reset_token_not_found' | 'reset_token_expired' | 'plan_config_unavailable' }>;
+    | Readonly<{ ok: false; error: 'reset_token_not_found' | 'reset_token_expired' | 'reset_meter_team_paid' | 'plan_config_unavailable' }>;
 
-/** The CAS is the one redemption authority; a retry returns its original period. */
+/** First use follows the meter's payer. The CAS claims the reset and a retry returns its original period. */
 export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     accountId: string;
     env: NodeJS.ProcessEnv;
@@ -134,7 +135,12 @@ export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     }
     if (grant.status !== 'unredeemed') return { ok: false, error: 'reset_token_not_found' };
     if (!grant.expiresAt || grant.expiresAt <= input.now) return { ok: false, error: 'reset_token_expired' };
-    if (!resolveLimitTable(input.env, input.now).ok) return { ok: false, error: 'plan_config_unavailable' };
+    const entitlement = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, input.now, { includeVoiceBilling: false });
+    if (!entitlement.ok) {
+        return { ok: false, error: entitlement.error === 'account_not_found' ? 'reset_token_not_found' : entitlement.error };
+    }
+    const owner = resolveAccountQuotaOwner(input.accountId, entitlement.teamPool?.teamId ?? null, grant.meter);
+    if (owner.ownerKind === 'team') return { ok: false, error: 'reset_meter_team_paid' };
     const period = formatUtcUsagePeriod(input.now);
     const expiresAt = utcUsagePeriodExpiresAt(input.now);
     const won = await tx.usageGrant.updateMany({

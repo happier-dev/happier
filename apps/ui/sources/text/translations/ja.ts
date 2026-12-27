@@ -2014,6 +2014,7 @@ export const ja: TranslationStructure = {
             noCharge: '無料',
             use: ({ count }: { count: string }) => `リセットを使う · 残り ${count}`,
             failed: 'リセットは適用されなかったため、消費されていません。もう一度お試しください。',
+            teamPaid: 'この利用分はチームが負担します。リセットは有効期限まで個人利用に使えます。',
             pending: '承認を待っています。承認するとリセットが適用されます。',
             openHint: '「リセットを使う」を開きます',
             nounInbound: '受信イベント',

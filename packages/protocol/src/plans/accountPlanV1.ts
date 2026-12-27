@@ -535,7 +535,7 @@ export const PlanResetRedeemByGrantInputV1Schema = z.strictObject({
 });
 /** The redemption route's typed refusals. An unavailable quota owner leaves the reset unclaimed. */
 export const PlanResetRedeemFailureV1Schema = lazyZodSchema(() => z.strictObject({
-  error: z.enum(['reset_token_not_found', 'reset_token_expired', 'plan_config_unavailable']),
+  error: z.enum(['reset_token_not_found', 'reset_token_expired', 'reset_meter_team_paid', 'plan_config_unavailable']),
 }));
 export const PlanResetRedeemResultV1Schema = z.object({
   amount: z.int().check(z.minimum(1)),

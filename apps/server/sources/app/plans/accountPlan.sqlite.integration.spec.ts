@@ -14,7 +14,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 
 import { resolveAccountPlan, resolveLimitTable } from "./accountLimits";
-import { accountTierWhere } from "./accountPlanEntitlement";
+import { accountTierWhere, admitHostedIngressEventInTx } from "./accountPlanEntitlement";
 import { writeVerifiedAccountPlanAddOnsInTx } from "./accountPlanAddOns";
 import { writeAccountPlanStateInTx } from "./accountPlanState";
 import { registerAccountPlanRoute } from "./registerAccountPlanRoute";
@@ -359,19 +359,19 @@ describe("Account plan state on a real database", () => {
         const [owner, guest] = await Promise.all(['owner', 'guest'].map(() => db.account.create({
             data: { publicKey: `pk-${randomUUID()}` }, select: { id: true },
         })));
-        const team = await db.team.create({ data: { name: 'Cloud journey', paidSeats: 1,
+        const team = await db.team.create({ data: { name: 'Cloud journey', paidSeats: 2,
             planEndsAt: new Date(Date.now() + 30 * DAY_MS) } });
         await db.teamMembership.createMany({ data: [
-            { teamId: team.id, accountId: owner.id, role: 'owner' },
             { teamId: team.id, accountId: guest.id, role: 'guest' },
         ] });
         await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
         const grant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: guest.id,
             accountId: guest.id, meter: 'hosted_ingress_events', amount: 5,
             status: 'unredeemed', expiresAt: new Date(Date.now() + DAY_MS) } });
+        const claimExpiresAt = new Date(Date.now() + DAY_MS);
         const ownerGrant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: owner.id,
             accountId: owner.id, meter: 'hosted_ingress_events', amount: 11,
-            status: 'unredeemed', expiresAt: new Date(Date.now() + DAY_MS) } });
+            status: 'unredeemed', expiresAt: claimExpiresAt } });
         process.env.HAPPIER_PROVIDER_OFFERS__CONFIG = JSON.stringify({ v: 1, offers: [{
             pluginId: 'happier.machine.vercel', descriptorId: 'vercel-account', kind: 'promo',
             url: 'https://vercel.com/signup', audience: 'no_connected_account', platformModes: ['web'],
@@ -385,25 +385,57 @@ describe("Account plan state on a real database", () => {
             registerProviderOfferRoutes(app, process.env);
         }, async app => {
             const headers = (id: string) => ({ 'x-test-user-id': id });
-            const plan = async (id: string) => AccountPlanResponseV1Schema.parse((await app.inject({
-                method: 'GET', url: '/v1/account/plan?includeQuota=1', headers: headers(id),
+            const plan = async (id: string, includeQuota = true) => AccountPlanResponseV1Schema.parse((await app.inject({
+                method: 'GET', url: includeQuota ? '/v1/account/plan?includeQuota=1' : '/v1/account/plan', headers: headers(id),
             })).json());
+            const personalPlan = await plan(owner.id);
+            expect(personalPlan.quota?.resets).toMatchObject([{ grantId: ownerGrant.id, amount: 11 }]);
+            const join = () => db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+            const membership = await join();
             const ownerPlan = await plan(owner.id);
             expect(await countActiveTeamSeats(db, team.id)).toBe(1);
             expect(ownerPlan.quota?.live?.connectedMachines).toBe(1);
             const ingress = (snapshot: typeof ownerPlan) => snapshot.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events');
             expect(ingress(ownerPlan)?.limit).toBeGreaterThan(0);
-            expect(ownerPlan.quota?.resets).toMatchObject([{ grantId: ownerGrant.id, amount: 11 }]);
+            expect.soft(ownerPlan.quota?.resets).toEqual([]);
+            expect.soft(ownerPlan.limits.hostedIngressEventsPerMonth).toBe(ingress(ownerPlan)?.baseLimit);
+            expect.soft((await plan(owner.id, false)).limits.hostedIngressEventsPerMonth).toBe(ingress(ownerPlan)?.baseLimit);
             const redeemOwnerGrant = (accountId: string) => app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
                 headers: headers(accountId), payload: { grantId: ownerGrant.id },
             });
             expect((await redeemOwnerGrant(guest.id)).statusCode).toBe(404);
+            const refused = await redeemOwnerGrant(owner.id);
+            expect.soft(refused.statusCode).toBe(409);
+            expect.soft(refused.json()).toEqual({ error: 'reset_meter_team_paid' });
+            expect.soft(await db.usageGrant.findUniqueOrThrow({ where: { id: ownerGrant.id } })).toMatchObject({
+                status: 'unredeemed', expiresAt: claimExpiresAt, period: null, redeemedAt: null, teamId: null,
+            });
+            expect(ingress(await plan(owner.id))).toEqual(ingress(ownerPlan));
+
+            await db.teamMembership.delete({ where: { id: membership.id } });
+            expect((await plan(owner.id)).quota?.resets).toMatchObject([{
+                grantId: ownerGrant.id, claimExpiresAt: claimExpiresAt.toISOString(),
+            }]);
             const ownerRedeemed = await redeemOwnerGrant(owner.id);
-            expect(ownerRedeemed.statusCode, ownerRedeemed.body).toBe(200);
-            expect((await redeemOwnerGrant(owner.id)).json()).toEqual(ownerRedeemed.json());
-            const updatedOwnerPlan = await plan(owner.id);
-            expect(updatedOwnerPlan.quota?.resets).toEqual([]);
-            expect(ingress(updatedOwnerPlan)?.remaining).toBe(ingress(ownerPlan)?.remaining);
+            expect(ownerRedeemed.statusCode).toBe(200);
+            expect(ownerRedeemed.json()).toMatchObject({ amount: 11, meter: 'hosted_ingress_events' });
+            const afterReset = ingress(await plan(owner.id));
+            expect(afterReset).toMatchObject({ granted: 11 });
+            const raisedLimit = afterReset!.baseLimit! + 11;
+            expect(afterReset?.remaining).toBe(raisedLimit);
+            const admit = (requestedEvents: number) => inTx(tx => admitHostedIngressEventInTx(tx, {
+                accountId: owner.id, env: process.env, requestedEvents,
+            }));
+            expect(await admit(raisedLimit)).toMatchObject({ ok: true });
+            expect(await admit(1)).toEqual({ ok: false, error: 'hosted_ingress_events_limit', limit: raisedLimit, current: raisedLimit });
+            expect(ingress(await plan(owner.id))).toMatchObject({ used: raisedLimit, granted: 11, remaining: 0 });
+
+            await join();
+            const replay = await redeemOwnerGrant(owner.id);
+            expect(replay.statusCode).toBe(200);
+            const { amount, meter, period, expiresAt } = ownerRedeemed.json();
+            expect(replay.json()).toMatchObject({ amount, meter, period, expiresAt });
+            expect(ingress(await plan(owner.id))).toEqual(ingress(ownerPlan));
             const guestPlan = await plan(guest.id);
             expect(guestPlan.quota?.resets).toMatchObject([{ grantId: grant.id, amount: 5 }]);
             const offers = await app.inject({ method: 'GET', url: '/v1/provider-offers?region=NL&platformMode=web',

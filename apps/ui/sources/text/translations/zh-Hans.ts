@@ -2030,6 +2030,7 @@ export const zhHans: TranslationStructure = {
             noCharge: '免费',
             use: ({ count }: { count: string }) => `使用重置 · 剩余 ${count}`,
             failed: '重置未生效，因此未被消耗。请重试。',
+            teamPaid: '这项用量由你的团队付费。重置在到期前仍可用于个人用量。',
             pending: '正在等待你批准。批准后重置即生效。',
             openHint: '打开“使用重置”',
             nounInbound: '入站事件',

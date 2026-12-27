@@ -1800,6 +1800,7 @@ export const de: TranslationStructure = {
             noCharge: 'Kostenlos',
             use: ({ count }: { count: string }) => `Reset nutzen · ${count} übrig`,
             failed: 'Der Reset wurde nicht angewendet und daher nicht verbraucht. Versuche es erneut.',
+            teamPaid: 'Dein Team bezahlt diese Nutzung. Du kannst den Reset bis zu seinem Ablauf für deine persönliche Nutzung einsetzen.',
             pending: 'Wartet auf deine Freigabe. Der Reset greift, sobald du ihn freigibst.',
             openHint: 'Öffnet „Reset nutzen“',
             nounInbound: 'eingehenden Ereignisse',

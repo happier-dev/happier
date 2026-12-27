@@ -115,6 +115,7 @@ it('uses Cloud Team catalog limits for members, workspace quotas, and ingress ad
     expect.soft(accountLimits).toMatchObject({
         ok: true, team: { id: team.id }, limits: {
             registeredPersistentMachinesMax: 2 * catalog.registeredPersistentMachinesPerSeat,
+            hostedIngressEventsPerMonth: ingressLimit,
             voiceMinutesPerMonth: catalog.voiceMinutesPerMemberPerMonth,
             includedManagedServers: catalog.includedManagedServers,
         },

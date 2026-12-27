@@ -87,7 +87,10 @@ describe('createExternalMcpServer', () => {
     }
   });
 
-  it('redeems a personal plan reset through the requesting Account Home and preserves its typed refusal', async () => {
+  it.each([
+    [404, 'reset_token_not_found'],
+    [409, 'reset_meter_team_paid'],
+  ])('redeems a personal plan reset through the requesting Account Home and preserves its %s refusal', async (status, error) => {
     const app = fastify();
     const origin = 'http://plan-reset-home.test';
     const restore = installAxiosFastifyAdapter({ app, origin });
@@ -98,7 +101,7 @@ describe('createExternalMcpServer', () => {
     app.post('/v1/account/plan/resets/redeem', async (request, reply) => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       expect(request.body).toEqual(input);
-      if (redeemed) return reply.code(404).send({ error: 'reset_token_not_found' });
+      if (redeemed) return reply.code(status).send({ error });
       redeemed = true;
       return reset;
     });
@@ -123,7 +126,7 @@ describe('createExternalMcpServer', () => {
         return { isError: result.isError ?? false, payload: JSON.parse(result.content[0].text) as unknown };
       };
       expect(await call()).toEqual({ isError: false, payload: reset });
-      expect(await call()).toMatchObject({ isError: true, payload: { errorCode: 'reset_token_not_found' } });
+      expect(await call()).toMatchObject({ isError: true, payload: { errorCode: error } });
     } finally {
       await client.close();
       await mcp.close();

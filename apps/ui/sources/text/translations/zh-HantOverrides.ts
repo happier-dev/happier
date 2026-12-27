@@ -1925,6 +1925,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             noCharge: '免費',
             use: ({ count }: { count: string }) => `使用重設 · 剩餘 ${count}`,
             failed: '重設未生效，因此未被消耗。請再試一次。',
+            teamPaid: '這項用量由你的團隊付費。重設在到期前仍可用於個人用量。',
             pending: '正在等待你核准。核准後重設即生效。',
             openHint: '開啟「使用重設」',
             nounInbound: '傳入事件',

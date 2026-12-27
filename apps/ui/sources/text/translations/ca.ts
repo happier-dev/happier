@@ -1997,6 +1997,7 @@ export const ca: TranslationStructure = {
             noCharge: 'Sense cost',
             use: ({ count }: { count: string }) => `Fer servir un reinici · en queden ${count}`,
             failed: 'El reinici no s’ha aplicat, així que no s’ha gastat. Torna-ho a provar.',
+            teamPaid: 'El teu equip paga aquest ús. Pots fer servir el reinici per a ús personal fins que caduqui.',
             pending: 'Pendent de la teva aprovació. El reinici s’aplica quan l’aprovis.',
             openHint: 'Obre Fer servir un reinici',
             nounInbound: 'esdeveniments entrants',

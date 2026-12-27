@@ -1978,6 +1978,7 @@ export const fr: TranslationStructure = {
             noCharge: 'Sans frais',
             use: ({ count }: { count: string }) => `Utiliser une réinitialisation · ${count} restantes`,
             failed: 'La réinitialisation ne s’est pas appliquée, elle n’a donc pas été dépensée. Réessayez.',
+            teamPaid: 'Ton équipe paie pour cette utilisation. Tu peux utiliser la réinitialisation pour ton usage personnel jusqu’à son expiration.',
             pending: 'En attente de votre approbation. La réinitialisation s’applique dès que vous l’approuvez.',
             openHint: 'Ouvre Utiliser une réinitialisation',
             nounInbound: 'événements entrants',

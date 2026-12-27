@@ -31,6 +31,7 @@ import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
 import { formatUtcUsagePeriod, formatUtcUsageWindow, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
     readHostedUsageGrantAmountsInTx, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
+import { resolveAccountQuotaOwner } from './accountQuotaOwner';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { countTeamRegisteredMachinesInTx, paidTeamGraceCutoff, readAccountEntitlementSqlRowsInTx,
     winningTeamAccountIdsSql } from './accountEntitlementSql';
@@ -198,6 +199,7 @@ function resolveWinningAccountEntitlement(
                 ...teamResolved.limits,
                 concurrentInteractiveRuns: teamPool.limits.concurrentInteractiveRuns,
                 automationConcurrentRuns: teamPool.limits.automationConcurrentRuns,
+                hostedIngressEventsPerMonth: teamPool.limits.hostedIngressEventsPerMonth,
                 ...(registeredMachinePool && { registeredPersistentMachinesMax: registeredMachinePool.limit }),
             },
         } : teamResolved,
@@ -1013,9 +1015,7 @@ export async function admitHostedIngressEventInTx(
     const allowance = resolveAccountAllowances(teamPool?.limits ?? entitlement.resolved.limits,
         { selfHosted: table.plans.size === 0 }).hostedIngressEventsPerMonth;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
-    const owner = teamPool
-        ? { ownerKind: 'team', ownerId: teamPool.teamId } as const
-        : { ownerKind: 'account', ownerId: input.accountId } as const;
+    const owner = resolveAccountQuotaOwner(input.accountId, teamPool?.teamId ?? null, 'hosted_ingress_events');
     const limit = allowance.kind === 'limited' ? allowance.value : 0;
     const usage = await reserveHostedUsageBucketInTx(tx, {
         ...owner, accountId: input.accountId, metric: 'hosted_ingress_events', now, limit,
@@ -1133,8 +1133,7 @@ async function readGrowthUsageOwnerInTx(tx: Tx, accountId: string, teamId: strin
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) return hosted;
     return { ok: true as const, allowance: hosted.allowances[GROWTH_LIMIT_KEY_BY_METRIC[metric]],
-        ownerKind: hosted.teamPool ? 'team' as const : 'account' as const,
-        ownerId: hosted.teamPool?.teamId ?? accountId };
+        ...resolveAccountQuotaOwner(accountId, hosted.teamPool?.teamId ?? null, metric) };
 }
 
 /** Scheduling checks the selected payer's current funded tier without spending a future unit. */

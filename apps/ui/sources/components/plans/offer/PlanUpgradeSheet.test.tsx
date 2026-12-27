@@ -236,6 +236,14 @@ describe('PlanUpgradeSheet', () => {
             expect(screen.getTextContent()).toContain('The reset didn’t apply, so it wasn’t spent. Try again.');
         });
 
+        it('explains why a stale reset offer is refused while the Team pays for the usage', async () => {
+            const { screen, onClose } = await openReset(async () => ({ kind: 'refused', code: 'reset_meter_team_paid' }));
+            await act(async () => { await screen.pressByTestIdAsync('plan-reset-confirm'); });
+            expect(onClose).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).toContain('Your Team pays for this usage.');
+            expect(screen.getTextContent()).toContain('Your reset is still available for personal usage');
+        });
+
         it('stops loading and offers the retry when the reset cannot be asked, and the next press asks again', async () => {
             const onRedeem = vi.fn<(grantId: string) => Promise<PlanResetRedeemOutcome>>()
                 .mockRejectedValueOnce(new Error('Home unreachable'))

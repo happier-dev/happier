@@ -27196,6 +27196,7 @@ const enPlanSurface = {
             noCharge: 'No charge',
             use: ({ count }: { count: string }) => `Use a reset · ${count} left`,
             failed: 'The reset didn’t apply, so it wasn’t spent. Try again.',
+            teamPaid: 'Your Team pays for this usage. Your reset is still available for personal usage until it expires.',
             pending: 'Waiting for your approval. The reset applies once you approve it.',
             openHint: 'Opens Use a reset',
             nounInbound: 'inbound events',

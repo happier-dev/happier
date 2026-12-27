@@ -64,6 +64,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
             response: {
                 200: PlanResetRedeemResultV1Schema,
                 404: z.object({ error: z.literal('reset_token_not_found') }),
+                409: z.object({ error: z.literal('reset_meter_team_paid') }),
                 410: z.object({ error: z.literal('reset_token_expired') }),
                 503: z.object({ error: z.literal('plan_config_unavailable') }),
             },
@@ -79,6 +80,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
         }));
         if (!result.ok) {
             if (result.error === 'plan_config_unavailable') return reply.code(503).send({ error: result.error });
+            if (result.error === 'reset_meter_team_paid') return reply.code(409).send({ error: result.error });
             if (result.error === 'reset_token_expired') return reply.code(410).send({ error: result.error });
             return reply.code(404).send({ error: result.error });
         }

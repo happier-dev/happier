@@ -501,7 +501,9 @@ function PlanResetBody(props: CustomModalInjectedProps & PlanResetInput) {
     try {
       const outcome = await onRedeem(next.grantId);
       if (outcome.kind === 'applied') onClose();
-      else setMessage(outcome.kind === 'approvalPending' ? t('planSurface.reset.pending') : t('planSurface.reset.failed'));
+      else if (outcome.kind === 'approvalPending') setMessage(t('planSurface.reset.pending'));
+      else if (outcome.code === 'reset_meter_team_paid') setMessage(t('planSurface.reset.teamPaid'));
+      else setMessage(t('planSurface.reset.failed'));
     } catch {
       // No answer came back. Asking again is safe: the Home spends a reset once however often it is asked.
       setMessage(t('planSurface.reset.failed'));

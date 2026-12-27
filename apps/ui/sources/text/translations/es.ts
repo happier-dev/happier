@@ -2031,6 +2031,7 @@ export const es: TranslationStructure = {
             noCharge: 'Sin coste',
             use: ({ count }: { count: string }) => `Usar un reinicio · quedan ${count}`,
             failed: 'El reinicio no se aplicó, así que no se gastó. Inténtalo de nuevo.',
+            teamPaid: 'Tu equipo paga por este uso. Puedes usar el reinicio para tu uso personal hasta que caduque.',
             pending: 'Pendiente de tu aprobación. El reinicio se aplica cuando lo apruebes.',
             openHint: 'Abre Usar un reinicio',
             nounInbound: 'eventos entrantes',

@@ -7,7 +7,8 @@ import { voiceMonthlyUsageAccountIdsSql, voiceMonthlyUsedSql } from '@/app/voice
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
 import type { LimitTable } from './accountLimits';
-import { bucketLimit, bucketLimitIsPooledPerSeat, isPersonalAccountQuotaMeter } from './planQuotaSnapshot';
+import { isPersonalAccountQuotaMeter } from './accountQuotaOwner';
+import { bucketLimit, bucketLimitIsPooledPerSeat } from './planQuotaSnapshot';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 

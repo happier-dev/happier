@@ -2066,6 +2066,7 @@ export const pt: TranslationStructure = {
             noCharge: 'Sem custos',
             use: ({ count }: { count: string }) => `Usar uma reposição · restam ${count}`,
             failed: 'A reposição não foi aplicada, por isso não foi gasta. Tente novamente.',
+            teamPaid: 'A tua equipa paga por esta utilização. Podes usar a reposição para uso pessoal até expirar.',
             pending: 'A aguardar a sua aprovação. A reposição aplica-se quando a aprovar.',
             openHint: 'Abre Usar uma reposição',
             nounInbound: 'eventos recebidos',

@@ -2048,6 +2048,7 @@ export const pl: TranslationStructure = {
             noCharge: 'Bez opłat',
             use: ({ count }: { count: string }) => `Użyj resetu · zostało ${count}`,
             failed: 'Reset nie został zastosowany, więc nie został zużyty. Spróbuj ponownie.',
+            teamPaid: 'Twój zespół płaci za to użycie. Reset możesz wykorzystać na użytek osobisty do czasu jego wygaśnięcia.',
             pending: 'Czeka na Twoje zatwierdzenie. Reset zadziała po zatwierdzeniu.',
             openHint: 'Otwiera Użyj resetu',
             nounInbound: 'zdarzenia przychodzące',
