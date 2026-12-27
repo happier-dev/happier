@@ -2,7 +2,7 @@ import { Counter, Histogram } from "prom-client";
 
 import { getOrCreateMetric, register } from "./registry";
 
-type RpcMethodScope = "user" | "session" | "machine";
+export type RpcMethodScope = "user" | "session" | "machine";
 type RpcFailureReason =
     | "forbidden"
     | "internal_error"
@@ -13,16 +13,6 @@ type RpcFailureReason =
     | "request_error"
     | "self_call";
 type RpcLookupResult = "resolved" | "miss";
-
-function classifyRpcMethodScope(method: string): RpcMethodScope {
-    if (method.startsWith("sess_")) {
-        return "session";
-    }
-    if (method.includes(":")) {
-        return "machine";
-    }
-    return "user";
-}
 
 export const rpcRegistrationsCounter = getOrCreateMetric("rpc_registrations_total", () => new Counter({
     name: "rpc_registrations_total",
@@ -158,26 +148,25 @@ const socketClusterFetchFailureHandles: Readonly<Record<"timeout" | "transport" 
     unknown: socketClusterFetchSocketsFailuresCounter.labels("unknown"),
 };
 
-export function recordRpcRegistration(method: string): void {
-    rpcRegistrationHandles[classifyRpcMethodScope(method)].inc();
+export function recordRpcRegistration(scope: RpcMethodScope): void {
+    rpcRegistrationHandles[scope].inc();
 }
 
-export function recordRpcUnregistration(method: string): void {
-    rpcUnregistrationHandles[classifyRpcMethodScope(method)].inc();
+export function recordRpcUnregistration(scope: RpcMethodScope): void {
+    rpcUnregistrationHandles[scope].inc();
 }
 
 export function observeRpcCall(params: Readonly<{
-    method: string;
+    scope: RpcMethodScope;
     durationMs: number;
     result: "ok" | "error";
 }>): void {
-    const scope = classifyRpcMethodScope(params.method);
+    const { scope } = params;
     rpcCallsHandles[scope].inc();
     rpcCallDurationHandles[scope][params.result].observe(params.durationMs / 1000);
 }
 
-export function recordRpcCallFailure(method: string, reason: RpcFailureReason): void {
-    const scope = classifyRpcMethodScope(method);
+export function recordRpcCallFailure(scope: RpcMethodScope, reason: RpcFailureReason): void {
     const key = `${scope}\0${reason}`;
     let handle = rpcCallFailureHandles.get(key);
     if (handle === undefined) {
@@ -190,23 +179,23 @@ export function recordRpcCallFailure(method: string, reason: RpcFailureReason): 
 }
 
 export function observeRpcTargetLookup(params: Readonly<{
-    method: string;
+    scope: RpcMethodScope;
     durationMs: number;
     result: RpcLookupResult;
 }>): void {
-    const scope = classifyRpcMethodScope(params.method);
+    const { scope } = params;
     rpcTargetLookupDurationHandles[scope][params.result].observe(params.durationMs / 1000);
     if (params.result !== "resolved") {
         rpcTargetLookupFailureHandles[scope][params.result].inc();
     }
 }
 
-export function recordRpcMethodNotAvailable(method: string): void {
-    rpcMethodNotAvailableHandles[classifyRpcMethodScope(method)].inc();
+export function recordRpcMethodNotAvailable(scope: RpcMethodScope): void {
+    rpcMethodNotAvailableHandles[scope].inc();
 }
 
-export function recordRpcSelfCallRejection(method: string): void {
-    rpcSelfCallRejectionHandles[classifyRpcMethodScope(method)].inc();
+export function recordRpcSelfCallRejection(scope: RpcMethodScope): void {
+    rpcSelfCallRejectionHandles[scope].inc();
 }
 
 export function recordSocketClusterFetchSockets(params: Readonly<{

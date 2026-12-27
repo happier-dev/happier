@@ -1,3 +1,4 @@
+import * as rpcMetrics from "@/app/monitoring/metrics/index";
 import { createDeferred } from '@/testkit/createDeferred';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -129,8 +130,8 @@ function machineAccountGrantFixture(accountId: string, accessLevel: 'view' | 'ad
     } satisfies MachineAdmissionFacts['grants'][number];
 }
 
-async function retainSessionMachineFixture() {
-    const target = { accountId: 'session-owner', sessionId: 'sess_1', machineId: 'machine-1',
+async function retainSessionMachineFixture(sessionId = 'sess_1') {
+    const target = { accountId: 'session-owner', sessionId, machineId: 'machine-1',
         homeId: `srv_${'a'.repeat(32)}`, installationId: 'installation-1' };
     machineFindFirstMock.mockImplementation(async args =>
         (args as { where: { id: string } }).where.id === target.machineId
@@ -174,18 +175,16 @@ const sessionShareFindUniqueMock = vi.hoisted(() => vi.fn());
 const apiTokenFindUniqueMock = vi.hoisted(() => vi.fn());
 const authorizeSessionFollowSourceKeyPreparationMock = vi.hoisted(() => vi.fn());
 const authorizeSessionFollowSourceKeyPreparerMock = vi.hoisted(() => vi.fn());
-const rpcMetricsMocks = vi.hoisted(() => ({
-    recordRpcRegistration: vi.fn(),
-    recordRpcUnregistration: vi.fn(),
-    observeRpcCall: vi.fn(),
-    recordRpcCallFailure: vi.fn(),
-    observeRpcTargetLookup: vi.fn(),
-    recordRpcMethodNotAvailable: vi.fn(),
-    recordRpcSelfCallRejection: vi.fn(),
-    recordSocketClusterFetchSockets: vi.fn(),
-}));
+const rpcMetricsMocks = vi.mocked(rpcMetrics);
 
-vi.mock("@/app/monitoring/metrics/index", () => rpcMetricsMocks);
+vi.mock("@/app/monitoring/metrics/index", { spy: true });
+
+async function readRpcTotal(name: string, scope: string, labels: Record<string, string> = {}): Promise<number> {
+    const metric = await rpcMetrics.register.getSingleMetric(name)?.get();
+    const sample = metric?.values.find(value => value.labels.scope === scope
+        && Object.entries(labels).every(([key, expected]) => value.labels[key] === expected));
+    return sample?.value ?? 0;
+}
 
 vi.mock("@/storage/db", async () => {
     const { inTxPostgresControlStatementMock } = await import('../../testkit/dbMocks');
@@ -737,6 +736,9 @@ describe("registerSocketRpcHandlers", () => {
                 expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
                     machineAdmission: expect.objectContaining({ actorAccountId: scenario === 'shared-use' ? 'other-user' : 'user-1', machineId: 'machine-1', installationId: 'installation-1' }),
                 }));
+
+                expect(await readRpcTotal("rpc_calls_total", "machine")).toBe(1);
+                expect(await readRpcTotal("rpc_calls_total", "session")).toBe(0);
             } else {
                 expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
                 expect(effect).not.toHaveBeenCalled();
@@ -1939,7 +1941,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: true,
             value: { destinationRuntimeAccountId: "destination-owner" },
         });
-        Object.values(rpcMetricsMocks).forEach((mock) => mock.mockReset());
+        vi.clearAllMocks();
+        rpcMetrics.register.resetMetrics();
     });
 
     it("rejects malformed external Action execution metadata before forwarding the RPC", async () => {
@@ -2107,8 +2110,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect((socket as any).leave).toHaveBeenCalledWith("rpc:user-1:agent.run");
         expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: "agent.run" });
         expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.UNREGISTERED, { method: "agent.run" });
-        expect(rpcMetricsMocks.recordRpcRegistration).toHaveBeenCalledWith("agent.run");
-        expect(rpcMetricsMocks.recordRpcUnregistration).toHaveBeenCalledWith("agent.run");
+        expect(rpcMetricsMocks.recordRpcRegistration).toHaveBeenCalledWith("user");
+        expect(rpcMetricsMocks.recordRpcUnregistration).toHaveBeenCalledWith("user");
     });
 
     it("registers only the exact classified Runner Machine services", async () => {
@@ -2744,6 +2747,9 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
             ok: true,
             result: { type: "success", sessionId: "session-new" },
         });
+
+        expect(await readRpcTotal("rpc_calls_total", "machine")).toBe(1);
+        expect(await readRpcTotal("rpc_calls_total", "session")).toBe(0);
     });
 
     it("refuses a Machine-driving RPC from an unregistered terminal once the person limited a Machine", async () => {
@@ -2934,8 +2940,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD,
         CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD,
     ])("registers and forwards owner presentation custody with a server-minted socket origin: %s", async (rpcMethod) => {
-        const method = `sess_1:${rpcMethod}`;
-        sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow("sess_1"));
+        const method = `cm5bqxqsp0001r0w9an0py3pr:${rpcMethod}`;
+        sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow("cm5bqxqsp0001r0w9an0py3pr"));
         accessKeyFindUniqueMock.mockResolvedValue({ session: { accountId: 'user-1' }, machine: { revokedAt: null, replacedByMachineId: null } });
         const targetEmitWithAck = vi.fn().mockResolvedValue({ status: "accepted" });
         const targetJoin = vi.fn().mockResolvedValue(undefined);
@@ -2944,7 +2950,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             data: {
                 clientType: "session-scoped",
                 sessionScopedBinding: {
-                    sessionId: "sess_1",
+                    sessionId: "cm5bqxqsp0001r0w9an0py3pr",
                     machineId: "machine-1",
                     proof: "machine-access-key",
                 },
@@ -2980,11 +2986,18 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             params: { clientId: "client-1" },
             authorization: {
                 kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.CURRENT_SESSION_PRESENTATION_ORIGIN,
-                sessionId: "sess_1",
+                sessionId: "cm5bqxqsp0001r0w9an0py3pr",
                 accountId: "user-1",
                 connectionId: "owner-ui-connection",
             },
         }));
+
+        await triggerSocketHandler(target, SOCKET_RPC_EVENTS.UNREGISTER, { method });
+
+        expect(await readRpcTotal("rpc_registrations_total", "session")).toBe(1);
+        expect(await readRpcTotal("rpc_calls_total", "session")).toBe(1);
+        expect(await readRpcTotal("rpc_unregistrations_total", "session")).toBe(1);
+        expect(await readRpcTotal("rpc_calls_total", "machine")).toBe(0);
     });
 
     it.each([
@@ -3834,7 +3847,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const homeId = `srv_${'a'.repeat(32)}`;
         const retainedTarget = {
             accountId: 'user-1',
-            sessionId: 'sess_1',
+            sessionId: 'cm5bqxqsp0001r0w9an0py3pr',
             machineId: 'machine-1',
             homeId,
             installationId: 'installation-1',
@@ -3866,7 +3879,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             canApprovePermissions: false,
         }));
         sessionFindUniqueMock.mockResolvedValue({
-            ...createOwnedSessionAccessRow(),
+            ...createOwnedSessionAccessRow(retainedTarget.sessionId),
             active: false,
             archivedAt: null,
             runtimeMachineTarget: retainedTarget,
@@ -3904,7 +3917,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             data: { clientType: 'machine-scoped', machineId: retainedTarget.machineId },
             timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })),
         };
-        const method = `sess_1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`;
+        const method = `cm5bqxqsp0001r0w9an0py3pr:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`;
         const { io } = createTargetRoutingIo({
             [`rpc:${retainedTarget.accountId}:${retainedTarget.machineId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`]: [target],
             [target.id]: [target],
@@ -3928,7 +3941,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         const response = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
             method,
-            params: { artifactId: 'requester-approval', sessionId: 'sess_1', decision: 'approve' },
+            params: { artifactId: 'requester-approval', sessionId: 'cm5bqxqsp0001r0w9an0py3pr', decision: 'approve' },
         }, response);
 
         expect(targetEmitWithAck.mock.calls.length, JSON.stringify(response.mock.calls)).toBeGreaterThan(0);
@@ -3937,10 +3950,14 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             callerAuthority: 'present_user',
             authorization: expect.objectContaining({
                 kind: 'session.permission.respond',
-                sessionId: 'sess_1',
+                sessionId: 'cm5bqxqsp0001r0w9an0py3pr',
                 actor: { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' },
             }),
         }));
+
+        expect(await readRpcTotal("rpc_calls_total", "session")).toBe(1);
+        expect(await readRpcTotal("rpc_target_lookup_duration_seconds", "session", { result: "resolved", le: "+Inf" })).toBe(1);
+        expect(await readRpcTotal("rpc_calls_total", "machine")).toBe(0);
     });
 
     it.each(['viewer', 'automation'])("refuses %s requester approval decisions", async (scenario) => {
@@ -4131,14 +4148,14 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     });
 
     it('never sends an explicitly attached Run read to a Machine with the same id', async () => {
-        await retainSessionMachineFixture();
-        const method = `sess_1:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`;
+        await retainSessionMachineFixture("cm5bqxqsp0001r0w9an0py3pr");
+        const method = `cm5bqxqsp0001r0w9an0py3pr:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`;
         const machineEmit = vi.fn().mockResolvedValue({ ok: true, machine: true });
         const sessionEmit = vi.fn().mockResolvedValue({ ok: true, session: true });
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
             accountId: 'session-owner', installationId: 'machine-installation' });
         const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [
-            { id: 'a-machine', data: { clientType: 'machine-scoped', machineId: 'sess_1' },
+            { id: 'a-machine', data: { clientType: 'machine-scoped', machineId: 'cm5bqxqsp0001r0w9an0py3pr' },
                 timeout: () => ({ emitWithAck: machineEmit }) },
             { id: 'b-session', data: { clientType: 'session-scoped' },
                 timeout: () => ({ emitWithAck: sessionEmit }) },
@@ -4155,10 +4172,14 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(sessionEmit).not.toHaveBeenCalled();
         const admitted = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
-            ...read, authorization: { kind: 'session.write', sessionId: 'sess_1' },
+            ...read, authorization: { kind: 'session.write', sessionId: 'cm5bqxqsp0001r0w9an0py3pr' },
         }, admitted);
         expect(admitted).toHaveBeenCalledWith({ ok: true, result: { ok: true, session: true } });
         expect(machineEmit).not.toHaveBeenCalled();
+
+        expect(await readRpcTotal("rpc_call_failures_total", "session", { reason: "forbidden" })).toBe(1);
+        expect(await readRpcTotal("rpc_call_duration_seconds", "session", { result: "ok", le: "+Inf" })).toBe(1);
+        expect(await readRpcTotal("rpc_calls_total", "machine")).toBe(0);
     });
 
     it("does not forward calls to replaced machine-scoped targets discovered from the RPC room", async () => {
@@ -4234,14 +4255,14 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             error: "RPC method not available",
             errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         });
-        expect(rpcMetricsMocks.recordRpcMethodNotAvailable).toHaveBeenCalledWith("missing-method");
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("missing-method", "method_not_available");
+        expect(rpcMetricsMocks.recordRpcMethodNotAvailable).toHaveBeenCalledWith("user");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("user", "method_not_available");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "missing-method",
+            scope: "user",
             result: "error",
         }));
         expect(rpcMetricsMocks.observeRpcTargetLookup).toHaveBeenCalledWith(expect.objectContaining({
-            method: "missing-method",
+            scope: "user",
             result: "miss",
         }));
     });
@@ -4473,8 +4494,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     });
 
     it("uses a dedicated cluster fetch timeout for session-scoped rpc discovery", async () => {
-        await retainSessionMachineFixture();
-        const method = `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`;
+        await retainSessionMachineFixture("cm5bqxqsp0001r0w9an0py3pr");
+        const method = `cm5bqxqsp0001r0w9an0py3pr:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`;
         const { io, timeout } = createIo({
             targetsByRoom: {
                 [`rpc:session-owner:${method}`]: [],
@@ -4508,6 +4529,10 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             errorCode: 'target_unavailable',
             effectAttempted: false,
         });
+
+        expect(await readRpcTotal("rpc_target_lookup_failures_total", "session", { result: "miss" })).toBe(1);
+        expect(await readRpcTotal("rpc_call_failures_total", "session", { reason: "target_unavailable" })).toBe(1);
+        expect(await readRpcTotal("rpc_target_lookup_failures_total", "machine", { result: "miss" })).toBe(0);
     });
 
     it("rejects session-scoped RPC calls without a machine access-key binding before resolving or forwarding", async () => {
@@ -4552,9 +4577,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             error: "Forbidden",
             errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_1:execution.run.stream.start", "forbidden");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("session", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "sess_1:execution.run.stream.start",
+            scope: "session",
             result: "error",
         }));
     });
@@ -4605,9 +4630,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             error: "Forbidden",
             errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_1:execution.run.stream.start", "forbidden");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("session", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "sess_1:execution.run.stream.start",
+            scope: "session",
             result: "error",
         }));
     });
@@ -4653,9 +4678,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             error: "Forbidden",
             errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_2:execution.run.stream.start", "forbidden");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("session", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "sess_2:execution.run.stream.start",
+            scope: "session",
             result: "error",
         }));
     });
@@ -4696,9 +4721,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             error: "Forbidden",
             errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("agent.run", "forbidden");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("user", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "agent.run",
+            scope: "user",
             result: "error",
         }));
     });
@@ -4733,8 +4758,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
         expect(leave).toHaveBeenCalledWith(`rpc:user-1:sess_1:${SESSION_RPC_METHODS.SESSION_WORK_STATE_GET}`);
         expect(leave).toHaveBeenCalledWith("rpc:user-1:sess_1:execution.run.stream.start");
-        expect(rpcMetricsMocks.recordRpcUnregistration).toHaveBeenCalledWith(`sess_1:${SESSION_RPC_METHODS.SESSION_WORK_STATE_GET}`);
-        expect(rpcMetricsMocks.recordRpcUnregistration).toHaveBeenCalledWith("sess_1:execution.run.stream.start");
+        expect(await readRpcTotal("rpc_unregistrations_total", "session")).toBe(2);
     });
 
     it.each(['usage.sources.discover', 'daemon.connectedServices.pools.selection.get'])(

@@ -1268,6 +1268,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         // The Session no longer runs on this Machine: there is nothing to send.
         if (apiTokenStop && capturedStop?.status === 'rejected') return answerApiTokenStop(apiTokenStop.params, { status: 'not_found' });
         const relay = {
+            scope: apiTokenStop ? 'session' : 'machine',
             io: params.io,
             targetUserId: currentAuthorization.binding.custodianAccountId,
             method: `${machineId}:${apiTokenStop ? RPC_METHODS.STOP_SESSION

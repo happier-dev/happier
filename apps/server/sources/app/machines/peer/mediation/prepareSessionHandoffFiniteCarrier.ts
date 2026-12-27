@@ -31,6 +31,7 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
         && target.data.userId === exporter.custodianAccountId && target.data.machineId === exporter.machineId
         && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === exporter.installationId;
     const response = await eventRouter.forwardServerOwnedRpc({
+        scope: 'machine',
         method: `${exporter.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`,
         targetUserId: exporter.custodianAccountId, callParams: request, machineAdmission: exporter,
         authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN,

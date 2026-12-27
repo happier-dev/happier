@@ -56,6 +56,7 @@ async function forwardTeamControllerArmingKey(input: InstallationCapabilityForwa
         && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === installationId
         && readSocketRegisteredRpcMethods(target)?.includes(input.method) === true;
     const forwarded = await forwardRpcCall({
+        scope: 'machine',
         io: input.io, targetUserId: custodianAccountId, method: input.method, callParams: parsed.data,
         authorization: { kind: 'automation.controllerArmingKey.serverOrigin', scope }, callerAuthority: 'present_user',
         admittedMachineTarget: { machineId, custodianAccountId, installationId, discoverByInstallationRoom: true },
@@ -111,7 +112,7 @@ export async function forwardManagedInstallationResponse(input: InstallationCapa
             && target.data.machineId === controller.machineId
             && target.data.userId === authorization.custodianAccountId
             && readVerifiedMachineSocketInstallationIdFromSocketData(target.data) === controller.installationId;
-        return await forwardRpcCall({ io: input.io, targetUserId: authorization.custodianAccountId, method: input.method,
+        return await forwardRpcCall({ scope: 'machine', io: input.io, targetUserId: authorization.custodianAccountId, method: input.method,
             callParams: { ...parsed.data, params: { ...parsed.data.params, requestId: authorization.purpose.requestId } },
             authorization, timeoutMs: input.timeoutMs, callerSocketId: input.socket.id,
             ...(input.cancellation ? { cancellation: input.cancellation } : {}),

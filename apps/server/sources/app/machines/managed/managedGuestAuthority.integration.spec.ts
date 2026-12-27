@@ -453,7 +453,7 @@ describe('managed guest grants and controller Manage', () => {
                 callerSocket: { data: { clientType: 'user-scoped' } }, callerAuthority: 'present_user', knownSessionSource: false, transferRouting });
             if (!guard) throw new Error('Expected protected Session transfer');
             io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: stranger.id, method }), new Set([receiver.id]));
-            return forwardRpcCall({ io, targetUserId: stranger.id, method, callerSocketId: 'browser', callParams: 'sealed-input', transferRouting, ...guard });
+            return forwardRpcCall({ scope: 'session', io, targetUserId: stranger.id, method, callerSocketId: 'browser', callParams: 'sealed-input', transferRouting, ...guard });
         };
         const app = createAuthenticatedTestApp();
         app.decorate('machineDaemonPresence', createSocketRoomDiscoveryHarness(async () => []));

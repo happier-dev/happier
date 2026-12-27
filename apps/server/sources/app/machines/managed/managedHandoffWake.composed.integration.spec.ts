@@ -436,6 +436,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                 in: vi.fn(() => ({ timeout: vi.fn(() => ({ fetchSockets })), fetchSockets })),
             } as unknown as import('socket.io').Server;
             await expect(forwardRpcCall({
+                scope: 'machine',
                 io: fakeIo,
                 targetUserId: owner.id,
                 method: `${guest.machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`,

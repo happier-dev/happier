@@ -68,7 +68,7 @@ describe('Session attachment execution custody (real SQLite)', () => {
                 callerAuthority: 'present_user', knownSessionSource: false, transferRouting });
             if (!guard) throw new Error('Expected protected Session RPC');
             io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: requester.id, method }), new Set([target.id]));
-            return forwardRpcCall({ io, targetUserId: requester.id, method,
+            return forwardRpcCall({ scope: 'session', io, targetUserId: requester.id, method,
                 callerSocketId: 'browser', callParams: 'sealed-attachment-input', transferRouting, ...guard });
         };
         try {
@@ -186,7 +186,7 @@ describe('Session attachment execution custody (real SQLite)', () => {
                 callerAuthority: 'present_user', knownSessionSource: false });
             if (!ownerGuard) throw new Error('Expected protected owner upload');
             io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: custodian.id, method: ownerMethod }), new Set([target.id]));
-            expect(await forwardRpcCall({ io, targetUserId: custodian.id, method: ownerMethod,
+            expect(await forwardRpcCall({ scope: 'session', io, targetUserId: custodian.id, method: ownerMethod,
                 callerSocketId: 'owner-browser', callParams: 'sealed-owner-attachment-input', ...ownerGuard }))
                 .toMatchObject({ ok: true, result: 'native-session-attachment-result' });
         } finally { io.sockets.sockets.clear(); }

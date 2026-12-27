@@ -64,7 +64,7 @@ describe('RPC target revalidation across real Redis adapters', () => {
             : createProtectedRawSessionTargetGuard({ method, actorAccountId: userId, targetUserId: userId,
                 callerSocket: caller.socket, callerAuthority: 'present_user', knownSessionSource: false })?.targetGuard;
         if (!targetGuard) throw new Error('Expected the protected method to have a target guard');
-        const forward = () => forwardRpcCall({ io: source!.io, targetUserId: userId, method,
+        const forward = () => forwardRpcCall({ scope: kind === 'approval' ? 'user' : 'session', io: source!.io, targetUserId: userId, method,
             callParams: {}, callerSocketId: caller.socket.id,
             ...(kind === 'approval' ? { answeringClient: { requireSingle: true } } : {}),
             targetGuard,

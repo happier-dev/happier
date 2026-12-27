@@ -38,6 +38,7 @@ export function createAutomationReplyHandoffDaemonDispatcher(params: Readonly<{
         let forwarded: RpcForwardResult;
         try {
             forwarded = await forwardRpc({
+                scope: 'machine',
                 io: params.io,
                 targetUserId: request.data.target.accountId,
                 method: `${request.data.target.machineId}:${AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1}`,

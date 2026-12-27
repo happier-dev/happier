@@ -152,11 +152,11 @@ describe("createServerRpcForwarder", () => {
             result: "ok",
         }));
         expect(rpcMetricsMocks.observeRpcTargetLookup).toHaveBeenCalledWith(expect.objectContaining({
-            method: "agent.run",
+            scope: "user",
             result: "resolved",
         }));
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "agent.run",
+            scope: "user",
             result: "ok",
         }));
     });
@@ -180,14 +180,14 @@ describe("createServerRpcForwarder", () => {
             error: "RPC method not available",
             errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
         });
-        expect(rpcMetricsMocks.recordRpcMethodNotAvailable).toHaveBeenCalledWith("missing-method");
-        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("missing-method", "method_not_available");
+        expect(rpcMetricsMocks.recordRpcMethodNotAvailable).toHaveBeenCalledWith("user");
+        expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("user", "method_not_available");
         expect(rpcMetricsMocks.observeRpcTargetLookup).toHaveBeenCalledWith(expect.objectContaining({
-            method: "missing-method",
+            scope: "user",
             result: "miss",
         }));
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
-            method: "missing-method",
+            scope: "user",
             result: "error",
         }));
     });
@@ -216,7 +216,7 @@ describe("createServerRpcForwarder", () => {
             reason: "unknown",
         }));
         expect(rpcMetricsMocks.observeRpcTargetLookup).toHaveBeenCalledWith(expect.objectContaining({
-            method: "agent.run",
+            scope: "user",
             result: "miss",
         }));
     });

@@ -258,7 +258,7 @@ describe("rpcHandler redis adapter integration", () => {
             return result;
         });
         const cancel = new AbortController();
-        const pending = forwardRpcCall({ io: cluster.ioA, targetUserId: USER_ID, method, callParams: { probe: 'arrival' },
+        const pending = forwardRpcCall({ scope: 'user', io: cluster.ioA, targetUserId: USER_ID, method, callParams: { probe: 'arrival' },
             answeringClient: { requireSingle: true },
             callerLifetime: { signal: cancel.signal, isCurrent: async () => true },
         });
@@ -302,6 +302,7 @@ describe("rpcHandler redis adapter integration", () => {
             const held = census === 'incomplete' ? holdRedisAdapterDiscoveryRequests(remote.io) : undefined;
             try {
                 const call = (includeCandidates: boolean) => forwardRpcCall({
+                    scope: 'machine',
                     io: local.io, targetUserId: USER_ID, method, callParams: {}, allowCallerTarget: true,
                     callerSocketId: current.id, answeringClient: { clientId: current.id, requireSingle: true,
                         ...(includeCandidates ? { includeCandidates: true } : {}) },
@@ -347,7 +348,7 @@ describe("rpcHandler redis adapter integration", () => {
             const registered = waitForEvent(listener, SOCKET_RPC_EVENTS.REGISTERED);
             listener.emit(SOCKET_RPC_EVENTS.REGISTER, { method });
             await registered;
-            const call = () => forwardRpcCall({ io: source.io, targetUserId: USER_ID, callerSocketId: caller.id,
+            const call = () => forwardRpcCall({ scope: 'user', io: source.io, targetUserId: USER_ID, callerSocketId: caller.id,
                 method, callParams: {}, answeringClient: { requireSingle: true } });
             const response = await call();
             expect(response).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,

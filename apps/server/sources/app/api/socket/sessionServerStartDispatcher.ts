@@ -185,6 +185,7 @@ export function createSessionServerStartDaemonDispatcher(params: Readonly<{
         let forwarded: RpcForwardResult;
         try {
             forwarded = await forwardRpc({
+                scope: 'machine',
                 io: params.io,
                 targetUserId: request.target.accountId,
                 method: `${request.target.machineId}:${SESSION_SERVER_START_DAEMON_RPC_METHOD_V1}`,

@@ -75,7 +75,7 @@ describe('CLI Run observation across target reconnect', () => {
         const original = await target();
         const relay = (socket: Socket) => socket.on(SOCKET_RPC_EVENTS.CALL,
             async (request: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
-                ack(await forwardRpcCall({ io: source.io, targetUserId: 'account-one', method: request.method,
+                ack(await forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method: request.method,
                     callParams: request.params, callerSocketId: socket.id, timeoutMs: request.timeoutMs }));
             });
         source.io.on('connection', relay);

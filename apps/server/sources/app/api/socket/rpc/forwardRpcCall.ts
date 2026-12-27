@@ -40,6 +40,7 @@ import {
     recordRpcCallFailure,
     recordRpcMethodNotAvailable,
     recordRpcSelfCallRejection,
+    type RpcMethodScope,
 } from "@/app/monitoring/metrics/index";
 import {
     buildAccountStoredContentSocketUpgradeError,
@@ -91,16 +92,16 @@ export type RpcForwardResult =
     | Readonly<{ ok: false } & AnyClientUpgradeRequiredV1>;
 
 function recordMethodUnavailable(params: Readonly<{
-    method: string;
+    scope: RpcMethodScope;
     callStartedAt: number;
     targetUnavailable?: boolean;
     methodNotFound?: boolean;
     machineAvailabilityDiagnostic?: MachineAvailabilityDiagnosticV1;
 }>): Extract<RpcForwardResult, { ok: false; error: string }> {
-    recordRpcMethodNotAvailable(params.method);
-    recordRpcCallFailure(params.method, params.targetUnavailable ? "target_unavailable" : params.methodNotFound ? "method_not_found" : "method_not_available");
+    recordRpcMethodNotAvailable(params.scope);
+    recordRpcCallFailure(params.scope, params.targetUnavailable ? "target_unavailable" : params.methodNotFound ? "method_not_found" : "method_not_available");
     observeRpcCall({
-        method: params.method,
+        scope: params.scope,
         durationMs: Date.now() - params.callStartedAt,
         result: "error",
     });
@@ -228,6 +229,7 @@ function projectSocketRpcMachineAdmissionContext(
 async function executeRpcForwardCall(params: Readonly<{
     io: Server;
     targetUserId: string;
+    scope: RpcMethodScope;
     method: string;
     callParams: unknown;
     /** Existing Machine registration carrying an unchanged Session-bound encrypted decision. */
@@ -354,23 +356,23 @@ async function executeRpcForwardCall(params: Readonly<{
         durationMs: Date.now() - lookupStartedAt,
     }, 'RPC target lookup completed');
     observeRpcTargetLookup({
-        method: params.method,
+        scope: params.scope,
         durationMs: Date.now() - lookupStartedAt,
         result: selection.type === "not-available" ? "miss" : "resolved",
     });
 
     if (selection.type === 'ambiguous') {
-        recordRpcCallFailure(params.method, 'request_error');
-        observeRpcCall({ method: params.method, durationMs: Date.now() - callStartedAt, result: 'error' });
+        recordRpcCallFailure(params.scope, 'request_error');
+        observeRpcCall({ scope: params.scope, durationMs: Date.now() - callStartedAt, result: 'error' });
         return { ok: false, error: 'Pass clientId to choose an exact answering client', errorCode: RPC_ERROR_CODES.CLIENT_AMBIGUOUS,
             answeringClients: selection.clients };
     }
 
     if (selection.type === "self-call") {
-        recordRpcSelfCallRejection(params.method);
-        recordRpcCallFailure(params.method, "self_call");
+        recordRpcSelfCallRejection(params.scope);
+        recordRpcCallFailure(params.scope, "self_call");
         observeRpcCall({
-            method: params.method,
+            scope: params.scope,
             durationMs: Date.now() - callStartedAt,
             result: "error",
         });
@@ -386,8 +388,8 @@ async function executeRpcForwardCall(params: Readonly<{
             return { ok: false, error: 'operation has timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE };
         }
         if (discoveryFailure) {
-            recordRpcCallFailure(params.method, 'request_error');
-            observeRpcCall({ method: params.method, durationMs: Date.now() - callStartedAt, result: 'error' });
+            recordRpcCallFailure(params.scope, 'request_error');
+            observeRpcCall({ scope: params.scope, durationMs: Date.now() - callStartedAt, result: 'error' });
             return { ok: false, error: 'RPC target discovery unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
                 failureCause: discoveryFailure };
         }
@@ -422,7 +424,7 @@ async function executeRpcForwardCall(params: Readonly<{
             && await isSessionRunnerAbsent({ io: params.io, userId: params.targetUserId,
                 sessionId: params.method.slice(0, separator), fetchTimeoutMs: resolveRpcClusterFetchTimeoutMs(params.method) });
         const unavailable = recordMethodUnavailable({
-            method: params.method,
+            scope: params.scope,
             callStartedAt,
             targetUnavailable: params.isTargetUnavailable ? await params.isTargetUnavailable() : presence === 'disconnected',
             ...((params.admittedMachineTarget || machineAdmission) && presence === 'disconnected'
@@ -456,7 +458,7 @@ async function executeRpcForwardCall(params: Readonly<{
     if (exactTarget && (targetClientType !== 'machine-scoped'
         || targetMachineId !== exactTarget.machineId || params.targetUserId !== exactTarget.custodianAccountId
         || readVerifiedMachineSocketInstallationIdFromSocketData(targetData) !== exactTarget.installationId)) {
-        return recordMethodUnavailable({ method: params.method, callStartedAt });
+        return recordMethodUnavailable({ scope: params.scope, callStartedAt });
     }
     const admittedTargetEncryptionMode = admittedTarget?.encryptionMode
         ?? (params.admittedMachineTarget?.encryptionMode !== undefined
@@ -479,7 +481,7 @@ async function executeRpcForwardCall(params: Readonly<{
         });
         if (admittedTargetEncryptionMode === undefined && classifyMachineAvailabilityState(machine) !== "available") {
             return recordMethodUnavailable({
-                method: params.method,
+                scope: params.scope,
                 callStartedAt,
                 targetUnavailable: true,
             });
@@ -502,9 +504,9 @@ async function executeRpcForwardCall(params: Readonly<{
                         ? targetCompatibility
                         : null;
             if (blockingCompatibility) {
-                recordRpcCallFailure(params.method, "request_error");
+                recordRpcCallFailure(params.scope, "request_error");
                 observeRpcCall({
-                    method: params.method,
+                    scope: params.scope,
                     durationMs: Date.now() - callStartedAt,
                     result: "error",
                 });
@@ -661,9 +663,9 @@ async function executeRpcForwardCall(params: Readonly<{
             // The guard proved a typed refusal, not an absent target: answer with
             // its exact envelope so the caller keeps the stated recovery.
             if (requestSubmitted) params.onSubmittedUnknown?.();
-            recordRpcCallFailure(params.method, "forbidden");
+            recordRpcCallFailure(params.scope, "forbidden");
             observeRpcCall({
-                method: params.method,
+                scope: params.scope,
                 durationMs: Date.now() - callStartedAt,
                 result: "error",
             });
@@ -672,16 +674,16 @@ async function executeRpcForwardCall(params: Readonly<{
         if (guarded.status === "unavailable") {
             if (requestSubmitted) {
                 params.onSubmittedUnknown?.();
-                recordRpcCallFailure(params.method, "request_error");
+                recordRpcCallFailure(params.scope, "request_error");
                 observeRpcCall({
-                    method: params.method,
+                    scope: params.scope,
                     durationMs: Date.now() - callStartedAt,
                     result: "error",
                 });
                 return { ok: false, error: "RPC target changed after request submission", errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
             }
             return recordMethodUnavailable({
-                method: params.method,
+                scope: params.scope,
                 callStartedAt,
             });
         }
@@ -694,7 +696,7 @@ async function executeRpcForwardCall(params: Readonly<{
             && targetMachineId === params.authorization.machineId
             ? readVerifiedMachineSocketInstallationIdFromSocketData(targetData) : null;
         observeRpcCall({
-            method: params.method,
+            scope: params.scope,
             durationMs: Date.now() - callStartedAt,
             result: "ok",
         });
@@ -714,9 +716,9 @@ async function executeRpcForwardCall(params: Readonly<{
             && !params.cancellation?.signal.aborted
             && error instanceof Error && 'code' in error && error.code === 'SOCKET_DISCONNECTED') throw error;
         if (requestSubmitted) params.onSubmittedUnknown?.();
-        recordRpcCallFailure(params.method, "request_error");
+        recordRpcCallFailure(params.scope, "request_error");
         observeRpcCall({
-            method: params.method,
+            scope: params.scope,
             durationMs: Date.now() - callStartedAt,
             result: "error",
         });

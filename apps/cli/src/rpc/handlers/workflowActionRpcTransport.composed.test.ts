@@ -60,6 +60,7 @@ vi.mock('../../../../server/sources/storage/db', () => ({ db: {
 } }));
 const forwardingModulePath = '../../../../server/sources/app/api/socket/rpc/forwardRpcCall';
 const { forwardRpcCall }: { forwardRpcCall: (params: Readonly<{
+    scope: 'machine';
     io: Server; targetUserId: string; method: string; callParams: unknown; timeoutMs?: number | null; callerAuthority: 'present_user';
 }>) => Promise<unknown> } = await import(forwardingModulePath);
 const temporaryDirectories: string[] = [];
@@ -338,7 +339,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
                 transport: async request => callSocketRpc({
                     socket: { connected: true, emit: () => {}, emitWithAck: async (_event, payload) => {
                         const call = payload as SocketRpcRequestPayload;
-                        return forwardRpcCall({ io: sockets, targetUserId: 'account-1', method: call.method,
+                        return forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1', method: call.method,
                             callParams: call.params, timeoutMs: call.timeoutMs, callerAuthority: 'present_user' });
                     } },
                     target: { kind: 'machine', id: request.machineId }, method: request.method,
@@ -575,7 +576,7 @@ describe('UI Workflow targeted Action RPC boundary', () => {
                     socket: { connected: true, emit: () => {}, emitWithAck: async (_event, payload) => {
                         // This network fixture receives callSocketRpc's actual wire payload.
                         const call = payload as SocketRpcRequestPayload;
-                        return await forwardRpcCall({ io: sockets, targetUserId: 'account-1',
+                        return await forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1',
                             method: call.method, callParams: call.params, timeoutMs: call.timeoutMs,
                             callerAuthority: 'present_user' });
                     } },

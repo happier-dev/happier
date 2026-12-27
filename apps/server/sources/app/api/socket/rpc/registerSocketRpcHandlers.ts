@@ -88,7 +88,7 @@ import {
     type WorkspaceSyncTargetRoutingV1,
 } from "@happier-dev/protocol/socketRpc";
 
-import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcUnregistration } from "@/app/monitoring/metrics/index";
+import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcUnregistration, type RpcMethodScope } from "@/app/monitoring/metrics/index";
 import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { mintAdmittedFiniteTransferCarrier } from '@/app/machines/peer/mediation/mintAdmittedFiniteTransferCarrier';
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
@@ -913,6 +913,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
     }>>();
     let disconnected = false;
 
+    const registrationScope = (method: string): RpcMethodScope => {
+        if (!method.includes(':')) return 'user';
+        const clientType = readSocketClientType(params.socket);
+        if (clientType === 'session-scoped') return 'session';
+        return clientType === 'machine-scoped' ? 'machine' : 'user';
+    };
+
     const retireMachineAvailabilityIfUnused = async (machineId: string): Promise<void> => {
         const stillOwnsAvailability = () => {
             for (const method of ownedMethods) {
@@ -932,6 +939,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         binding: Readonly<{ ownerAccountId: string; clientId: string }>,
     ): Promise<void> => {
         await forwardRpcCall({
+            scope: 'session',
             io: params.io,
             targetUserId: binding.ownerAccountId,
             method: `${sessionId}:${CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD}`,
@@ -1112,7 +1120,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     return;
                 }
             }
-            recordRpcRegistration(method);
+            recordRpcRegistration(registrationScope(method));
             reportRegistered(method);
             if (managedPluginWebhook && becameAvailable && machineScopedSocketMachineId) {
                 const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
@@ -1266,7 +1274,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 } else {
                     const availability = parseMachineScopedRpcMethod(method);
                     if (availability) await retireMachineAvailabilityIfUnused(availability.machineId);
-                    recordRpcUnregistration(method);
+                    recordRpcUnregistration(registrationScope(method));
                     await emitMachineScopedRpcUnregisteredWhenUnavailable({
                         userId: params.userId,
                         io: params.io,
@@ -1301,6 +1309,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 ? incomingTraceId : `sha256:${createHash('sha256').update(incomingTraceId).digest('hex')}`;
         let targetTraceId: string | undefined;
         let method: string | null = null;
+        let scope: RpcMethodScope = 'user';
         let callerRequestId: string | undefined;
         let cancellation: ActiveSocketRpcCancellation | undefined;
         let cancellationKey: string | undefined;
@@ -1831,6 +1840,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const machineSessionDelete = detachedMachine
                 && methodSessionAuthorization?.method === SESSION_RPC_METHODS.SESSION_DELETE
                 && rawSessionAuthorization !== undefined;
+            const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
+                ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
+                : detachedMachine ? null : methodSessionAuthorization;
+            const admitsSession = sessionAuthorization
+                && (sessionAuthorization.optionalSessionScope !== true || rawSessionAuthorization !== undefined);
+            scope = rawSeparator <= 0 ? 'user'
+                : sessionBrowserAuthorization || admitsSession ? 'session' : 'machine';
             if (detachedMachine) {
                 if (detachedMachine.kind === 'ephemeral_session_runner'
                     || rawSessionAuthorization !== undefined && !machineSessionDelete) {
@@ -1931,9 +1947,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
 
             if (isReservedServerOriginRpcMethod(method)) {
-                recordRpcCallFailure(method, "forbidden");
+                recordRpcCallFailure(scope, "forbidden");
                 observeRpcCall({
-                    method,
+                    scope,
                     durationMs: Date.now() - startedAt,
                     result: "error",
                 });
@@ -1942,9 +1958,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
 
             if (!viewer && !await canCallSessionScopedRpcMethod({ socket: params.socket, accountId: actorAccountId, method })) {
-                recordRpcCallFailure(method, "forbidden");
+                recordRpcCallFailure(scope, "forbidden");
                 observeRpcCall({
-                    method,
+                    scope,
                     durationMs: Date.now() - startedAt,
                     result: "error",
                 });
@@ -1991,9 +2007,6 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
 
-            const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
-                ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
-                : detachedMachine ? null : methodSessionAuthorization;
             let attachedWorkAdmission: SocketRpcMachineAdmissionContextV1 | undefined;
             let attachedWorkSessionId: string | undefined;
             const isScmWorkEvidenceBatch = method === RPC_METHODS.SCM_WORK_EVIDENCE_READ
@@ -2016,8 +2029,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     }),
                 );
                 authorization = { kind: 'scm.workEvidence.admitted', admissions };
-            } else if (sessionAuthorization
-                && (sessionAuthorization.optionalSessionScope !== true || rawSessionAuthorization !== undefined)) {
+            } else if (admitsSession) {
                 const separatorIndex = method.lastIndexOf(":");
                 const rawAuthorization = rawInboundAuthorization;
                 const suppliedAuthorization = parsedInboundAuthorization;
@@ -2047,9 +2059,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         )
                     )
                 ) {
-                    recordRpcCallFailure(method, "forbidden");
+                    recordRpcCallFailure(scope, "forbidden");
                     observeRpcCall({
-                        method,
+                        scope,
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
@@ -2067,9 +2079,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     io: params.io, presence: params.sessionPublisherPresence,
                 });
                 if (decision.status !== 'allowed') {
-                    recordRpcCallFailure(method, "forbidden");
+                    recordRpcCallFailure(scope, "forbidden");
                     observeRpcCall({
-                        method,
+                        scope,
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
@@ -2095,7 +2107,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         }) ?? { status: 'unavailable', code: 'target_unavailable' } as const
                         : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
                     observeRpcCall({
-                        method, durationMs: Date.now() - startedAt, result: 'ok',
+                        scope, durationMs: Date.now() - startedAt, result: 'ok',
                     });
                     callback?.({ ok: true, result });
                     return;
@@ -2787,6 +2799,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const forwarded = await forwardRpcCall({
                 io: params.io,
                 targetUserId,
+                scope,
                 method,
                 ...(diagnosticOnly && targetTraceId ? { traceId: targetTraceId } : {}),
                 callParams,
@@ -2993,9 +3006,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             if (method) {
-                recordRpcCallFailure(method, "internal_error");
+                recordRpcCallFailure(scope, "internal_error");
                 observeRpcCall({
-                    method,
+                    scope,
                     durationMs: Date.now() - startedAt,
                     result: "error",
                 });
@@ -3058,7 +3071,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
         const availabilityRooms = new Set<string>();
         for (const method of methods) {
-            recordRpcUnregistration(method);
+            recordRpcUnregistration(registrationScope(method));
             const availability = parseMachineScopedRpcMethod(method);
             if (availability) {
                 availabilityRooms.add(buildMachineRpcAvailabilityRoom({

@@ -58,7 +58,7 @@ describe('forwardRpcCall', () => {
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets, timeout: () => ({ fetchSockets }) } as unknown as ReturnType<Server['in']>);
         vi.mocked(log).mockClear();
         try {
-            const response = await forwardRpcCall({ io, targetUserId: 'user',
+            const response = await forwardRpcCall({ scope: 'session', io, targetUserId: 'user',
                 method: `diagnostic-session:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`, callParams: {}, traceId: 'diagnostic-request' });
             expect(JSON.parse(JSON.stringify(response))).toEqual({ ok: false, error: 'private RPC boundary failure' });
             const failures = vi.mocked(log).mock.calls.filter(([data]) => data.event === 'rpc-failed');
@@ -123,7 +123,7 @@ describe('forwardRpcCall', () => {
         const io = new Server();
         const method = `private-session:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`;
         vi.mocked(log).mockClear();
-        const response = await forwardRpcCall({ io, targetUserId: 'user', method,
+        const response = await forwardRpcCall({ scope: 'session', io, targetUserId: 'user', method,
             traceId: 'private-token/path', callParams: { token: 'never-log-secret' } });
         expect(response).toMatchObject({ ok: false });
         const failures = vi.mocked(log).mock.calls.filter(([metadata]) =>
@@ -159,7 +159,7 @@ describe('forwardRpcCall', () => {
         io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: 'user-1', method }), new Set([target.id]));
         vi.mocked(log).mockClear();
         try {
-            const input = { io, targetUserId: 'user-1', method,
+            const input = { scope: 'machine' as const, io, targetUserId: 'user-1', method,
                 callerSocketId: 'browser-namespace', callParams: { secret: 'private-request-content' },
                 outerRequestId, operationId,
                 ...(cancellable
@@ -209,7 +209,7 @@ describe('forwardRpcCall', () => {
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets } as unknown as ReturnType<Server['in']>);
         vi.mocked(log).mockClear();
         try {
-            await expect(forwardRpcCall({ io, targetUserId: 'user-1', method: 'unscoped-read', callParams: {},
+            await expect(forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method: 'unscoped-read', callParams: {},
                 callerSocketId: 'browser-namespace', cancellation: { targetRequestId: 'relay-trace-2',
                     signal: new AbortController().signal, onTargetSelected() {} } })).resolves.toMatchObject({
                 ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE',
@@ -238,7 +238,7 @@ describe('forwardRpcCall', () => {
         const fetchSockets = vi.fn().mockRejectedValueOnce(new Error('cluster unavailable')).mockResolvedValue([target]);
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets, timeout: () => ({ fetchSockets }) } as unknown as ReturnType<Server['in']>);
         try {
-            const result = forwardRpcCall({ io, targetUserId: 'user-1', method: 'machine-1:read', callParams: {} });
+            const result = forwardRpcCall({ scope: 'machine', io, targetUserId: 'user-1', method: 'machine-1:read', callParams: {} });
             await vi.advanceTimersByTimeAsync(0);
             io.sockets.adapter.emit('join-room', buildRpcMethodRoom({ userId: 'user-1', method: 'machine-1:read' }), target.id);
             await expect(result).resolves.toMatchObject({ ok: true, result: 'recovered-result' });
@@ -251,7 +251,7 @@ describe('forwardRpcCall', () => {
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets } as unknown as ReturnType<Server['in']>);
         try {
             for (const answeringClient of [undefined, { clientId: 'exact-app' }]) {
-                expect(await forwardRpcCall({ io, targetUserId: 'user-1', method: 'unscoped-read',
+                expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method: 'unscoped-read',
                     callParams: {}, answeringClient })).toMatchObject({ ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
             }
         } finally { vi.restoreAllMocks(); }
@@ -269,19 +269,19 @@ describe('forwardRpcCall', () => {
         const fetchSockets = vi.fn().mockRejectedValue(new Error('cluster unavailable'));
         vi.spyOn(io, 'in').mockReturnValue({ fetchSockets } as unknown as ReturnType<Server['in']>);
         try {
-            expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {} }))
+            expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method, callParams: {} }))
                 .toMatchObject({ ok: true, result: 'local-result' });
             expect(fetchSockets).not.toHaveBeenCalled();
-            expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {},
+            expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method, callParams: {},
                 answeringClient: { requireSingle: true } })).toMatchObject({ ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
-            expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {},
+            expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method, callParams: {},
                 callerSocketId: target.id })).toMatchObject({ ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
-            expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {},
+            expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method, callParams: {},
                 answeringClient: { clientId: 'other-app' } })).toMatchObject({ ok: false, errorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
             expect(emitWithAck).toHaveBeenCalledOnce();
             Object.assign(target.data, { clientType: 'machine-scoped', machineId: 'revoked-machine' });
             machineFindFirstMock.mockResolvedValue({ revokedAt: new Date(), replacedByMachineId: null });
-            expect(await forwardRpcCall({ io, targetUserId: 'user-1', method, callParams: {} }))
+            expect(await forwardRpcCall({ scope: 'user', io, targetUserId: 'user-1', method, callParams: {} }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false });
             expect(emitWithAck).toHaveBeenCalledOnce();
         } finally { io.sockets.sockets.clear(); vi.restoreAllMocks(); }
@@ -307,7 +307,7 @@ describe('forwardRpcCall', () => {
             const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({
                 fetchSockets: async () => targets, timeout: () => ({ fetchSockets: async () => targets }),
             }) } as unknown as Server;
-            const result = await forwardRpcCall({ io, targetUserId: 'user-1',
+            const result = await forwardRpcCall({ scope: 'session', io, targetUserId: 'user-1',
                 method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`, callParams: 'sealed-action',
                 answeringClient: { requireSingle: true, sessionId: 'session-a' } });
             if (scenario === 'no-holder') {
@@ -325,7 +325,7 @@ describe('forwardRpcCall', () => {
         const targets = ['app-a', 'app-b'].map(id => ({ id, data: { clientType: 'user-scoped', rpcDeviceLabel: id === 'app-a' ? 'My phone' : null }, timeout: () => ({ emitWithAck }) }));
         const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({ fetchSockets: async () => targets,
             timeout: () => ({ fetchSockets: async () => targets }) }) } as unknown as Server;
-        const args = { io, targetUserId: 'user-1', method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`,
+        const args = { scope: 'user' as const, io, targetUserId: 'user-1', method: `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`,
             callParams: 'sealed-action', answeringClient: { requireSingle: true as const } };
         expect(await forwardRpcCall(args)).toMatchObject({ ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS',
             answeringClients: [{ id: 'app-a', deviceLabel: 'My phone' }, { id: 'app-b', deviceLabel: null }] });
@@ -355,7 +355,7 @@ describe('forwardRpcCall', () => {
                 fetchSockets: () => fetchSockets(room) }) } as unknown as Server;
             if (state === 'session') machineFindFirstMock.mockResolvedValue(null);
             if (state === 'revoked') machineFindFirstMock.mockResolvedValue({ revokedAt: new Date(), replacedByMachineId: null });
-            const result = await forwardRpcCall({ io, targetUserId: 'user-1',
+            const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: 'user-1',
                 method: `machine-1:${RPC_METHODS.SESSION_AGENT_TRANSITION}`, callParams: {} });
             expect(result).toMatchObject({ ok: false, errorCode: state === 'absent' || state === 'other-machine' || state === 'revoked'
                 ? 'target_unavailable' : state === 'connected' ? RPC_ERROR_CODES.METHOD_NOT_FOUND
@@ -368,7 +368,7 @@ describe('forwardRpcCall', () => {
         const target = { id: 'receiver', data: { clientType: 'session-scoped' }, timeout: () => ({ emitWithAck }) };
         const fetchSockets = vi.fn().mockResolvedValue([target]);
         const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({ timeout: () => ({ fetchSockets }), fetchSockets }) } as unknown as Server;
-        const result = await forwardRpcCall({ io, targetUserId: 'user-1',
+        const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: 'user-1',
             method: 'machine-1:daemon.approval.request.secretContinue.v1', callParams: { value: secret } });
         expect(JSON.stringify(result)).not.toContain(secret);
         expect(result).toEqual({ ok: false, error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
@@ -409,6 +409,7 @@ describe('forwardRpcCall', () => {
             } as unknown as ReturnType<Server['in']>);
             let settled = false;
             const forwarded = forwardRpcCall({
+                scope: 'machine',
                 io,
                 targetUserId: 'user-one',
                 method: `machine-one:${method}`,
@@ -451,6 +452,7 @@ describe('forwardRpcCall', () => {
         const method = `machine-1:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`;
 
         await expect(forwardRpcCall({
+            scope: 'machine',
             io,
             targetUserId: 'user-1',
             method,
@@ -475,6 +477,7 @@ describe('forwardRpcCall', () => {
         const fetchSockets = vi.fn().mockResolvedValue([target]);
         const io = { sockets: { sockets: new Map(), adapter: { rooms: new Map() } }, in: () => ({ timeout: () => ({ fetchSockets }), fetchSockets }) } as unknown as Server;
         await expect(forwardRpcCall({
+            scope: 'session',
             io,
             targetUserId: 'user-1',
             method: 'session-1:permission',
@@ -485,7 +488,7 @@ describe('forwardRpcCall', () => {
             callerAuthority: 'account_automation',
             params: { callerAuthority: 'present_user', approved: true },
         }));
-        await forwardRpcCall({ io, targetUserId: 'user-1', method: 'session-1:permission', callParams: {},
+        await forwardRpcCall({ scope: 'session', io, targetUserId: 'user-1', method: 'session-1:permission', callParams: {},
             callerSocket: { data: { authAuthority: 'present_user' } } });
         expect(emitWithAck).toHaveBeenLastCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({ callerAuthority: 'present_user' }));
     });
@@ -547,6 +550,7 @@ describe('forwardRpcCall', () => {
         };
 
         await expect(forwardRpcCall({
+            scope: 'machine',
             io,
             targetUserId: 'user-1',
             method: `machine-1:${RPC_METHODS.CAPABILITIES_INVOKE}`,
@@ -596,6 +600,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'machine',
             io,
             targetUserId: 'user-1',
             method: `machine-1:${RPC_METHODS.CAPABILITIES_INVOKE}`,
@@ -636,6 +641,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'machine',
             io,
             targetUserId: 'user-1',
             method: `machine-1:${RPC_METHODS.CAPABILITIES_INVOKE}`,
@@ -675,6 +681,7 @@ describe('forwardRpcCall', () => {
         const method = `machine-1:${RPC_METHODS.STOP_SESSION}`;
 
         await expect(forwardRpcCall({
+            scope: 'session',
             io,
             targetUserId: 'user-1',
             method,
@@ -724,6 +731,7 @@ describe('forwardRpcCall', () => {
 
             let settled = false;
             const forwarded = forwardRpcCall({
+                scope: 'session',
                 io,
                 targetUserId: 'user-1',
                 method,
@@ -798,6 +806,7 @@ describe('forwardRpcCall', () => {
 
             let settled = false;
             const forwarded = forwardRpcCall({
+                scope: 'machine',
                 io,
                 targetUserId: 'user-1',
                 method,
@@ -859,6 +868,7 @@ describe('forwardRpcCall', () => {
         const onSubmittedUnknown = vi.fn();
         try {
             const forwarded = forwardRpcCall({
+                scope: 'machine',
                 io,
                 targetUserId: 'user-1',
                 method: `machine-1:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
@@ -905,6 +915,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'user',
             io,
             targetUserId: 'user-1',
             method: 'agent.run',
@@ -936,6 +947,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'user',
             io,
             targetUserId: 'user-1',
             method: 'agent.run',
@@ -964,6 +976,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'user',
             io,
             targetUserId: 'user-1',
             method: 'agent.run',
@@ -1001,6 +1014,7 @@ describe('forwardRpcCall', () => {
         } as unknown as Server;
 
         await expect(forwardRpcCall({
+            scope: 'machine',
             io,
             targetUserId: 'owner-account',
             method: 'lima-guest:daemon.sessionHandoff.capability.v3.get',
@@ -1063,6 +1077,7 @@ describe('forwardRpcCall', () => {
         }) as unknown as ReturnType<Server['to']>);
         try {
             const result = await forwardRpcCall({
+                scope: 'machine',
                 io,
                 targetUserId: 'user-1',
                 callerSocketId: 'browser-sock',

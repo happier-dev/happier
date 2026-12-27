@@ -121,6 +121,7 @@ const { registerSocketRpcHandlers }: {
 const forwarderModulePath = '../../../server/sources/app/api/socket/rpc/forwardRpcCall';
 const { forwardRpcCall }: {
     forwardRpcCall: (params: Readonly<{
+        scope: 'machine';
         io: Server; targetUserId: string; method: string; callParams: unknown; traceId: string; timeoutMs: null;
         machineAdmission?: RpcRequest['machineAdmission']; callerAuthority?: RpcRequest['callerAuthority'];
     }>) => Promise<unknown>;
@@ -676,7 +677,7 @@ describe('installed Machine filesystem requester custody', () => {
         try {
             await transport.transport.connect();
             const before = f.admissionChecks();
-            await expect(forwardRpcCall({ io: sockets, targetUserId: 'requester', method,
+            await expect(forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'requester', method,
                 callParams: { rootPath: f.directory, path }, traceId: 'admit-once', timeoutMs: null,
                 callerAuthority: 'present_user', machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester',
                     machineId: 'machine', installationId: f.installation.installationId, role: 'manage', encryptionMode: 'plain' },
@@ -1142,7 +1143,7 @@ describe('Machine RPC retired transport diagnostics', () => {
         };
         try {
             await connect();
-            const response = forwardRpcCall({ io: sockets, targetUserId: 'account-1', method,
+            const response = forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1', method,
                 callParams: {}, traceId: 'spawn-settlement', timeoutMs: null });
             await entered.promise;
             // A replacement can become active before the accepted request finishes while
@@ -1211,7 +1212,7 @@ describe('Machine RPC retired transport diagnostics', () => {
                 return transport.transport;
             },
         });
-        const forward = () => forwardRpcCall({ io: sockets, targetUserId: 'account-1', method,
+        const forward = () => forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: 'account-1', method,
             callParams: { secret: 'private-params-never-log' }, traceId, timeoutMs: null });
         try {
             await supervisor.start();

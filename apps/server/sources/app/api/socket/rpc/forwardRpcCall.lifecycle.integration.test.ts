@@ -86,7 +86,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
     it.each([0, 1] as const)('disposes ACK custody after an exact successful reply on node %s', async destinationIndex => {
         const { source, target, method, assertDisposed } = await fixture(destinationIndex);
         const received = receiveRpcRequest(target);
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: null });
         const [, acknowledge] = await received;
         acknowledge({ from: 'exact-target' });
@@ -99,7 +99,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         const census = vi.spyOn(source.io.of('/').adapter, 'fetchSockets')
             .mockRejectedValue(new Error('timeout reached: only 1 responses received out of 2'));
         const received = receiveRpcRequest(target);
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: null });
         const [, acknowledge] = await received;
         acknowledge({ from: 'local-during-cluster-failure' });
@@ -112,7 +112,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         const { source, target, targetSocket, method } = await fixture(destinationIndex);
         const diagnostic = vi.spyOn(logging, 'log');
         const received = receiveRpcRequest(target);
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: 100 });
         const [, acknowledgeLate] = await received;
         const result = await response;
@@ -126,7 +126,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
             expect((source.io.of('/').adapter as unknown as { ackRequests: Map<string, unknown> }).ackRequests.size).toBe(0);
         });
         const freshReceived = receiveRpcRequest(target);
-        const fresh = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const fresh = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: 2_000 });
         const [, acknowledgeFresh] = await freshReceived;
         acknowledgeLate({ from: 'expired-call' });
@@ -146,7 +146,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         const [otherSocket] = await accepted as [Socket];
         const received = receiveRpcRequest(target);
         let settled = false;
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: null }).finally(() => { settled = true; });
         const [, acknowledge] = await received;
         const pending = (targetSocket as unknown as { acks: Map<number, unknown> }).acks;
@@ -197,7 +197,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         target.on(SOCKET_RPC_EVENTS.REQUEST, requests);
         const received = receiveRpcRequest(target);
         let result: unknown;
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: null, onSubmittedUnknown: submittedUnknown });
         void response.then(value => { result = value; });
         await received;
@@ -218,7 +218,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         const requests = vi.fn();
         target.on(SOCKET_RPC_EVENTS.REQUEST, requests);
         let result: unknown;
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: null, onSubmittedUnknown: submittedUnknown,
             cancellation: { targetRequestId: 'ack-lifetime-authenticated-cancellation', signal: controller.signal, onTargetSelected: () => {} },
         });
@@ -244,7 +244,7 @@ describe('forwarded RPC ACK lifetime across Redis adapter nodes', () => {
         const incoming = vi.spyOn(adapter, 'onMessage');
         const received = receiveRpcRequest(target);
         const controller = new AbortController();
-        const response = forwardRpcCall({ io: source.io, targetUserId: 'account-one', method,
+        const response = forwardRpcCall({ scope: 'session', io: source.io, targetUserId: 'account-one', method,
             callParams: {}, timeoutMs: 2_147_483_647,
             cancellation: { targetRequestId: 'ack-lifetime-finite-cancellation', signal: controller.signal, onTargetSelected: () => {} },
         });

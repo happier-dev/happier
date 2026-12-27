@@ -105,7 +105,7 @@ export async function createInstalledMachineRpcRelay(input: Readonly<{
         registerSocketRpcHandlers(params: Readonly<{ userId: string; socket: ServerSocket; io: Server }>): void;
     }> = await import(registrationPath);
     const { forwardRpcCall }: Readonly<{
-        forwardRpcCall(params: Readonly<{ io: Server; targetUserId: string; method: string; callParams: unknown;
+        forwardRpcCall(params: Readonly<{ scope: 'machine'; io: Server; targetUserId: string; method: string; callParams: unknown;
             traceId: string; timeoutMs: null }> & MachineRelayIngress): Promise<unknown>;
     }> = await import(forwardingPath);
     const installationVerificationPath = '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
@@ -230,7 +230,7 @@ export async function createInstalledMachineRpcRelay(input: Readonly<{
             return response.result;
         },
         async invoke(method: string, params: unknown, ingress: MachineRelayIngress): Promise<unknown> {
-            const response = await forwardRpcCall({ io: sockets, targetUserId: input.transportOwnerAccountId,
+            const response = await forwardRpcCall({ scope: 'machine', io: sockets, targetUserId: input.transportOwnerAccountId,
                 method: `${input.machineId}:${method}`, callParams: params, traceId: randomUUID(), timeoutMs: null, ...ingress });
             if (!response || typeof response !== 'object' || !('ok' in response) || response.ok !== true || !('result' in response)) {
                 throw new Error('Machine relay did not return a daemon result');

@@ -307,7 +307,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     input.signal.addEventListener('abort', cancel, { once: true });
     let unknown = false;
     try {
-        const callController = (observation?: Readonly<{ operationId?: string }>) => (input.forwardRpc ?? forwardRpcCall)({ io: input.io, targetUserId: controller.custodianAccountId,
+        const callController = (observation?: Readonly<{ operationId?: string }>) => (input.forwardRpc ?? forwardRpcCall)({ scope: 'machine', io: input.io, targetUserId: controller.custodianAccountId,
             method: `${controllerBinding.machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`,
             callParams: ManagedFiniteWakeRequestV1Schema.parse({ target: wakeTarget, actionOrigin: controllerOrigin,
                 ...(observation ? { observation } : {}) }),

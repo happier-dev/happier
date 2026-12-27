@@ -28,6 +28,7 @@ export function createManagedPluginWebhookDispatcher(input: Readonly<{ io: Serve
         };
         try {
             const result = await forwardRpcCall({
+                scope: 'machine',
                 io: input.io,
                 targetUserId: target.accountId,
                 method: `${target.machineId}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`,
