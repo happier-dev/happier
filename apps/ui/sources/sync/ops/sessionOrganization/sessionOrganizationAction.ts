@@ -61,20 +61,19 @@ export function createSessionOrganizationResourceAction(account: LazyActionAccou
 function readMountedFolderMoveSnapshot(
     state: ReturnType<ReturnType<typeof getStorage>['getState']>,
     serverId: string,
-    input: unknown,
+    sessionIds: readonly string[],
+    destination: string | null,
 ) {
-    const request = SessionSectionSetInputV1Schema.parse(input);
-    if ('entityKind' in request) return null;
     const folderAssignments = [];
     const complete = state.sessionOrganizationFolderAssignmentsCompleteByServerId[serverId] === true;
-    for (const sessionId of request.sessionIds) {
+    for (const sessionId of sessionIds) {
         const assignment = state.sessionOrganizationFolderAssignmentsBySessionKey[buildSessionOrganizationSessionKey(serverId, sessionId)];
         if (!assignment && !complete) return null;
         if (assignment?.folderId) folderAssignments.push({ sessionId, folderId: assignment.folderId });
     }
     const folders = [];
     const visited = new Set<string>();
-    for (let folderId = request.folderId; folderId !== null;) {
+    for (let folderId = destination; folderId !== null;) {
         const folder = state.sessionOrganizationFoldersByFolderKey[buildSessionOrganizationServerKey(serverId, folderId)];
         if (!folder || visited.has(folderId)) return null;
         folders.push(folder);
@@ -125,7 +124,9 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
                         return { folders, folderAssignments: [] };
                     }
                     if (actionId === 'session.folder.set') {
-                        const snapshot = readMountedFolderMoveSnapshot(state, account.serverId, input);
+                        const move = request.includeFolders ? SessionSectionSetInputV1Schema.parse(input) : null;
+                        const snapshot = readMountedFolderMoveSnapshot(state, account.serverId,
+                            request.assignmentSessionIds ?? [], move?.folderId ?? null);
                         if (snapshot) return snapshot;
                     }
                     let snapshotReceived = false;

@@ -14,6 +14,7 @@ import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchReques
   readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { SessionOrganizationSnapshotRequestSchema, sessionOrganizationSnapshotRequestFromQueryV1,
   type SessionOrganizationSnapshotRequest } from '../sessions/organization/snapshot.js';
+import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '../sessions/organization/constants.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { WorkspaceRefResolutionContextV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
@@ -228,19 +229,24 @@ export async function executeSessionSectionActionV1(actionId: SessionSectionActi
         previousFolderId: result.previousFolderId };
     }
     const { sessionIds, folderId } = parsed;
-    const snapshot = await port.readSnapshot({ ...definitionsRequest, includeFolders: folderId !== null, assignmentSessionIds: [...sessionIds] });
-    if ('ok' in snapshot) return snapshot;
-    if (folderId !== null) {
-      const refusal = await admitSessionFolderPlacementV1(snapshot.folders, folderId, async () => {
-        if (!port.readSessionProjects) return fail('unsupported_action');
-        const projects = await port.readSessionProjects(sessionIds);
-        return 'ok' in projects ? projects : sessionIds.map(sessionId => projects.get(sessionId) ?? {});
-      }, port);
-      if (refusal) return refusal;
+    const previous = new Map<string, string>();
+    for (let start = 0; start < sessionIds.length; start += SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) {
+      const destination = start === 0 ? folderId : null;
+      const snapshot = await port.readSnapshot({ ...definitionsRequest, includeFolders: destination !== null,
+        assignmentSessionIds: sessionIds.slice(start, start + SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS) });
+      if ('ok' in snapshot) return snapshot;
+      if (destination !== null) {
+        const refusal = await admitSessionFolderPlacementV1(snapshot.folders, destination, async () => {
+          if (!port.readSessionProjects) return fail('unsupported_action');
+          const projects = await port.readSessionProjects(sessionIds);
+          return 'ok' in projects ? projects : sessionIds.map(sessionId => projects.get(sessionId) ?? {});
+        }, port);
+        if (refusal) return refusal;
+      }
+      for (const row of snapshot.folderAssignments) previous.set(row.sessionId, row.folderId);
     }
     // This is the admitted snapshot's captured inverse, not a transactional rollback.
     // Disclose it only after the same Session/destination acknowledges the commit.
-    const previous = new Map(snapshot.folderAssignments.map(row => [row.sessionId, row.folderId]));
     await port.assertCurrent();
     const written = await port.setAssignments(sessionIds, folderId);
     if ('ok' in written) return written;
