@@ -333,7 +333,7 @@ describe('research-grounded Coach rules', () => {
     it('reports observed request context growth and catalog cache-read costs, never aggregate buckets as requests', () => {
         const source = accounting([100, 200]);
         expect(read({ accounting: source }, 'context_bloat')).toMatchObject({ status: 'finding', finding: {
-            summaryCode: 'context_growth_cost_observed', classification: 'informational', measurements: expect.arrayContaining([
+            summaryCode: 'context_growth_cost_observed', classification: 'informational', remedy: null, action: null, measurements: expect.arrayContaining([
                 { metric: 'cached_history_cost', value: expect.closeTo(0.00003, 10), unit: 'currency', currency: 'USD', costKind: 'api_equivalent' },
             ]),
         } });

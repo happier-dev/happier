@@ -178,7 +178,7 @@ export function buildUsageCoachRemedies(input: Readonly<{
             if (remedy.success) proposals.push({ detectorId: finding.detectorId, evidenceIds, remedy: remedy.data });
             continue;
         }
-        if (finding.currentness !== 'current' || !['duplicated_instructions', 'context_bloat'].includes(finding.detectorId)) continue;
+        if (finding.currentness !== 'current' || finding.detectorId !== 'duplicated_instructions') continue;
         const evidenceIds = [...new Set(finding.evidence.map(ref => ref.id))];
         if (finding.evidence.some(ref => ref.kind !== 'composition')) continue;
         const records = evidenceIds.flatMap(id => compositionById.get(id) ?? [])
