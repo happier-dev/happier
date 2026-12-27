@@ -50,7 +50,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
-import { describeBrowserSandboxAllowance, resolveBrowserSandboxAllowance } from '@/components/browser/streamed/useBrowserSandboxAllowance';
+import { recoverBrowserSandbox } from '@/components/browser/streamed/useBrowserSandboxAllowance';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import { useDesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/useDesktopWebViewNativeAvailability';
@@ -103,7 +103,6 @@ import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOu
 import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 type BrowserSurfaceState = Readonly<{
@@ -959,19 +958,6 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     // launchpad/new-tab URL entry uses; it NEVER spawns a sibling workspace tab. Only EXTERNAL
     // surfaces (Services rows, session-header button) create a new tab via `props.onOpenTarget`.
     const [targetChoice, setTargetChoice] = React.useState<BrowserTargetChoice>();
-    const recoverBrowserSandbox = React.useCallback(async () => {
-        if (!onAllowBrowserSandbox || !isBrowserActionCurrent()) return false;
-        const outcome = await resolveBrowserSandboxAllowance(onAllowBrowserSandbox);
-        if (!outcome || !isBrowserActionCurrent()) return false;
-        if (outcome.status === 'installed') return true;
-        const presentation = describeBrowserSandboxAllowance(outcome);
-        if (outcome.actionFailure) {
-            alertActionExecutionFailure(outcome.actionFailure, { fallbackMessage: presentation.reason, closedCodesOnly: true });
-        } else {
-            alertActionFailure({ title: presentation.title, reason: presentation.reason, code: presentation.code });
-        }
-        return false;
-    }, [onAllowBrowserSandbox, isBrowserActionCurrent]);
     const navigateCurrentTabInPlace = React.useCallback(async (target: BrowserViewTargetV1, options?: Partial<BrowserLaunchpadOpenTargetOptions>) => {
         const engineOverride = options?.engineOverride ?? (target.kind === 'externalUrl' ? targetChoice : undefined);
         // Changing the engine keeps the tab: the same view, in the Browser session that owns it.
@@ -1001,7 +987,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                     fallbackMessage: t('browserPresence.chromeEnd.openFailed'), closedCodesOnly: true,
                     ...(failure.errorCode === 'sandbox_unavailable' && onAllowBrowserSandbox ? {
                         title: t('browserPresence.stream.sandboxNeededTitle'),
-                        recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: () => { void recoverBrowserSandbox().then(allowed => (allowed ? open() : undefined)); } },
+                        recovery: { label: t('browserPresence.stream.sandboxAllow'), onPress: async () => { if (await recoverBrowserSandbox(onAllowBrowserSandbox, isBrowserActionCurrent)) await open(); } },
                     } : {}),
                 });
             }
@@ -1012,7 +998,6 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         onCommand,
         isBrowserActionCurrent,
         onAllowBrowserSandbox,
-        recoverBrowserSandbox,
         props.browserSessionId,
         props.platform,
         focusedView?.browserSessionId,

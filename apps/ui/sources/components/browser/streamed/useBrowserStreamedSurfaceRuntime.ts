@@ -3,7 +3,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { randomUUID } from '@/platform/randomUUID';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 import { createRemoteViewerClipboardShortcut } from '@/components/stream/remoteViewerClipboard';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -31,7 +30,7 @@ import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import { resolveBrowserDaemonStreamTarget } from '@/sync/domains/browser/store';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
-import type { BrowserOpenFirstUse } from '@/sync/domains/browser/firstUse/browserFirstUse';
+import { readBrowserSandboxInstallOutcome, type BrowserOpenFirstUse } from '@/sync/domains/browser/firstUse/browserFirstUse';
 
 import type { BrowserStreamedSurfaceRuntime, BrowserViewerInputEvent } from '../adapters/BrowserStreamedTarget';
 import { BrowserStreamedSurfaceScope } from './BrowserStreamedSurfaceScope';
@@ -40,11 +39,13 @@ import { createBrowserStreamInputRelay } from './inputRelay';
 import { saveBrowserDownloadRanges } from '@/sync/runtime/files/browserDownload';
 import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { applyBrowserDiscoveryEvent, reconcileBrowserDiscovery } from './discovery';
+import { recoverBrowserSandbox } from './useBrowserSandboxAllowance';
 
 /** The live-stream family every browser capture source registers under (`_CONTRACTS.md`). */
 const BROWSER_STREAM_FAMILY = 'browser.streamed';
@@ -103,7 +104,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     const serverId = input.serverId?.trim() ?? '';
     const browserSessionId = view?.browserSessionId ?? input.browserSessionId ?? null;
     const viewId = view?.viewId ?? null;
-    const { binding: accountBinding, executeForPresentation } = useMountedActionExecution(serverId);
+    const { binding: accountBinding, executeForPresentation, isCurrent: isActionCurrent } = useMountedActionExecution(serverId);
     const writeClipboard = useClipboardWrite(accountBinding?.scope ?? null, { enabled: input.enabled !== false });
     const [discovery, setDiscovery] = React.useState<Discovery>({ status: 'idle' });
     const [attempt, setAttempt] = React.useState(0);
@@ -371,28 +372,39 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
     }, [closedViewId, viewId]);
     const reopen = useEventCallback(async () => {
         if (!closedAfterRestart || !machineId) return;
-        const command = { ...closedAfterRestart, commandId: randomUUID() };
         if (!requestedMachineId) {
             // Somebody the Session is shared with has no Machine to address the Action to; without one it would open the
             // page on their own device. Their command goes through the Session, as every other one does.
-            const sent = await dispatchBrowserDaemonControlCommandViaMachineRpc({ sessionId: sessionRpcSessionId, serverId, command });
+            const sent = await dispatchBrowserDaemonControlCommandViaMachineRpc({
+                sessionId: sessionRpcSessionId, serverId, command: { ...closedAfterRestart, commandId: randomUUID() },
+            });
             const code = !sent.ok ? sent.errorCode ?? sent.reason : sent.result.status === 'failed' ? sent.result.error.code : null;
             if (!code) return retry();
             alertActionFailure({ reason: presentActionExecutionFailure({ ok: false, errorCode: code, error: code }).reason, code });
             return;
         }
-        const result = await executeForPresentation('browser.view.open', command, { defaultSessionId: browserSessionId ?? undefined,
-            externalActionTarget: { kind: 'machine' as const, machineId: requestedMachineId } });
-        if (!result) return;
-        if (!result.ok) {
-            const presentation = presentActionExecutionFailure(result);
-            alertActionFailure({ reason: presentation.reason, code: result.errorCode, requestId: result.requestId,
-                context: Object.fromEntries(presentation.technicalDetails
-                    .filter(line => line.key !== 'code' && line.key !== 'requestId')
-                    .map(line => [line.key, line.value])) });
-            return;
-        }
-        retry();
+        const operation = { defaultSessionId: browserSessionId ?? undefined,
+            externalActionTarget: { kind: 'machine' as const, machineId: requestedMachineId } };
+        const allowSandbox = async () => {
+            const result = await executeForPresentation('browser.sandbox.install', { machineId: requestedMachineId }, operation);
+            return result ? readBrowserSandboxInstallOutcome(result) : null;
+        };
+        const open = async (): Promise<void> => {
+            const result = await executeForPresentation('browser.view.open',
+                { ...closedAfterRestart, commandId: randomUUID() }, operation);
+            if (!result) return;
+            if (result.ok) return retry();
+            alertActionExecutionFailure(result, result.errorCode === 'sandbox_unavailable' ? {
+                title: t('browserPresence.stream.sandboxNeededTitle'),
+                fallbackMessage: t('browserPresence.chromeEnd.openFailed'),
+                closedCodesOnly: true,
+                recovery: {
+                    label: t('browserPresence.stream.sandboxAllow'),
+                    onPress: async () => { if (await recoverBrowserSandbox(allowSandbox, isActionCurrent)) await open(); },
+                },
+            } : undefined);
+        };
+        await open();
     });
     const machineName = input.machineName ?? null;
     const interactionEnabled = input.interactionEnabled !== false;

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol";
-import { LocalServicePublicPreviewCreateFailureV1Schema, LocalServicePublicPreviewExchangeResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
+import { LocalServicePublicPreviewCreateFailureV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { db } from '@/storage/db';
@@ -454,11 +454,9 @@ describe.skipIf(process.platform === 'win32')('a share from a Home without a pub
             expect(page.endsWith('\r\n\r\nok')).toBe(true);
             expect(recorder.writes.join('')).toMatch(/^GET \/index\.html HTTP\/1\.1\r\n/u);
 
-            // The Home's explicitly addressed exchange still accepts the same viewer token.
             const homeExchange = await app.inject({ method: 'POST', url: `/v1/local-services/public-access/${exposureId}/exchange`,
                 payload: { publicToken: link.searchParams.get('publicToken') } });
-            expect(homeExchange.statusCode).toBe(200);
-            expect(LocalServicePublicPreviewExchangeResponseV1Schema.parse(homeExchange.json()).exposureId).toBe(exposureId);
+            expect(homeExchange.statusCode).toBe(404);
 
             // The dev server owns /exchange on its share's origin, including the POST body.
             const applicationBody = '{"item":"preview"}';

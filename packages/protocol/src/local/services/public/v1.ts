@@ -470,23 +470,6 @@ export type DaemonLocalServicePublicPreviewCopyUrlResponseV1 = z.infer<
   typeof DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema
 >;
 
-export const LocalServicePublicPreviewExchangeRequestV1Schema = lazyZodSchema(() => z.strictObject({
-    publicToken: z.string().check(z.trim(), z.minLength(1), z.maxLength(4096)),
-  }));
-export type LocalServicePublicPreviewExchangeRequestV1 = z.infer<
-  typeof LocalServicePublicPreviewExchangeRequestV1Schema
->;
-
-export const LocalServicePublicPreviewExchangeResponseV1Schema = lazyZodSchema(() => z.strictObject({
-    protocolVersion: z.literal(1),
-    exposureId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    publicToken: z.string().check(z.trim(), z.minLength(1), z.maxLength(4096)),
-    expiresAt: z.number().check(z.int(), z.nonnegative()),
-  }));
-export type LocalServicePublicPreviewExchangeResponseV1 = z.infer<
-  typeof LocalServicePublicPreviewExchangeResponseV1Schema
->;
-
 /** Why a signed-in viewer was not admitted to a `people` exposure. */
 export const LocalServicePublicPreviewAdmissionFailureReasonV1Schema = lazyZodSchema(() => z.enum([
   'exposure_not_found', 'expired', 'revoked', 'not_people_share', 'not_in_audience', 'service_unavailable', 'audit_sink_unavailable',

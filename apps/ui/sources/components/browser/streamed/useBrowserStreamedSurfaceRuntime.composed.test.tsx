@@ -316,7 +316,20 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(rendered.getCurrent()?.input).toBeUndefined();
             expect(retainedState.viewsById[view.viewId]).toBeUndefined();
             const activeDaemon = restarted;
+            const checkRefusal = !profileId && !asWindow && !openNewView && !renewWhileReopening;
+            let refusal: 'browser_limit_reached' | 'sandbox_unavailable' | null = checkRefusal ? 'browser_limit_reached' : null;
+            const limitReason = 'Browser limit reached. Close a browser or raise the limit in Machine Guard, then retry.';
             boundary.actionDispatch = async (actionId, input) => {
+                if (actionId === 'browser.sandbox.install') {
+                    expect(input).toEqual({ machineId: 'machine_1' });
+                    refusal = null;
+                    return { status: 'installed' };
+                }
+                if (refusal) return {
+                    v: 1, commandId: (input as typeof command).commandId, status: 'failed', adapterKind: 'chromiumSidecar',
+                    completion: 'known', error: { code: refusal,
+                        message: refusal === 'browser_limit_reached' ? limitReason : 'Managed Chromium sandbox is unavailable.', retryable: true },
+                };
                 if (renewWhileReopening) {
                     openIssued = true;
                     await releaseOpen.promise;
@@ -344,6 +357,25 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             try {
                 const card = screen.findByType(SurfaceStateCard);
                 expect(card.props.action).toBeDefined();
+                if (checkRefusal) {
+                    const { Modal } = await import('@/modal');
+                    const { t } = await import('@/text');
+                    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+                    try {
+                        await act(async () => { await card.props.action.onPress(); });
+                        expect(network.httpRequests.filter(request => new URL(request.url).pathname === '/v1/actions/browser.view.open')).toHaveLength(1);
+                        expect(alert.mock.calls.at(-1)?.[1]).toBe(limitReason);
+                        expect(rendered.getCurrent()?.closedAfterRestart).toBeDefined();
+                        refusal = 'sandbox_unavailable';
+                        await act(async () => { await card.props.action.onPress(); });
+                        const allow = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('browserPresence.stream.sandboxAllow'));
+                        expect(allow).toBeDefined();
+                        await act(async () => { await allow?.onPress?.(); });
+                        expect(refusal).toBeNull();
+                    } finally {
+                        alert.mockRestore();
+                    }
+                }
                 if (renewWhileReopening) {
                     const { subscribeHomeCredentialMutations } = await import('@/auth/storage/tokenStorage');
                     const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
@@ -392,7 +424,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         releaseOpen.resolve();
                         await reopen.catch(() => undefined);
                     }
-                } else await act(async () => {
+                } else if (!checkRefusal) await act(async () => {
                     if (openNewView) {
                         await boundary.actionDispatch?.('browser.view.open', { ...command, commandId: 'new-open',
                             viewId: 'new-view', target: { kind: 'externalUrl', targetId: 'new-target', url: 'https://new.example.com/' } });
@@ -646,7 +678,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     ? createPlainSharedMachineRowFixture({ id, custodianAccountId: 'machine-owner', role: boundary.sharedViewer })
                     : createPlainMachineRowFixture({ id, accountId: home.accountId }));
             }
-            if (boundary.actionDispatch && /^\/v1\/actions\/browser\.(goBack|goForward|reload|stop|navigate|view\.open)$/.test(path)) {
+            if (boundary.actionDispatch && /^\/v1\/actions\/browser\.(goBack|goForward|reload|stop|navigate|view\.open|sandbox\.install)$/.test(path)) {
                 const { ExternalActionRequestEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
                 return Response.json({ v: 1, actionId: path.slice('/v1/actions/'.length), requestId: envelope.requestId,

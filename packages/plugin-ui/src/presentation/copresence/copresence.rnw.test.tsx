@@ -51,7 +51,7 @@ function createHost(): Readonly<{ host: HappierCapsuleHost; settle: () => void }
     Text: (props) => <span data-lines={props.numberOfLines}>{props.children}</span>,
     Button: (props) => (
       <button type="button" data-testid={props.testID} data-icon-only={String(props.iconOnly === true)} aria-label={props.iconOnly ? props.title : undefined}
-        onClick={props.onPress} disabled={props.disabled} title={props.accessibilityHint}>{props.iconOnly ? props.leading : props.title}</button>
+        onClick={props.onPress} disabled={props.disabled} aria-busy={props.loading || undefined} title={props.accessibilityHint}>{props.iconOnly ? props.leading : props.title}</button>
     ),
     Spinner: () => <span data-testid="spinner" />,
     renderGlyph: (glyph) => <span data-glyph={glyph} />,
@@ -284,26 +284,38 @@ describe('HappierPresenceCapsule', () => {
     }
   });
 
-  it('lets a person ask for control another person holds, and says when that failed', async () => {
+  it('loads only the person-to-person Take control button while its command is pending', async () => {
     const { host } = createHost();
-    const onTakeControl = vi.fn(async () => ({ status: 'failed' as const }));
+    let answer!: (result: { status: 'accepted' | 'failed' }) => void;
+    const onTakeControl = vi.fn(() => new Promise<{ status: 'accepted' | 'failed' }>((resolve) => { answer = resolve; }));
     const render = (onHandBack?: () => void) => (
       <HappierPresenceCapsule presence={{ kind: 'human', controlEpoch: 5, interruptedCompletion: null }} copy={COPY}
-        colors={COLORS} host={host} onTakeControl={onTakeControl} onHandBack={onHandBack} testID="p" />
+        colors={COLORS} host={host} onWatch={() => undefined} onTakeControl={onTakeControl} onHandBack={onHandBack} testID="p" />
     );
     const mounted = mountThroughReactNativeWeb(render());
+    const takingControl = () => byTestId(mounted.container, 'p-take-control')?.getAttribute('aria-busy');
     try {
-      expect(mounted.container.textContent).toContain(COPY.humanTitle);
       expect(byTestId(mounted.container, 'p-hand-back')).toBeNull();
       await click(byTestId(mounted.container, 'p-take-control'));
-      expect(onTakeControl).toHaveBeenCalledTimes(1);
+      expect(takingControl()).toBe('true');
+      expect(byTestId(mounted.container, 'p-watch')?.getAttribute('aria-busy')).toBeNull();
+      expect(byTestId(mounted.container, 'spinner')).toBeNull();
+      await act(async () => { answer({ status: 'accepted' }); });
+      expect(takingControl()).toBeNull();
+      expect(byTestId(mounted.container, 'p-hand-back')).toBeNull();
+
+      await click(byTestId(mounted.container, 'p-take-control'));
+      await act(async () => { answer({ status: 'failed' }); });
+      expect(takingControl()).toBeNull();
       expect(mounted.container.textContent).toContain(COPY.stopUnconfirmed);
-      expect(byTestId(mounted.container, 'p-take-control')).toBeTruthy();
-      // Control arrived here after all: only the hand back is left to offer.
+
+      await click(byTestId(mounted.container, 'p-take-control'));
       await mounted.render(render(() => undefined));
-      expect(mounted.container.textContent).toContain(COPY.humanTitle);
       expect(byTestId(mounted.container, 'p-hand-back')).toBeTruthy();
       expect(byTestId(mounted.container, 'p-take-control')).toBeNull();
+      await act(async () => { answer({ status: 'failed' }); });
+      expect(mounted.container.textContent).toContain(COPY.humanTitle);
+      expect(byTestId(mounted.container, 'p-hand-back')).toBeTruthy();
     } finally {
       mounted.unmount();
     }

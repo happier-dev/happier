@@ -403,27 +403,6 @@ describe('local service public exposure v1 protocol', () => {
     }).success).toBe(false);
   });
 
-  it('round-trips the one-time public token exchange envelope', async () => {
-    const mod = await loadPublicModule();
-
-    expect(mod?.LocalServicePublicPreviewExchangeRequestV1Schema.parse({
-      publicToken: 'secret_token_1',
-    })).toEqual({ publicToken: 'secret_token_1' });
-
-    expect(mod?.LocalServicePublicPreviewExchangeRequestV1Schema.safeParse({}).success).toBe(false);
-
-    expect(mod?.LocalServicePublicPreviewExchangeResponseV1Schema.parse({
-      protocolVersion: 1,
-      exposureId: 'public_preview_123',
-      publicToken: 'secret_token_2',
-      expiresAt: 61_000,
-    })).toEqual({
-      protocolVersion: 1,
-      exposureId: 'public_preview_123',
-      publicToken: 'secret_token_2',
-      expiresAt: 61_000,
-    });
-  });
   it('shares through the Home as people or secret link, and through the sharing Machine only as tailnet', async () => {
     const mod = await loadPublicModule();
     const binding = { machineId: 'machine_123', sessionId: 'session_123', previewId: 'preview_123', ttlMs: 60_000,

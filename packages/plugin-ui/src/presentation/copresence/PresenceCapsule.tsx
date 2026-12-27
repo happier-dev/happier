@@ -301,7 +301,15 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     setRequest(pending);
     const settle = (result: HappierPresenceTakeControlResult) => {
       // A newer press or an authoritative answer wins over a delayed command result.
-      if (requestRef.current !== pending || result.status === 'accepted') return;
+      if (requestRef.current !== pending) return;
+      if (result.status === 'accepted') {
+        // The command has settled even if its controller event never reaches this screen.
+        if (heldElsewhere) {
+          requestRef.current = null;
+          setRequest(null);
+        }
+        return;
+      }
       const answered: TakeControlRequest = { controlEpoch: pending.controlEpoch, status: result.status, failure: result.failure };
       requestRef.current = answered;
       setRequest(answered);
@@ -309,6 +317,7 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
     try {
       const result = onTakeControl();
       if (result !== undefined) void Promise.resolve(result).then(settle, () => settle({ status: 'unknown' }));
+      else if (heldElsewhere) settle({ status: 'accepted' });
     } catch {
       settle({ status: 'unknown' });
     }
@@ -405,6 +414,7 @@ export function HappierPresenceCapsule(props: HappierPresenceCapsuleProps): Reac
           <host.Button
             emphasis="secondary"
             title={copy.takeControl}
+            loading={human && heldElsewhere && request?.status === 'pending' && request.controlEpoch === presence.controlEpoch}
             leading={strip ? undefined : host.renderGlyph('hand', colors.text, LEADING_GLYPH_SIZE)}
             iconOnly={narrow}
             onPress={takeControl}

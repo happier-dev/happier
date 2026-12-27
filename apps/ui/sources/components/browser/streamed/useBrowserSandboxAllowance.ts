@@ -6,6 +6,8 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 
 import { readBrowserSandboxInstallOutcome, type BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { t } from '@/text';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
 export type BrowserSandboxAllowance =
     | Readonly<{ kind: 'idle' }>
@@ -21,6 +23,24 @@ export async function resolveBrowserSandboxAllowance(
         const failure = readActionFailureEnvelope(error);
         return failure ? readBrowserSandboxInstallOutcome(failure) : { status: 'failed', code: 'request_failed' };
     }
+}
+
+/** Recover an open that the Machine refused until its browser sandbox is allowed. */
+export async function recoverBrowserSandbox(
+    onAllow: () => Promise<BrowserSandboxInstallOutcome | null>,
+    isCurrent: () => boolean,
+): Promise<boolean> {
+    if (!isCurrent()) return false;
+    const outcome = await resolveBrowserSandboxAllowance(onAllow);
+    if (!outcome || !isCurrent()) return false;
+    if (outcome.status === 'installed') return true;
+    const presentation = describeBrowserSandboxAllowance(outcome);
+    if (outcome.actionFailure) {
+        alertActionExecutionFailure(outcome.actionFailure, { fallbackMessage: presentation.reason, closedCodesOnly: true });
+    } else {
+        alertActionFailure({ title: presentation.title, reason: presentation.reason, code: presentation.code });
+    }
+    return false;
 }
 
 /**

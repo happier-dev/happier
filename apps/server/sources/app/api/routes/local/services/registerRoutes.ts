@@ -1,6 +1,5 @@
 import type { Fastify } from "@/app/api/types";
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
-import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { publishLocalServicePublicPreviewChange } from '@/app/local/services/public/changes';
 import { log } from '@/utils/logging/log';
@@ -48,7 +47,7 @@ import { isLocalServicePublicAudienceEligible, readLocalServicePublicAudienceMem
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveWebappBaseUrlForHome } from '@/app/serverUrls/effectiveServerUrls';
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
-import { LocalServicePublicPreviewExchangeRequestV1Schema, LocalServicePublicPreviewExchangeResponseV1Schema, resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
+import { resolveLocalServicePublicPreviewCreateFailureV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import type { OpenLocalServicePreviewTunnel } from "@/app/local/services/preview/httpAdapter";
 import {
@@ -56,31 +55,10 @@ import {
 } from "@/app/local/services/preview/tunnel";
 import type { PeerTcpTunnelRelayTransportFactory } from "@/app/machines/peer/mediation/tunnel/peerRelayStreamTransport";
 import type { PeerMediationObservabilityEmitter } from "@/app/api/socket/peer/mediation/observability/events";
-import {
-    localServicePublicTokenCookiePath,
-    LOCAL_SERVICE_PUBLIC_TOKEN_COOKIE_NAME,
-} from "@/app/local/services/public/accessToken";
-
 export type LocalServiceRouteRuntimes = Readonly<{
     preview: LocalServicePreviewRuntime;
     public: LocalServicePublicRuntime;
 }>;
-
-// The share data plane owns every application path below the public exposure prefix.
-const PUBLIC_EXCHANGE_ROUTE_PATH = "/v1/local-services/public-access/:exposureId/exchange";
-
-type ExchangeRouteRequest = Readonly<{
-    params?: Record<string, unknown>;
-    headers?: Record<string, unknown>;
-    query?: unknown;
-    body?: unknown;
-}>;
-
-type ExchangeRouteReply = {
-    code?: (statusCode: number) => ExchangeRouteReply;
-    header?: (name: string, value: string | readonly string[]) => ExchangeRouteReply;
-    send?: (payload?: unknown) => unknown;
-};
 
 export type RegisterLocalServiceRoutesOptions = Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -345,62 +323,5 @@ export function registerLocalServiceRoutes(
         return hostname && runtimes.public.resolveExposureByHost(hostname)
             ? handleLocalServicePublicHttpRequest(request, reply, publicRouteOptions)
             : handleLocalServicePreviewHttpRequest(request, reply, previewRouteOptions);
-    });
-
-    // Exchange a secret link for a scoped viewer cookie. The link remains valid
-    // for other viewers until the exposure expires or its owner revokes it.
-    registerLocalServicePublicExchangeRoute(publicRouteApp, runtimes, env);
-}
-
-function readExchangeToken(query: unknown, body: unknown): string | null {
-    const fromQuery = query && typeof query === "object"
-        ? (query as Record<string, unknown>).publicToken
-        : undefined;
-    if (typeof fromQuery === "string" && fromQuery.trim().length > 0) {
-        return fromQuery;
-    }
-    const parsedBody = LocalServicePublicPreviewExchangeRequestV1Schema.safeParse(body);
-    return parsedBody.success ? parsedBody.data.publicToken : null;
-}
-
-function registerLocalServicePublicExchangeRoute(
-    app: Fastify,
-    runtimes: LocalServiceRouteRuntimes,
-    env: NodeJS.ProcessEnv,
-): void {
-    app.post(PUBLIC_EXCHANGE_ROUTE_PATH, async (request: unknown, reply: unknown) => {
-        const typedRequest = request as ExchangeRouteRequest;
-        const typedReply = reply as ExchangeRouteReply;
-        if (!await isServerFeatureEnabledForHome("localServices.publicPreview", { env, request: typedRequest })) {
-            typedReply.code?.(404).send?.({ error: "not_found" });
-            return;
-        }
-        const exposureId = typeof typedRequest.params?.exposureId === "string"
-            ? typedRequest.params.exposureId
-            : null;
-        if (!exposureId || !exposureId.trim()) {
-            typedReply.code?.(400).send?.({ error: "invalid_request", reasonCode: "missing_exposure_id" });
-            return;
-        }
-        const rawToken = readExchangeToken(typedRequest.query, typedRequest.body);
-        const result = runtimes.public.exchangeAccessToken({ exposureId, rawToken });
-        if (!result.ok) {
-            typedReply.code?.(403).send?.({ error: "public_preview_access_denied", reasonCode: result.reasonCode });
-            return;
-        }
-        const hostname = readLocalServiceRequestHostname(typedRequest.headers);
-        typedReply
-            .header?.("Set-Cookie", scopedLocalServiceViewerTokenCookie({
-                name: LOCAL_SERVICE_PUBLIC_TOKEN_COOKIE_NAME,
-                path: localServicePublicTokenCookiePath(result.exposureId,
-                    hostname ? runtimes.public.resolveExposureByHost(hostname) : null),
-                value: result.rawToken,
-            }))
-            .send?.(LocalServicePublicPreviewExchangeResponseV1Schema.parse({
-                protocolVersion: 1,
-                exposureId: result.exposureId,
-                publicToken: result.rawToken,
-                expiresAt: result.expiresAt,
-            }));
     });
 }
