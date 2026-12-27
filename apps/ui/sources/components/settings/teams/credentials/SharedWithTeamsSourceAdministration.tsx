@@ -412,7 +412,7 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
         return (
             <>
                 {nextCursor ? <Item testID="shared-with-teams:load-more" title={t('common.next')} disabled={!rowsCurrent || loadingMore} loading={loadingMore} onPress={() => void loadMore()} showChevron={false} /> : null}
-                {error && rows === null ? (
+                {error && !rowsCurrent ? (
                     <Item testID="shared-with-teams:retry" title={t('common.retry')} onPress={() => void reload()} showChevron={false} />
                 ) : null}
             </>

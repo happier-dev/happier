@@ -404,6 +404,15 @@ describe('SharedWithTeamsSourceAdministration', () => {
             await act(async () => { refresh.resolve(); });
         }
         await expectMenuActionDisabled(screen, 'resource-1', 'narrow');
+        await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:retry')).not.toBeNull());
+        harness.answer(serverId, LIST_PATH, { body: { resources: [{ ...row, revision: row.revision + 1 }] } });
+        await screen.pressByTestIdAsync('shared-with-teams:retry');
+        await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:retry')).toBeNull());
+        await openRowMenu(screen, 'resource-1');
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('shared-with-teams:narrow:resource-1')).not.toBeNull();
+            expect(menuActionDisabled(screen, 'shared-with-teams:narrow:resource-1')).toBe(false);
+        });
     });
 
     it('submits one exact eligible Machine placement when the row grants that operation', async () => {
