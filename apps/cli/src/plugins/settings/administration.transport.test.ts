@@ -655,6 +655,61 @@ describe('Plugin Settings administration declaration defaults', () => {
   });
 });
 
+it.each(['ordinary', 'channel'] as const)('lists, sets, and gets %s settings from an Account-only release', async (kind) => {
+  const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-release-settings-'));
+  onTestFinished(async () => { await rm(happyHomeDir, { recursive: true, force: true }); });
+  const pluginId = 'acme.release-settings';
+  const fallback = 'https://declared.example/hook';
+  const next = 'https://updated.example/hook';
+  const endpoint = { id: 'endpoint', title: 'Endpoint', schema: { type: 'string' as const }, default: fallback };
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: {}, contributes: kind === 'ordinary'
+    ? { settings: [{ id: 'preferences', title: 'Preferences', scope: 'account', target: { kind: 'plugin' }, fields: [endpoint] }] }
+    : { notificationChannels: [{ id: 'webhook', kind: 'webhook', title: 'Webhook', configurable: true, settings: [endpoint] }] } });
+  const localId = kind === 'ordinary' ? 'endpoint' : 'webhook.endpoint';
+  const availability = PluginAvailabilityActionHttpPathsV1;
+  const settingsPath = `/v1/account/plugin-settings/${pluginId}`;
+  let revision = 7;
+  let values: Record<string, JsonValue> = {};
+  axiosGet.mockImplementation(async (url: string) => {
+    const path = new URL(url).pathname;
+    if (path === settingsPath) return { status: 200,
+      data: { status: 'present', revision, content: { t: 'plain', v: { v: 1, values } } } };
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    const capture = emptyAccountSettingsHistoryCaptureResponse(path);
+    if (capture) return capture;
+    throw new Error(`Unexpected Account request ${path}`);
+  });
+  axiosPost.mockImplementation(async (url: string, body: {
+    pluginIds?: readonly string[]; expectedRevision: number; content: { t: 'plain'; v: { values: Record<string, JsonValue> } };
+  }) => {
+    const path = new URL(url).pathname;
+    if (path === availability['account.plugins.availability.intent.read']) return { status: 200, data: {
+      availabilityCursor: 42, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+      intent: { pluginId, desiredVersion: '1.0.0', enabled: false, offlineUiHosting: 'disabled', writableCollections: [], revision: 'intent-1' },
+      release: { ref: { pluginId, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+        normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+      packageAssets: [], uiArtifacts: [],
+    } };
+    const available = emptyAvailabilityRead(url, body);
+    if (available) return available;
+    expect(path).toBe(settingsPath);
+    expect(body.expectedRevision).toBe(revision);
+    values = body.content.v.values;
+    return { status: 200, data: { status: 'updated', revision: ++revision } };
+  });
+  const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' } };
+  const call = (actionId: 'plugins.settings.get' | 'plugins.settings.set' | 'plugins.settings.list', actionInput: unknown) =>
+    executePluginSettingsAdministrationAction({ account: localAccount, happyHomeDir, actionId, input: actionInput });
+  await expect(call('plugins.settings.list', input)).resolves.toMatchObject({
+    ok: true, data: { revision: '7', fields: [{ localId, value: fallback }] },
+  });
+  await expect(call('plugins.settings.set', { ...input, localId, value: next, expectedRevision: '7' }))
+    .resolves.toMatchObject({ ok: true, data: { revision: '8' } });
+  await expect(call('plugins.settings.get', { ...input, localId }))
+    .resolves.toMatchObject({ ok: true, data: { value: next, revision: '8' } });
+});
+
 it('gets and sets a disabled Account-only release with the admitted requester, refusing another person', async () => {
   resetInMemoryAccountSettingsContextForTests();
   onTestFinished(resetInMemoryAccountSettingsContextForTests);

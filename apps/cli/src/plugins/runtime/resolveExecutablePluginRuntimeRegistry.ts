@@ -4382,7 +4382,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const credentials = await readSessionCredentials();
                 if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
                     || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
-                return { token: credentials.token, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
+                return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
             },
         } } : {}),
         resolveCurrentPluginMaterializationRef,

@@ -77,9 +77,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { WorkflowActionApprovalContext } from '@/daemon/workflows/actionApproval';
 import { ArtifactActionInputSchemasV1, ArtifactGetOutputV1ProtocolSchema, isDesignWorkArtifactUploadV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { observeAccountChangeRows } from '@/api/observeAccountChanges';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { canUseLocalRuntimeAccount, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readPluginInvocationRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolvePluginObservationAccount, type ReadLocalPluginObservationAccount } from './observationAccount';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 
 export type PluginActionsServiceSeed = Readonly<{
@@ -142,7 +140,7 @@ export type PluginActionsServiceSeed = Readonly<{
 }>;
 
 export type PluginActionsHostExecutor = Readonly<{
-    readLocalObservationAccount?(): Promise<Readonly<{ token: string; serverUrl: string; serverId: string }> | null>;
+    readLocalObservationAccount?: ReadLocalPluginObservationAccount;
     execute(
         actionId: ActionId,
         input: unknown,
@@ -713,31 +711,13 @@ export function createPluginInvocationActionsService(params: Readonly<{
         });
     };
     const readObservationAccount = async () => {
-        const source: RpcActionExecutorContext | undefined = params.seed.approvalContext;
-        const { authorization, carried } = readPluginInvocationRequester(
-            source, params.seed.externalActionContext?.externalActionExecutionAuthorization,
+        const account = await resolvePluginObservationAccount(
+            params.seed, () => params.actionExecutor.readLocalObservationAccount?.() ?? Promise.resolve(null),
         );
-        const requesterId = params.seed.admittedRequesterAccountId
-            ?? readAdmittedActionRequesterAccountId(source, authorization);
-        const requester = carried
-            ?? (authorization ? undefined : source?.requesterSessionBootstrap ?? params.seed.requesterAccount);
-        const unavailable = () => createPluginActionHandlerNotStartedError({
+        if (!account) throw createPluginActionHandlerNotStartedError({
             code: 'plugin_action_read_observation_unavailable', message: 'Read observation requires requester Account custody',
         });
-        let account: { token: string; serverUrl: string };
-        if (requester) {
-            const token = requester.credentials.token;
-            const accountId = readAccountIdFromToken(token);
-            if (!accountId || accountId !== requesterId || !await requester.isCurrent()) throw unavailable();
-            account = { token, serverUrl: requester.serverHttpBaseUrl };
-        } else {
-            const local = await params.actionExecutor.readLocalObservationAccount?.();
-            if (!local || params.seed.externalActionContext || params.seed.admittedRequesterAccountId === null
-                || (requesterId !== undefined && requesterId !== readAccountIdFromToken(local.token))
-                || !await canUseLocalRuntimeAccount(source, readAccountIdFromToken(local.token), local.serverId)) throw unavailable();
-            account = local;
-        }
-        return account;
+        return { token: account.credentials.token, serverUrl: account.serverUrl };
     };
     const observe: ActionsService['observe'] = async (action, input, invalidate, options) => {
         const sourceSignal = composeActionSignal(params.seed.signal, options?.signal);

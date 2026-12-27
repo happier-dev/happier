@@ -317,6 +317,9 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         return invocationLogger;
     };
     const approvals = createProductionPluginApprovalQueueOwner({
+        ...(params?.actionExecutor?.readLocalObservationAccount
+            ? { readLocalObservationAccount: params.actionExecutor.readLocalObservationAccount }
+            : {}),
         ...(params?.accountCredentialAuthority
             ? {
                 readCredentials: params.accountCredentialAuthority.readCredentials,

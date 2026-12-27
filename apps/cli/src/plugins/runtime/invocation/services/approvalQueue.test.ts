@@ -432,8 +432,11 @@ describe('stable plugin approval queue owner', () => {
             ? { ok: true as const, result: { items, queryPlan: { hydratedTranscripts: false } } }
             : { ok: false as const, errorCode: 'unexpected', error: 'unexpected' });
         const queue = createStablePluginApprovalQueueOwner({
-            coordinator,
             resolveExecutor: async () => ({ execute }),
+            resolveWatch: async () => ({
+                executor: { execute },
+                subscribe: deliver => coordinator.subscribeApprovalChanges(deliver),
+            }),
         }).bind(seed());
         const snapshots: number[] = [];
         let releaseChanged!: () => void;
