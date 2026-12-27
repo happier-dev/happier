@@ -162,6 +162,37 @@ it.each([
     await gated.unmount();
 });
 
+it.each([2, 20])('shares one held appearance projection across %i readers and follows the current Account and base settings', async count => {
+    const snapshots = new Set<Settings>();
+    const select = (settings: Settings) => {
+        snapshots.add(settings);
+        return { blur: settings.glassBlurIntensity, lines: settings.showLineNumbers };
+    };
+    const readers = [];
+    for (let index = 0; index < count; index++) {
+        readers.push(await renderHook(() => useSettingsSelector(select, ['glassBlurIntensity', 'showLineNumbers'])));
+    }
+    const initial = readers[0].getCurrent();
+    const blur = initial.blur === 'strong' ? 'light' : 'strong';
+    let release!: () => void;
+    try {
+        snapshots.clear();
+        await act(async () => { release = holdSettingWrite({ anchor: 'appearance.glassIntensity' }, blur); });
+        for (const reader of readers) expect(reader.getCurrent()).toEqual({ ...initial, blur });
+        expect(snapshots.size).toBe(1);
+
+        snapshots.clear();
+        await act(async () => { storage.getState().applySettingsLocal({ showLineNumbers: !initial.lines }); });
+        for (const reader of readers) expect(reader.getCurrent()).toEqual({ blur, lines: !initial.lines });
+        expect(snapshots.size).toBe(1);
+        await act(async () => { await storage.getState().activateSettingsScope({ ...collectionScope, accountId: 'other' }); });
+        for (const reader of readers) expect(reader.getCurrent()).toEqual(initial);
+    } finally {
+        await act(async () => { release?.(); });
+        for (const reader of readers) await reader.unmount();
+    }
+});
+
 it('shows a held gauge window choice until the Settings write settles', async () => {
     await act(async () => { storage.getState().applySettings(settingsParse({ sessionProviderUsageGaugeWindowMode: 'weekly' }), 2); });
     const gauge = await renderHook(() => useSetting('currentSessionProviderUsageGaugeWindows'));

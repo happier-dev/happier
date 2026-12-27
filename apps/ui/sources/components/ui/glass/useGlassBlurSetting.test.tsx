@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
 
 const { storage } = await import('@/sync/domains/state/storageStore');
 const previousState = storage.getState();
@@ -15,6 +16,33 @@ function setBlurSettings(enabled: boolean, intensity: 'light' | 'regular' | 'str
 }
 
 describe('useGlassBlurSetting', () => {
+    it('paints a blur choice once when the accepted materials match its preview', async () => {
+        const { useGlassMaterialSettings } = await import('./useGlassMaterialSettings');
+        const { resolveGlassIntensitySettingsDelta } = await import('./glassMaterial');
+        const { holdSettingWrite } = await import('@/sync/store/settingsPreview');
+        setBlurSettings(true, 'regular');
+        act(() => storage.setState({ settingsScope: { serverId: 'held-material-home', accountId: 'owner' } }));
+        const counter = createRenderCommitCounter();
+        const reader = await renderHook(() => {
+            useRenderCommitCounter(counter);
+            return useGlassMaterialSettings();
+        });
+        let withdraw!: () => void;
+        try {
+            counter.reset();
+            await act(async () => { withdraw = holdSettingWrite({ anchor: 'appearance.glassIntensity' }, 'strong'); });
+            expect(reader.getCurrent().glassBlurIntensity).toBe('strong');
+            expect(counter.read().commits).toBe(1);
+            counter.reset();
+            await act(async () => {
+                storage.getState().applySettingsLocal(resolveGlassIntensitySettingsDelta(storage.getState().settings, 'strong'));
+            });
+            await act(async () => { withdraw(); });
+            expect(reader.getCurrent().glassBlurIntensity).toBe('strong');
+            expect(counter.read().commits).toBe(0);
+        } finally { withdraw?.(); }
+    });
+
     it('consumes the write-owned material hold while the acknowledged setting remains unchanged', async () => {
         const { useGlassBlurSetting } = await import('./useGlassBlurSetting');
         const { holdSettingWrite } = await import('@/sync/store/settingsPreview');

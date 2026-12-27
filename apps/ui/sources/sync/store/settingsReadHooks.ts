@@ -12,7 +12,7 @@ import { retainDeep } from '../domains/state/structuralSharing';
 import { getStorage, useStorage } from '../domains/state/storageStore';
 import type { StorageSubscriptionScope } from '../domains/state/storageSubscriptions';
 import type { StorageState } from './types';
-import { readSettingWithPreview, settingsPreviewScopeMatches, useLocalSettingPreviewValue, useSettingsPreviewStore } from './settingsPreview';
+import { projectSettingsWithPreview, readSettingWithPreview, settingsPreviewScopeMatches, useLocalSettingPreviewValue, useSettingsPreviewStore } from './settingsPreview';
 
 // Shared presentation reads the existing store without importing command hooks.
 export function useSettings(): Settings {
@@ -94,9 +94,8 @@ export function useSettingsSelector<T>(
     };
   }, [stableKeys, sharedSubscription]);
   const select = React.useCallback(([settings, scope, preview]: ReturnType<typeof source.getState>) => {
-    const held = settingsPreviewScopeMatches(scope, preview.scope)
-      ? Object.fromEntries(Object.entries(preview.account).map(([key, entry]) => [key, entry?.value])) : {};
-    return selector(Object.keys(held).length ? { ...settings, ...held } : settings);
+    const account = settingsPreviewScopeMatches(scope, preview.scope) ? preview.account : undefined;
+    return selector(projectSettingsWithPreview(settings, account));
   }, [selector]);
   return useStoreWithEqualityFn(source, select, isEqual);
 }

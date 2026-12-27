@@ -27,6 +27,20 @@ export function settingsPreviewScopeMatches(scope: AccountSettingsScope | null, 
     return scope !== null && areAccountSettingsScopesEqual(scope, previewScope);
 }
 
+// All readers of the same draft share its full Settings view. Neither input keeps the other alive.
+const previewProjections = new WeakMap<PreviewValues<Settings>, WeakMap<Settings, Settings>>();
+export function projectSettingsWithPreview(settings: Settings, account: PreviewValues<Settings> | undefined): Settings {
+    if (!account) return settings;
+    const previous = previewProjections.get(account)?.get(settings);
+    if (previous) return previous;
+    const entries = Object.entries(account);
+    if (!entries.length) return settings;
+    const held = Object.fromEntries(entries.map(([key, entry]) => [key, entry?.value]));
+    const projected = { ...settings, ...held };
+    previewProjections.set(account, new WeakMap([[settings, projected]]));
+    return projected;
+}
+
 /** Synchronous edit input; admission and persistence never use this presentation projection. */
 export function readSettingWithPreview<K extends keyof Settings>(name: K): Settings[K] {
     const stored = getStorage().getState();
@@ -68,8 +82,7 @@ export function holdSettingWrite(setting: Readonly<{ anchor: string; target?: Se
         if (!declaration || declaration.sensitive || declaration.storage?.scope !== 'account'
             || declaration.storage.access !== 'read_write') return state;
         if (setting.target) return state;
-        const held = same ? Object.fromEntries(Object.entries(state.account).map(([key, entry]) => [key, entry?.value])) : {};
-        const current = { ...getStorage().getState().settings, ...held };
+        const current = projectSettingsWithPreview(getStorage().getState().settings, same ? state.account : undefined);
         const delta = mutate ? mutate(current) : buildBuiltInAccountSettingMutationV1(declaration, current, value);
         if (!delta) return state;
         // The Gauge windows binding admits this array through its Settings schema.
@@ -142,11 +155,6 @@ export function useLocalSettingPreviewValue<K extends keyof LocalSettings>(name:
     const read = React.useCallback(() => enabled ? useSettingsPreviewStore.getState().local[name]?.value : undefined, [name, enabled]);
     const subscribe = React.useCallback((notify: () => void) => enabled ? useSettingsPreviewStore.subscribe(notify) : () => {}, [enabled]);
     return React.useSyncExternalStore(subscribe, read, read);
-}
-
-export function useSettingPreviewValue<K extends keyof Settings>(name: K) {
-    const scope = useStorage(state => state.settingsScope);
-    return useSettingsPreviewStore(state => settingsPreviewScopeMatches(scope, state.scope) ? state.account[name]?.value : undefined);
 }
 
 export function projectAtmospherePreviewKey(project: Readonly<{ serverId: string; projectKey: string }>) {
