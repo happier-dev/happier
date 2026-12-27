@@ -2234,6 +2234,12 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Otherwise"
   },
   {
+   "nodeId": "finish-no-answer",
+   "kind": "finish",
+   "parentNodeId": "act#otherwise",
+   "label": "Abstained for human decision"
+  },
+  {
    "nodeId": "submit-answer",
    "kind": "action",
    "parentNodeId": "act#otherwise",
