@@ -2789,6 +2789,16 @@ jobs:
         # installation before tests launch Stack under an isolated home.
         run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
 
+      - name: Prepare the browser driver for Stack tests
+        # The perf fixtures use the real QA browser worker. Use the runner's installed Chrome.
+        run: |
+          version="$(< apps/stack/scripts/provision/.agent-browser-version)"
+          driver_dir="$RUNNER_TEMP/stack-browser"
+          npm install --global --prefix "$driver_dir" --no-audit --no-fund --allow-scripts=agent-browser "agent-browser@$version"
+          "$driver_dir/bin/agent-browser" --version
+          command -v google-chrome
+          echo "$driver_dir/bin" >> "$GITHUB_PATH"
+
       - name: Run unit tests
         run: |
           source scripts/ci/watch-runner-memory.sh
