@@ -15,7 +15,7 @@ export function automationRoutes(app: Fastify): void {
 
     registerAutomationActionIndexRoutes(gated);
     registerAutomationEventRoutes(gated);
-    registerAutomationActionRoutes(gated);
+    registerAutomationActionRoutes(app);
     registerAutomationSessionSendSelectionRoute(app);
     registerHomeMonitorRoutes(gated);
     registerHostedDataViewRoutes(gated);

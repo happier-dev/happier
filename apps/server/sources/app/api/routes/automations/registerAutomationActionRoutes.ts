@@ -28,6 +28,16 @@ export function registerAutomationActionRoutes(app: Fastify): void {
         schema: { body: AutomationActionAdmitRequestV1Schema, response: { 200: AutomationActionAdmitResultV1Schema } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
+        if (!await isServerFeatureEnabledForHome('workflows', { request })) {
+            return reply.send({
+                results: request.body.triggers.map(({ automationId, triggerId }) => ({
+                    automationId,
+                    triggerId,
+                    kind: 'skipped' as const,
+                    reason: 'feature_disabled',
+                })),
+            });
+        }
         return reply.send(await admitAutomationActionOccurrencesV1({ accountId: request.userId, input: request.body,
             io: app.machineDaemonPresence }));
     });

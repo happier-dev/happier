@@ -1,7 +1,16 @@
-import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { automationRoutes } from "@/app/api/routes/automations/automationRoutes";
+import { featuresRoutes } from "@/app/api/routes/features/featuresRoutes";
+import { FeaturesResponseSchema } from "@happier-dev/protocol";
+import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
+import { bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1 }
+    from "@happier-dev/protocol/actions/executor/actionAutomationAdmission";
+import { createActionAutomationInvocationV1 } from "@happier-dev/protocol/actions/executor/actionSettlement";
+import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
+import { createWorkflowActorConsentPortV1 } from "@happier-dev/protocol/actions/executor/workflowTriggerActions";
+import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from "@happier-dev/protocol/automations/automationActionOccurrenceV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -798,6 +807,93 @@ describe("Action occurrence admission through the real router", () => {
                 select: { machineId: true } })).toEqual([{ machineId }]);
         } finally { await app.close(); }
     });
+
+    it.each(["warm Notify", "cold start", "enabled Wait"] as const)(
+        "keeps Action Automation admission coherent for %s", async (scenario) => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
+            const automation = await db.automation.create({ data: {
+                accountId: account.id, name: "Action check", enabled: true, templateVersion: 1,
+                templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({
+                    templateVersion: 1, directory: "/tmp/action-check", prompt: "Check",
+                })),
+                assignments: { create: { machineId: machine.id } },
+            } });
+            const app = createAuthenticatedTestApp();
+            automationRoutes(app);
+            featuresRoutes(app);
+            const headers = { "x-test-user-id": account.id };
+            const actionId = "notifications.notify_me";
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const requestPaths: string[] = [];
+            const request = async (path: string, init: { method: "GET" | "POST"; body?: unknown }) => {
+                requestPaths.push(path);
+                const response = await app.inject({
+                    method: init.method, url: path, headers,
+                    ...(init.body === undefined ? {} : { payload: JSON.stringify(init.body),
+                        headers: { ...headers, "content-type": "application/json" } }),
+                });
+                if (response.statusCode !== 200) throw new Error(`${response.statusCode} ${response.body}`);
+                return response.json();
+            };
+            const http = createActionAutomationHttpPortV1({
+                accountId: account.id, request,
+                readHomeFeatures: async () => FeaturesResponseSchema.parse(await request("/v1/features", { method: "GET" })),
+            });
+            const unexpected = async (): Promise<never> => { throw new Error("Expected matching from the retained index"); };
+            const actions = createAccountWorkflowTriggerActions({
+                automations: { list: unexpected, listDetails: unexpected, get: unexpected, create: unexpected,
+                    reconcile: unexpected, delete: unexpected },
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                newId: randomUUID, randomBytes,
+            });
+            const port = bindWorkflowActionAutomationChecksV1(http, createWorkflowActorConsentPortV1({
+                accountId: account.id, actions, resolveProject: async () => undefined,
+            }));
+            const context = { surface: "ui", authority: "present_user", actionCaller: { kind: "host" },
+                runtimeAccountId: account.id, defaultSessionMachineId: machine.id, actionRequestId: randomUUID() } as const;
+            const input = { message: "Finished" };
+            const notificationsNotifyMe = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+            const executor = createActionExecutor({ actionAutomations: port, notificationsNotifyMe });
+            const featureBefore = process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED;
+            try {
+                await request(`/v3/automations/${automation.id}/triggers`, { method: "POST", body: { triggerId, trigger: {
+                    kind: "action", enabled: true, phase: "before", actionIds: [actionId],
+                    ...(scenario === "enabled Wait" ? { mode: "wait", onFailure: "refuse" } : { mode: "notify" }),
+                } } });
+                if (scenario === "enabled Wait") {
+                    const selection = await port.select({ actionId, input, context });
+                    expect(selection.before).toMatchObject([{ triggerId, mode: "wait" }]);
+                    const invocation = createActionAutomationInvocationV1({ actionId, selection, context, port });
+                    const admitted = await port.start!({ selected: selection.before, actionId, input,
+                        context: { ...context, actionAutomationAdmission: invocation } });
+                    expect(admitted).toMatchObject({ notices: [], runs: [{ automationId: automation.id, triggerId }] });
+                    expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+                    return;
+                }
+                if (scenario === "warm Notify") expect(await port.hasBeforeActions?.([actionId])).toBe(true);
+                process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED = "0";
+                requestPaths.length = 0;
+                const result = await executor.execute(actionId, input, context);
+                expect(result).toMatchObject({ ok: true, result: { deliveredChannels: 1 } });
+                expect(notificationsNotifyMe).toHaveBeenCalledOnce();
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+                if (scenario === "warm Notify") {
+                    expect(result.automationNotices).toEqual([{ code: "action_automation_skipped", reason: "feature_disabled",
+                        automationId: automation.id, triggerId, workflowId: automation.id }]);
+                    expect(requestPaths).toEqual([AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1]);
+                } else {
+                    expect(result.automationNotices).toBeUndefined();
+                    expect(requestPaths).toEqual(["/v1/features"]);
+                }
+            } finally {
+                if (featureBefore === undefined) delete process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED;
+                else process.env.HAPPIER_FEATURE_WORKFLOWS__ENABLED = featureBefore;
+                port.dispose();
+                await app.close();
+            }
+        },
+    );
 
     it("admits each Action occurrence once and preserves the actor's own assignment", async () => {
         const accountId = randomUUID();
