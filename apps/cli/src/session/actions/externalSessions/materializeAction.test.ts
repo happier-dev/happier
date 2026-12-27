@@ -18,6 +18,7 @@ import type {
 } from '@happier-dev/protocol';
 import {
   ExternalSessionOperationRecordV1Schema,
+  SessionMediaMessageMetaV1Schema,
   resolveExternalSessionOperationTimelineV1,
 } from '@happier-dev/protocol';
 
@@ -32,6 +33,16 @@ import {
 import {
   stageExternalSessionHistoricalImportItem,
 } from '@/api/session/external/import/importExternalSessionTranscript';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { createDefaultExternalSessionMaterializeActionExecutor } from './materializeDefault';
+import { resolveOccurrenceBoundExternalSessionFollowSurface } from './providerOpsResolution';
 import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
 import { createExternalSessionPersistedTakeoverPhaseRunner } from './takeoverPhaseRunner';
 import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
@@ -44,6 +55,7 @@ import {
   createExternalSessionMaterializeActionExecutor as createExternalSessionMaterializeActionExecutorProduction,
   ExternalSessionMaterializeSourceInterruptionError,
   ExternalSessionPersistedTakeoverPreflightError,
+  type ExternalSessionMaterializeSourceAdmission,
 } from './materializeAction';
 import {
   acknowledgeExternalSessionOperationProgressProjection,
@@ -339,6 +351,318 @@ afterEach(async () => {
 });
 
 describe('external session materialize action', () => {
+  it.each(['shared copy update', 'same-workspace takeover', 'interrupted write replay'] as const)(
+    'preserves attachment custody after Home batch refusal (%s)',
+    async (operation) => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-media-refusal-'));
+      roots.push(activeServerDir);
+      const workingDirectory = join(activeServerDir, 'workspace');
+      const remoteSessionId = 'media-history-session';
+      const transcriptPath = join(activeServerDir, 'transcript.json');
+      const image = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lU6w9wAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const mediaRow = (id: string, createdAtMs: number) => ({
+        id,
+        createdAtMs,
+        messageRole: 'user',
+        raw: {
+          role: 'user',
+          content: { type: 'text', text: id },
+          media: [{ type: 'image', mimeType: 'image/png', data: image.toString('base64') }],
+        },
+      });
+      const publishedRow = mediaRow('published', Date.UTC(2026, 9, 15, 10, 0, 1));
+      const newRow = mediaRow('new', Date.UTC(2026, 9, 15, 10, 0, 2));
+      const writeTranscript = (...rows: ReturnType<typeof mediaRow>[]) =>
+        writeFile(transcriptPath, JSON.stringify(rows));
+      await mkdir(workingDirectory);
+      await writeTranscript(publishedRow);
+
+      const pluginId = 'example.media-history';
+      const source = { kind: 'mediaHistory' };
+      const runtime = await createAuthoredAdmittedPluginRuntimeFixture({
+        happyHomeDir: join(activeServerDir, 'plugin-home'),
+        controller: pluginReloadController,
+        async resolveContributes(happyHomeDir) {
+          return createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }),
+            provenance: 'first_party',
+          }));
+        },
+        plugins: [{
+          manifest: {
+            schemaVersion: 2,
+            id: pluginId,
+            version: '1.0.0',
+            displayName: 'Media History',
+            engines: { happier: '^0.3.0' },
+            runtime: { apiVersion: 1 },
+            entrypoints: { daemon: './daemon.mjs' },
+            hostAccess: { required: [], optional: [] },
+            contributes: { agents: [{
+              id: 'history',
+              title: 'Media History',
+              capabilities: { surfaces: ['externalSessions'] },
+              surfaces: { externalSession: { sources: [{
+                sourceKind: source.kind,
+                terminalFollow: { userRowClassification: 'explicitV1' },
+                schema: { fields: [{ name: 'kind', kind: 'literal', value: source.kind }] },
+                key: { segments: [{ kind: 'literal', value: source.kind }] },
+                instances: [{ kind: 'default', constants: {} }],
+              }] } },
+            }] },
+          },
+          files: {
+            'daemon.mjs': `
+              import { readFile } from 'node:fs/promises';
+              const transcript = async () => JSON.parse(await readFile(${JSON.stringify(transcriptPath)}, 'utf8'));
+              export function activate(api) {
+                api.agents.registerExternalSessions('history', {
+                  async resolveSource({ source }) { return { ok: true, value: { source } }; },
+                  async listCandidates() { return { ok: true, value: { candidates: [], nextCursor: null } }; },
+                  async resolveLinkIdentity({ source, remoteSessionId }) {
+                    return { ok: true, value: { source, remoteSessionId } };
+                  },
+                  async resolveLinkedIdentity({ source, remoteSessionId }) {
+                    return { ok: true, value: { source, remoteSessionId } };
+                  },
+                  async pageTranscript() {
+                    const rows = await transcript();
+                    return { ok: true, value: {
+                      items: rows.toReversed(), nextCursor: null, tailCursor: rows.at(-1).id, hasMore: false,
+                    } };
+                  },
+                  async readAfterTranscript({ cursor }) {
+                    const rows = await transcript();
+                    const index = rows.findIndex(row => row.id === cursor);
+                    if (index === -1) return { ok: true, value: { outcome: 'gap_or_cursor_expired' } };
+                    if (index === rows.length - 1) return { ok: true, value: { outcome: 'already_current' } };
+                    const tail = rows.at(-1).id;
+                    return { ok: true, value: {
+                      outcome: 'advanced', items: rows.slice(index + 1), nextCursor: tail, boundary: tail, hasMore: false,
+                    } };
+                  },
+                });
+              }
+            `,
+          },
+        }],
+      });
+
+      try {
+        const sourceCustody = runtime.registry.readPluginSourceCustody?.(pluginId);
+        if (!sourceCustody) throw new Error('Expected the admitted transcript source.');
+        const baseRequest = request();
+        if (baseRequest.plan !== 'materialize') throw new Error('Expected a materialization request.');
+        const { providerOps } = await resolveOccurrenceBoundExternalSessionFollowSurface(
+          'history', baseRequest.source.linkGeneration,
+        );
+        const readTail = async () => {
+          const page = await providerOps.pageTranscript?.({
+            source, remoteSessionId, direction: 'older', maxBytes: 524_288, maxItems: 10,
+          });
+          if (!page?.tailCursor) throw new Error('Expected a recorded transcript tail.');
+          return page.tailCursor;
+        };
+        const firstRequest = {
+          ...baseRequest,
+          source: {
+            ...baseRequest.source,
+            qualifiedIdentity: {
+              v: 1,
+              agent: { pluginId, localId: 'history' },
+              source: { kind: source.kind, contractVersion: 1 },
+            },
+            sourceCustody,
+            remoteSessionId,
+            sourceGeneration: createExternalSessionSourceGenerationAnchor(await readTail()),
+          },
+        } satisfies ExternalSessionOperationRecordV1['request'];
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'media-refusal-account' })).toString('base64url')}.`;
+        const accountScope = resolveExternalSessionOperationAccountScope(activeServerDir, token)!;
+        const sourceAdmission = {
+          accountScope,
+          credentials: { token, encryption: null },
+          linked: {
+            agentId: 'history',
+            machineId: firstRequest.source.machineId,
+            remoteSessionId: firstRequest.source.remoteSessionId,
+            linkGeneration: firstRequest.source.linkGeneration,
+            source,
+            metadata: {},
+            rawSession: createSessionRecordFixture({ id: firstRequest.sessionId, encryptionMode: 'plain' }),
+            sessionPath: workingDirectory,
+          },
+        } satisfies ExternalSessionMaterializeSourceAdmission;
+        const context = { sourceAdmission };
+        const staging = createExternalSessionOperationPrivateStagingStore({ activeServerDir, accountScope });
+        const home: { prior: ExternalSessionPriorStableStorageV1 } = { prior: machineOnlyPriorStableStorage };
+        let refuseBatch = false;
+        let batchPaths: string[] = [];
+        const executor = createDefaultExternalSessionMaterializeActionExecutor({
+          activeServerDir,
+          accountScope,
+          operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'media-refusal' }),
+          publishProgress: async ({ progress }) =>
+            await acknowledgeExternalSessionOperationProgressProjection({
+              activeServerDir,
+              operationId: progress.operationId,
+              projectedRevision: progress.revision,
+              accountScope,
+            }),
+          preparePersistedTakeover: async (record) => ({
+            workingDirectory,
+            destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(record),
+            resumeFollowOnFailure: async () => undefined,
+          }),
+          sendHistoricalCommand: async (command) => {
+            const authority = inspectAuthorityResponse(command, home.prior);
+            if (authority) return authority;
+            const echo = { v: 1 as const, claim: command.claim, revision: command.expectedRevision };
+            switch (command.kind) {
+              case 'begin':
+              case 'resume':
+                return {
+                  ...echo,
+                  kind: 'ready',
+                  historicalImportJobId: command.kind === 'resume' || !refuseBatch ? 'first-import' : 'update-import',
+                  limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+                  priorStableStorage: home.prior,
+                  ...(home.prior.state === 'snapshot_complete'
+                    ? { acceptedThroughServerSeq: home.prior.publication.publishedThroughServerSeq }
+                    : {}),
+                };
+              case 'batch':
+                batchPaths = command.items.flatMap(({ content }) => {
+                  if (content.t !== 'plain') throw new Error('Expected plaintext transcript media.');
+                  const meta = SessionMediaMessageMetaV1Schema.parse(
+                    (content.v as { meta: { happier: unknown } }).meta.happier,
+                  );
+                  return meta.payload.media.map(({ path }) => join(workingDirectory, path));
+                });
+                for (const path of batchPaths) await expect(readFile(path)).resolves.toEqual(image);
+                return refuseBatch
+                  ? { v: 1, kind: 'error', errorCode: 'batch_conflict', message: 'Fixture Home refused the batch.' }
+                  : {
+                    ...echo, kind: 'batch_accepted', batchId: command.batchId,
+                    acceptedThroughServerSeq: command.items.length,
+                  };
+              case 'finalize': {
+                const publication = {
+                  materializationPublicationId: 'first-media-publication',
+                  materializedThroughSourceAt: publishedRow.createdAtMs,
+                  publishedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
+                };
+                home.prior = snapshotCompletePriorStableStorage(publication);
+                return {
+                  ...echo, kind: 'finalized', publication,
+                  acceptedThroughServerSeq: publication.publishedThroughServerSeq,
+                };
+              }
+              default:
+                throw new Error(`Unexpected Home command: ${command.kind}`);
+            }
+          },
+        });
+        if (operation === 'interrupted write replay') {
+          let interruptedPath: string | undefined;
+          const interrupted = await runWithWorkspaceSource({
+            ...localWorkspaceSource,
+            replaceFile: async (input) => {
+              const result = await localWorkspaceSource.replaceFile(input);
+              if (result.success) {
+                interruptedPath = input.destPath;
+                throw new Error('Workspace interrupted immediately after publishing the file.');
+              }
+              return result;
+            },
+          }, () => executor.start({ request: firstRequest }, context));
+          expect(interrupted).toMatchObject({ ok: true, progress: { status: 'awaiting_user_resume' } });
+          if (!interrupted.ok || !interruptedPath) throw new Error(`Expected an interrupted attachment write: ${JSON.stringify(interrupted)}`);
+          await expect(readFile(interruptedPath)).resolves.toEqual(image);
+          refuseBatch = true;
+          const replayed = await executor.resume(operationReference(interrupted), context);
+          expect(replayed).toMatchObject({
+            ok: true,
+            progress: {
+              status: 'awaiting_user_resume',
+              error: { code: 'historical_import_failed', publicationErrorCode: 'batch_conflict' },
+            },
+          });
+          expect(batchPaths).toEqual([interruptedPath]);
+          await expect(readFile(interruptedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+          return;
+        }
+
+        const first = await executor.start({ request: firstRequest }, context);
+        if (!first.ok) throw new Error(`Expected the first materialization: ${JSON.stringify(first.error)}`);
+        expect(first).toMatchObject({ ok: true, progress: { status: 'completed' } });
+        if (home.prior.state !== 'snapshot_complete') throw new Error('Expected the first publication.');
+        expect(await staging.readReplayState(first.progress.operationId)).toMatchObject({ status: 'missing' });
+        expect(batchPaths).toHaveLength(1);
+        const [publishedPath] = batchPaths;
+        if (!publishedPath) throw new Error('Expected a published attachment.');
+        await expect(readFile(publishedPath)).resolves.toEqual(image);
+
+        await writeTranscript(publishedRow, newRow);
+        const updatedTail = await readTail();
+        refuseBatch = true;
+        const secondSource = {
+          ...firstRequest.source,
+          sourceGeneration: createExternalSessionSourceGenerationAnchor(updatedTail),
+        };
+        let refused: ExternalSessionOperationActionResponseV1;
+        if (operation === 'shared copy update') {
+          refused = await executor.start({
+            request: { ...firstRequest, idempotencyKey: 'update-copy', source: secondSource },
+          }, context);
+        } else {
+          const initial = persistedTakeoverValidatingRecord();
+          if (initial.request.plan !== 'takeover') throw new Error('Expected a takeover request.');
+          const takeoverRequest = {
+            ...initial.request,
+            source: secondSource,
+            targetDirectory: workingDirectory,
+          } satisfies ExternalSessionOperationRecordV1['request'];
+          const takeover = {
+            ...initial,
+            request: takeoverRequest,
+            priorStableStorage: home.prior,
+            currentStorageState: 'snapshot_complete',
+            publication: home.prior.publication,
+            canonicalOwnerEvidence: {
+              ...initial.canonicalOwnerEvidence,
+              sourceSnapshotEvidenceRef: updatedTail,
+            },
+          } satisfies ExternalSessionOperationRecordV1;
+          await writeExternalSessionOperationRecord(activeServerDir, takeover, { accountScope });
+          refused = await executor.resumePersistedTakeover({
+            sessionId: takeover.request.sessionId,
+            operationId: takeover.operationId,
+            revision: takeover.revision,
+          }, context);
+        }
+        expect(refused).toMatchObject({
+          ok: true,
+          progress: {
+            status: 'awaiting_user_resume',
+            error: { code: 'historical_import_failed', publicationErrorCode: 'batch_conflict' },
+          },
+        });
+        expect(batchPaths).toHaveLength(2);
+        expect(batchPaths).toContain(publishedPath);
+        const newPath = batchPaths.find((path) => path !== publishedPath);
+        if (!newPath) throw new Error('Expected a new attachment in the refused batch.');
+        await expect(readFile(newPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(publishedPath)).resolves.toEqual(image);
+      } finally {
+        await runtime.dispose();
+      }
+    },
+  );
+
   it('persists mandatory plugin author intent on the canonical durable record', async () => {
     const activeServerDir = await mkdtemp(join(
       tmpdir(),

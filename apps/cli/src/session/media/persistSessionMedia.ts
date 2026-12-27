@@ -241,8 +241,6 @@ export async function persistSessionMedia(params: Readonly<{
       return failure('unauthorized_media_path', uploadTarget.error);
     }
 
-    await params.onIntendedWorkspacePath?.(candidateMediaPath);
-
     const existingStat = await currentWorkspaceSource().stat(uploadTarget.target.destPath).catch(() => null);
     if (existingStat) {
       if (existingStat.isFile() && existingStat.size === sizeBytes) {
@@ -272,6 +270,7 @@ export async function persistSessionMedia(params: Readonly<{
       return failure(budgetFailure.code, budgetFailure.error);
     }
 
+    await params.onIntendedWorkspacePath?.(candidateMediaPath);
     const writeResult = await writePreparedSourceAtomically({
       source: prepared,
       destinationPath: uploadTarget.target.destPath,

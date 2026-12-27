@@ -504,13 +504,9 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
               sourceReadRoots: [],
               createdWorkspaceMediaPaths,
               persistedWorkspaceMediaPaths,
-              // Cleanup custody is durably admitted from the staging manifest
-              // before each destination write: the crash window between file
-              // creation and the post-item recordCreatedWorkspaceMedia call
-              // below can no longer orphan created workspace media. Intent
-              // entries for candidates that were never created (dedupe or
-              // failure) garbage-collect as a no-op; the later record call is
-              // an idempotent dedupe for entries already admitted here.
+              // Record cleanup custody before each write. The staging
+              // manifest keeps custody if a write completes before post-write
+              // bookkeeping, including when a later attempt reuses the file.
               ...(workingDirectory
                 ? {
                     recordIntendedWorkspaceMedia: async (media) => {
