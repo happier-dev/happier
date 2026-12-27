@@ -51,7 +51,7 @@ describe('Session built-in Happier tools selection', () => {
       expect(wakeTools()).toEqual([]);
       session.sessionWakeControl = createScheduledSessionWakes({ homeDir: home, deviceKeyFile: join(home, 'device-key.json'),
         home: 'home', accountId: 'owner-account', sessionId: session.sessionId,
-        connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } }).control;
+        connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; }, onRefusal: async (_localId, refusal) => { throw new Error(refusal.code); } }).control;
       expect(wakeTools().sort()).toEqual(['session_wake_cancel', 'session_wake_list', 'session_wake_schedule']);
       session.getAgentStartRunCaller = () => ({ hostSessionId: session.sessionId, callingRunId: 'nested-run', callingRunDepth: 0 });
       expect(wakeTools()).toEqual([]);
@@ -74,7 +74,7 @@ describe('Session built-in Happier tools selection', () => {
     let witness: AgentInvocationTurnAdmissionWitness | null = null;
     session.getActiveTurnAdmissionWitness = () => witness;
     const openWakes = () => createScheduledSessionWakes({ homeDir: home, deviceKeyFile, home: 'home', accountId,
-      sessionId, connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } });
+      sessionId, connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; }, onRefusal: async (_localId, refusal) => { throw new Error(refusal.code); } });
     session.sessionWakeControl = openWakes().control;
     const openRuntime = () => createHappierMcpServer(session, { authorityScope: 'session', sessionCredentials: { token: 'session-only-fixture', encryption: null },
       actionsSettingsProvider: createActionSettingsProvider() });
@@ -166,7 +166,7 @@ describe('Session built-in Happier tools selection', () => {
       agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
     session.sessionWakeControl = createScheduledSessionWakes({ homeDir: home, deviceKeyFile: join(home, 'device-key.json'),
       home: 'home', accountId: 'owner-account', sessionId,
-      connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; } }).control;
+      connection: { readEpoch: () => 0, subscribe: () => () => undefined }, onError: error => { throw error; }, onRefusal: async (_localId, refusal) => { throw new Error(refusal.code); } }).control;
     const runtime = createHappierMcpServer(session, {
       authorityScope: 'session',
       sessionCredentials: { token: 'session-only-fixture', encryption: null },

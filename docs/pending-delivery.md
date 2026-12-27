@@ -1297,7 +1297,10 @@ as one Pending message when the Session is idle. Stop still holds the Session
 until it resumes. The hosting machine seals the pending schedules and the
 claimed batch together, so a restart can offer the same Pending identity again
 if the previous admission was ambiguous. Cancel removes a scheduled wake before
-it enters a batch. Once claimed, Pending owns message delivery and recovery.
+it enters a batch. If the saved Home fails its readiness check when a wake is
+due, the Session connection supervisor recovers the connection and the runner
+offers the same batch again. The runner records a definitive refusal in the
+transcript before retiring the batch. After admission, Pending owns delivery.
 
 Pending counts and versions come from the server's projection. A materialization
 acknowledgement without that projection retains the last server state; it does

@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
@@ -9,7 +12,9 @@ import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerE
 import { createNativeAgentCurrentSessionUiServices, createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createScheduledSessionWakes } from '@/agent/runtime/session/contextOnly/scheduledSessionWakes';
 import { ApiSessionClient } from './sessionClient';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -40,6 +45,7 @@ const clients: ApiSessionClient[] = [];
 afterEach(async () => {
     await Promise.allSettled(clients.splice(0).map(client => client.close()));
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('Session-owned question answer return', () => {
@@ -392,12 +398,13 @@ describe('Session-owned question answer return', () => {
          * Bob's Session runs on Ana's computer with the sign-in he lent. A plain guest's runner connects with it. An encrypted
          * guest's runner connects as the computer, and holds this Session's key and none of his Account keys.
          */
-        function openGuestHome(mode: 'plain' | 'e2ee') {
+        function openGuestHome(mode: 'plain' | 'e2ee', options: { omitMachine?: boolean } = {}) {
+            let missNextSessionRead = false;
             const crypto = mode === 'plain' ? { mode, ctx: null }
                 : { mode, ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const } };
             const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
                 credentials: { token: guestSignIn, encryption: mode === 'plain' ? null : { ...encryption, contentRoot } }, accountEncryptionMode: mode,
-                metadata: createTestMetadata({ path: '/bobs/private', machineId: computerId }), agentState: null,
+                metadata: createTestMetadata({ path: '/bobs/private', ...(!options.omitMachine ? { machineId: computerId } : {}) }), agentState: null,
                 ...(mode === 'plain' ? { storedContentMode: 'plain' } : { storedContentMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey' }) });
             const original = { id: 'bob-message', localId: 'bob-input', seq: 7, sidechainId: null, createdAt: 1, updatedAt: 1, messageRole: 'user',
                 inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'owner' },
@@ -410,6 +417,11 @@ describe('Session-owned question answer return', () => {
                 if (pathname.endsWith('/messages/by-local-id/bob-input')) return { status: 200, data: { message: original } };
                 if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
                 if (pathname.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+                if (pathname === '/v1/auth/ping') return { status: 200, data: {} };
+                if (pathname === `/v2/sessions/${sessionId}` && missNextSessionRead) {
+                    missNextSessionRead = false;
+                    throw new SavedHttpHomeUnavailableError({ status: 'server_unreachable' });
+                }
                 if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
                     id: sessionId, encryptionMode: mode, active: true, metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
                     ownerMetadata: fields.ownerMetadata, share: null, dataEncryptionKey: mode === 'plain' ? null : Buffer.from(sealOwnResourceDataKeyEnvelopeV1({
@@ -468,8 +480,64 @@ describe('Session-owned question answer return', () => {
                     extraCompletedFields: { structuredAnswersV1: { fruit: ['Pear'] }, answeredBy: { kind: 'person', accountId: 'bob' } } });
             };
             return { startRunner, answer, reads, sent, open: (content: unknown) => openSessionStoredContent({ ...crypto, content: content as never }),
-                state: () => state, restart: () => { state = structuredClone(state); } };
+                state: () => state, restart: () => { state = structuredClone(state); }, missNextSessionRead: () => { missNextSessionRead = true; } };
         }
+
+        it.each([
+            { case: 'steady Home', omitMachine: false, missFirstRead: false },
+            { case: 'steady Home without a Machine in the Session detail', omitMachine: true, missFirstRead: false },
+            { case: 'saved Home briefly unreachable', omitMachine: false, missFirstRead: true },
+        ])('admits a scheduled wake into an active encrypted owner Session ($case)', async ({ omitMachine, missFirstRead }) => {
+            vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }), { status: 200,
+                headers: { 'content-type': 'application/json' } })));
+            const owner = openGuestHome('e2ee', { omitMachine });
+            const { client } = await owner.startRunner({ signIn: false, ownComputer: computerId });
+            const homeDir = await mkdtemp(join(tmpdir(), 'happier-owner-scheduled-wake-'));
+            const timestamp = Date.now();
+            try {
+                const readEpoch = () => client.getEphemeralStreamConnectionEpoch();
+                await vi.waitFor(() => expect(readEpoch()).toBeGreaterThan(0));
+                const errors = vi.fn();
+                const wakes = createScheduledSessionWakes({ homeDir, deviceKeyFile: join(homeDir, 'device-key.json'),
+                    home, accountId: 'bob', sessionId, connection: { readEpoch, subscribe: listener =>
+                        client.subscribeToSessionConnectionState(state => { if (state.phase === 'online') listener(); }) },
+                    onError: errors, onRefusal: async () => {} });
+                vi.setSystemTime(timestamp);
+                await wakes.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'one-wake', input: { inMinutes: 1 } });
+                vi.setSystemTime(timestamp + 60_000);
+                const signal = new AbortController().signal;
+                await expect(wakes.waitForDue(signal)).resolves.toBe(true);
+                const results = [];
+                const attempts: string[] = [];
+                const admit: Parameters<typeof wakes.flushDue>[0] = async input => {
+                    attempts.push(input.localId);
+                    const result = await client.enqueueSessionUserMessageWithDisposition(input);
+                    results.push(result);
+                    return result;
+                };
+                if (missFirstRead) {
+                    const onlineEpoch = readEpoch();
+                    owner.missNextSessionRead();
+                    await wakes.flushDue(admit, signal);
+                    expect(errors).toHaveBeenCalledWith(expect.any(SavedHttpHomeUnavailableError));
+                    expect(owner.sent).toEqual([]);
+                    await vi.waitFor(() => expect(readEpoch()).toBeGreaterThan(onlineEpoch));
+                    await expect(wakes.waitForDue(signal)).resolves.toBe(true);
+                }
+                await wakes.flushDue(admit, signal);
+                await wakes.flushDue(admit, signal);
+                expect(attempts).toEqual(missFirstRead ? [attempts[0], attempts[0]] : [attempts[0]]);
+                expect(results).toEqual([{ status: 'accepted', localId: expect.stringMatching(/^scheduled-session-wake:/u) }]);
+                expect(owner.sent).toHaveLength(1);
+                expect(owner.sent[0]).toMatchObject({ v: 1, targetMachineId: computerId, content: { t: 'encrypted' } });
+                expect(owner.open(owner.sent[0]!.content)).toMatchObject({ content: { text: expect.stringContaining('one-wake') } });
+                await expect(wakes.control({ actionId: 'session.wake.list', sessionId, input: {} })).resolves.toEqual({ wakes: [] });
+            } finally {
+                vi.useRealTimers();
+                await rm(homeDir, { recursive: true, force: true });
+            }
+        });
 
         it.each([
             { mode: 'e2ee', signIn: true }, { mode: 'plain', signIn: true }, { mode: 'e2ee', signIn: false },

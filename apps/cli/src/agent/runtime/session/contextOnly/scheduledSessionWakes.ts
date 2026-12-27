@@ -35,6 +35,7 @@ export function createScheduledSessionWakes(options: Readonly<{
   sessionId: string;
   connection: Readonly<{ readEpoch: () => number; subscribe: (listener: () => void) => () => void }>;
   onError: (cause: unknown) => void;
+  onRefusal: (localId: string, refusal: Extract<SessionInputAdmissionResultV1, { status: 'rejected' }>) => Promise<void>;
 }>) {
   const scope = JSON.stringify([options.home, options.accountId, options.sessionId]);
   const key = createHash('sha256').update(scope).digest('hex');
@@ -158,7 +159,7 @@ export function createScheduledSessionWakes(options: Readonly<{
     signal: AbortSignal,
   ): Promise<void> {
     await serialize(async () => {
-      if (signal.aborted || storageFailed) return;
+      if (signal.aborted || storageFailed || failedAdmissionEpoch === options.connection.readEpoch()) return;
       const state = await read();
       if (signal.aborted) return;
       let batch = state.batch;
@@ -179,17 +180,19 @@ export function createScheduledSessionWakes(options: Readonly<{
         const first = due[0];
         const result = await admit({ localId: batch.localId, text: `Scheduled Session wake\n${JSON.stringify(due.map(agentWake))}`,
           inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, first?.actionRequestAttributionV1, first?.effectivePermissionCeiling) });
-        if (result.status !== 'accepted' && result.status !== 'alreadyAccepted') {
+        if (result.status === 'held' || result.status === 'outcomeUnknown') {
           failedAdmissionEpoch = connectionEpoch;
           options.onError(result.code);
           return;
         }
-        failedAdmissionEpoch = undefined;
-        await write({ wakes: state.wakes.filter(wake => !batchIds.has(wake.wakeId)) });
+        if (result.status === 'rejected') await options.onRefusal(batch.localId, result);
       } catch (error) {
         failedAdmissionEpoch = connectionEpoch;
         options.onError(error);
+        return;
       }
+      failedAdmissionEpoch = undefined;
+      await write({ wakes: state.wakes.filter(wake => !batchIds.has(wake.wakeId)) });
     }).catch(error => {
       if (!storageFailed) options.onError(error);
       storageFailed = true;

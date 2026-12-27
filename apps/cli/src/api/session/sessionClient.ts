@@ -219,6 +219,7 @@ import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-sessio
 import { readSidechainId } from './outbound/shared';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { readCommittedLaunchOwnerProof } from '@/agent/runtime/sessionAttachPayload';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -2057,12 +2058,20 @@ export class ApiSessionClient extends EventEmitter {
                     notify: async (original) => { await this.notifySessionFollowRuleMessageCommitted(original); },
                     onError: (error) => logger.debug('[session-input] Original human Follow evidence unavailable', { localId, error }),
                 });
+                // A host-authored wake already belongs to this running Session's Machine.
+                const hostSessionAction = !recipient && protectedAdmission.request.v === 1
+                    && protectedAdmission.request.producer === 'sessionAction'
+                    && protectedAdmission.request.caller?.kind === 'host';
+                const supervisor = this.sessionConnectionSupervisor;
+                const homeProbeScope = hostSessionAction ? supervisor?.captureProbeReportScope?.() : undefined;
                 const result = await this.runSessionRequest(async () => sendSessionMessage({
                     ...(callerInputAuthorization ? { callerInputAuthorization } : {}),
                     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
                     credentials,
                     idOrPrefix: this.sessionId,
-                    ...(protectedHostRun ? this.readHeldSessionSendTarget() : {}),
+                    ...(protectedHostRun ? this.readHeldSessionSendTarget()
+                        : hostSessionAction && this.storedContentCrypto.mode === 'e2ee' && this.localMachineId
+                            ? { targetMachineId: this.localMachineId } : {}),
                     serverId: this.serverBinding.serverId,
                     serverIdentityId: this.getServerIdentityId(),
                     message: text,
@@ -2083,7 +2092,13 @@ export class ApiSessionClient extends EventEmitter {
                     signal:
                         this.terminalPendingSettlementOperationAbortController
                             .signal,
-                })).catch((error) => { sourceOccurrence.dispose(); throw error; });
+                })).catch((error: unknown) => {
+                    sourceOccurrence.dispose();
+                    if (homeProbeScope && error instanceof SavedHttpHomeUnavailableError) {
+                        supervisor?.reportProbeResult?.(error.readiness, homeProbeScope);
+                    }
+                    throw error;
+                });
                 const admissionResult = result.admissionResult;
                 sourceOccurrence.settle((admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
                     && admissionResult.localId === localId);

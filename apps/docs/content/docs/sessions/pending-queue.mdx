@@ -87,7 +87,7 @@ Queued Follow updates appear as grouped source notices (with a **needs you** upd
 
 In 0.3 development builds, ask the Agent in a hosted Session to wake up in a number of minutes or at a specific time. You can also ask it to list or cancel scheduled wakes. If the Agent is busy when a wake comes due, it receives the reminder after its current turn. Reminders that become due together appear in one Pending message.
 
-The hosting machine keeps scheduled wakes across runner restarts. A wake that becomes due while the Session is stopped waits for you to resume it on the same machine. After the reminder appears in Pending, use the queue controls to remove it before it runs.
+The hosting machine keeps scheduled wakes across runner restarts. A wake that becomes due while the Session is stopped waits for you to resume it on the same machine. If the Home is temporarily unreachable when a wake comes due, the Session retries the reminder when it reconnects. If delivery is refused, look for a notice in the transcript. After the reminder appears in Pending, use the queue controls to remove it before it runs.
 
 ### Session reactions
 

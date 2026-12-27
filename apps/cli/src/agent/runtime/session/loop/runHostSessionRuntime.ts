@@ -2062,6 +2062,16 @@ async function runHostedSessionRuntime(
             if (state.phase === 'online') listener();
           }),
         },
+        onRefusal: async (localId, refusal) => {
+          if (!workerUpdatePublication || session.sessionId !== sessionId) {
+            throw new Error('Scheduled wake refusal transcript is unavailable');
+          }
+          await workerUpdatePublication.commitHostEvent(`${localId}:refused`, {
+            type: 'message',
+            message: `Scheduled Session wake could not be delivered (${refusal.code}).`,
+          }, { awaitDelivery: false, retainOnPersistenceFailure: false });
+          logger.warn('[SESSION] Scheduled wake refused', { sessionId, code: refusal.code, phase: refusal.failureCause?.phase });
+        },
         onError: (cause) => logger.warn('[SESSION] Scheduled wake delivery unavailable', {
           sessionId, cause: typeof cause === 'string' ? cause : cause instanceof Error ? cause.name : 'unknown',
         }),
