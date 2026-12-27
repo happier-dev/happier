@@ -159,7 +159,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -470,7 +470,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const sidePanesAvailable = useDetailsPaneAvailable();
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
-        editFailedStep?: string | string[]; review?: string | string[] }>();
+        editFailedStep?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
@@ -2335,6 +2335,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         setRunAgainInputOpen(true);
     }, [runNow, visibleAcceptedContext, visibleDefinition]);
 
+    const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
+        hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable });
+    const runAgainIntent = readWorkflowRunAgainIntent(params);
+    const openedRunAgainIntent = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        if (!runAgainIntent) openedRunAgainIntent.current = null;
+        if (!runAgainIntent || !activelyViewed || !canRunAgain || openedRunAgainIntent.current === contentIdentity) return;
+        openedRunAgainIntent.current = contentIdentity;
+        router.setParams({ runAgain: undefined });
+        void requestRunAgain();
+    }, [activelyViewed, canRunAgain, contentIdentity, requestRunAgain, router, runAgainIntent]);
+
     const requestRunAgainAnyway = React.useCallback(() => {
         if (visibleDefinition === null || visibleAcceptedContext === null) return;
         if (runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) {
@@ -2912,10 +2924,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 deleteBlockedByCustody={isTerminalWorkflowRunState(summary.state) && summary.workflowCustodyState === 'pending'}
                 publicationRequests={publicationRequests}
                 onOpenPublicationRequest={(href) => router.push(href as never)}
-                onRunAgain={canStartWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
-                    hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
-                    ? () => { void requestRunAgain(); }
-                    : undefined}
+                onRunAgain={canRunAgain ? () => { void requestRunAgain(); } : undefined}
                 onRunAgainFromMenu={canStartRunningWorkflowRunAgain({ run: summary, canEdit, cancelRequested,
                     hasAcceptedContext: visibleAcceptedContext !== null, machineReachable: runMachineReachable })
                     ? () => { void requestRunAgain(); }

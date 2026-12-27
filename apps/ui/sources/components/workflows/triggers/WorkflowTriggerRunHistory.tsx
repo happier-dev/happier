@@ -32,13 +32,12 @@ import { readMcpEventTriggerSourceV1 } from '@happier-dev/protocol/mcp/servers/s
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { createWorkflowFailedStepEditRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { describeKnownWorkflowRunFailure, formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
 import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
-import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
@@ -413,7 +412,7 @@ function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionE
 
 /**
  * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's failed step, and
- * Retry is the inline Run again `useWorkflowInlineRunControls` offers (absent while it cannot run again).
+ * Retry opens Run again for the exact failed managed Run.
  */
 function DispositionFailedRecovery(props: Readonly<{
     automationId: string;
@@ -433,21 +432,23 @@ function DispositionFailedRecovery(props: Readonly<{
     const editStep = useEventCallback(() => {
         if (editHref !== null) router.push(editHref as never);
     });
-    return <>
-        {editHref !== null || controls.runAgain !== null ? (
-            <View style={dispositionStyles.recovery}>
-                {editHref !== null ? (
-                    <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
-                        onPress={editStep} />
-                ) : null}
-                {controls.runAgain !== null ? (
-                    <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
-                        busy={controls.replayStart.pendingRunId !== null} onPress={() => { void controls.runAgain?.(); }} />
-                ) : null}
-            </View>
-        ) : null}
-        <WorkflowStartRefusal refusal={controls.replayStart.refusal} testID={`${props.testID}-retry-refused`} />
-    </>;
+    const reviewAgain = useEventCallback(() => {
+        if (props.accountLifetime.isCurrent()) {
+            router.push(createWorkflowRunAgainRoute(props.run.id, props.accountLifetime.scope.serverId) as never);
+        }
+    });
+    return editHref !== null || controls.canRunAgain ? (
+        <View style={dispositionStyles.recovery}>
+            {editHref !== null ? (
+                <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
+                    onPress={editStep} />
+            ) : null}
+            {controls.canRunAgain ? (
+                <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
+                    onPress={reviewAgain} />
+            ) : null}
+        </View>
+    ) : null;
 }
 
 function noRunStarted(): void {}

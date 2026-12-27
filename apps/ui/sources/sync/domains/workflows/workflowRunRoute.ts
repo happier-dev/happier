@@ -49,6 +49,14 @@ export function createWorkflowRunUpdateRoute(runId: string, updateKind: string |
     return `${route}${route.includes('?') ? '&' : '?'}review=1`;
 }
 
+export function createWorkflowRunAgainRoute(runId: string, serverId: string): ReturnType<typeof createWorkflowRunRoute> {
+    return `${createWorkflowRunRoute(runId, serverId)}&runAgain=1`;
+}
+
+export function readWorkflowRunAgainIntent(params: Readonly<Record<string, unknown>>): boolean {
+    return routeParam(params.runAgain) === '1';
+}
+
 export function readWorkflowReviewIntent(params: Readonly<Record<string, unknown>>): boolean {
     return routeParam(params.review) === '1';
 }

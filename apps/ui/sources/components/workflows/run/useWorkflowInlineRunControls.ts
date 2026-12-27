@@ -44,7 +44,6 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     const actions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
     // The same Another round intent as the Run page's, so either surface rejoins one pending request.
     const start = useWorkflowRunNowController(accountLifetime, `another-round:${run.id}`);
-    const replayStart = useWorkflowRunNowController(accountLifetime, `replay:${run.id}`);
     const mounted = useMountedRef();
     const [pendingControl, setPendingControl] = React.useState<'pause' | 'resume' | 'cancel' | null>(null);
     const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
@@ -87,30 +86,24 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     const onStartedRef = React.useRef(params.onStarted);
     onStartedRef.current = params.onStarted;
     const hasAcceptedContext = acceptedContext !== null || supportsAnotherRound !== undefined;
-    const startAcceptedRun = React.useCallback(async (intent: 'replay' | 'another_round') => {
+    const anotherRound = React.useCallback(async () => {
         const eligible = { run, definition, canEdit, cancelRequested, supportsAnotherRound, hasAcceptedContext, machineReachable };
-        if (!accountLifetime.isCurrent() || !(intent === 'another_round'
-            ? canStartWorkflowAnotherRound(eligible) : canStartWorkflowRunAgain(eligible))) return;
-        const controller = intent === 'another_round' ? start : replayStart;
-        const admitted = await controller.runNow({
+        if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(eligible)) return;
+        const admitted = await start.runNow({
             prepareRequest: async () => {
-                // Pressing a replay action is deliberate detail demand. Reloaded timelines never open
-                // full invocation history merely to decide whether to draw this action.
+                // Pressing Another round is deliberate detail demand.
                 const detail = definition && acceptedContext ? { run, definition, acceptedContext } : await actions.getRun(run.id);
                 const opened = { run: detail.run, definition: detail.definition, canEdit, cancelRequested, hasAcceptedContext: true, machineReachable };
-                if (!accountLifetime.isCurrent() || !(intent === 'another_round'
-                    ? canStartWorkflowAnotherRound(opened) : canStartWorkflowRunAgain(opened))) {
+                if (!accountLifetime.isCurrent() || !canStartWorkflowAnotherRound(opened)) {
                     throw new WorkflowActionError({ message: 'invalid_input', rawCode: 'invalid_input' });
                 }
                 const prepared = prepareWorkflowRunStartV1({ definition: detail.definition, acceptedContext: detail.acceptedContext,
-                    replay: { runId: run.id, ...(intent === 'another_round' ? { intent } : {}) } });
+                    replay: { runId: run.id, intent: 'another_round' } });
                 return { ...prepared, ...(prepared.project ? { project: projectAcceptedWorkflowRunTarget(prepared.project) } : {}) };
             }, refusal: 'inline',
             isInvocationCurrent: () => mounted.current && accountLifetime.isCurrent() });
         if (admitted && mounted.current && accountLifetime.isCurrent()) onStartedRef.current(admitted);
-    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, replayStart, run, start, supportsAnotherRound]);
-    const anotherRound = React.useCallback(() => startAcceptedRun('another_round'), [startAcceptedRun]);
-    const runAgain = React.useCallback(() => startAcceptedRun('replay'), [startAcceptedRun]);
+    }, [acceptedContext, accountLifetime, actions, canEdit, cancelRequested, definition, hasAcceptedContext, machineReachable, mounted, run, start, supportsAnotherRound]);
     return {
         lifecycle: describeWorkflowRunState(run, { cancelRequested }),
         progress: describeWorkflowRunProgress(params.run.stepProgress),
@@ -123,9 +116,8 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         cancelRequested,
         anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable,
             hasAcceptedContext: params.acceptedContext !== null || supportsAnotherRound === true }) ? anotherRound : null,
-        runAgain: canStartWorkflowRunAgain({ ...params, hasAcceptedContext, machineReachable }) ? runAgain : null,
+        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, machineReachable }),
         start,
-        replayStart,
     };
 }
 

@@ -68,7 +68,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false, inlineReplay = false) {
+async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rejected' | 'admitted' | 'not-sent' | 'unknown' | 'delayed' | 'refused' | 'admission-unavailable' | 'not-admitted' | 'stop-before-issue' | 'stop-after-issue' | 'stop-unreachable' | 'managed-computer', holdFirstMissingRead = false, anotherRound = false, inlineRound = false, newSession = false) {
     vi.stubGlobal('React', React);
     installShippedNativeFrameScheduler();
     await loadSyncSingletonForTests();
@@ -195,7 +195,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         priorDetail = opened;
         if (!opened.acceptedContext) throw new Error('prior_context_unavailable');
         const prepared = prepareWorkflowRunStartV1({ definition: priorDefinition, acceptedContext: opened.acceptedContext,
-            replay: { runId: priorId, ...(inlineReplay ? {} : { intent: 'another_round' as const }) } });
+            replay: { runId: priorId, intent: 'another_round' } });
         source = { runId, source: prepared.source, inputs: prepared.inputs };
         admissions = 0;
     }
@@ -211,7 +211,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 id: actual.runId, ownerAccountId: accountId, machineId: 'machine-a', state: 'queued', origin: { kind: 'direct' },
             }) });
         }
-        if (inlineRound || inlineReplay) admittedRunId = actual.runId;
+        if (inlineRound) admittedRunId = actual.runId;
         if (currentOutcome === 'stop-after-issue' || currentOutcome === 'stop-unreachable') {
             startHeld.resolve(actual.runId);
             await releaseOriginal.promise;
@@ -253,7 +253,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         const inline = useWorkflowInlineRunControls({ run: priorDetail?.run ?? createWorkflowRunSummaryFixture({ id: runId }),
             definition: null, acceptedContext: null, supportsAnotherRound: inlineRound, accountLifetime: lifetime, canEdit: true,
             onStarted: result => { opened(result); } });
-        const start = inlineReplay ? inline.replayStart : inlineRound ? inline.start : controller;
+        const start = inlineRound ? inline.start : controller;
         pendingRunId = start.pendingRunId;
         state = start.stateFor(start.pendingRunId ?? admittedRunId);
         return <WorkflowRunComposer inputs={[]} definition={definition} values={{}} onChangeValues={() => {}} onCancel={() => {}}
@@ -262,7 +262,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
             startProblem={start.refusal}
             pendingApproval={start.pendingApproval}
             pendingStop={start.pendingStop}
-            onRun={() => { pending = inlineReplay ? inline.runAgain?.() : inlineRound ? inline.anotherRound?.()
+            onRun={() => { pending = inlineRound ? inline.anotherRound?.()
                 : controller.runNow({ ...startInput, project: context.externalActionTarget.project, refusal: 'inline' }).then(result => { if (result) opened(result); }); }} />;
     };
     const panelProps = {
@@ -552,18 +552,6 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
     });
 
-    it('replays the accepted inputs from an inline Run without adding another-round context (RUN-BAND B3)', async () => {
-        const h = await harness('admitted', false, true, false, false, true);
-        expect(h.counts()).toMatchObject({ reads: 0, dispatches: 0 });
-        await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
-        await act(async () => { await h.pending(); });
-        expect(h.opened).toHaveBeenCalledWith(expect.objectContaining({ admission: 'existing' }));
-        expect(h.counts()).toMatchObject({ admissions: 1, dispatches: 1 });
-        expect(h.dispatchedInput()).toMatchObject({ ...h.input, runId: h.admittedRunId() });
-        const opened = await h.owner.execute({ actionId: 'workflow.run.get', input: { runId: h.admittedRunId() }, context: h.context });
-        expect(opened).toMatchObject({ acceptedContext: { inputs: { participants: ['retained-participant'] } } });
-        expect(WorkflowRunGetResultV1Schema.parse(opened).acceptedContext.inputs).not.toHaveProperty('previousRoundContext');
-    });
     it('opens inline continuation detail only on press and reconciles one ordinary new Run', async () => {
         const h = await harness('admitted', false, true, true);
         expect(h.counts()).toMatchObject({ reads: 0, dispatches: 0 });

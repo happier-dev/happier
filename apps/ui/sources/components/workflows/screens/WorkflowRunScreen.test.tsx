@@ -184,7 +184,7 @@ const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
-const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
+const routeState = vi.hoisted((): { runId: string; invocationId?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
 const platformViewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 // Per-Action transport replies. The real detail client still parses every reply.
@@ -1075,6 +1075,7 @@ beforeEach(async (context) => {
     routeState.runId = '11111111-1111-4111-8111-111111111111';
     routeState.invocationId = undefined;
     routeState.serverId = undefined;
+    routeState.runAgain = undefined;
     workspaceRoute.pathname = '/';
     Object.assign(platformViewport, { width: 800, height: 600 });
     accountScopeHarness.reset();
@@ -3460,6 +3461,26 @@ describe('WorkflowRunScreen', () => {
         expect(runStartCalls().map(([, input]) => WorkflowRunStartRequestV1Schema.parse(input))).toEqual([
             original, original, original, original,
         ]);
+    });
+
+    it('opens the Run again route intent seeded, and sends the same reviewed request after a lost reply', async () => {
+        routeState.runAgain = '1';
+        startResponse.mockRejectedValueOnce(new Error('Start response lost'));
+        const definition = { ...DEFINITION, inputs: [{ name: 'brief', valueType: 'string' as const, required: true }] };
+        const acceptedContext = { ...ACCEPTED_CONTEXT, inputs: { brief: 'Accepted brief' } };
+        const screen = await renderRunScreen({ definition, acceptedContext });
+        await vi.waitFor(() => expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('Accepted brief'));
+        expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action'));
+        const first = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(first.inputs).toEqual({ brief: 'Accepted brief' });
+        expect(first.source).toMatchObject({ replay: { runId: routeState.runId } });
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(routerSpy.push).toHaveBeenCalledWith(
+            `/workflows/runs/${first.runId}?serverId=${encodeURIComponent(storeState.state.profileScope!.serverId)}`,
+        ));
+        expect(runStartCalls().map(([, input]) => WorkflowRunStartRequestV1Schema.parse(input))).toEqual([first, first]);
     });
 
     it('reviews an unresolved Run again as the request it re-sends, read-only, across leaving and returning to the Run', async () => {

@@ -17,7 +17,8 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => viewport }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const homes = createHomeGovernanceHarness();
@@ -192,6 +193,20 @@ it('offers replay only below the replies when a completed band has an end row (R
     await standardCleanup();
     const end = await renderScreen(<DiscussionWorkflowRunEndRow {...props} replyTextInset={0} />);
     expect(end.findHostByTestId('discussion-workflow-run-again:replay-run')).not.toBeNull();
+});
+
+it('opens the source Run for repeat review from Discussion without starting', async () => {
+    const run = createWorkflowRunSummaryFixture({ id: 'replay-run', state: 'succeeded' });
+    const onStarted = vi.fn();
+    const screen = await renderScreen(<DiscussionWorkflowRunRow run={run}
+        metadata={null} supportsAnotherRound={false} canEdit={true}
+        accountLifetime={{ scope: { serverId: 'home-a', accountId: 'alice' }, isCurrent: () => true,
+            onRetire: () => ({ dispose: () => undefined }) }}
+        onStarted={onStarted} onSaveAsPattern={() => undefined} publishedMessageIds={[]} />);
+    await screen.pressByTestIdAsync('discussion-workflow-run-again:replay-run');
+    expect(routerPush).toHaveBeenLastCalledWith('/workflows/runs/replay-run?serverId=home-a&runAgain=1');
+    expect(homes.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+    expect(onStarted).not.toHaveBeenCalled();
 });
 
 it.each(['finished', 'run', 'account'] as const)('retires accepted Stop feedback when the %s changes', async change => {

@@ -73,13 +73,8 @@ let available = isAppliedActiveServerRuntimeAvailable();
 function answerDispositions(
   triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
   runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
-  removedRunId?: string,
 ) {
   home.answer(serverId, route, { select: input => {
-    const action = input as { operation?: string; runId?: string };
-    if (removedRunId !== undefined && action.operation === 'get' && action.runId === removedRunId) {
-      return { status: 404, body: { error: 'run_not_found' } };
-    }
     const request = (input as { request?: Record<string, unknown> })?.request;
     return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
       ...(request?.triggerId === triggerId && request.includeTriggerDispositions === true ? { triggerDispositions } : {}) } };
@@ -846,23 +841,20 @@ it('opens failed-step editing for the exact occurrence without loading its body 
   expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
 });
 
-it('explains when Retry cannot reopen the exact failed Run', async () => {
-  const run = createWorkflowRunSummaryFixture({ id: 'run-removed-before-retry', ownerAccountId: 'account-a', state: 'failed',
+it('opens the exact managed Run for repeat review from trigger history without starting', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'failed-run', ownerAccountId: 'account-a', state: 'failed',
     origin: { kind: 'automation', automationId: 'hourly' } });
   answerDispositions([{
-    v: 1, id: 'removed-before-retry', triggerId, automationId: 'hourly', disposition: 'failed',
+    v: 1, id: 'failed-retry', triggerId, automationId: 'hourly', disposition: 'failed',
     observedAt: 10_000, runId: run.id, contentLocked: true,
-  }], [run], run.id);
+  }], [run]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
-  const row = 'session-work-trigger-history:hourly-disposition:removed-before-retry';
+  const row = 'session-work-trigger-history:hourly-disposition:failed-retry';
   await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-retry`)).not.toBeNull());
-  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
   await screen.pressByTestIdAsync(`${row}-retry`);
-  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.problem.notFoundTitle')));
-  expect(home.requestsFor(route).map(request => request.input)).toEqual([
-    expect.objectContaining({ operation: 'list' }), expect.objectContaining({ operation: 'get', runId: run.id }),
-  ]);
+  expect(routerPush).toHaveBeenLastCalledWith(`/workflows/runs/${run.id}?serverId=${encodeURIComponent(serverId)}&runAgain=1`);
+  expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({ operation: 'list' })]);
 });
 
 it('keeps the dated offline-files explanation in trigger History after an ordinary refresh', async () => {

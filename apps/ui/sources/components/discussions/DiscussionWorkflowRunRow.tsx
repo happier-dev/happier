@@ -34,7 +34,7 @@ import {
   isTerminalWorkflowRunState,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowRunAgainRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -98,6 +98,7 @@ export const DiscussionWorkflowRunEndRow = React.memo(function DiscussionWorkflo
 
 function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & Readonly<{ placement: 'header' | 'end'; replyTextInset?: number }>) {
   const { theme } = useUnistyles();
+  const router = useRouter();
   const controls = useWorkflowInlineRunControls({
     run: props.run,
     definition: null,
@@ -109,13 +110,16 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
   });
   const runId = props.run.id;
   const pending = controls.start.pendingRunId !== null && controls.start.isPending(controls.start.pendingRunId);
-  const replayPending = controls.replayStart.pendingRunId !== null && controls.replayStart.isPending(controls.replayStart.pendingRunId);
   const anotherRound = controls.anotherRound;
-  const runAgain = controls.runAgain;
+  const runAgain = controls.canRunAgain ? () => {
+    if (props.accountLifetime.isCurrent()) {
+      router.push(createWorkflowRunAgainRoute(runId, props.accountLifetime.scope.serverId) as Href);
+    }
+  } : null;
   const { publishedMessageIds, onSaveAsPattern } = props;
   const savePattern = React.useCallback(() => onSaveAsPattern(publishedMessageIds), [onSaveAsPattern, publishedMessageIds]);
   const canSavePattern = isTerminalWorkflowRunState(props.run.state) && publishedMessageIds.length > 0;
-  const operationPending = pending || replayPending || controls.pendingControl !== null;
+  const operationPending = pending || controls.pendingControl !== null;
   // A phone keeps the band to one line (lab T4-Fp): Pause, Resume and Stop are named icons of one size, so
   // Resume takes Pause's place and Stop never slides under the finger that just paused.
   const phone = useDeviceType() === 'phone';
@@ -193,8 +197,7 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
       title={t('workflows.run.runAgain')}
       icon="arrow-clockwise"
       disabled={operationPending}
-      loading={replayPending}
-      onPress={() => void runAgain()}
+      onPress={runAgain}
     />
   ) : null;
   const another = anotherRound ? (
@@ -219,7 +222,7 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
   // A phone row has room for one named step: the likeliest stays (Another round, else Run again) and the rest wait in ⋯.
   const folded: readonly PageHeaderMenuAction[] = !phone ? [] : [
     ...(runAgain && another ? [{ id: 'run-again', testID: `discussion-workflow-run-again:${runId}`, title: t('workflows.run.runAgain'),
-      icon: 'arrow-clockwise' as const, disabled: operationPending, onSelect: () => void runAgain() }] : []),
+      icon: 'arrow-clockwise' as const, disabled: operationPending, onSelect: runAgain }] : []),
     ...(canSavePattern && (another || replay) ? [{ id: 'save-pattern', testID: `discussion-workflow-run-save-pattern:${runId}`,
       title: t('workflows.start.capture.title'), icon: 'bookmark' as const, onSelect: savePattern }] : []),
   ];
@@ -229,7 +232,7 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
     {folded.some(action => action.id === 'save-pattern') ? null : save}
     {folded.length > 0 ? <PageHeaderMenu triggerTestID={`discussion-workflow-run-more:${runId}`} actions={folded} /> : null}
   </>;
-  const startRefusal = controls.replayStart.refusal ?? controls.start.refusal;
+  const startRefusal = controls.start.refusal;
   const refusal = controls.controlError ? (
     <SurfaceStateCard
       testID={`discussion-workflow-run-control-error:${runId}`}
