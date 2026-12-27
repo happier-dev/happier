@@ -2,7 +2,7 @@ import { SYSTEM_TASK_PROTOCOL_VERSION, SystemTaskEventSchema, SystemTaskJsonValu
 import type { SystemTaskEvent, SystemTaskResult } from '@happier-dev/protocol';
 import type { ManagedMachineFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 
-import { redactSensitiveSystemTaskJsonValue } from './interactiveTaskKinds.js';
+import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskPromptRequest } from './interactiveTaskKinds.js';
 import { TailscaleCommandError } from '../tailscale/commandError.js';
 
 export class SystemTaskExecutionError extends Error {
@@ -26,14 +26,16 @@ export function readKnownSystemTaskFailure(error: unknown): Readonly<{ code: str
   return null;
 }
 
+type PromptOptions = Pick<InteractiveSystemTaskPromptRequest, 'nonCancellable'>;
+
 export type SystemTaskExecutionRunner = (params: unknown, context: Readonly<{
   taskId: string;
   signal: AbortSignal;
   now: () => number;
   /** Live producer callbacks use the same validation/redaction path as yielded events. */
-  emit: (event: unknown) => void;
+  emit: (event: unknown, options?: PromptOptions) => void;
   /** Host transport for the next answer after a prompt event is published. */
-  readPromptAnswer?: () => Promise<unknown>;
+  readPromptAnswer?: (options?: PromptOptions) => Promise<unknown>;
 }>) => AsyncGenerator<unknown, unknown, void>;
 
 export type SystemTaskRegistryEntry = Readonly<{
@@ -73,7 +75,7 @@ export async function executeSystemTask({
   signal?: AbortSignal;
   now?: () => number;
   emitEvent?: (event: SystemTaskEvent) => void;
-  readPromptAnswer?: () => Promise<unknown>;
+  readPromptAnswer?: (options?: PromptOptions) => Promise<unknown>;
 }>): Promise<SystemTaskResult> {
   const effectiveSignal = signal ?? new AbortController().signal;
   const parsedSpec = SystemTaskSpecSchema.safeParse(spec);
@@ -91,8 +93,8 @@ export async function executeSystemTask({
     signal: effectiveSignal,
     now,
     readPromptAnswer,
-    emit: (rawEvent) => {
-      if (effectiveSignal.aborted) return;
+    emit: (rawEvent, options) => {
+      if (effectiveSignal.aborted && options?.nonCancellable !== true) return;
       const event = buildEvent({ taskId, tsMs: now(), rawEvent });
       if (!event.ok) throw new SystemTaskExecutionError('invalid_event', event.message);
       emitEvent?.(event.value);

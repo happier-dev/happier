@@ -46,6 +46,19 @@ const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, '
 const alive = () => { try { process.kill(state.pid, 0); return state.pid > 0; } catch { return false; } };
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(state));
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+const interrupt = path.join(process.env.HOME, 'interrupt-relocation');
+if (process.env.TEST_RELOCATION_OPERATIONS && fs.existsSync(interrupt)) {
+  const expected = action === 'disable' ? 'staged' : action === 'enable' ? 'activating' : '';
+  const marker = path.join(process.env.TEST_RELOCATION_OPERATIONS, 'relocation-destination.json');
+  if (expected && fs.readFileSync(interrupt, 'utf8') === expected
+    && fs.existsSync(marker) && JSON.parse(fs.readFileSync(marker, 'utf8')).status === expected) {
+    const lease = JSON.parse(fs.readFileSync(path.join(process.env.TEST_RELOCATION_OPERATIONS, 'lock'), 'utf8'));
+    if (lease.pid !== process.ppid) throw new Error('Expected to interrupt the destination CLI holding the operation lease.');
+    fs.unlinkSync(interrupt);
+    process.kill(lease.pid, 'SIGKILL');
+    process.exit(1);
+  }
+}
 const stop = () => { if (alive()) { process.kill(state.pid, 'SIGKILL'); while (fs.existsSync('/proc/' + state.pid) && !/^State:\\s+Z/m.test(fs.readFileSync('/proc/' + state.pid + '/status', 'utf8'))) pause(); } state.pid = 0; };
 const start = () => {
   if (alive()) return;
@@ -126,6 +139,7 @@ async function withTwoComputers(run: (computers: Readonly<{
     const eventLog = join(root, 'events.log');
     const canonicalServerUrl = `http://127.0.0.1:${await pickPort()}`;
     const remotePath = [commandsDir, dirname(process.execPath), '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter);
+    const destinationDataDir = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome }).dataDir;
     for (const directory of [sourceHome, otherHome, commandsDir, join(root, 'tmp')]) await mkdir(directory, { recursive: true });
 
     await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', migrationName), { recursive: true });
@@ -153,7 +167,15 @@ case "$*" in
   *) step='' ;;
 esac
 cd '${otherHome}'
+case "$*" in
+  *relocation-destination*commit*)
+    if [ -f interrupt-relocation ] && [ "$(cat interrupt-relocation)" = published ]; then
+      rm interrupt-relocation
+      exit 1
+    fi ;;
+esac
 env -i HOME='${otherHome}' PATH='${remotePath}' TMPDIR='${join(root, 'tmp')}' TEST_EVENT_LOG='${eventLog}' \\
+  TEST_RELOCATION_OPERATIONS='${join(destinationDataDir, '.operations')}' \\
   HAPPIER_TEST_FIRST_PARTY_PAYLOAD_ROOT='${payloadRoot}' HAPPIER_TEST_FIRST_PARTY_PAYLOAD_VERSION_ID='0.3.0-test' sh -c "$*"
 status=$?
 if [ -n "$step" ]; then echo "$step $status" >> '${eventLog}'; fi
@@ -164,6 +186,7 @@ from="\${@: -2:1}"; to="\${@: -1}"
 exec cp "\${from#${target}:}" "\${to#${target}:}"
 `, { mode: 0o755 });
     remote.installCli = async () => {
+      await writeFile(join(otherHome, 'cli-installs'), 'install\n', { flag: 'a' });
       const binaryPath = join(otherHome, '.happier', 'cli', 'current', 'happier');
       await mkdir(dirname(binaryPath), { recursive: true });
       await writeFile(binaryPath, `#!/bin/sh
@@ -357,6 +380,133 @@ it.skipIf(process.platform !== 'linux').each(['another Home', 'an unfinished res
     });
   }, 120_000,
 );
+
+it.skipIf(process.platform !== 'linux')('finishes reading the published Home and returns it after cancellation during quarantine', async () => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+    const source = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const other = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const unit = `${source.serviceName}.service`;
+    const operationId = 'mover_cancel_quarantine';
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    const { EventEmitter, on } = await import('node:events');
+    const { SYSTEM_TASK_PROTOCOL_VERSION } = await import('@happier-dev/protocol');
+    const { runHsetupCli } = await import('../../../../../bootstrap/src/bin/hsetup');
+    const { createLiveRemoteSshManageHostTaskKind } = await import('@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap');
+    const kind = 'remote.ssh.manageHost.v1';
+    const signals = new EventEmitter();
+    const input = new EventEmitter();
+    const answers = on(input, 'answer');
+    const output: Record<string, unknown>[] = [];
+    let wasQuarantinedAtReadback = false;
+    try {
+      const exit = await runHsetupCli(['system-tasks', 'run', '--spec-json', JSON.stringify({
+        protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+        kind,
+        params: {
+          action: 'personalHome.relocate', channel: 'stable', relayRuntime: { channel: 'stable', mode: 'user' },
+          personalHomeRelocation: { operationId, destinationMachineId: target, sourceDescriptorRevision: 4 },
+          ssh: { target, auth: 'agent' },
+        },
+      })], {
+        processObject: signals,
+        interactiveKinds: { [kind]: createLiveRemoteSshManageHostTaskKind() },
+        stdin: {
+          readAll: async () => '',
+          readLine: async () => (await answers.next()).value?.[0] ?? null,
+        },
+        stdout: { write(chunk) {
+          const event = JSON.parse(chunk) as Record<string, unknown>;
+          output.push(event);
+          if (event.stepId === 'ssh.hostTrust') input.emit('answer', JSON.stringify({ trusted: true }));
+          if (event.stepId === 'personal_home.quarantining_source') signals.emit('SIGTERM');
+          if (event.stepId === 'personal_home.read_relocation_descriptor') {
+            wasQuarantinedAtReadback = systemctl(sourceHome, 'show', unit).includes('UnitFileState=disabled');
+            void getActiveServerProfile().then((profile) => {
+              input.emit('answer', JSON.stringify({ descriptor: profile.homeConnectionDescriptor }));
+            }, () => input.emit('answer', null));
+          }
+        } },
+        stderr: { write: (chunk) => { throw new Error(chunk); } },
+      });
+      expect(output).toContainEqual(expect.objectContaining({
+        type: 'prompt',
+        stepId: 'personal_home.read_relocation_descriptor',
+        data: expect.objectContaining({ operationId, homeServerIdentityId: homeId }),
+      }));
+      expect(wasQuarantinedAtReadback).toBe(true);
+      expect(exit).toBe(143);
+      expect(output.at(-1)).toMatchObject({ ok: false, error: { code: 'cancelled' } });
+    } finally {
+      await answers.return();
+    }
+    expect(await events()).toContain('source disable');
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=active');
+    expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=inactive');
+    expect((await getActiveServerProfile()).homeConnectionDescriptor).toMatchObject(descriptor);
+    expect(JSON.parse(await readFile(join(source.dataDir, '.operations', 'relocation-source.json'), 'utf8')))
+      .toMatchObject({ operationId, phase: 'returned_to_source' });
+    expect(await readFile(join(source.dataDir, 'files', 'photo.txt'), 'utf8')).toBe(`${homeId}-file`);
+    expect(JSON.parse(await readFile(join(other.dataDir, '.operations', 'relocation-destination.json'), 'utf8')))
+      .toMatchObject({ operationId, status: 'aborted' });
+  });
+}, 240_000);
+
+it.skipIf(process.platform !== 'linux').each([
+  { interruption: 'staged', sourcePhase: 'source_reserved', destinationStatus: 'staged' },
+  { interruption: 'activating', sourcePhase: 'destination_published', destinationStatus: 'activating' },
+  { interruption: 'published', sourcePhase: 'destination_published', destinationStatus: 'quarantined' },
+] as const)('finishes the same move after interruption at $interruption', async ({ interruption, sourcePhase, destinationStatus }) => {
+  await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {
+    const source = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: sourceHome });
+    const other = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'stable', homeDir: otherHome });
+    const unit = `${source.serviceName}.service`;
+    const sourceMarkerPath = join(source.dataDir, '.operations', 'relocation-source.json');
+    const destinationMarkerPath = join(other.dataDir, '.operations', 'relocation-destination.json');
+    const interrupt = join(otherHome, 'interrupt-relocation');
+    await seedHome(sourceHome, homeId);
+    systemctl(sourceHome, 'enable', '--now', unit);
+    const { adoptServerProfileHomeConnectionDescriptor, getActiveServerProfile } = await import('@/server/serverProfiles');
+    await adoptServerProfileHomeConnectionDescriptor({ descriptor: descriptor as never, observation: 'exact', createIfMissing: true, suggestedName: 'My Home', use: true });
+
+    await writeFile(interrupt, interruption);
+    await expect(runHome(['relocate', '--target', target, '--yes'])).rejects.toMatchObject({ personalHomeTaskFailure: true });
+    await expect(stat(interrupt)).rejects.toMatchObject({ code: 'ENOENT' });
+    const sourceMarker = JSON.parse(await readFile(sourceMarkerPath, 'utf8')) as { operationId: string; phase: string };
+    expect(sourceMarker.phase).toBe(sourcePhase);
+    expect(JSON.parse(await readFile(destinationMarkerPath, 'utf8'))).toMatchObject({
+      operationId: sourceMarker.operationId, status: destinationStatus,
+    });
+    const descriptorBeforeFinish = (await getActiveServerProfile()).homeConnectionDescriptor;
+    expect(descriptorBeforeFinish?.revision).toBe(sourcePhase === 'source_reserved' ? 4 : 5);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+    const eventsBeforeFinish = await events();
+    const cliInstallsBeforeFinish = await readFile(join(otherHome, 'cli-installs'), 'utf8');
+    expect(eventsBeforeFinish.filter((line) => line.startsWith('destination install '))).toEqual(['destination install 0']);
+
+    if (sourcePhase === 'destination_published') {
+      await expect(runHome(['relocate', '--target', target, '--recovery-action', 'return_to_source', '--yes']))
+        .rejects.toMatchObject({ code: 'relocation_recovery_action_unavailable' });
+    }
+    await expect(runHome(['relocate', '--target', target, '--recovery-action', 'finish_move', '--yes']))
+      .resolves.toMatchObject({ ok: true, data: {
+        status: 'committed',
+        operationId: sourceMarker.operationId,
+        publishedDescriptor: sourcePhase === 'destination_published' ? descriptorBeforeFinish : { revision: 5 },
+      } });
+    expect(JSON.parse(await readFile(destinationMarkerPath, 'utf8'))).toMatchObject({
+      operationId: sourceMarker.operationId, status: 'active',
+    });
+    const recoveryEvents = (await events()).slice(eventsBeforeFinish.length);
+    expect(await readFile(join(otherHome, 'cli-installs'), 'utf8')).toBe(cliInstallsBeforeFinish);
+    expect(recoveryEvents.filter((line) => /^(destination install |source (?:start|restart|enable)$)/u.test(line))).toEqual([]);
+    expect(systemctl(sourceHome, 'show', unit)).toContain('ActiveState=inactive');
+    expect(systemctl(otherHome, 'show', unit)).toContain('ActiveState=active');
+  });
+}, 240_000);
 
 it.skipIf(process.platform !== 'linux')('starts the Home again when the other computer cannot run it', async () => {
   await withTwoComputers(async ({ sourceHome, otherHome, descriptor, events, systemctl, seedHome }) => {

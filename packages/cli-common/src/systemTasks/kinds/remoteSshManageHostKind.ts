@@ -238,7 +238,9 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
         throw new Error('Invalid Personal Home relocation destination stage input.');
       }
       input.signal?.throwIfAborted();
-      await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal);
+      if (!input.destinationStatus) {
+        await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal);
+      }
       input.signal?.throwIfAborted();
       const upload = parseRelocationUpload(await destinationCommand([
         'stage', '--operation-id', input.operationId, '--prepare-upload',
@@ -473,8 +475,10 @@ export function createRemoteSshManageHostTaskKind(
           const relocation = parsed.personalHomeRelocation;
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
-          ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          if (!relocation.recoveryAction) {
+            ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
+            await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          }
           const personalHome = await deps.runPersonalHomeRelocation({
             ssh: parsed.ssh,
             auth,

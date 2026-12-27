@@ -609,6 +609,7 @@ export async function coordinatePersonalHomeRelocation(
     }
     if (destinationStatus.status !== 'absent'
       && destinationStatus.status !== 'receiving'
+      && destinationStatus.status !== 'staged'
       && destinationStatus.status !== 'quarantined') {
       throw new Error('Reserved relocation destination state cannot be safely resumed.');
     }
@@ -634,6 +635,7 @@ export async function coordinatePersonalHomeRelocation(
         expectedHomeServerIdentityId: params.homeServerIdentityId,
         expectedCanonicalServerUrl: params.sourceCanonicalServerUrl,
         sourceDescriptorRevision: params.sourceDescriptorRevision,
+        ...(destinationStatus.status !== 'absent' ? { destinationStatus: destinationStatus.status } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } catch (error) {
@@ -696,13 +698,14 @@ export async function coordinatePersonalHomeRelocation(
       return pendingRelocation(marker, returnRecovery ? 'return_to_source' : 'finish_move');
     }
     if (recoveredDestinationStatus.status !== 'quarantined'
+      && recoveredDestinationStatus.status !== 'activating'
       && recoveredDestinationStatus.status !== 'active'
       && !verifiedRecoveryCandidate
       && !(returnRecovery && recoveredDestinationStatus.status === 'aborted')) {
       throw new Error('Relocation destination recovery state is not verified and quarantined.');
     }
     staged = recoveredDestinationStatus;
-    if (staged.status === 'active' || marker.phase === 'destination_published' || marker.phase === 'committed') {
+    if (staged.status === 'activating' || staged.status === 'active' || marker.phase === 'destination_published' || marker.phase === 'committed') {
       // Writable authority already moved to the destination. Only idempotent
       // publication readback and commit may converge; returning to the source
       // would abort a Home that may already have accepted writes.
@@ -781,26 +784,28 @@ export async function coordinatePersonalHomeRelocation(
   // after this point cannot establish whether publication committed.
   const publicationWasAlreadyDurable = marker.phase === 'destination_published'
     || marker.phase === 'committed'
+    || staged.status === 'activating'
     || staged.status === 'active';
   params.progress?.('publishing_destination');
   if (!publicationWasAlreadyDurable && params.signal?.aborted) {
     return await returnStagedRelocationToSource(params, marker, 'automatic_rollback');
   }
-  try {
-    HomeConnectionDescriptorV1Schema.parse(await params.publishDestination(
-      destinationPublicationFacts(params.operationId, staged),
-    ));
-  } catch {
-    // The publication request may have committed while its response was lost.
-    // Fresh readback below is the sole authority for deciding whether cutover
-    // may continue; neither Home is activated from a missing response.
+  if (!publicationWasAlreadyDurable) {
+    try {
+      HomeConnectionDescriptorV1Schema.parse(await params.publishDestination(
+        destinationPublicationFacts(params.operationId, staged),
+      ));
+    } catch {
+      // The publisher may have committed while its response was lost. Read back
+      // authoritative facts before activating either Home.
+    }
   }
   const readback = z.nullable(HomeConnectionDescriptorV1Schema).parse(
     await params.readPublishedDescriptor(params.homeServerIdentityId),
   );
   const authoritative = descriptorMatchesDestination(readback, staged) ? readback : null;
   if (!authoritative) {
-    marker = { ...marker, phase: 'pending' };
+    marker = { ...marker, phase: publicationWasAlreadyDurable ? 'destination_published' : 'pending' };
     await writeSourceMarker(params.sourceDataDir, marker);
     return pendingRelocation(marker, 'finish_move');
   }

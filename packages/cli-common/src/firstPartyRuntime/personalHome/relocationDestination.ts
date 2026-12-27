@@ -58,6 +58,8 @@ export type PersonalHomeRelocationDestinationStageInput = Readonly<{
   expectedHomeServerIdentityId: string;
   expectedCanonicalServerUrl: string;
   sourceDescriptorRevision: number;
+  /** Existing operation facts let the transport resume without installing again. */
+  destinationStatus?: Extract<PersonalHomeRelocationDestinationStatus, 'receiving' | 'staged' | 'quarantined'>;
   /** Attempt-scoped cancellation for reversible transfer/staging only. Cleanup,
    * status reconciliation, and commit deliberately use their own lifetimes. */
   signal?: AbortSignal;

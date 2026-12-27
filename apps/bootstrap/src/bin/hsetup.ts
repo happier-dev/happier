@@ -97,8 +97,13 @@ export async function runHsetupCli(argv: readonly string[], io: HsetupIo = creat
       registry,
       signal: signalState.signal,
       now: io.now ?? Date.now,
-      async readPromptAnswer() {
-        const line = await readLineAbortable(io.stdin, signalState.signal);
+      async readPromptAnswer(options) {
+        const line = options?.nonCancellable === true
+          ? await io.stdin.readLine()
+          : await readLineAbortable(io.stdin, signalState.signal);
+        if (line === null) {
+          throw new Error('System task prompt awaited an answer but stdin closed.');
+        }
         try {
           return JSON.parse(line);
         } catch {
@@ -206,7 +211,7 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
   };
 }
 
-async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal): Promise<string> {
+async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal): Promise<string | null> {
   if (signal.aborted) {
     const abortError = new Error('AbortError');
     abortError.name = 'AbortError';
@@ -224,18 +229,13 @@ async function readLineAbortable(stdin: HsetupIo['stdin'], signal: AbortSignal):
     signal.addEventListener('abort', onAbort);
   });
 
-  let line: string | null;
   try {
-    line = await Promise.race([linePromise, abortPromise]);
+    return await Promise.race([linePromise, abortPromise]);
   } finally {
     if (onAbort) {
       signal.removeEventListener('abort', onAbort);
     }
   }
-  if (line === null) {
-    throw new Error('System task prompt awaited an answer but stdin closed.');
-  }
-  return String(line);
 }
 
 function createCancellationState(processObject: SignalProcessLike): Readonly<{

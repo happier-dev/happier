@@ -1,7 +1,7 @@
 import { CLI_ACQUISITION_PROGRESS_EVENT, parseCliAcquisitionProgress } from '@happier-dev/protocol/system/tasks/acquisitionProgress';
 import { SystemTaskEventSchema, SystemTaskResultSchema, SystemTaskSpecSchema, type SystemTaskEvent, type SystemTaskResult, type SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 
-import { getSystemTaskPromptSignature, readLatestSystemTaskPrompt } from './prompts/readLatestSystemTaskPrompt';
+import { readLatestSystemTaskPrompt } from './prompts/readLatestSystemTaskPrompt';
 import { matchesThisComputerSetupScope, readThisComputerSetupScope } from './thisComputerSetup/thisComputerSetupScope';
 import type {
     ActiveSetupTask,
@@ -183,11 +183,12 @@ export function createSystemTaskRunner(options: Readonly<{
         if (!record || record.state.result || !record.state.awaitingInput || !record.promptContinuation) {
             return;
         }
+        const promptEvent = record.state.events.at(-1);
         const prompt = readLatestSystemTaskPrompt(record.state);
-        if (!prompt) {
+        if (!promptEvent || !prompt) {
             return;
         }
-        const signature = getSystemTaskPromptSignature(prompt);
+        const signature = getEventSignature(promptEvent);
         if (record.answeredPromptSignatures.has(signature) || record.inFlightPromptSignatures.has(signature)) {
             return;
         }
