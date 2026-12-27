@@ -656,6 +656,7 @@ import {
 } from '@/session/external/hostOperationOwner';
 import {
   prepareForegroundAgentRuntimeAdmission,
+  type ForegroundSessionBirthFacts,
   type PrepareForegroundAgentRuntimeAdmissionDependencies,
 } from '../agentRuntime/prepareForegroundAdmission';
 import { isPidSafeHappySessionProcess } from '../pidSafety';
@@ -7754,8 +7755,77 @@ export async function startDaemonSessionControlRuntime(
                 serverHttpBaseUrl: requester.bootstrap.serverHttpBaseUrl,
               }).homeDomainAction
             : undefined;
+          const sessionBirth = request.sessionBirth;
+          const commitSessionBirth = sessionBirth ? async (facts: ForegroundSessionBirthFacts) => {
+            const { agentModeId, agentModeUpdatedAt, ...birthOptions } = sessionBirth;
+            const directory = request.directory;
+            const modelSelection = facts.modelSelection ?? undefined;
+            const startRecipe = facts.startRecipe;
+            const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
+              sessionCreationTag: birthOptions.sessionCreationTag,
+              execution: { machineId: params.machineId, directory: { kind: 'path', path: directory } },
+              recipe: startRecipe,
+            }) : birthOptions.sessionCreationCorrespondence;
+            const admittedRecipe = sessionCreationCorrespondence?.recipe;
+            const bindingOwner = params.prepareNativeTeamCredentialBinding;
+            const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
+            const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
+              api: requester?.api ?? params.api,
+              credentials: requester?.bootstrap.credentials ?? params.credentials,
+              directory,
+              agentId: request.agentId,
+              agentIsolation: params.agentIsolation, // Whether a guest's Direct Session could be read here.
+              signal: birthSignal,
+              initialTriggerDrafts: facts.initialTriggerDrafts,
+              accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
+              onCommitted: birth => { committedBirth = birth; },
+              startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
+              agentModeId,
+              agentModeUpdatedAt,
+              options: {
+                ...birthOptions,
+                ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
+                directory,
+                machineId: params.machineId,
+                backendTarget: request.backendTarget,
+                agentTarget: request.agentTarget,
+                runtimeDescriptorV1: request.runtimeDescriptorV1,
+                permissionMode: facts.permissionMode ?? request.permissionMode,
+                permissionModeUpdatedAt: facts.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
+                profileId: request.profileId,
+                modelSelection,
+                approvalProfileId: admittedRecipe?.approvalProfileId,
+                initialSessionRolesV1: facts.initialSessionRolesV1,
+                workspaceWrites: facts.workspaceWrites,
+                connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
+                transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,
+                capabilitySelection: admittedRecipe?.capabilitySelection ?? undefined,
+                ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence,
+                  sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag } : {}),
+                teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
+                  explicit: birthOptions.teamCredentialBindings,
+                  admitted: facts.teamCredentialBindings,
+                }),
+              },
+              ...(bindingOwner && modelSelection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
+                ...binding, agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId, signal: birthSignal,
+              }) } : {}),
+            }));
+            if (!committed.ok) {
+              const { errorCode, errorMessage, errorDetail } = committed.result;
+              const code = errorDetail && 'code' in errorDetail && typeof errorDetail.code === 'string'
+                ? errorDetail.code : errorCode;
+              return { ok: false as const, error: errorDetail?.kind === 'launch_error'
+                ? errorDetail : { kind: 'launch_error' as const, code, message: errorMessage } };
+            }
+            releaseUnlaunchedBirth = committed.session.releaseNativeBindingOnLaunchFailure;
+            attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId, payload: committed.session.attachPayload });
+            sessionCreation = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
+            return { ok: true as const, sessionId: committed.session.sessionId };
+          } : undefined;
           const prepared = await withSessionAccountHome(requester, () =>
             prepareForegroundAgentRuntimeAdmission(request, {
+              commitSessionBirth,
               readMachineMetadataSnapshot: () => params.getApiMachineForSessions()?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
               agentIsolation: params.agentIsolation,
               prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requester,
@@ -7943,76 +8013,16 @@ export async function startDaemonSessionControlRuntime(
             }),
           );
           if (!prepared.ok) {
-            await releaseUnadoptedContext();
+            await cleanup();
             return prepared;
           }
           releasePreparation = prepared.prepared.cleanup;
-          if (request.sessionBirth) {
-            const { agentModeId, agentModeUpdatedAt, ...birthOptions } = request.sessionBirth;
-            const directory = request.directory;
-            const modelSelection = prepared.prepared.modelSelection ?? undefined;
-            const startRecipe = prepared.prepared.startRecipe;
-            const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
-              sessionCreationTag: birthOptions.sessionCreationTag,
-              execution: { machineId: params.machineId, directory: { kind: 'path', path: directory } },
-              recipe: startRecipe,
-            }) : birthOptions.sessionCreationCorrespondence;
-            const admittedRecipe = sessionCreationCorrespondence?.recipe;
-            const bindingOwner = params.prepareNativeTeamCredentialBinding;
-            const birthSignal = AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]);
-            const committed = await withSessionAccountHome(requester, () => commitDaemonLaunchSession({
-              api: requester?.api ?? params.api,
-              credentials: requester?.bootstrap.credentials ?? params.credentials,
-              directory,
-              agentId: request.agentId,
-              agentIsolation: params.agentIsolation, // Whether a guest's Direct Session could be read here.
-              signal: birthSignal,
-              initialTriggerDrafts: prepared.prepared.initialTriggerDrafts,
-              accountSettings: (requester?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
-              onCommitted: birth => { committedBirth = birth; },
-              startingMachineId: requester && !requester.bootstrap.allowNativeAccountCredentials ? null : params.machineId,
-              agentModeId,
-              agentModeUpdatedAt,
-              options: {
-                ...birthOptions,
-                ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-                directory,
-                machineId: params.machineId,
-                backendTarget: request.backendTarget,
-                agentTarget: request.agentTarget,
-                runtimeDescriptorV1: request.runtimeDescriptorV1,
-                permissionMode: prepared.prepared.permissionMode ?? request.permissionMode,
-                permissionModeUpdatedAt: prepared.prepared.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
-                profileId: request.profileId,
-                modelSelection,
-                approvalProfileId: admittedRecipe?.approvalProfileId,
-                initialSessionRolesV1: prepared.prepared.initialSessionRolesV1,
-                workspaceWrites: prepared.prepared.workspaceWrites,
-                connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
-                transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,
-                capabilitySelection: admittedRecipe?.capabilitySelection ?? undefined,
-                ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence,
-                  sessionCreationTag: sessionCreationCorrespondence.sessionCreationTag } : {}),
-                teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
-                  explicit: birthOptions.teamCredentialBindings,
-                  admitted: prepared.prepared.teamCredentialBindings,
-                }),
-              },
-              ...(bindingOwner && modelSelection ? { prepareNativeTeamCredentialBinding: binding => bindingOwner({
-                ...binding, agentTargetKey: modelSelection.ref.agentTargetKey, modelId: modelSelection.ref.modelId, signal: birthSignal,
-              }) } : {}),
-            }));
-            if (!committed.ok) {
+          if (commitSessionBirth && !sessionCreation) {
+            const birth = await commitSessionBirth(prepared.prepared);
+            if (!birth.ok) {
               await cleanup();
-              const { errorCode, errorMessage, errorDetail } = committed.result;
-              const code = errorDetail && 'code' in errorDetail && typeof errorDetail.code === 'string'
-                ? errorDetail.code : errorCode;
-              return { ok: false as const, error: errorDetail?.kind === 'launch_error'
-                ? errorDetail : { kind: 'launch_error' as const, code, message: errorMessage } };
+              return birth;
             }
-            releaseUnlaunchedBirth = committed.session.releaseNativeBindingOnLaunchFailure;
-            attachFile = await createSessionAttachFile({ happySessionId: committed.session.sessionId, payload: committed.session.attachPayload });
-            sessionCreation = { sessionId: committed.session.sessionId, attachFilePath: attachFile.filePath };
           }
           return {
             ok: true as const,

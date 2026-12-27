@@ -248,7 +248,15 @@ function readExactForegroundProfileSnapshot(
     : null;
 }
 
+export type ForegroundSessionBirthFacts = Pick<PreparedForegroundAgentRuntimeAdmission,
+  'startRecipe' | 'initialSessionRolesV1' | 'initialTriggerDrafts' | 'workspaceWrites' | 'teamCredentialBindings'
+  | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection'>;
+
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
+  commitSessionBirth?: (facts: ForegroundSessionBirthFacts) => Promise<
+    | Readonly<{ ok: true; sessionId: string }>
+    | Readonly<{ ok: false; error: SessionSpawnLaunchErrorV1 }>
+  >;
   daemonAccountId?: string | null;
   organizationPolicy?: OrganizationPolicyLoadResult;
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
@@ -1197,10 +1205,43 @@ export async function prepareForegroundAgentRuntimeAdmission(
         { machineId: request.machineId },
       ));
     }
+    const birthFacts: ForegroundSessionBirthFacts = {
+      ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
+        modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
+        requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,
+        transcriptStorage: start.fields.transcriptStorage ?? null, capabilitySelection: start.fields.capabilitySelection ?? null,
+        configuration: start.fields.configuration ?? null, initialToolCalls: start.fields.initialToolCalls,
+        codingPromptBehaviorOverrides: start.fields.codingPromptBehaviorOverrides ?? {},
+        ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
+      }, initialTriggerDrafts: start.fields.initialTriggers,
+        ...(start.role ? projectSessionBirthRole(start.role) : {}) }
+        // The first queued prompt reads the birth before the native runner can publish its identity.
+        : request.sessionBirth && !retainedRecipe && routing && request.selection ? {
+            startRecipe: {
+              agentTarget: routing.target,
+              profileId: request.profileId ?? null,
+              modelSelection: request.selection,
+              connectedServices: request.connectedServices ?? null,
+              requestedPermissionMode: permissionMode ?? null,
+              agentModeId: request.sessionBirth.agentModeId ?? null,
+            },
+          } : {}),
+      ...(request.selection === undefined ? {} : { modelSelection: request.selection }),
+      ...(permissionMode === undefined ? {} : { permissionMode }),
+      ...(permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt }),
+      teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({ explicit: start?.ok && start.connected.intents.length ? start.connected.intents : undefined,
+        admitted: sessionTeamCredentialBindings ?? undefined }),
+    };
     const isFreshStart = !request.existingSessionId && !request.vendorResumeId;
     let connectedServiceAuth: Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>> = null;
     let admittedAgentCliLaunchSpec: AgentCliLaunchSpec | undefined;
     if (legacyConnectedServiceCatalogAgent && effectiveConnectedServices) {
+      let authSessionId = request.existingSessionId;
+      if (dependencies.commitSessionBirth && sessionPurposeBindingSnapshot?.directMaterialOrigins?.length) {
+        const birth = await dependencies.commitSessionBirth(birthFacts);
+        if (!birth.ok) return birth;
+        authSessionId = birth.sessionId;
+      }
       connectedServiceRedactionLease = createProviderRedactionLease({
         values: [],
       });
@@ -1219,13 +1260,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
           connectedServicesBindingsRaw: effectiveConnectedServices,
           materializationKey: request.sessionId,
           sessionDirectory: request.directory,
-          sessionId: request.existingSessionId,
+          sessionId: authSessionId,
           vendorResumeId: request.vendorResumeId ?? null,
           resumeReachabilityRequired: Boolean(request.vendorResumeId),
           resolveQualifiedPurposeBindingSnapshot: (bindings) =>
             resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
               agentId: request.agentId,
               bindings,
+              teamCredentialBindings: request.sessionBirth?.teamCredentialBindings,
               contributions: lease.registry.contributes,
               catalogEntry: connectedServiceCatalogEntry,
             }),
@@ -1236,7 +1278,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 operationId: request.attemptId,
                 consumer: snapshot.purposes[0]!.consumer,
                 consumers: snapshot.purposes.map(purpose => purpose.consumer),
-                ...(request.existingSessionId ? { sessionId: request.existingSessionId } : {}),
+                ...(authSessionId ? { sessionId: authSessionId } : {}),
                 isCurrent: () => true,
               },
               purposes: snapshot.purposes,
@@ -1407,34 +1449,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
     return {
       ok: true,
       prepared: {
-        ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
-          modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
-          requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,
-          transcriptStorage: start.fields.transcriptStorage ?? null, capabilitySelection: start.fields.capabilitySelection ?? null,
-          configuration: start.fields.configuration ?? null, initialToolCalls: start.fields.initialToolCalls,
-          codingPromptBehaviorOverrides: start.fields.codingPromptBehaviorOverrides ?? {},
-          ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
-        }, initialTriggerDrafts: start.fields.initialTriggers,
-          ...(start.role ? projectSessionBirthRole(start.role) : {}) }
-          // The first queued prompt reads the birth before the native runner can publish its identity.
-          : request.sessionBirth && !retainedRecipe && routing && request.selection ? {
-              startRecipe: {
-                agentTarget: routing.target,
-                profileId: request.profileId ?? null,
-                modelSelection: request.selection,
-                connectedServices: request.connectedServices ?? null,
-                requestedPermissionMode: permissionMode ?? null,
-                agentModeId: request.sessionBirth.agentModeId ?? null,
-              },
-            } : {}),
+        ...birthFacts,
         ...(dependencies.requesterSessionRuntimeContext
           ? { requesterSessionRuntimeContext: dependencies.requesterSessionRuntimeContext } : {}),
         authorization: bridge.authorization,
-        ...(request.selection === undefined ? {} : { modelSelection: request.selection }),
-        ...(permissionMode === undefined ? {} : { permissionMode }),
-        ...(permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt }),
-        teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({ explicit: start?.ok && start.connected.intents.length ? start.connected.intents : undefined,
-          admitted: sessionTeamCredentialBindings ?? undefined }),
         reservedEnvironmentVariableNames:
           requirements?.authIsolation.ownedEnvKeys ?? [],
         profileSecretRequirementNamesMissingBinding: admittedPreset

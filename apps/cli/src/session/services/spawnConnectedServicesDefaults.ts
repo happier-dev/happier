@@ -7,14 +7,15 @@ import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialProv
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorDeps, AgentConnectedAccountPurposeDefault, QualifiedConnectedAccountPurposeV1, ConnectedServiceBindingSelectionV1, ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
+import { readActiveConnectedAccountCatalogForStart, readConnectedAccountCatalogUnavailableReason, refreshConnectedAccountCatalogForAdmission } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
@@ -180,18 +181,21 @@ export class ConnectedServicesDefaultUnavailableError extends Error {
   }
 }
 
+function requireReadyPurposeCatalog(catalog: ConnectedAccountCatalogSnapshotV1) {
+  if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
+    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+      catalog.status === 'unavailable' ? catalog.reason : undefined);
+  }
+  return catalog;
+}
+
 /** Admit the authoritative purpose row for any Session or Run launch. */
 export async function requireSessionSpawnConnectedServicesPurposeCatalog(params: Readonly<{
   credentials: StoredCredentials;
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>) {
-  const catalog = await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' });
-  if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
-    throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
-      catalog.status === 'unavailable' ? catalog.reason : undefined);
-  }
-  return catalog;
+  return requireReadyPurposeCatalog(await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' }));
 }
 
 type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
@@ -355,6 +359,27 @@ export async function resolveSessionSpawnConnectedServicesDefaultsPayload(
     params.onConnectedServicesDefaultWarning?.(warning);
     return await applyAdmittedSpawnConnectedServicesDefaults(target, undefined, params.signal);
   });
+}
+
+/** Apply saved defaults to a launch from the active CLI Account. */
+export async function resolveActiveSessionSpawnConnectedServicesDefaultsPayload(params: Readonly<{
+  agentId: string;
+  credentials: StoredCredentials;
+  modelSelection?: SessionModelSelection;
+  signal?: AbortSignal;
+}>) {
+  const target = prepareDefaultingTarget({
+    agentId: params.agentId,
+    teamCredentialModel: readTeamCredentialProviderModelSelection({ modelSelection: params.modelSelection }),
+  });
+  if (!target) return null;
+  const purposeCatalog = requireReadyPurposeCatalog(await readActiveConnectedAccountCatalogForStart({
+    credentials: params.credentials, key: 'purposes', signal: params.signal,
+  }));
+  return await applyAdmittedSpawnConnectedServicesDefaults({
+    ...target,
+    resolveTeamCredentialResourceCatalog: createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(params.credentials),
+  }, purposeCatalog, params.signal);
 }
 
 /** Compare alternate launch targets against one current Account Settings and purpose read. */

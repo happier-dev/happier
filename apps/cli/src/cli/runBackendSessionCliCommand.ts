@@ -449,6 +449,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         : undefined;
       let directConnectedServices =
         params.context.directSessionLaunch?.connectedServices ?? null;
+      let teamCredentialBindings = parsed.teamCredentialBindings;
       const shouldResolveCliConnectedServices =
         startedBy !== 'daemon'
         && params.context.directSessionLaunch === undefined
@@ -459,13 +460,16 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           throw new Error('connected_service_auth_unsupported');
         }
         const { resolveDirectCliConnectedServiceBindings } = await import('@/cli/connectedServices/resolveDirectCliConnectedServiceBindings');
-        directConnectedServices = await resolveDirectCliConnectedServiceBindings({
+        const defaults = await resolveDirectCliConnectedServiceBindings({
           agentId: catalogAgentId,
           credentials,
-          accountSettings: accountSettingsContext.settings,
+          modelSelection: modelSelection ?? undefined,
           authRaw: parsed.connectedServicesAuthRaw,
           authJsonRaw: parsed.connectedServicesAuthJsonRaw,
+          signal: params.context.signal,
         });
+        directConnectedServices = defaults?.connectedServices ?? null;
+        teamCredentialBindings = defaults?.teamCredentialBindings;
       }
       let foregroundReservedEnvironmentVariableNames: readonly string[] =
         Object.freeze([]);
@@ -542,7 +546,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             ...(directConnectedServices ? { connectedServices: directConnectedServices } : {}),
             ...(initialAccess !== undefined ? { initialAccess } : {}),
             ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
-            ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+            ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
             ...(parsed.initialTitle ? { title: parsed.initialTitle } : {}),
           });
           const execution = await requestDaemonSignedRootActionExecution({ actionId: 'session.spawn_new', input,
@@ -585,7 +589,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 ...(parsed.initialTitle ? { initialTitle: parsed.initialTitle } : {}),
                 ...(initialAccess !== undefined ? { initialAccess } : {}),
                 ...(parsed.primaryTeamId !== undefined ? { primaryTeamId: parsed.primaryTeamId } : {}),
-                ...(parsed.teamCredentialBindings !== undefined ? { teamCredentialBindings: parsed.teamCredentialBindings } : {}),
+                ...(teamCredentialBindings !== undefined ? { teamCredentialBindings } : {}),
                 ...(resolved.sessionModeId ? { agentModeId: resolved.sessionModeId } : {}),
                 ...(resolved.sessionModeUpdatedAt !== undefined ? { agentModeUpdatedAt: resolved.sessionModeUpdatedAt } : {}),
               },

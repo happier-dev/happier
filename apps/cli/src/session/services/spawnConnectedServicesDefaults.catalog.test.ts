@@ -129,7 +129,7 @@ describe('spawn defaults from the current purpose catalog', () => {
         return;
       }
       await expect(demand === 'terminal start'
-        ? resolveDirectCliConnectedServiceBindings({ agentId: 'codex', credentials, accountSettings: snapshot.settings,
+        ? resolveDirectCliConnectedServiceBindings({ agentId: 'codex', credentials,
           authRaw: undefined, authJsonRaw: undefined })
         : demand === 'purpose catalog'
         ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext })
