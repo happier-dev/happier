@@ -67,6 +67,7 @@ import { describeManagedProvisionerFailure, ManagedPresetMark, MANAGED_PROVISION
 import { createPluginSurfaceActionFailure } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useManagedProvisionerOptionsInput } from './useManagedProvisionerOptionsInput';
+import { usesUiManagedHostedSsh } from '@/sync/api/machines/managedMachineHostedSsh';
 import { readManagedConfiguration } from './readManagedConfiguration';
 import { useSettledSelectors } from './useSettledSelectors';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
@@ -998,6 +999,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : blockedCreation('optionsUnavailable', t('managedMachines.options.unavailable'))
         : facts.optionStatus !== 'current'
             ? blockedCreation('optionsNotCurrent', t(facts.optionStatus === 'loading' ? 'common.loading' : 'managedMachines.options.unavailable'))
+        : accountAcquire && accountHost && accountHost !== 'unavailable'
+            && usesUiManagedHostedSsh(accountHost.host, catalogProvisioner.descriptor)
+            && draft?.enrollmentIdentity?.kind === 'dedicatedDaemonUser' && draft.enrollmentIdentity.adminAccessAtCreation === 'ask'
+            ? blockedCreation('hostedSshAskUnavailable', t('managedMachines.identity.hostedSshAskUnavailable'))
         : !isManagedEnrollmentIdentityReviewed(draft?.enrollmentIdentity)
             ? blockedCreation('enrollmentIdentityRequired', t('managedMachines.identity.administratorInvalid'))
         : preset?.archivedAt !== undefined ? blockedCreation('presetArchived', t('machinePresets.archived'))

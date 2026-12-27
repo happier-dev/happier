@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             administratorPlaceholder: "Nome de usuário",
             administratorDisclosure: ({ computer }: { computer: string }) => `A configuração cria esta conta e pede uma vez a nova senha de administrador. Ela passa pela etapa de configuração de ${computer}, e o Happier não a guarda. Uma conta que já existe mantém a senha dela.`,
             administratorInvalid: "Use um nome diferente de root ou happier, começando com uma letra.",
+            hostedSshAskUnavailable: "Este navegador não pode pedir a senha de administrador durante a configuração por SSH. Use o app Happier para continuar pedindo a senha a cada vez.",
             administratorPromptTitle: "Nova senha de administrador",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `A configuração está criando ${administrator} na nova máquina, e esta será a senha dela. Passa uma vez pela configuração e o Happier não a guarda.`,
             receiptAdministrator: "Administrador",

@@ -45,7 +45,7 @@ import { completeUiManagedAccountGuest } from './managedMachineAccountGuest';
 import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabilities,
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { createMachinePresetActionClient } from './managedMachinePresets';
-import { createUiManagedHostedSsh } from './managedMachineHostedSsh';
+import { createUiManagedHostedSsh, usesUiManagedHostedSsh } from './managedMachineHostedSsh';
 import { appManagedCreationSetupRefusal, readAppManagedPresetSetupRefusal } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
 
 type UiManagedAccountRecipeParams = Readonly<{
@@ -467,8 +467,7 @@ machine: ManagedMachineFullV1, action: 'machines.managed.acquire' | 'machines.ma
 host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
     const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
     const { provisioner } = admitted;
-    const hostedSsh = host === 'browser' && !machine.preset && provisioner.hostedController
-        && provisioner.browserReachable && !provisioner.bootstrapTransport
+    const hostedSsh = !machine.preset && usesUiManagedHostedSsh(host, provisioner)
         ? createUiManagedHostedSsh(params.account, params.signal) : undefined;
     return reconcileManagedMachine({
             machine, action, requestId: params.requestId, signal: params.signal,

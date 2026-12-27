@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             administratorPlaceholder: "用户名",
             administratorDisclosure: ({ computer }: { computer: string }) => `设置会创建此账户，并询问一次它的新管理员密码。密码经由 ${computer} 的设置步骤传递，Happier 不会保存。已有的账户会保留原密码。`,
             administratorInvalid: "请使用 root 和 happier 以外、以字母开头的名称。",
+            hostedSshAskUnavailable: "此浏览器无法在设置 SSH 时询问管理员密码。要保留每次询问，请使用 Happier 应用。",
             administratorPromptTitle: "新管理员密码",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `设置正在新机器上创建 ${administrator}，这将成为它的密码。它只在设置过程中传递一次，Happier 不会保存。`,
             receiptAdministrator: "管理员",

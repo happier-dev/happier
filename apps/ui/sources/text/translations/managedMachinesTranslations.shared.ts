@@ -300,6 +300,7 @@ export const managedMachinesEn = {
             administratorPlaceholder: "Username",
             administratorDisclosure: ({ computer }: { computer: string }) => `Setup creates this account and asks once for its new administrator password. It passes through ${computer}’s setup step, and Happier doesn’t keep it. An account that already exists keeps its password.`,
             administratorInvalid: "Use a name other than root or happier, starting with a letter.",
+            hostedSshAskUnavailable: "This browser can’t ask for the administrator password during SSH setup. Use the Happier app to keep Ask each time.",
             administratorPromptTitle: "New administrator password",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `Setup is creating ${administrator} on the new machine, and this becomes its password. It passes through setup once, and Happier doesn’t keep it.`,
             receiptAdministrator: "Administrator",

@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             administratorPlaceholder: "Benutzername",
             administratorDisclosure: ({ computer }: { computer: string }) => `Die Einrichtung legt dieses Konto an und fragt einmal nach seinem neuen Administratorpasswort. Es geht über den Einrichtungsschritt von ${computer}, und Happier behält es nicht. Ein bereits vorhandenes Konto behält sein Passwort.`,
             administratorInvalid: "Nimm einen anderen Namen als root oder happier, der mit einem Buchstaben beginnt.",
+            hostedSshAskUnavailable: "Dieser Browser kann bei der SSH-Einrichtung nicht nach dem Administratorpasswort fragen. Verwende die Happier-App, um jedes Mal danach gefragt zu werden.",
             administratorPromptTitle: "Neues Administratorpasswort",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `Die Einrichtung legt ${administrator} auf dem neuen Rechner an, und das wird sein Passwort. Es geht einmal durch die Einrichtung, und Happier behält es nicht.`,
             receiptAdministrator: "Administration",

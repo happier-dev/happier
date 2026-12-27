@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             administratorPlaceholder: "ユーザー名",
             administratorDisclosure: ({ computer }: { computer: string }) => `セットアップでこのアカウントを作成し、新しい管理者パスワードを一度だけ尋ねます。パスワードは ${computer} のセットアップ手順を経由し、Happier は保存しません。既にあるアカウントのパスワードは変わりません。`,
             administratorInvalid: "root と happier 以外の、英字で始まる名前を使ってください。",
+            hostedSshAskUnavailable: "このブラウザーでは SSH の設定中に管理者パスワードを求めることができません。毎回確認するには Happier アプリを使ってください。",
             administratorPromptTitle: "新しい管理者パスワード",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `セットアップで新しいマシンに ${administrator} を作成しており、これがそのパスワードになります。セットアップ中に一度だけ渡され、Happier は保存しません。`,
             receiptAdministrator: "管理者",

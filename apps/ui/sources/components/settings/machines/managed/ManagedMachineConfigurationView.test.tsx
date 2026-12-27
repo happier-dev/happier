@@ -5143,6 +5143,70 @@ describe('mounted managed configurator', () => {
     });
     await screen.unmount();
   });
+  it.each(['browser', 'native'] as const)('checks Ask before creating a hosted SSH machine from %s', async host => {
+    runtimeHost.current = host;
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-hetzner/src/manifest');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
+    const { MachineConfigurationReceipt } = await import('./MachineConfigurationReceipt');
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    // Keep the hosted SSH placement and launch contract. The provider boundary supplies offers without credentials.
+    const providerManifest = { ...PLUGIN.manifest, contributes: { ...PLUGIN.manifest.contributes,
+      actions: PLUGIN.manifest.contributes.actions?.map(({ hostAccess: _hostAccess, ...action }) => action),
+      machineProvisioners: PLUGIN.manifest.contributes.machineProvisioners?.map(
+        ({ credentialPurposeRequirements: _credentialPurposeRequirements, ...descriptor }) => descriptor),
+    } };
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(providerManifest);
+    const homeId = `srv_hosted_ssh_ask_${host}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://hosted-ssh-ask-${host}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    storage.setState({ profileScope: { serverId, accountId: 'owner' }, settingsScope: { serverId, accountId: 'owner' } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Account of this fixture');
+    const selected = await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(manifest.id);
+    if (selected.kind !== 'available') throw new Error(`Expected the provider's App code: ${selected.code}`);
+    const launch = { serverTypeId: 'small', imageId: 'ubuntu', locationId: 'eu', publicNetworking: { ipv4: true, ipv6: false } };
+    const offer = createMachineProvisionerOptionsFixture({ base: { launch, guestPlatform: 'linux' }, dimensions: {
+      size: [{ id: 'small', title: 'Small', assignments: [{ path: 'serverTypeId', value: launch.serverTypeId }] }],
+      image: [], location: [], network: [], duration: [],
+    } });
+    const installed = await installPortableAccountPluginForTest({ manifest: providerManifest, accountLifetime, publishProjection: true,
+      origin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
+      activate: api => PLUGIN.activateAccount({ ...api, actions: { ...api.actions, register: (id, run) => {
+        if (id === 'check') return api.actions.register(id, async () => ({ available: true }));
+        if (id === 'options') return api.actions.register(id, async () => offer);
+        return api.actions.register(id, run);
+      } } }, { artifactId: 'account-runtime', exportName: 'activateAccount' }) });
+    onTestFinished(() => installed.dispose());
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'hetzner' })} />);
+    const primary = () => screen.tree.findAllByType(MachineConfigurationReceipt)
+      .map(node => node.props.model.primary).find(action => action?.testID === 'managed-config.create');
+    try {
+      await waitForHomeGovernance(() => expect(primary()?.disabled,
+        [screen.getTextContent(), screen.findByTestId('managed-config.error')?.props.diagnosticCode].filter(Boolean).join(' ')).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.admin-access:ask');
+      await act(async () => screen.changeTextByTestId('managed-config.administrator', 'operator'));
+      expect(primary()?.disabled).toBe(host === 'browser');
+      if (host === 'browser') {
+        expect(primary()?.footnote).toMatch(/browser.*administrator password/i);
+        await screen.pressByTestIdAsync('managed-config.admin-access:none');
+        expect(primary()?.disabled).toBe(false);
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('creates with None after Ask was considered, without carrying the abandoned administrator', async () => {
     const screen = await mountAddRoute('add-none');
     await waitForHomeGovernance(() =>

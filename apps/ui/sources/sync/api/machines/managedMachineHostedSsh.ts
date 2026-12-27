@@ -2,9 +2,16 @@ import { ManagedMachineControllerError, type ManagedReconciliationEnrollmentCont
 import { MANAGED_HOSTED_SSH_PATH_V1, ManagedErrorV1Schema, ManagedHostedSshEventV1Schema,
     type ManagedControllerCurrentnessV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
+import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { approveRemoteMachinePairing } from '@/auth/enrollment/approveRemoteMachinePairing';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+
+export function usesUiManagedHostedSsh(host: 'browser' | 'native',
+    provisioner: Pick<MachineProvisionerContributionV1, 'hostedController' | 'browserReachable' | 'bootstrapTransport'>): boolean {
+    return host === 'browser' && provisioner.hostedController === true
+        && provisioner.browserReachable === true && !provisioner.bootstrapTransport;
+}
 
 /** Reuse the captured Account transport and ordinary present-user pairing. */
 export function createUiManagedHostedSsh(account: LazyActionAccountContext, signal?: AbortSignal) {

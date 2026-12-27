@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             administratorPlaceholder: "Имя пользователя",
             administratorDisclosure: ({ computer }: { computer: string }) => `Настройка создаёт эту учётную запись и один раз запрашивает её новый пароль администратора. Он проходит через шаг настройки на ${computer}, и Happier его не хранит. У уже существующей учётной записи пароль не меняется.`,
             administratorInvalid: "Выберите имя, отличное от root и happier, начинающееся с буквы.",
+            hostedSshAskUnavailable: "Этот браузер не может запросить пароль администратора при настройке SSH. Чтобы вводить пароль каждый раз, воспользуйтесь приложением Happier.",
             administratorPromptTitle: "Новый пароль администратора",
             administratorPromptBody: ({ administrator }: { administrator: string }) => `Настройка создаёт ${administrator} на новой машине, и это будет её пароль. Он один раз проходит через настройку, и Happier его не хранит.`,
             receiptAdministrator: "Администратор",
