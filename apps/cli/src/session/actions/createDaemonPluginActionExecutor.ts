@@ -116,7 +116,10 @@ export function createPluginActionExecutor(params: Readonly<{
     const startedBy = admittingCaller
       ? (await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1')).resolveWorkflowRunStartedByForActionCallerV1(admittingCaller)
       : params.startedBy;
-    const local = await params.executeInCurrentProcess?.(actionId, input, context);
+    const discovery = actionId === 'action.spec.search' && context?.surface !== 'plugin' && params.executeInCurrentProcess
+      ? (await import('@happier-dev/protocol/actions/actionCatalog')).prepareActionDiscoverySearchForMerge(input, context?.surface)
+      : null;
+    const local = await params.executeInCurrentProcess?.(actionId, discovery?.sourceInput ?? input, context);
     if (local?.matched && (actionId !== 'action.spec.search' || context?.surface === 'plugin')) return local;
     const unavailable = { matched: true as const, result: { ok: false as const,
       errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' } };
@@ -136,29 +139,25 @@ export function createPluginActionExecutor(params: Readonly<{
         && context.expectedContributorOccurrenceId.trim().length > 0
         ? { expectedContributorOccurrenceId: context.expectedContributorOccurrenceId.trim() } : {}),
     };
-    if (local?.matched) {
+    if (local?.matched && discovery) {
       if (!local.result.ok) return local;
       const parsedLocal = ActionSpecSearchResultSchema.safeParse(local.result.result);
       if (!parsedLocal.success) return { matched: true as const, result: { ok: false as const,
         errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
+      const result = (specs: typeof parsedLocal.data.actionSpecs | ReturnType<typeof discovery.merge>) => ({
+        matched: true as const, result: { ok: true as const, result: { actionSpecs: discovery.project(specs) } },
+      });
       // The other half is this computer's catalog: asked over transport, or read here when this host is the daemon.
       let remote: CurrentProcessPluginActionExecutionAttempt;
       try { remote = params.requestPluginActionExecution
-        ? await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
-          { actionId, ...(context ? { context } : {}) })
-        : { matched: true, result: await params.base.execute('action.spec.search', input, context) }; }
-      catch { context?.signal?.throwIfAborted(); return local; }
-      if (!remote.matched || !remote.result.ok) return local;
-      const parsedRemote = ActionSpecSearchResultSchema.safeParse(remote.result.result);
-      if (!parsedRemote.success) return local;
-      const definitions = new Map([...parsedRemote.data.actionSpecs, ...parsedLocal.data.actionSpecs].map(definition => [definition.id, definition]));
-      const query = typeof input === 'object' && input !== null && 'query' in input && typeof input.query === 'string' ? input.query : undefined;
-      const limit = typeof input === 'object' && input !== null && 'limit' in input
-        && (input.limit === null || typeof input.limit === 'number') ? input.limit : undefined;
-      const { searchActionDefinitionSummaries } = await import('@happier-dev/protocol/actions/actionCatalog');
-      return { matched: true as const, result: { ok: true as const, result: {
-        actionSpecs: searchActionDefinitionSummaries([...definitions.values()], { query, limit }),
-      } } };
+        ? await params.requestPluginActionExecution({ ...request, input: discovery.sourceInput },
+          context?.signal ? { signal: context.signal } : undefined, { actionId, ...(context ? { context } : {}) })
+        : { matched: true, result: await params.base.execute('action.spec.search', discovery.sourceInput, context) }; }
+      catch { context?.signal?.throwIfAborted(); return result(parsedLocal.data.actionSpecs); }
+      const parsedRemote = remote.matched && remote.result.ok ? ActionSpecSearchResultSchema.safeParse(remote.result.result) : null;
+      return result(parsedRemote?.success
+        ? discovery.merge(parsedLocal.data.actionSpecs, parsedRemote.data.actionSpecs)
+        : parsedLocal.data.actionSpecs);
     }
     // The placement owner already proved this exact declaration is a Machine
     // Action. A second descriptor Action would disclose the requester before

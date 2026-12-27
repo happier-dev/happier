@@ -8694,6 +8694,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ok: true,
             result: {
               actionSpecs: searchActionDiscoveryDefinitionsForSurface({
+                mergeSource: data.mergeSource === true,
                 surface: ctx.surface ?? null,
                 voiceTransport: ctx.voiceActionTransport ?? 'named_only',
                 purpose,

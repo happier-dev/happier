@@ -717,6 +717,8 @@ type ActionSurfaceSearchParams = ActionCatalogScope & Readonly<{
   /** Tool search discovers summaries; explicit detail reads retain the full contract. */
   includeOutputSchema?: boolean;
   additionalDefinitions?: readonly ActionDefinitionSummaryV1[];
+  /** A host joining catalog responses needs their complete search inputs. */
+  mergeSource?: boolean;
 }>;
 
 function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly ActionDefinitionSearchCandidate[] {
@@ -741,7 +743,7 @@ function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly 
   ], params);
 }
 
-function usesCompactDiscoverySummary(params: ActionSurfaceSearchParams): boolean {
+function usesCompactDiscoverySummary(params: Pick<ActionSurfaceSearchParams, 'surface' | 'purpose'>): boolean {
   // Rank with complete field hints, but fetch invocation details through
   // action.spec.get. Repeating every matching Action's fields overflowed
   // LiveKit's complete tool-result packet during ordinary model discovery.
@@ -763,10 +765,27 @@ export function searchSerializedActionSpecsForSurface(params: ActionSurfaceSearc
     ));
 }
 
+export function prepareActionDiscoverySearchForMerge(input: unknown, surface: ActionSurfaceSearchParams['surface']) {
+  const fields = input && typeof input === 'object' ? input : {};
+  const purpose = resolveActionCatalogSearchPurpose(surface, 'purpose' in fields ? fields.purpose : undefined);
+  const query = 'query' in fields && typeof fields.query === 'string' ? fields.query : undefined;
+  const limit = 'limit' in fields && (fields.limit === null || typeof fields.limit === 'number') ? fields.limit : undefined;
+  const compact = usesCompactDiscoverySummary({ surface, purpose });
+  return {
+    sourceInput: compact && query?.trim() ? { ...fields, mergeSource: true } : input,
+    project: (definitions: readonly ActionDefinitionSummaryV1[]) =>
+      definitions.map(definition => compactDiscoverySummary(definition, compact)),
+    merge: (local: readonly ActionDefinitionSummaryV1[], remote: readonly ActionDefinitionSummaryV1[]) => {
+      const byId = new Map([...remote, ...local].map(definition => [definition.id, definition]));
+      return searchActionDefinitionSummaries([...byId.values()], { query, limit });
+    },
+  };
+}
+
 export function searchActionDiscoveryDefinitionsForSurface(params: ActionSurfaceSearchParams): readonly ActionDiscoveryDefinitionSummaryV1[] {
   const purpose = resolveActionCatalogSearchPurpose(params.surface, params.purpose);
   const search = purpose === params.purpose ? params : { ...params, purpose };
-  const compact = usesCompactDiscoverySummary(search);
+  const compact = !search.mergeSource && usesCompactDiscoverySummary(search);
   const includeOutputSchema = search.includeOutputSchema !== false;
   return rankActionSpecsForSurface(search).map(candidate => candidate.projectDiscovery?.(includeOutputSchema, compact)
     ?? projectActionDefinitionSummaryForExternalDiscovery(compactDiscoverySummary(candidate.definition!, compact)));
