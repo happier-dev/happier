@@ -276,7 +276,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         const settings = { ...(options.expiresInDays ? { expiresAt: publicLinkExpiryDate(options.expiresInDays) } : {}),
             ...(options.maxUses ? { maxUses: options.maxUses } : {}), isConsentRequired: options.isConsentRequired,
-            ...(options.networkOff && !subject ? { networkOff: true } : {}),
+            // A preview frozen just now already carries the choice; a replacement link reuses the preview and must carry it itself.
+            ...(options.networkOff && (!subject || active) ? { networkOff: true } : {}),
             ...(options.commentMode ? { commentMode: options.commentMode } : {}),
             ...(options.commentVisibility ? { commentVisibility: options.commentVisibility } : {}) };
         const value = await request('artifact.public_link.create', audience === 'signed_in'

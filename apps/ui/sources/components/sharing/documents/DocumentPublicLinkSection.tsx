@@ -75,7 +75,8 @@ export function DocumentPublicLinkSection(props: Readonly<{
             : { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.description'), grants: t('shareSheet.publicLink.grants') };
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
     const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
-    const canTurnPreviewNetworkOff = link.unsplashPhotoDelivery === 'linked_unsplash';
+    // Guests load linked photos only when the preview links them and the link itself leaves network access on.
+    const canTurnPreviewNetworkOff = link.unsplashPhotoDelivery === 'linked_unsplash' && !link.publication?.networkOff;
     const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
     const networkConsequenceStatus = draftDesignPhotos ? 'ready' : !visual ? undefined : link.loading ? 'loading'
         : link.error || !link.networkPolicy ? 'unavailable' : 'ready';
@@ -224,7 +225,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 {link.publication && link.readPreview ? <PublishedDesignLinkPreview
                     key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])}
                     link={link} read={link.readPreview} idPrefix={idPrefix} /> : null}
-                {link.publication && link.unsplashPhotoDelivery === 'linked_unsplash'
+                {link.publication && canTurnPreviewNetworkOff
                     ? <Text testID={`${idPrefix}document-share-public-link-unsplash`}>
                         {t('shareSheet.publicLink.unsplashGuestSummary')}
                     </Text> : null}

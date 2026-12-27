@@ -282,7 +282,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     const creationDisabled = mutationsDisabled || setupBlocked || (!networkOff && props.networkConsequenceStatus !== undefined
         && props.networkConsequenceStatus !== 'ready');
     const configure = () => {
-        setNetworkOff(props.defaultNetworkOff ?? publicShare?.networkOff ?? false);
+        // Network off chosen beside Update counts for the replacing link too.
+        setNetworkOff(props.defaultNetworkOff ?? ((props.updatePreview?.canTurnNetworkOff && networkOff) || (publicShare?.networkOff ?? false)));
         setComments(props.comments ?? null);
         setConfiguring(true);
         void props.onPrepareNetworkConsequence?.().catch(() => {});

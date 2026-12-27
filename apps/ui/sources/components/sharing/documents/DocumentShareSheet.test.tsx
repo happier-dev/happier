@@ -2272,7 +2272,9 @@ describe('DocumentShareSheet', () => {
         }
     });
 
-    it('shows the checkout Work’s expired link and leaves Update enabled without writing anything', async () => {
+    /** Opens the checkout Work's Share sheet through the plugin host, on the frozen preview and link the Home already holds. */
+    async function withCheckoutWorkLink(preview: Readonly<Record<string, unknown>>, share: Partial<NonNullable<typeof host.publicShare>>,
+        check: (screen: Awaited<ReturnType<typeof renderScreen>>, name: string) => Promise<void>) {
         const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
         const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
         const { DESIGN_PLUGIN_ID } = await import('@happier-dev/plugins-design/render-actions');
@@ -2299,10 +2301,10 @@ describe('DocumentShareSheet', () => {
         if (row.status !== 'encoded') throw new Error(row.reason);
         host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
         host.previewAssociationReads = 0;
-        host.document = { header: { kind: 'design_preview.v1', title: repo.name }, body: '{}' };
-        host.publicShare = { id: 'expired-checkout-share', subject: { kind: 'artifact', id: previewId },
-            expiresAt: Date.now() - 1, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        host.document = { header: { kind: 'design_preview.v1', title: repo.name, ...preview }, body: '{}' };
+        host.publicShare = { id: 'checkout-share', subject: { kind: 'artifact', id: previewId },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', ...share };
         let disposeDesign: (() => Promise<void>) | undefined;
         try {
             await activateWidgetHome();
@@ -2313,16 +2315,7 @@ describe('DocumentShareSheet', () => {
                     payload: repo, surface: surfaceContext })).resolves.toBeNull();
             });
             expect(screen.findByTestId('document-share-public-link-controls')).not.toBeNull();
-            expect(renderedModalHost.show).toHaveBeenCalledWith(expect.objectContaining({
-                chrome: expect.objectContaining({ title: t('shareSheet.documents.shareTitle', { name: repo.name }) }),
-            }));
-            await waitForHomeGovernance(() => {
-                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
-                expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
-            });
-            expect(host.requests).toEqual([]);
-            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
-            expect(host.artifactRequests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
+            await check(screen, repo.name);
         } finally {
             built.dispose?.();
             await screen.unmount();
@@ -2331,6 +2324,43 @@ describe('DocumentShareSheet', () => {
             host.previewAssociationRows = [];
             recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }
+    }
+
+    it('shows the checkout Work’s expired link and leaves Update enabled without writing anything', async () => {
+        await withCheckoutWorkLink({}, { expiresAt: Date.now() - 1 }, async (screen, name) => {
+            expect(renderedModalHost.show).toHaveBeenCalledWith(expect.objectContaining({
+                chrome: expect.objectContaining({ title: t('shareSheet.documents.shareTitle', { name }) }),
+            }));
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('session-public-link-detail')?.props.children).toContain(t('approvals.status.expired'));
+                expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
+            });
+            expect(host.requests).toEqual([]);
+            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            expect(host.artifactRequests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
+        });
+    });
+
+    it.each([
+        { choice: 'the link has network off', stored: true, switched: false, networkOff: true },
+        { choice: 'the owner just switched network off', stored: false, switched: true, networkOff: true },
+        { choice: 'guests may load pictures', stored: false, switched: false, networkOff: false },
+    ])('replaces the checkout Work’s link with the same picture loading: $choice', async ({ stored, switched, networkOff }) => {
+        await withCheckoutWorkLink({ unsplashPhotoDelivery: 'linked_unsplash' },
+            { networkOff: stored, commentMode: 'view_only', commentVisibility: 'everyone' }, async screen => {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-new')).not.toBeNull());
+                if (switched) await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+                await screen.pressByTestIdAsync('session-public-link-new');
+                await screen.pressByTestIdAsync('session-public-link-options-create');
+                await waitForHomeGovernance(() => expect(host.publicShare?.id).toBe('share-1'));
+                await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-url')).not.toBeNull());
+                expect(host.publicShare?.networkOff).toBe(networkOff);
+                expect(host.publicRequests.find(request => request.method === 'POST')?.body)
+                    .toMatchObject({ subject: { kind: 'artifact', id: 'wf-1' }, commentMode: 'view_only', commentVisibility: 'everyone' });
+                // The owner reads the same picture loading guests get.
+                expect(screen.findByTestId('document-share-public-link-unsplash') === null).toBe(networkOff);
+                expect(screen.findByTestId('session-public-link-network-off') === null).toBe(networkOff);
+            });
     });
 
     it('offers the same Cloud connection on the repository Design share entry, until suggestions are off or Cloud hosts the link', async () => {
