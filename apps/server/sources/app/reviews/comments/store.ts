@@ -307,6 +307,11 @@ function parseStoredPublicationClaim(value: string): ReviewCommentStoredPublicat
     };
 }
 
+/** Whether a send still shows what the comment says: nothing was edited after it. */
+function isPublishedTextCurrent(publishedAt: number, edits: ReviewCommentStoredSourceV1["structural"]["editHistory"]): boolean {
+    return publishedAt >= (edits.at(-1)?.editedAt ?? 0);
+}
+
 function publicationResultOutcomes(result: ReviewCommentPublicationTransportResultV1 | null): Readonly<{
     entries: readonly (ReviewCommentPublicationTransportResultV1["entries"][number]["outcome"] | null)[];
     verdict: ReviewCommentPublicationVerdictOutcome | null;
@@ -1182,7 +1187,7 @@ async function sourcesWithOwnPublications(accountId: string, sources: readonly R
             }
         }
     }
-    return sources.map(source => (publishedAt.get(source.structural.id) ?? -1) >= (source.structural.editHistory.at(-1)?.editedAt ?? 0)
+    return sources.map(source => isPublishedTextCurrent(publishedAt.get(source.structural.id) ?? -1, source.structural.editHistory)
         ? { ...source, structural: { ...source.structural, published: true as const } } : source);
 }
 
@@ -1847,8 +1852,10 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                 const rows = await tx.$queryRaw<Array<{
                     publication_correlation_id: string;
                     target_json: string;
+                    created_at: number | bigint;
                 }>>(Prisma.sql`
-                    SELECT publication_correlation_id, target_json
+                    SELECT publication_correlation_id, target_json, ${provider === "sqlite"
+                        ? Prisma.sql`CAST(created_at AS REAL) AS created_at` : Prisma.sql`created_at`}
                     FROM review_comment_publication_correlations
                     WHERE account_id = ${params.accountId}
                         AND publication_correlation_id IN (${Prisma.join(expectedCorrelations)})
@@ -1874,8 +1881,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                         const expectedRows = Prisma.join(params.entries.map((entry) => Prisma.sql`
                             (id = ${entry.commentId} AND server_revision = ${entry.serverRevision})
                         `), " OR ");
-                        const matched = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-                            SELECT id
+                        const matched = await tx.$queryRaw<Array<{ id: string; edits_json: string }>>(Prisma.sql`
+                            SELECT id, edits_json
                             FROM review_comments
                             WHERE ${commentAccessPredicate(params)}
                                 AND (${expectedRows})
@@ -1886,6 +1893,14 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
                                 "review_comment_conflict",
                                 "One or more review comments changed before publication",
                             );
+                        }
+                        // The provider keeps the text it got: beside an edited comment the verdict would claim the new one.
+                        const publishedAt = new Map(rows.map(row => [row.publication_correlation_id, Number(row.created_at)]));
+                        const edits = new Map(matched.map(row => [row.id, parseJson(row.edits_json) as ReviewCommentStoredSourceV1["structural"]["editHistory"]]));
+                        if ([...reused].some(index => !isPublishedTextCurrent(
+                            publishedAt.get(expectedCorrelations[index]!)!, edits.get(params.entries[index]!.commentId)!))) {
+                            throw new ReviewCommentOperationError("review_comment_idempotency_conflict",
+                                "A review comment was edited after it was published");
                         }
                     }
                     const storedClaim = stringifyJson({

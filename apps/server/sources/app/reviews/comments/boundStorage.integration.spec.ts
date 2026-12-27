@@ -98,7 +98,7 @@ it('keeps publication plans private to the publishing Account across Review encr
     }
 });
 
-it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited comment follow only a definitely failed send (%s)', async kind => {
+async function publicationFixture() {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const store = createSqlReviewCommentStore();
     const commentId = `edited-${owner.id}`;
@@ -112,9 +112,9 @@ it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited
         dispositionsJson: '{}', bodyVersion: 1, serverRevision: 1, createdAt: 1n, updatedAt: 1n } });
     const identity = (name: string) => name.padEnd(43, '0').slice(0, 43);
     const publicationCorrelationId = identity(`correlation-${owner.id}`);
-    const plan = (serverRevision: number) => ({ accountId: owner.id, entries: [{ commentId, serverRevision, publicationCorrelationId }],
-        verdictPublicationCorrelationId: null, targetKey: 'github-target', storageMode: 'plain' as const, contentPublicKeyFingerprint: null,
-        publicationPlanId: identity(`plan-${serverRevision}-${owner.id}`), dispatchToken: `dispatch-${serverRevision}-${owner.id}`, createdAt: serverRevision });
+    const plan = (serverRevision: number, verdict = false) => ({ accountId: owner.id, entries: [{ commentId, serverRevision, publicationCorrelationId }],
+        verdictPublicationCorrelationId: verdict ? identity(`verdict-${serverRevision}-${owner.id}`) : null, targetKey: 'github-target', storageMode: 'plain' as const, contentPublicKeyFingerprint: null,
+        publicationPlanId: identity(`plan-${serverRevision}${verdict ? 'v' : ''}-${owner.id}`), dispatchToken: `dispatch-${serverRevision}${verdict ? 'v' : ''}-${owner.id}`, createdAt: serverRevision });
     const settle = (serverRevision: number, outcome: 'failed' | 'uncertain' | 'published') => {
         const claim = plan(serverRevision);
         return store.claimPublicationDispatch({ ...claim, settlement: { dispatchToken: claim.dispatchToken, result: {
@@ -122,11 +122,19 @@ it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited
                 outcome: { kind: outcome, content: { t: 'plain', v: {} } } }],
             verdict: { kind: 'notRequested' } } } });
     };
+    const edit = async () => {
+        const edits = JSON.stringify([{ editId: 'edit', editedAt: 2, editedBy: author }]);
+        await db.$executeRaw`UPDATE review_comments SET server_revision = 2, edits_json = ${edits} WHERE id = ${commentId}`;
+    };
+    return { owner, store, commentId, plan, settle, edit };
+}
+
+it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited comment follow only a definitely failed send (%s)', async kind => {
+    const { owner, store, commentId, plan, settle, edit } = await publicationFixture();
     const conflict = { code: 'review_comment_idempotency_conflict' };
     await store.claimPublicationDispatch(plan(1));
     if (kind !== 'active') await settle(1, kind);
-    const edits = JSON.stringify([{ editId: 'edit', editedAt: 2, editedBy: author }]);
-    await db.$executeRaw`UPDATE review_comments SET server_revision = 2, edits_json = ${edits} WHERE id = ${commentId}`;
+    await edit();
     if (kind !== 'failed') {
         await expect(store.claimPublicationDispatch(plan(2))).rejects.toMatchObject(conflict);
         return;
@@ -141,6 +149,21 @@ it.each(['failed', 'uncertain', 'published', 'active'] as const)('lets an edited
     await settle(2, 'published');
     expect((await store.listSources({ accountId: owner.id, filters: { commentIds: [commentId] } })).items)
         .toMatchObject([{ structural: { id: commentId, published: true } }]);
+});
+
+it('sends a verdict with an already published comment only while the comment is unchanged', async () => {
+    const { owner, store, plan, settle, edit } = await publicationFixture();
+    await store.claimPublicationDispatch(plan(1));
+    await settle(1, 'published');
+    expect(await store.claimPublicationDispatch(plan(1, true))).toMatchObject({ disposition: 'dispatch',
+        instructions: { entries: ['reconcile'], verdict: 'dispatch' } });
+    await edit();
+    const held = await db.reviewCommentPublicationCorrelation.findMany({ where: { accountId: owner.id } });
+    // The provider still shows the text from before the edit: a new verdict would claim the new one was sent.
+    await expect(store.claimPublicationDispatch(plan(2, true))).rejects.toMatchObject({ code: 'review_comment_idempotency_conflict' });
+    expect(await db.reviewCommentPublicationCorrelation.findMany({ where: { accountId: owner.id } })).toEqual(held);
+    // The verdict that was already on its way keeps its answer.
+    expect(await store.claimPublicationDispatch(plan(1, true))).toMatchObject({ disposition: 'reconcile' });
 });
 
 it('persists Review decisions and appearances and publishes only real changes to the Artifact audience', async () => {
