@@ -217,6 +217,7 @@ function createOutput(params: Readonly<{
   findings: ReturnType<typeof normalizeDeepSecFindings>;
   runResult: DeepSecReviewRunResult;
   folder?: string;
+  configuredAgentCli?: DeepSecAgentCli | null;
 }>): string {
   const count = params.findings.length;
   const readiness = params.runResult.status === 'readiness_failed'
@@ -232,7 +233,7 @@ function createOutput(params: Readonly<{
     ? [params.runResult.diagnostic]
     : undefined;
   const overviewMarkdown = readiness
-    ? readinessFailureText(readiness.missing)
+    ? readinessFailureText(readiness.missing, params.configuredAgentCli)
     : selectedScopeDiagnostics
       ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
       : partialDiagnostics
@@ -459,14 +460,20 @@ function createRuntime(
 
       const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
         ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
-      emit({ kind: 'output-delta', channel: 'assistant', text: createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder }) });
+      emit({
+        kind: 'output-delta',
+        channel: 'assistant',
+        text: createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder,
+          configuredAgentCli: modelAccess.agentCli }),
+      });
       if (runResult.status === 'failed') {
         return { status: 'failed', diagnostic: runResult.diagnostic };
       }
       return runResult.status === 'completed' || runResult.status === 'partial'
         ? { status: 'complete' }
         : { status: 'failed', diagnostic: runResult.status === 'readiness_failed'
-          ? { code: 'deepsec_readiness_failed', severity: 'error', message: readinessFailureText(runResult.readiness.missing) }
+          ? { code: 'deepsec_readiness_failed', severity: 'error',
+            message: readinessFailureText(runResult.readiness.missing, modelAccess.agentCli) }
           : { code: DEEPSEC_SCOPE_FAILED, severity: 'error', message: 'DeepSec could not validate the selected file scope, so no scan was launched.' } };
     },
   });
@@ -478,8 +485,16 @@ const PREREQUISITE_STEPS: Readonly<Record<DeepSecPrerequisite, string>> = {
   'claude-or-codex': 'DeepSec needs Claude or Codex installed and signed in on this Machine.',
 };
 
-function readinessFailureText(missing: readonly DeepSecPrerequisite[]): string {
-  return missing.map(prerequisite => PREREQUISITE_STEPS[prerequisite]).join(' ');
+function readinessFailureText(
+  missing: readonly DeepSecPrerequisite[],
+  configuredAgentCli?: DeepSecAgentCli | null,
+): string {
+  return missing.map(prerequisite => {
+    if (prerequisite === 'claude-or-codex' && configuredAgentCli === 'codex') {
+      return 'Install the OpenAI Codex CLI on this Machine and make codex available on PATH. If you use Machine login, sign in with Codex.';
+    }
+    return PREREQUISITE_STEPS[prerequisite];
+  }).join(' ');
 }
 
 function findingCount(count: number): string {

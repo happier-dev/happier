@@ -1135,8 +1135,9 @@ describe('activate', () => {
   it.each([
     { route: 'native Claude login', gateway: false, agent: 'claude', candidates: ['claude'] },
     { route: 'automatic Gateway', gateway: true, agent: null, candidates: ['claude', 'codex'] },
-    { route: 'explicit Codex Gateway', gateway: true, agent: 'codex', candidates: ['codex'] },
-  ])('still requires host Agent CLI readiness for $route', async ({ gateway, agent, candidates }) => {
+    { route: 'explicit Codex Gateway', gateway: true, agent: 'codex', candidates: ['codex'],
+      recovery: /install.*Codex CLI.*Machine/i },
+  ])('still requires host Agent CLI readiness for $route', async ({ gateway, agent, candidates, recovery }) => {
     const fixture = createRuntimeContext({ checkReadiness: async () => ({ launchable: [] }) });
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open({
@@ -1149,6 +1150,10 @@ describe('activate', () => {
     await opened.dispose();
 
     expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_readiness_failed' } });
+    if (recovery) {
+      expect(events.at(-1)).toMatchObject({ diagnostic: { message: expect.stringMatching(recovery) } });
+      expect(readStructuredOutput(events)).toMatchObject({ overviewMarkdown: expect.stringMatching(recovery) });
+    }
     expect(fixture.checkReadiness).toHaveBeenCalledWith(expect.objectContaining({ candidates }));
     expect(fixture.run).not.toHaveBeenCalled();
   });
