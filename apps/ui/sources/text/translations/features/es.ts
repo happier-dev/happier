@@ -22604,7 +22604,7 @@ const es: VoiceSettingsPagesCopy = {
       hearDescription: 'Cómo tu voz se convierte en texto antes de responderse.',
       speechRecognitionTitle: 'Reconocimiento de voz',
       handsFreeDescription: 'Sigue escuchando después de cada respuesta. Desactivado: toca para hablar cada vez.',
-      handsFreeUnsupported: 'El modo manos libres necesita el reconocimiento de voz de este dispositivo o un modelo de voz de Happier.',
+      handsFreeUnsupported: 'El modo manos libres necesita el reconocimiento de voz de este dispositivo o un modelo de voz de Happier que escuche en directo.',
       handsFreeTimingUnavailable: 'Activa manos libres para cambiar esto.',
       interruptTitle: 'Interrumpir hablando',
       interruptDescription: 'Hablar sobre una respuesta la detiene.',

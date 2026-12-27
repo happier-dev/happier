@@ -17387,7 +17387,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `ダウンロード ${size}`,
           downloadSizeUnknown: "ダウンロードサイズ不明",
           inUse: "使用中",
-          dictationOnly: "音声入力のみ",
+          withoutHandsFree: "音声入力、またはハンズフリーを使わない会話",
           download: "ダウンロード",
           removeConfirmTitle: "モデルパックを削除",
           removeConfirmBody: ({ name }: { name: string }) => `マシンから ${name} のモデルファイルを削除しますか?`,

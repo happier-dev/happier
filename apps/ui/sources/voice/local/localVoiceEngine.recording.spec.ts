@@ -6,6 +6,7 @@ import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { DaemonVoiceSpeechTranscribeRequestSchema, DaemonVoiceSpeechTranscribeResponseSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
+import { DaemonVoiceInferenceSttTranscribeRequestSchema, DaemonVoiceInferenceSttUploadChunkRequestSchema, DaemonVoiceInferenceSttUploadInitRequestSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createDeferred } from '@/dev/testkit';
 import { createElement } from 'react';
 import { renderScreen } from '@/dev/testkit';
@@ -77,6 +78,55 @@ describe('local voice engine recording lifecycle', () => {
         expect(localVoicePendingEnqueue).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
                 role: 'user', content: { type: 'text', text: expected },
+            }) } }),
+        }));
+    });
+
+    it('sends what a person said with the speech model on the computer that hears a whole utterance at once', async () => {
+        const packId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalDirectVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: { ...voice,
+            providerId: 'local_direct', executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+            providers: { ...voice.providers, local_direct: { schemaVersion: 1, config: { ...config,
+                stt: { ...config.stt, provider: 'local_neural', localNeural: { assetId: packId, language: 'en', execution: 'daemon' } },
+                tts: { ...config.tts, autoSpeakReplies: false },
+                handsFree: { ...config.handsFree, enabled: true },
+            } } } } } });
+        const fallback = machineRpcWithServerScope.getMockImplementation();
+        let uploadedBytes = 0;
+        // The receiving computer: this pack answers a whole recording and refuses a live stream.
+        machineRpcWithServerScope.mockImplementation(async (request: any) => {
+            switch (request?.method) {
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START:
+                    return { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT:
+                    DaemonVoiceInferenceSttUploadInitRequestSchema.parse(request.payload);
+                    return { success: true, uploadId: 'utterance', chunkSizeBytes: 64 * 1024 };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK:
+                    uploadedBytes += DaemonVoiceInferenceSttUploadChunkRequestSchema.parse(request.payload).contentBase64.length;
+                    return { success: true };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE:
+                    return { success: true, uploadId: 'utterance', path: '/tmp/utterance', sizeBytes: uploadedBytes, sha256: 'utterance' };
+                case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_TRANSCRIBE: {
+                    const input = DaemonVoiceInferenceSttTranscribeRequestSchema.parse(request.payload);
+                    return { ok: true, requestId: input.requestId, language: 'en', modelPackId: input.packId,
+                        text: input.packId === packId && uploadedBytes > 0 ? 'Check the forecast.' : '' };
+                }
+                default:
+                    return await fallback!(request);
+            }
+        });
+
+        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
+        await toggleLocalVoiceTurn('s1');
+        expect(getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
+        await toggleLocalVoiceTurn('s1');
+
+        expect(localVoicePendingEnqueue).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: 'Check the forecast.' },
             }) } }),
         }));
     });

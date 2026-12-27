@@ -17204,7 +17204,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `Download de ${size}`,
           downloadSizeUnknown: "Tamanho do download desconhecido",
           inUse: "Em uso",
-          dictationOnly: "Somente ditado",
+          withoutHandsFree: "Ditado, ou conversas sem mãos livres",
           download: "Baixar",
           removeConfirmTitle: "Remover pacote de modelo",
           removeConfirmBody: ({ name }: { name: string }) => `Excluir os arquivos de modelo de ${name} da sua máquina?`,

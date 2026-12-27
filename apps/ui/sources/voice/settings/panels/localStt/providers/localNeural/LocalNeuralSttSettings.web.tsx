@@ -8,7 +8,7 @@ import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { getConversationSttPackOptions, getSherpaSttPackOptions, isWholeUtteranceSttPack } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import { t } from '@/text';
 import { LocalNeuralSttLanguageItem } from './LocalNeuralSttLanguageItem';
 
@@ -28,7 +28,8 @@ export function LocalNeuralSttSettings(props: {
     platformOs: 'web',
   }), [props.cfg.localNeural.execution]);
   const execution = executionPolicy.selectableExecution as 'auto' | 'daemon';
-  const packOptions = getSherpaSttPackOptions({ streamingOnly: purpose !== 'dictation' });
+  const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: false })
+    : getConversationSttPackOptions(executionPolicy.preferredExecution);
   return (
     <>
       <SettingAnchor setting={settings.sttExecution}>
@@ -61,7 +62,9 @@ export function LocalNeuralSttSettings(props: {
           }}
           items={packOptions}
           onSelect={(assetId) => {
-            props.setCfg({ ...props.cfg, localNeural: { ...props.cfg.localNeural, assetId } });
+            props.setCfg({ ...props.cfg, localNeural: { ...props.cfg.localNeural, assetId,
+              // Automatic is this computer here and the phone itself on a phone, which can't run this model.
+              ...(purpose !== 'dictation' && isWholeUtteranceSttPack(assetId) ? { execution: 'daemon' as const } : {}) } });
             setPackOpen(false);
           }}
         />

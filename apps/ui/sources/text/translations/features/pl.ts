@@ -22697,7 +22697,7 @@ const pl: VoiceSettingsPagesCopy = {
       hearDescription: 'Jak twoja mowa staje się tekstem, zanim padnie odpowiedź.',
       speechRecognitionTitle: 'Rozpoznawanie mowy',
       handsFreeDescription: 'Słucha dalej po każdej odpowiedzi. Wyłączone: dotknij, aby mówić za każdym razem.',
-      handsFreeUnsupported: 'Tryb bez użycia rąk wymaga rozpoznawania mowy na tym urządzeniu lub modelu mowy Happier.',
+      handsFreeUnsupported: 'Tryb bez użycia rąk wymaga rozpoznawania mowy na tym urządzeniu lub modelu mowy Happier, który słucha na żywo.',
       handsFreeTimingUnavailable: 'Włącz tryb bez użycia rąk, aby to zmienić.',
       interruptTitle: 'Przerywaj mówieniem',
       interruptDescription: 'Mówienie w trakcie odpowiedzi ją zatrzymuje.',

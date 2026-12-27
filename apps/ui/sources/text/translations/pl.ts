@@ -16927,7 +16927,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `Pobieranie ${size}`,
           downloadSizeUnknown: "Rozmiar pobierania nieznany",
           inUse: "W użyciu",
-          dictationOnly: "Tylko dyktowanie",
+          withoutHandsFree: "Dyktowanie lub rozmowy bez trybu bez użycia rąk",
           download: "Pobierz",
           removeConfirmTitle: "Usuń pakiet modelu",
           removeConfirmBody: ({ name }: { name: string }) => `Usunąć pliki modelu ${name} z Twojej maszyny?`,

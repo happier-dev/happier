@@ -603,7 +603,7 @@ export const en: VoiceSettingsPagesCopy = {
       hearDescription: 'How your speech becomes text before it is answered.',
       speechRecognitionTitle: 'Speech recognition',
       handsFreeDescription: 'Keeps listening after each reply. Off: tap to talk each time.',
-      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a local speech model.',
+      handsFreeUnsupported: 'Hands-free needs speech recognition on this device or a local speech model that listens live.',
       handsFreeTimingUnavailable: 'Turn on Hands-free to change this.',
       interruptTitle: 'Interrupt by speaking',
       interruptDescription: 'Talking over a reply stops it.',

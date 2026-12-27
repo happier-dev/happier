@@ -22185,7 +22185,7 @@ const de: VoiceSettingsPagesCopy = {
       hearDescription: 'Wie deine Sprache zu Text wird, bevor sie beantwortet wird.',
       speechRecognitionTitle: 'Spracherkennung',
       handsFreeDescription: 'Hört nach jeder Antwort weiter zu. Aus: Tippe jedes Mal, um zu sprechen.',
-      handsFreeUnsupported: 'Freisprechen braucht die Spracherkennung dieses Geräts oder ein Happier-Sprachmodell.',
+      handsFreeUnsupported: 'Freisprechen braucht die Spracherkennung dieses Geräts oder ein Happier-Sprachmodell, das live zuhört.',
       handsFreeTimingUnavailable: 'Schalte Freisprechen ein, um das zu ändern.',
       interruptTitle: 'Durch Sprechen unterbrechen',
       interruptDescription: 'Wenn du in eine Antwort sprichst, stoppt sie.',

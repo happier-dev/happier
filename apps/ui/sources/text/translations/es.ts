@@ -17100,7 +17100,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `Descarga de ${size}`,
           downloadSizeUnknown: "Tamaño de descarga desconocido",
           inUse: "En uso",
-          dictationOnly: "Solo dictado",
+          withoutHandsFree: "Dictado, o conversaciones sin manos libres",
           download: "Descargar",
           removeConfirmTitle: "Eliminar paquete de modelo",
           removeConfirmBody: ({ name }: { name: string }) => `¿Eliminar los archivos de modelo de ${name} de tu máquina?`,

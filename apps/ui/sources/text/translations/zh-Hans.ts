@@ -16626,7 +16626,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `下载 ${size}`,
           downloadSizeUnknown: "下载大小未知",
           inUse: "使用中",
-          dictationOnly: "仅限听写",
+          withoutHandsFree: "听写，或不使用免提的对话",
           download: "下载",
           removeConfirmTitle: "移除模型包",
           removeConfirmBody: ({ name }: { name: string }) => `从你的机器上删除 ${name} 的模型文件?`,

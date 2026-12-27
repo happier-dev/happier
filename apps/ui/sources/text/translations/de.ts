@@ -17158,7 +17158,7 @@ settingsSession: {
                 downloadSize: ({ size }: { size: string }) => `${size} Download`,
                 downloadSizeUnknown: "Downloadgröße unbekannt",
                 inUse: "In Verwendung",
-                dictationOnly: "Nur Diktat",
+                withoutHandsFree: "Diktat oder Gespräche ohne Freisprechen",
                 download: "Laden",
                 removeConfirmTitle: 'Modellpaket entfernen',
                 removeConfirmBody: ({ name }: { name: string }) => `Die Modelldateien auf deinem Rechner für ${name} löschen?`,

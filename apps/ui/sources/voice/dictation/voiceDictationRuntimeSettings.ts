@@ -60,7 +60,7 @@ export function resolveVoiceDictationSttCapturePlan<T extends DictationSettingsI
     // the retained single-shot upload/transcribe path after local recording;
     // the binary live-speech tunnel belongs to continuous conversation
     // capture and is not a prerequisite for Dictation.
-    plan: plan.provider === 'local_neural' && plan.localNeuralExecution === 'daemon'
+    plan: plan.localNeuralExecution === 'daemon'
       ? { provider: 'recorded_audio' }
       : plan,
     runtimeSettings,

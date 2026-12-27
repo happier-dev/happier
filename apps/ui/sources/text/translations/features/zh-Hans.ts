@@ -22545,7 +22545,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       hearDescription: '在回答之前，你的话如何变成文字。',
       speechRecognitionTitle: '语音识别',
       handsFreeDescription: '每次回复后继续聆听。关闭时：每次说话前轻点。',
-      handsFreeUnsupported: '免提需要此设备上的语音识别或 Happier 语音模型。',
+      handsFreeUnsupported: '免提需要此设备上的语音识别，或可实时聆听的 Happier 语音模型。',
       handsFreeTimingUnavailable: '打开免提后可更改。',
       interruptTitle: '说话即可打断',
       interruptDescription: '在回复时说话会使其停止。',

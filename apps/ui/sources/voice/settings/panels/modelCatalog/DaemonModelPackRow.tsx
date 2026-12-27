@@ -110,7 +110,7 @@ export function DaemonModelPackRow(props: Readonly<{
             : canPromoteToDefault
                 ? t('settingsVoice.local.models.setDefaultSubtitle')
                 : installed && row.kind === 'stt_sherpa' && !row.canSetDefault
-                    ? t('settingsVoice.local.models.dictationOnly')
+                    ? t('settingsVoice.local.models.withoutHandsFree')
                     : null;
     // A missing model's Download already says it is missing; a failed one keeps its state beside Retry.
     const value = row.state === 'downloading' && typeof row.progress === 'number'

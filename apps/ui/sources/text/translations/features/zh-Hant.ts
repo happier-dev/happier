@@ -22565,7 +22565,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       hearDescription: '在回答之前，你的話如何變成文字。',
       speechRecognitionTitle: '語音辨識',
       handsFreeDescription: '每次回覆後繼續聆聽。關閉時：每次說話前輕點。',
-      handsFreeUnsupported: '免持需要此裝置上的語音辨識或 Happier 語音模型。',
+      handsFreeUnsupported: '免持需要此裝置上的語音辨識，或可即時聆聽的 Happier 語音模型。',
       handsFreeTimingUnavailable: '開啟免持後即可變更。',
       interruptTitle: '說話即可打斷',
       interruptDescription: '在回覆時說話會使其停止。',

@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { useLocalNeuralModelPackState } from '@/voice/settings/panels/localTts/useLocalNeuralModelPackState.native';
 import { formatModelPackBuildLabel } from '@/voice/modelPacks/formatBuildLabel';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { getConversationSttPackOptions, getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
 import { DaemonVoiceInferenceExecutionChoice } from '@/voice/settings/panels/daemonInference/DaemonVoiceInferenceExecutionChoice';
 import { SelectedDaemonModelPackRow } from '@/voice/settings/panels/modelCatalog/DaemonModelPackRow';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -41,7 +41,8 @@ export function LocalNeuralSttSettings(props: {
   }), [props.cfg.localNeural.execution]);
 
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
-  const packOptions = getSherpaSttPackOptions({ streamingOnly: purpose !== 'dictation' || !usesDaemonExecution });
+  const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: !usesDaemonExecution })
+    : getConversationSttPackOptions(executionPolicy.preferredExecution);
   const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {

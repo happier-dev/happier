@@ -1,4 +1,4 @@
-import { getDefaultModelPackId, listModelPackCatalogEntries, type ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries, type ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 import { t } from '@/text';
 import { z } from 'zod/mini';
@@ -19,6 +19,12 @@ const SherpaStreamingSttPackOptionSchema = z.object({
 
 export function supportsNativeSherpaStreamingStt(entry: ModelPackCatalogEntry): boolean {
   return entry.kind === 'stt_sherpa' && entry.streamingCapable && entry.runtimeFamily === 'sherpa_zipformer_streaming';
+}
+
+/** A model that hears a whole recorded utterance at once. Only the computer runs these. */
+export function isWholeUtteranceSttPack(packId: string | null | undefined): boolean {
+  const entry = packId ? getModelPackCatalogEntry(packId) : null;
+  return entry?.kind === 'stt_sherpa' && !entry.streamingCapable;
 }
 
 function getBuiltInOptions(streamingOnly: boolean): SherpaStreamingSttPackOption[] {
@@ -50,6 +56,18 @@ function readOptionsFromEnv(env: Record<string, string | undefined>): SherpaStre
 
 export function getSherpaStreamingSttPackOptions(env: Record<string, string | undefined> = process.env): SherpaStreamingSttPackOption[] {
   return getSherpaSttPackOptions({ streamingOnly: true }, env);
+}
+
+/** What a conversation can listen with: the live models first, then what only the computer runs. */
+export function getConversationSttPackOptions(
+  execution: 'device' | 'daemon',
+  env: Record<string, string | undefined> = process.env,
+): SherpaStreamingSttPackOption[] {
+  const live = getSherpaStreamingSttPackOptions(env);
+  if (execution === 'device') return live;
+  return [...live, ...getBuiltInOptions(false)
+    .filter(option => isWholeUtteranceSttPack(option.id) && !live.some(candidate => candidate.id === option.id))
+    .map(option => ({ ...option, subtitle: t('settingsVoice.local.models.withoutHandsFree') }))];
 }
 
 export function getSherpaSttPackOptions(

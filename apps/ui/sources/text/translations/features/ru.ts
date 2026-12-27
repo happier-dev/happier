@@ -22708,7 +22708,7 @@ const ru: VoiceSettingsPagesCopy = {
       hearDescription: 'Как ваша речь превращается в текст перед ответом.',
       speechRecognitionTitle: 'Распознавание речи',
       handsFreeDescription: 'Продолжает слушать после каждого ответа. Выкл.: нажимайте, чтобы говорить.',
-      handsFreeUnsupported: 'Режиму без рук нужно распознавание речи на этом устройстве или речевая модель Happier.',
+      handsFreeUnsupported: 'Режиму без рук нужно распознавание речи на этом устройстве или речевая модель Happier, которая слушает в реальном времени.',
       handsFreeTimingUnavailable: 'Включите режим без рук, чтобы изменить это.',
       interruptTitle: 'Перебивать голосом',
       interruptDescription: 'Если заговорить во время ответа, он остановится.',

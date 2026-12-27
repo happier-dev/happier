@@ -22742,7 +22742,7 @@ const fr: VoiceSettingsPagesCopy = {
       hearDescription: 'Comment ta voix devient du texte avant qu’on y réponde.',
       speechRecognitionTitle: 'Reconnaissance vocale',
       handsFreeDescription: 'Continue d’écouter après chaque réponse. Désactivé : touche pour parler à chaque fois.',
-      handsFreeUnsupported: 'Le mode mains libres nécessite la reconnaissance vocale de cet appareil ou un modèle vocal Happier.',
+      handsFreeUnsupported: 'Le mode mains libres nécessite la reconnaissance vocale de cet appareil ou un modèle vocal Happier qui écoute en direct.',
       handsFreeTimingUnavailable: 'Active le mode mains libres pour modifier ceci.',
       interruptTitle: 'Interrompre en parlant',
       interruptDescription: 'Parler par-dessus une réponse l’arrête.',

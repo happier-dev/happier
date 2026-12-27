@@ -16212,7 +16212,7 @@ settingsSession: {
                 downloadSize: ({ size }: { size: string }) => `Baixada de ${size}`,
                 downloadSizeUnknown: "Mida de baixada desconeguda",
                 inUse: "En ús",
-                dictationOnly: "Només dictat",
+                withoutHandsFree: "Dictat, o converses sense mans lliures",
                 download: "Baixa",
                 removeConfirmTitle: "Elimina el paquet de model",
                 removeConfirmBody: ({ name }: { name: string }) => `Vols suprimir els fitxers del model ${name} de la teva màquina?`,

@@ -22654,7 +22654,7 @@ const pt: VoiceSettingsPagesCopy = {
       hearDescription: 'Como sua fala vira texto antes de ser respondida.',
       speechRecognitionTitle: 'Reconhecimento de fala',
       handsFreeDescription: 'Continua ouvindo após cada resposta. Desligado: toque para falar a cada vez.',
-      handsFreeUnsupported: 'O modo mãos livres precisa do reconhecimento de fala deste dispositivo ou de um modelo de fala do Happier.',
+      handsFreeUnsupported: 'O modo mãos livres precisa do reconhecimento de fala deste dispositivo ou de um modelo de fala do Happier que ouça em tempo real.',
       handsFreeTimingUnavailable: 'Ative mãos livres para alterar isto.',
       interruptTitle: 'Interromper falando',
       interruptDescription: 'Falar por cima de uma resposta a interrompe.',

@@ -22669,7 +22669,7 @@ const it: VoiceSettingsPagesCopy = {
       hearDescription: 'Come la tua voce diventa testo prima della risposta.',
       speechRecognitionTitle: 'Riconoscimento vocale',
       handsFreeDescription: 'Continua ad ascoltare dopo ogni risposta. Disattivato: tocca per parlare ogni volta.',
-      handsFreeUnsupported: 'Il vivavoce richiede il riconoscimento vocale di questo dispositivo o un modello vocale Happier.',
+      handsFreeUnsupported: 'Il vivavoce richiede il riconoscimento vocale di questo dispositivo o un modello vocale Happier che ascolta in tempo reale.',
       handsFreeTimingUnavailable: 'Attiva il vivavoce per cambiarlo.',
       interruptTitle: 'Interrompi parlando',
       interruptDescription: 'Parlare sopra una risposta la ferma.',

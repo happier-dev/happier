@@ -22682,7 +22682,7 @@ const ca: VoiceSettingsPagesCopy = {
       hearDescription: 'Com la teva veu es converteix en text abans de respondre-la.',
       speechRecognitionTitle: 'Reconeixement de veu',
       handsFreeDescription: 'Continua escoltant després de cada resposta. Desactivat: toca per parlar cada vegada.',
-      handsFreeUnsupported: 'El mode mans lliures necessita el reconeixement de veu d’aquest dispositiu o un model de veu de Happier.',
+      handsFreeUnsupported: 'El mode mans lliures necessita el reconeixement de veu d’aquest dispositiu o un model de veu de Happier que escolti en directe.',
       handsFreeTimingUnavailable: 'Activa mans lliures per canviar-ho.',
       interruptTitle: 'Interromp parlant',
       interruptDescription: 'Parlar per sobre d’una resposta l’atura.',

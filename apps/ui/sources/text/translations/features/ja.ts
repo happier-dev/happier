@@ -22605,7 +22605,7 @@ const ja: VoiceSettingsPagesCopy = {
       hearDescription: '返答の前に、話した内容をテキストにする方法。',
       speechRecognitionTitle: '音声認識',
       handsFreeDescription: '返信のあとも聞き続けます。オフ：話すたびにタップします。',
-      handsFreeUnsupported: 'ハンズフリーには、このデバイスの音声認識か Happier の音声モデルが必要です。',
+      handsFreeUnsupported: 'ハンズフリーには、このデバイスの音声認識か、リアルタイムで聞き取る Happier の音声モデルが必要です。',
       handsFreeTimingUnavailable: 'ハンズフリーをオンにすると変更できます。',
       interruptTitle: '話しかけて中断',
       interruptDescription: '返答中に話すと返答が止まります。',

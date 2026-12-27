@@ -16942,7 +16942,7 @@ settingsSession: {
           downloadSize: ({ size }: { size: string }) => `Загрузка ${size}`,
           downloadSizeUnknown: "Размер загрузки неизвестен",
           inUse: "Используется",
-          dictationOnly: "Только диктовка",
+          withoutHandsFree: "Диктовка или разговоры без режима без рук",
           download: "Скачать",
           removeConfirmTitle: "Удалить пакет модели",
           removeConfirmBody: ({ name }: { name: string }) => `Удалить файлы модели ${name} с вашей машины?`,

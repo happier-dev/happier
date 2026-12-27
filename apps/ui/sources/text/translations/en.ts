@@ -19057,7 +19057,7 @@ const enSettingsVoice = {
       downloadSize: ({ size }: { size: string }) => `${size} download`,
       downloadSizeUnknown: "Download size unknown",
       inUse: "In use",
-      dictationOnly: "Dictation only",
+      withoutHandsFree: "Dictation, or conversations without hands-free",
       download: "Download",
       removeConfirmTitle: 'Remove model pack',
       removeConfirmBody: ({ name }: { name: string }) =>
