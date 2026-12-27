@@ -11749,6 +11749,7 @@ class Sync {
         operation: (params: Omit<Parameters<typeof fetchArtifactForViewFromApi>[0], 'artifactId'> & Readonly<{
             serverId: string;
             accountId: string;
+            isCurrent: () => boolean;
             runKindBackfill: NonNullable<Parameters<typeof fetchAndApplyArtifactsList>[0]['runKindBackfill']>;
         }>) => Promise<TResult>,
         expectedScope?: AccountSettingsScope | null,
@@ -11776,6 +11777,7 @@ class Sync {
                     serverId: scope.serverId, accountId: scope.accountId,
                     readTransport: authority.readTransport,
                     signal: guard.signal,
+                    isCurrent: guard.isCurrent,
                     runKindBackfill: async write => {
                         if (isCurrent()) await this.withArtifactReadAuthority(undefined, write, scope);
                     },
