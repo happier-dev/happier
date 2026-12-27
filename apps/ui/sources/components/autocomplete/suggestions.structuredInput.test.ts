@@ -327,24 +327,30 @@ describe('structured input autocomplete suggestions', () => {
         });
     });
 
-    it('does not cache transient catalog RPC failures as unsupported snapshots', async () => {
-        sessionRpcWithServerScopeMock
-            .mockRejectedValueOnce(new Error('temporary catalog failure'))
-            .mockResolvedValueOnce({
-                vendorPlugins: [
-                    {
-                        name: 'gmail',
-                        displayName: 'Gmail',
-                        vendorPluginRef: 'plugin://gmail@openai-curated',
-                        installed: true,
-                        enabled: true,
-                    },
-                ],
-            });
+    it.each([
+        { reply: undefined, diagnostic: undefined },
+        { reply: { ok: false, error: 'Catalog unavailable', errorCode: 'catalog_request_failed' }, diagnostic: 'catalog_request_failed' },
+        { reply: { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND' }, diagnostic: 'RPC_METHOD_NOT_FOUND' },
+    ])('reads vendor plugins again after a failed catalog read ($diagnostic)', async ({ reply, diagnostic }) => {
+        if (reply) sessionRpcWithServerScopeMock.mockResolvedValueOnce(reply);
+        else sessionRpcWithServerScopeMock.mockRejectedValueOnce(new Error('temporary catalog failure'));
+        sessionRpcWithServerScopeMock.mockResolvedValueOnce({
+            vendorPlugins: [
+                {
+                    name: 'gmail',
+                    displayName: 'Gmail',
+                    vendorPluginRef: 'plugin://gmail@openai-curated',
+                    installed: true,
+                    enabled: true,
+                },
+            ],
+        });
         const { getSuggestions } = await import('./suggestions');
 
         await expect(getSuggestions('s1', '@plugin:gmail')).resolves.toEqual([]);
-        expect(storage.getState().sessions.s1?.metadata?.sessionVendorPluginCatalogV1).toBeUndefined();
+        const failed = storage.getState().sessions.s1?.metadata?.sessionVendorPluginCatalogV1;
+        if (diagnostic) expect.soft(failed).toMatchObject({ diagnostic });
+        else expect(failed).toBeUndefined();
 
         await expect(getSuggestions('s1', '@plugin:gmail')).resolves.toEqual([
             expect.objectContaining({
@@ -355,6 +361,16 @@ describe('structured input autocomplete suggestions', () => {
             }),
         ]);
         expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('reuses a successful empty vendor plugin catalog on the next open', async () => {
+        sessionRpcWithServerScopeMock.mockResolvedValueOnce({ vendorPlugins: [] });
+        const { getSuggestions } = await import('./suggestions');
+
+        await expect(getSuggestions('s1', '@plugin:mail')).resolves.toEqual([]);
+        expect(storage.getState().sessions.s1?.metadata?.sessionVendorPluginCatalogV1).toEqual({ vendorPlugins: [] });
+        await expect(getSuggestions('s1', '@plugin:mail')).resolves.toEqual([]);
+        expect(sessionRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
     });
 
     it('keeps path-like at queries file-first', async () => {
