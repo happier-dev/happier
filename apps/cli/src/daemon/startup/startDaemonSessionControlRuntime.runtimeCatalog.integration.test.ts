@@ -209,7 +209,7 @@ import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { procfsFileHandle } from '@/testkit/process/procfsFileHandle';
 import * as linuxProcfs from '@/processes/census/linuxProcfs';
-import { retainExecutionRunState } from '../executionRunRegistry';
+import { readRetainedExecutionRunRecord, retainExecutionRunState } from '../executionRunRegistry';
 import * as executionRunResumeOwner from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -19498,6 +19498,11 @@ describe('startDaemonSessionControlRuntime', () => {
             'answer ends while daemon is away'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         { scenario: 'Pi startup during machine recovery', ...poolMoveAgents[3] },
+        ...([
+            { agent: 'claude', pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' },
+            poolMoveAgents[3],
+        ] as const).flatMap(agent => (['pool moves during a background Run', 'pool returns during a background Run'] as const)
+            .map(scenario => ({ scenario, ...agent }))),
         ...(['terminal creates a pool with the same account', 'terminal changes another pool to a different account',
             'terminal renews the same account key', 'terminal moves its own pool'] as const)
             .map(scenario => ({ scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const })),
@@ -19524,6 +19529,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
         const restartsDuringAnswer = scenario === 'daemon restarts during an answer' || homeConfirmsAnswer || answerEndsWhileAway;
+        const returnsToOriginalAccount = scenario === 'pool returns during a background Run';
+        const backgroundRun = scenario === 'pool moves during a background Run' || returnsToOriginalAccount;
         const service = { pluginId, localId };
         const authenticationModeId = hotApply ? 'oauth' : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
         const { ConnectedServiceCredentialRecordV1Schema } = await import('@happier-dev/protocol');
@@ -19535,7 +19542,7 @@ describe('startDaemonSessionControlRuntime', () => {
             '../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth',
         );
         const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
-        if (accountChangeWake) {
+        if (accountChangeWake || backgroundRun) {
             const previousApply = apply.getMockImplementation()!;
             apply.mockImplementation(application.applyConnectedServiceAuthGenerationToTrackedSession);
             onTestFinished(() => { apply.mockImplementation(previousApply); });
@@ -19554,6 +19561,7 @@ describe('startDaemonSessionControlRuntime', () => {
         if (accountChangeWake || scenario === 'second move after reattachment' || hotApply || restartsDuringAnswer) {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
+        if (backgroundRun) Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'n1-an1';
         const sessionId = 'claude-manual-pool-move';
@@ -19660,6 +19668,15 @@ describe('startDaemonSessionControlRuntime', () => {
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
         const pending = [accountChangeWake ? 'before Account change' : restartsDuringAnswer ? 'alder' : 'birch'];
+        if (backgroundRun) pending.length = 0;
+        const childObserved = Promise.withResolvers<'Run observed'>();
+        const child = { runId: 'pool-child', callId: 'call', sidechainId: 'side', sessionId, depth: 1,
+            intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: agent }, backendId: agent, instructions: '',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+            status: 'running', startedAtMs: 1, inputTurns: { occurrenceId: 'pool-child-occurrence',
+                current: { turnId: 'pool-child-turn', inputIds: ['child-input'], state: 'active' } },
+        } satisfies Parameters<typeof retainExecutionRunState>[0];
+        if (backgroundRun) await retainExecutionRunState(child);
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
         const startRunner = () => {
@@ -19726,7 +19743,13 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 });
             }
-            if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) return { runs: [] };
+            if (method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_LIST)) {
+                if (!backgroundRun) return { runs: [] };
+                const run = await readRetainedExecutionRunRecord(child.runId);
+                if (!run) throw new Error('Expected the retained background Run');
+                if (run.state.status === 'running') childObserved.resolve('Run observed');
+                return { runs: [projectExecutionRunPublicState(run.state)] };
+            }
             return { type: 'no_pending' };
         });
         fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
@@ -19753,19 +19776,45 @@ describe('startDaemonSessionControlRuntime', () => {
             '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal',
         );
         requestConnectedServiceSessionRestartSignalMock.mockImplementationOnce(realSignal.requestConnectedServiceSessionRestartSignal);
+        if (backgroundRun) {
+            const previousSignal = requestConnectedServiceSessionRestartSignalMock.getMockImplementation()!;
+            requestConnectedServiceSessionRestartSignalMock.mockImplementation(realSignal.requestConnectedServiceSessionRestartSignal);
+            onTestFinished(() => { requestConnectedServiceSessionRestartSignalMock.mockImplementation(previousSignal); });
+        }
         const spawn = vi.mocked(executeSpawnSessionRequest);
         spawn.mockReset();
         onTestFinished(() => { spawn.mockReset(); });
         const replacements: NonNullable<TrackedSession['spawnOptions']>[] = [];
         let replacementInput = Promise.withResolvers<boolean>();
         const replacementOptions = Promise.withResolvers<NonNullable<TrackedSession['spawnOptions']>>();
-        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async ({ options }) => {
+        const launchedSelection = Promise.withResolvers<unknown>();
+        const launchReplacement: Parameters<typeof spawn.mockImplementationOnce>[0] = async (spawnInput) => {
+            const { options } = spawnInput;
             replacements.push(options);
             if (piRecovery) {
                 replacementOptions.resolve(options);
                 return { type: 'success', sessionId };
             }
-            const selection = JSON.parse(options.environmentVariables?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
+            let launchEnvironment = options.environmentVariables;
+            if (backgroundRun) {
+                const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
+                const prepared = await prepareDaemonConnectedServices({
+                    options, catalogAgentId: agent, normalizedExistingSessionId: sessionId, requestedSessionId: sessionId,
+                    effectiveResume: '', credentials: spawnInput.credentials,
+                    api: { getAccountEncryptionMode: async () => 'plain' } as typeof spawnInput.api,
+                    connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                    processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                    activatePurposeBindings: accounts.activatePurposeBindings,
+                });
+                if (!prepared.ok) return prepared.result;
+                if (prepared.auth?.materializationPurposeLease) {
+                    const lease = prepared.auth.materializationPurposeLease;
+                    onTestFinished(() => lease.dispose());
+                }
+                launchEnvironment = prepared.auth?.env;
+            }
+            const selection = JSON.parse(launchEnvironment?.[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY] ?? '[]')[0];
+            launchedSelection.resolve(selection);
             runner = startRunner();
             const next = await runner.consumer.waitForNextInput({ abortSignal: stopInput.signal });
             if (next) vendor(selection?.activeProfileId, next.message);
@@ -20046,6 +20095,67 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(spawn).toHaveBeenCalledOnce();
                 expect(pending).toEqual([]);
                 expect(vendor.mock.calls).toEqual([[accountA, 'alder'], [accountB, 'birch'], [accountB, 'cedar']]);
+                return;
+            }
+            if (backgroundRun) {
+                const publishPool = () => runtime.reconcileConnectedServicesProjection({
+                    source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                });
+                pool = { accountId: accountB, generation: 2 };
+                const move = publishPool().then(() => 'pool reconciled', (error: Error) => error.message);
+                const retired = exit.promise.then(() => 'runner exit');
+                expect(await Promise.race([childObserved.promise, retired, move])).toBe('Run observed');
+                if (returnsToOriginalAccount) pool = { accountId: accountA, generation: 3 };
+                const returnMove = returnsToOriginalAccount ? publishPool() : null;
+                // Home reoffers input after the actual runner retires.
+                const readInputOnPredecessor = async (message: string, seq: number) => {
+                    pending.push(message);
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    if (pending.includes(message)) return null;
+                    const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopPredecessor.signal });
+                    expect(next?.message).toBe(message);
+                    expect(await authorizeRetainedTurn(message, seq)).toMatchObject({ ok: true, result: { status: 'admitted' } });
+                    const turn = { sessionId, turnId: `turn-${seq}` };
+                    expect(await lifecycle({ ...turn, event: 'task_started' })).toMatchObject({ status: 'continue' });
+                    return async () => {
+                        expect(await lifecycle({ ...turn, event: 'assistant_message_end', terminalStatus: 'completed' }))
+                            .toMatchObject({ status: 'continue' });
+                        vendor(accountA, message);
+                    };
+                };
+                await (await readInputOnPredecessor('birch', 1))?.();
+                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch']]);
+                const finishForeground = await readInputOnPredecessor('cedar', 2);
+                expect.soft(finishForeground).not.toBeNull();
+                expect(runnerLive).toBe(true);
+                await retainExecutionRunState({
+                    ...child, status: 'succeeded', finishedAtMs: 2,
+                    inputTurns: { occurrenceId: child.inputTurns.occurrenceId,
+                        last: { ...child.inputTurns.current, state: 'completed' } },
+                });
+                if (finishForeground) {
+                    expect(await Promise.race([deferred.promise, retired, move])).toBe('turn boundary');
+                    expect(runnerLive).toBe(true);
+                    pending.push('elm');
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    expect.soft(pending).toEqual(['elm']);
+                    await finishForeground();
+                } else {
+                    pending.push('elm');
+                }
+
+                expect(await Promise.race([retired, move])).toBe('runner exit');
+                await runtime.onChildExited(tracked.pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
+                expect(await move).toBe('pool reconciled');
+                await returnMove;
+                expect(spawn).toHaveBeenCalledOnce();
+                expect(await replacementInput.promise).toBe(true);
+                const successorAccount = returnsToOriginalAccount ? accountA : accountB;
+                expect(await launchedSelection.promise)
+                    .toMatchObject({ activeProfileId: successorAccount, generation: returnsToOriginalAccount ? 3 : 2 });
+                expect.soft(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountA, 'cedar'], [successorAccount, 'elm']]);
+                expect.soft(pending).toEqual([]);
                 return;
             }
             if (scenario === 'active turn') {
@@ -20484,7 +20594,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ]);
                 await reconnect();
                 expect(applications).toHaveBeenCalledTimes(1);
-                expect(applications).toHaveBeenCalledWith(expect.objectContaining({
+                expect(applications.mock.calls.map(([input]) => input)).toContainEqual(expect.objectContaining({
                     sessionId, serviceId, groupId, activeProfileId: 'oaB02', generation: 2, allowRestart: true,
                 }));
                 return;
@@ -20494,7 +20604,7 @@ describe('startDaemonSessionControlRuntime', () => {
             await Promise.all([move, echoDuringMove]);
             await notifyHome();
             expect(applications).toHaveBeenCalledTimes(scenario === 'first application fails' ? 2 : 1);
-            expect(applications).toHaveBeenCalledWith(expect.objectContaining({
+            expect(applications.mock.calls.map(([input]) => input)).toContainEqual(expect.objectContaining({
                 sessionId, serviceId, groupId, activeProfileId: 'oaB02', generation: 2, allowRestart: true,
             }));
             expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([

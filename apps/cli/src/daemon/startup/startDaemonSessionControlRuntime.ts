@@ -6347,13 +6347,11 @@ export async function startDaemonSessionControlRuntime(
   };
   const resolveSessionRunnerActivity = (
     sessionId: string,
-    childRuns?: readonly Parameters<typeof isExecutionRunActive>[0][],
     observingActionId?: string,
   ) => {
     const busy = (busySource: string, details: Record<string, unknown> = {}) => ({
       reasonCode: 'turn_in_progress' as const, diagnostics: { busySource, ...details },
     });
-    if (childRuns?.some(isExecutionRunActive)) return busy('child_turn');
     for (const begin of pendingTurnBegins) {
       if (begin.sessionId === sessionId) return busy('pending_foreground_begin');
     }
@@ -6370,13 +6368,13 @@ export async function startDaemonSessionControlRuntime(
   };
   const resolveSessionRunnerActivityDisabledReason = (
     sessionId: string,
-    childRuns?: readonly Parameters<typeof isExecutionRunActive>[0][],
     observingActionId?: string,
-  ): SessionRunnerRestartDisabledReason | null => resolveSessionRunnerActivity(sessionId, childRuns, observingActionId)?.reasonCode ?? null;
+  ): SessionRunnerRestartDisabledReason | null => resolveSessionRunnerActivity(sessionId, observingActionId)?.reasonCode ?? null;
   const waitForSessionRunnerChildTurns = async (
     sessionId: string,
     signal: AbortSignal,
     observingActionId?: string,
+    holdInput?: () => Promise<void>,
   ): Promise<PlannedRunnerRestartSignalGateResult> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     if (!tracked) return 'activity_observation_unavailable';
@@ -6404,10 +6402,13 @@ export async function startDaemonSessionControlRuntime(
               const raw = await callSessionRpc({ ...request, ...encryption });
               const { runs } = ExecutionRunListResponseSchema.parse(raw);
               await assertSessionProcessCurrent(sessionId, accountContext);
-              const reason = resolveSessionRunnerActivityDisabledReason(sessionId, runs, observingActionId);
-              if (!reason) return true;
-              // Foreground activity retains its existing busy/retry semantics.
-              if (resolveSessionRunnerActivityDisabledReason(sessionId, undefined, observingActionId)) return reason;
+              if (!runs.some(isExecutionRunActive)) {
+                // Leave foreground input on the old account until the Run settles.
+                await holdInput?.();
+                return resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId) ?? true;
+              }
+              // A pool restart takes its hold after the Run settles, then defers for a foreground turn.
+              if (!holdInput && resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId)) return 'turn_in_progress';
               if (await changed === 'aborted') return 'activity_observation_unavailable';
             } finally { observation.abort(); }
           }
@@ -6524,9 +6525,13 @@ export async function startDaemonSessionControlRuntime(
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
       onSignalFailureLogMessage: string;
     }>,
+    holdInput?: () => Promise<void>,
   ): ReturnType<typeof requestPlannedRunnerRestart> => {
     const launchRefusal = readSessionRunnerDaemonLaunchRefusalV1(input.tracked.startedBy);
-    if (launchRefusal) return { signaled: false, notSignaledReason: launchRefusal };
+    if (launchRefusal) {
+      await holdInput?.();
+      return { signaled: false, notSignaledReason: launchRefusal };
+    }
     const completionTarget = {
       sessionId: input.sessionId,
       previousPid: input.tracked.pid,
@@ -6570,9 +6575,9 @@ export async function startDaemonSessionControlRuntime(
         canSignal: async signal => {
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           const observingActionId = input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined;
-          return resolveSessionRunnerActivityDisabledReason(input.sessionId, undefined, observingActionId)
+          return resolveSessionRunnerActivityDisabledReason(input.sessionId, observingActionId)
             ?? await waitForSessionRunnerChildTurns(input.sessionId,
-              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId);
+              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput);
         },
         requestSignal: async (signalInput) => {
           // This raw SIGTERM is the gated restart primitive's signal. It
@@ -6835,6 +6840,7 @@ export async function startDaemonSessionControlRuntime(
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
         dryRun?: boolean;
       }>,
+      holdInput?: () => Promise<void>,
     ) =>
     async (
       restartInput: Readonly<{
@@ -6877,6 +6883,7 @@ export async function startDaemonSessionControlRuntime(
           }
           // The pool pays for the model: the next request asks for the current account by itself.
           if (readModelSourceRefusal(builderInput.sessionId, restartInput.serviceId)) {
+            await holdInput?.();
             const { serviceId, groupId, activeProfileId: profileId, generation, credentialRevision } = restartInput;
             return { ok: true, mode: 'hot_apply',
               ...(groupId && profileId && generation !== null && credentialRevision
@@ -6939,7 +6946,7 @@ export async function startDaemonSessionControlRuntime(
               },
               onSignalFailureLogMessage:
                 '[DAEMON RUN] Failed to restart connected-service auth group session',
-            });
+            }, holdInput);
           };
           const missingApplicationTarget = () =>
             connectedServiceAuthGroupGenerationApplyFailure({
@@ -6992,6 +6999,11 @@ export async function startDaemonSessionControlRuntime(
           const runtimeAuthApplyReason = normalizeRuntimeAuthApplyReason(
             builderInput.restartReason === 'credential_renewed' ? 'account_changed' : builderInput.restartReason,
           );
+          const hotApply = createSessionConnectedServiceAuthHotApply({
+            runtimeRegistry: connectedServiceRuntimeRegistry,
+            validateGroupMutationCurrentness: (currentness) =>
+              validateConnectedServiceGroupMutationCurrentness(currentness, builderInput.sessionId),
+          });
           // Reactive and proactive-quota auth-generation apply routes through
           // the FSM (hot-apply-in-place when eligible, else gated restart-resume with
           // reachability + deferral + mid-turn re-continue exactly once).
@@ -7146,14 +7158,10 @@ export async function startDaemonSessionControlRuntime(
                 });
                 return result;
               },
-              hotApply: createSessionConnectedServiceAuthHotApply({
-                runtimeRegistry: connectedServiceRuntimeRegistry,
-                validateGroupMutationCurrentness: (currentness) =>
-                  validateConnectedServiceGroupMutationCurrentness(
-                    currentness,
-                    builderInput.sessionId,
-                  ),
-              }),
+              hotApply: async (input) => {
+                await holdInput?.();
+                return await hotApply(input);
+              },
               registerHotApplyTargets: registerHotApplyRuntimeTarget,
               emitSessionEvent: async (sessionId, event) => {
                 if (
@@ -7246,6 +7254,7 @@ export async function startDaemonSessionControlRuntime(
       >[0]['emitEvent'];
       assertCurrent?: (signal?: AbortSignal) => Promise<void>;
     }>,
+    holdInput?: () => Promise<void>,
   ) => {
     const { accountContext } = input;
     const assertCoordinatorCurrent = input.assertCurrent ?? (async (signal?: AbortSignal) => {
@@ -7375,7 +7384,7 @@ export async function startDaemonSessionControlRuntime(
               ...(input.executionAuthority
                 ? { executionAuthority: input.executionAuthority }
                 : {}),
-            })({
+            }, holdInput)({
               ...generation,
               serviceId: input.serviceId,
             });
@@ -7462,6 +7471,7 @@ export async function startDaemonSessionControlRuntime(
         terminalPoolAccountChanged?: true;
         prepareApplication?: Parameters<ConnectedServiceAuthGroupSwitchCoordinator['applyCommittedGeneration']>[0]['prepareApplication'];
       }>,
+      holdInput?: () => Promise<void>,
     ): Promise<ConnectedServiceCommittedGenerationApplyResult> => {
       const sessionId = input.sessionId.trim();
       const tracked =
@@ -7493,7 +7503,7 @@ export async function startDaemonSessionControlRuntime(
           ...(input.executionAuthority
             ? { executionAuthority: input.executionAuthority }
             : {}),
-        });
+        }, holdInput);
         if (!recipientCoordinator) {
           return {
             reconciliationDisposition: 'failed',
@@ -12103,7 +12113,13 @@ export async function startDaemonSessionControlRuntime(
         const admissionSessionIds = [
           ...new Set(applicationCohortSessionIds ?? [sessionId]),
         ];
-        let admissionsBySessionId: ReadonlyMap<string, EnforcedCurrentTruthProviderInputAdmission> | undefined;
+        let admissions: Awaited<ReturnType<typeof enforceGenerationProviderInputAdmissions>> | undefined;
+        const holdInput = async () => {
+          admissions ??= await enforceGenerationProviderInputAdmissions(sessionRuntimeRegistry, accountContext, {
+            target, sessionIds: admissionSessionIds, executionAuthority,
+          });
+          if (admissions.status === 'failed') throw new Error(admissions.result.errorCode);
+        };
         const tracked = findTrackedSessionByHappySessionId(
           params.trackedSessionsByKey.values(),
           sessionId,
@@ -12135,18 +12151,15 @@ export async function startDaemonSessionControlRuntime(
                 if (adopted) return {
                   reconciliationDisposition: 'converged', errorCode: null, providerAdoptedTarget: adopted,
                 };
-                const admissions = await enforceGenerationProviderInputAdmissions(sessionRuntimeRegistry, accountContext, {
-                  target, sessionIds: admissionSessionIds, executionAuthority,
-                });
-                if (admissions.status === 'failed') return admissions.result;
-                admissionsBySessionId = admissions.admissionsBySessionId;
                 return null;
               },
             },
+            holdInput,
           );
-        if (result.providerAdoptedTarget && admissionsBySessionId) {
+        if (admissions?.status === 'failed') return admissions.result;
+        if (result.providerAdoptedTarget && admissions) {
           recordGenerationProviderInputAdmissions({
-            admissionsBySessionId,
+            admissionsBySessionId: admissions.admissionsBySessionId,
             adoptedTarget: result.providerAdoptedTarget,
           });
         }
