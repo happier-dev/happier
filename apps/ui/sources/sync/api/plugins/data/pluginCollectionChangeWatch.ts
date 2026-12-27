@@ -136,7 +136,7 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
     const taskKeysChanged = kv?.type === 'refresh-feature'
         || kv?.type === 'bulk-keys' && kv.keys.some(key => classifyAccountJsonKvKey(key) === 'todo');
     const affected = new Map<ActivePluginCollectionChangeWatch, number>();
-    const taskChanges = new Map<ActivePluginCollectionChangeWatch, Map<string, PluginAccountDataChangeV1['tasks'][number]>>();
+    const taskChanges = new Map<ActivePluginCollectionChangeWatch, Map<string, PluginAccountDataChangeV1['tasks'][number]> | null>();
     for (const rawChange of changes) {
         const accountChange = ChangeEntrySchema.safeParse(rawChange);
         if (accountChange.success && accountChange.data.kind === 'kv') {
@@ -150,11 +150,15 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
                     const keys = kv?.type === 'bulk-keys' ? kv.keys : [entityId];
                     const tasks = qualifiedTask ? [qualifiedTask] : keys.flatMap(key => classifyAccountJsonKvKey(key) === 'todo' && key !== 'todo.index'
                         ? [{ ownerAccountId: watch.lifetime.scope.accountId, taskId: key.slice('todo.'.length) }] : []);
-                    if (tasks.length > 0) {
-                        let identities = taskChanges.get(watch);
-                        if (!identities) { identities = new Map(); taskChanges.set(watch, identities); }
-                        for (const task of tasks) identities.set(buildTaskResourceChangeEntityIdV1(task), task);
+                    let identities = taskChanges.get(watch);
+                    if (identities === null) continue;
+                    if (tasks.length === 0) {
+                        // An unidentified change needs the existing broad source refresh.
+                        taskChanges.set(watch, null);
+                        continue;
                     }
+                    if (!identities) { identities = new Map(); taskChanges.set(watch, identities); }
+                    for (const task of tasks) identities.set(buildTaskResourceChangeEntityIdV1(task), task);
                 }
             }
             continue;
@@ -204,7 +208,7 @@ export function publishActivePluginCollectionChanges(changes: readonly unknown[]
     }
     for (const [watch, changeCursor] of affected) {
         const tasks = taskChanges.get(watch);
-        notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor }), tasks === undefined ? undefined
+        notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor }), tasks == null ? undefined
             : { kind: 'internalTasks', accountId: watch.lifetime.scope.accountId, tasks: [...tasks.values()] });
     }
 }
