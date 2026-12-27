@@ -126,12 +126,12 @@ vi.mock('socket.io-client', async original => {
 vi.mock('node:fs/promises', async original => {
     const actual = await original<typeof import('node:fs/promises')>();
     const { workspaceCheckoutFilesystemBoundary } = await import('../../../../cli/src/workspaces/activation/workspaceCheckoutNative.testkit');
-    const { readRequesterWorkspaceSyncAccountFile } = await import('../../../../cli/src/daemon/startup/requesterWorkspaceSyncFilesystem.testkit');
+    const { readRequesterWorkspaceSyncAccountFile, requesterWorkspaceSyncInstallationPath } = await import('../../../../cli/src/daemon/startup/requesterWorkspaceSyncFilesystem.testkit');
     const boundary = workspaceCheckoutFilesystemBoundary(actual);
     return { ...boundary,
         // Setup reads the local account files before it asks getent.
         readFile: ((path: unknown, ...args: unknown[]) => readRequesterWorkspaceSyncAccountFile(syncNative.accountLookups, path, args[0])
-            ?? Reflect.apply(boundary.readFile, boundary, [path, ...args])) as typeof actual.readFile,
+            ?? Reflect.apply(boundary.readFile, boundary, [requesterWorkspaceSyncInstallationPath(path), ...args])) as typeof actual.readFile,
         async lstat(...args: Parameters<typeof actual.lstat>) {
             const home = shellNativeHome.value;
             return home && String(args[0]) === home.path
