@@ -119,6 +119,7 @@ function serveGitHubRepositories(input: Readonly<{
     readers: Readonly<Record<string, readonly number[]>>;
     /** The account that now holds a login, where it isn't the one that was asked for. */
     answeredUserId?: number;
+    onRepositoryPage?: (page: number) => void;
 }>): string[] {
     const calls: string[] = [];
     const missing = () => Object.assign(new Error('Not Found'), { status: 404 });
@@ -136,7 +137,9 @@ function serveGitHubRepositories(input: Readonly<{
             if (route === 'GET /installation/repositories') {
                 const rows = input.repositories.filter(row => covered === 'all' || row.id === Number(covered));
                 const size = Number(request.per_page);
-                return { data: { repositories: rows.slice((Number(request.page) - 1) * size, Number(request.page) * size) } };
+                const page = Number(request.page);
+                input.onRepositoryPage?.(page);
+                return { data: { repositories: rows.slice((page - 1) * size, page * size) } };
             }
             if (route === 'GET /user/{account_id}') return { data: { id: request.account_id, login: `login-${request.account_id}` } };
             if (route === 'GET /repos/{owner}/{repo}/collaborators/{username}/permission') {
@@ -213,6 +216,53 @@ it.each(['home', 'team'] as const)('opens a private repository of a %s App only 
     await expect(issue(administrator)).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
     const events = await db.homeAdministrationEvent.findMany({ where: { targetId: installation.registrationId } });
     expect(events.map(event => event.actorAccountId).sort()).toEqual([stranger, unlinked, reader].sort());
+});
+
+it('stops reading GitHub when a filtered page and its next match are known', async () => {
+    const administrator = await createAccount('owner');
+    const member = await createAccount('member');
+    const installation = await createVerifiedInstallation({ ownerTeamId: null, createdByAccountId: administrator });
+    const publicRows = Array.from({ length: 205 }, (_, i) => ({
+        id: i + 1, full_name: `Acme/match-${i + 1}`, default_branch: 'main', private: false,
+    }));
+    const inaccessible = { ...PRIVATE_REPOSITORY, id: 1000, full_name: 'Acme/match-private' };
+    const gap = { ...PUBLIC_REPOSITORY, id: 1001, full_name: 'Acme/other' };
+    const pages: number[] = [];
+    let lastAvailablePage = 2;
+    serveGitHubRepositories({
+        repositories: [...publicRows.slice(0, 100), inaccessible, gap, ...publicRows.slice(100)],
+        readers: {},
+        onRepositoryPage: page => {
+            pages.push(page);
+            if (page > lastAvailablePage) throw new Error('Upstream page unavailable');
+        },
+    });
+    const list = (accountId: string, page: number, search: string) => listGitHubAppCloneSources({
+        requesterAccountId: accountId, authentication: PRESENT_USER,
+        input: { kind: 'repositories', installationId: installation.id, page, search },
+        signal: new AbortController().signal,
+    });
+    const names = (from: number, to: number) => publicRows.slice(from, to).map(row => expect.objectContaining({ id: row.id }));
+    const first = await list(member, 1, 'match');
+    expect(first).toMatchObject({ kind: 'repositories', repositories: names(0, 100), nextPage: 2 });
+    expect(pages).toEqual([1, 2]);
+
+    lastAvailablePage = 3;
+    pages.length = 0;
+    await expect(list(member, 2, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: names(100, 200), nextPage: 3,
+    });
+    expect(pages).toEqual([1, 2, 3]);
+
+    pages.length = 0;
+    await expect(list(member, 3, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: names(200, 205), nextPage: null,
+    });
+    expect(pages).toEqual([1, 2, 3]);
+    await expect(list(administrator, 2, 'match')).resolves.toMatchObject({
+        kind: 'repositories', repositories: [expect.objectContaining({ id: inaccessible.id }), ...names(100, 199)],
+        nextPage: 3,
+    });
 });
 
 it('gives a chat the key of one repository when its owner manages the App or reads the repository', async () => {

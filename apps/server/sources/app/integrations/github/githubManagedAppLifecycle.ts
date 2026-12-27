@@ -861,8 +861,9 @@ export async function listGitHubAppCloneSources(params: Readonly<{
         const search = params.input.search?.toLocaleLowerCase();
         const repositories: Array<{ id: number; nameWithOwner: string; defaultBranch: string | null; private: boolean }> = [];
         const filtered = !!search || !admission.managesApp;
+        const start = (requestedPage - 1) * pageSize;
         let githubPage = filtered ? 1 : requestedPage;
-        for (;;) {
+        pages: for (;;) {
             params.signal.throwIfAborted();
             const response = await client.octokit.request('GET /installation/repositories', {
                 per_page: pageSize, page: githubPage, headers: { accept: 'application/vnd.github+json' },
@@ -883,13 +884,13 @@ export async function listGitHubAppCloneSources(params: Readonly<{
                 repositories.push({ id: repository.id, nameWithOwner: repository.full_name,
                     defaultBranch: typeof repository.default_branch === 'string' ? repository.default_branch : null,
                     private: repository.private });
+                if (filtered && repositories.length > start + pageSize) break pages;
             }
             if (!filtered) return { kind: 'repositories' as const, repositories,
                 nextPage: data.repositories.length === pageSize ? requestedPage + 1 : null };
             if (data.repositories.length < pageSize) break;
             githubPage += 1;
         }
-        const start = (requestedPage - 1) * pageSize;
         return { kind: 'repositories' as const, repositories: repositories.slice(start, start + pageSize),
             nextPage: repositories.length > start + pageSize ? requestedPage + 1 : null };
     } catch (error) {
