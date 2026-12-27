@@ -33,7 +33,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -549,8 +549,12 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...await prepareTeamCredentialSources({ deps: params.deps, context: params.context,
       selection: spec.approvalPresentation?.teamCredentialSources?.(params.input) }),
   ];
+  const { actionArgs: workflowStartReviewInput, ...hostWorkflowContent } = readRecord(
+    params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? params.hostReviewedContent : undefined);
+  const hostReviewedContent = workflowStartReviewInput === undefined ? params.hostReviewedContent
+    : Object.keys(hostWorkflowContent).length ? hostWorkflowContent : undefined;
   const hostReviewed = {
-    ...(params.hostReviewedContent === undefined ? {} : { hostReviewedContent: params.hostReviewedContent }),
+    ...(hostReviewedContent === undefined ? {} : { hostReviewedContent }),
     ...(params.hostReviewedChildren ? { hostReviewedChildren: params.hostReviewedChildren } : {}),
   };
   if (params.actionId === 'machines.reboot') {
@@ -910,7 +914,7 @@ export async function prepareApprovalRequest(params: Readonly<{
     // This private preview is distinct from shared observations. A declared
     // review schema validates its safe projection, including live-only inputs
     // whose raw operands stay with the originating waiter.
-    actionArgs: carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input),
+    actionArgs: workflowStartReviewInput ?? (carriedContributedInput ? observedInput : projectApprovalReviewInput(spec, params.input)),
     summary,
     ...(accountSignIn ? { accountSignIn } : {}),
     ...(teamCredentialDefaults ? { teamCredentialDefaults } : {}),

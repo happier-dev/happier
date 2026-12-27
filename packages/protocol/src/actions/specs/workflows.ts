@@ -250,6 +250,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
   const deletesRetainedContent = actionId === 'workflow.run.delete' || actionId === 'workflow.definition.delete';
   const repositoryScopedDefinition = actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 || actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1
     || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1;
+  const inputHints = { ...getWorkflowInputHints(actionId, WORKFLOW_ACTION_TITLES[actionId]),
+    description: workflowPersonDescriptions[actionId] };
   return {
     returnsContent: actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1 ? 'files' : 'none',
     id: actionId,
@@ -329,8 +331,14 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       referenceForField: workflowApprovalReferenceForField(actionId),
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
-      ...(actionId === 'workflow.run.start' ? { leadInputPaths: ['metadata.title', 'inputs'],
-        technicalInputPaths: ['runId', 'source.revision'] } : {}),
+      ...(actionId === 'workflow.run.start' ? {
+        inputHints: { ...inputHints, fields: [...inputHints.fields,
+          { path: 'workspaceTarget.project.machineId', title: 'Computer', widget: 'text' },
+          { path: 'workspaceTarget.project.directory', title: 'Folder', widget: 'text' },
+        ] },
+        leadInputPaths: ['metadata.title', 'inputs', 'workspaceTarget.project.machineId', 'workspaceTarget.project.directory', 'executionTarget'],
+        technicalInputPaths: ['runId', 'source.revision'],
+      } : {}),
       ...(actionId === 'workflow.run.read_state.set' ? { technicalInputPaths: ['revision'] } : {}),
       ...(isTriggerWrite ? {
         summary: (input: unknown, context) => {
@@ -398,7 +406,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     })() } : {}),
     ...(actionId === 'workflow.definition.import' ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),
     ...(voiceArgsExample ? { examples: { voice: { argsExample: voiceArgsExample } } } : {}),
-    inputHints: { ...getWorkflowInputHints(actionId, WORKFLOW_ACTION_TITLES[actionId]), description: workflowPersonDescriptions[actionId] },
+    inputHints,
     cli: {
       acceptsServerId: true,
       commands: [{ path: commandPath, visibility: 'canonical' }],

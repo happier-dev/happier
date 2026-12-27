@@ -61,6 +61,7 @@ import { ActionsSettingsV1Schema } from '../actionSettings.js';
 import { createProjectAccountRowCipherV1 } from '../../projects/projectAccountRowCipherV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../externalActionApi.js';
 import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '../decisionAuthority.js';
+import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { prepareApprovalRequest, readDeploymentPreparation } from './approvalPreparation.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
@@ -1155,6 +1156,91 @@ describe('shared Account workflow run owner', () => {
     await expect(start('~')).resolves.toMatchObject({ admission: 'created' });
     await expect(start('~')).resolves.toMatchObject({ admission: 'existing' });
     await expect(start('/home/daemon/other')).rejects.toMatchObject({ code: 'currentness_conflict' });
+  });
+
+  it('reviews inherited Run again operands from the readable accepted Run', async () => {
+    const authored = validateWorkflowDefinition({ version: 1, inputs: [
+      { name: 'branch', valueType: 'string', required: false, default: 'authored-default' },
+      { name: 'credential', valueType: 'json', required: true },
+    ], blocks: [{ kind: 'wait', id: 'hold', document: { text: 'Continue?' } }] }).normalizedDefinition!;
+    const original = runSnapshot();
+    const workspaceTarget = { project: { machineId: 'machine-a', directory: '/inherited', checkoutRootPath: '/inherited' } };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored,
+      context: { source: { kind: 'inline' }, inputs: { branch: 'accepted-override',
+        credential: { _isSecretValue: true, value: 'private-value' } },
+        machineId: 'machine-a', workspaceTarget, executionTarget: { kind: 'session' },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    original.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+    const nextId = '22222222-2222-4222-8222-222222222222';
+    let originalReadable = true;
+    const next: { value?: ReturnType<typeof runSnapshot> } = {};
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (operation.runId === runId) {
+            if (!originalReadable) throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
+            return original;
+          }
+          if (next.value) return next.value;
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        next.value = { ...original, run: { ...original.run, id: nextId },
+          keyCensus: { ...original.keyCensus, runId: nextId }, acceptedEnvelope: String(operation.acceptedEnvelope) };
+        return { kind: 'created', run: next.value.run };
+      } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      prepareWorkspace: async ({ projectTarget }) => ({ ok: true, workspaceTarget: {
+        project: { ...projectTarget, checkoutRootPath: projectTarget.directory },
+      } }),
+    });
+    const actionId = 'workflow.run.start' as const;
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId: nextId,
+      source: { kind: 'inline', definition: authored, replay: { runId } } });
+    const caller = { kind: 'session' as const, sessionId: 'requester', starterDepth: 0, turnDepth: 0 };
+    const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+      callerPermissionMode: 'default', actionCaller: caller, defaultSessionId: caller.sessionId,
+      runtimeAccountId: 'account-1',
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({ permissionCeiling: 'default' }),
+      agentStartContext: { caller,
+        baseline: { machineId: 'machine-a', directory: '/inherited', configuration: { permissionMode: 'default' } },
+        roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+    };
+    const request = { actionId, input, context };
+    const host = await owner.prepareStartApproval(request, {});
+    const review = await prepareApprovalRequest({ ...request, actionArgs: input, deps: {},
+      ...(host.approvalPreview === undefined ? {} : { hostReviewedContent: host.approvalPreview }) });
+    if (!review || 'ok' in review) throw new Error('missing_approval_review');
+    const fields = describeApprovalActionFields({ actionId, ...review });
+    expect(fields.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'inputs', entries: expect.arrayContaining([expect.objectContaining({ value: 'accepted-override' })]) }),
+      expect.objectContaining({ path: 'workspaceTarget.project.machineId', reference: expect.objectContaining({ id: 'machine-a' }) }),
+      expect.objectContaining({ path: 'workspaceTarget.project.directory', value: '/inherited' }),
+      expect.objectContaining({ path: 'executionTarget' }),
+    ]));
+    expect(JSON.stringify(review)).not.toContain('private-value');
+    expect(JSON.stringify(fields)).not.toContain('private-value');
+    expect(JSON.stringify(fields)).not.toContain('authored-default');
+    expect(next.value).toBeUndefined();
+
+    originalReadable = false;
+    await expect(owner.prepareStartApproval(request, {})).rejects.toMatchObject({ code: 'run_access_denied' });
+    originalReadable = true;
+    const later = await owner.prepareStartApproval(request, {});
+    expect(later.approvalPreview).toEqual(host.approvalPreview);
+    await expect(later.executeAdmittedAction!({ ...request,
+      execute: async () => { throw new Error('unexpected_generic_execution'); },
+    })).resolves.toMatchObject({ ok: true, result: { admission: 'created' } });
+    const stored = next.value && openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: nextId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(next.value.acceptedEnvelope) });
+    expect(stored).toMatchObject({ kind: 'available', content: { inputs: accepted.snapshot.inputs, workspaceTarget } });
   });
 
   it('keeps the carried review valid for a saved Wait with no host consequences', async () => {

@@ -4984,9 +4984,29 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const prepared = await prepareStart(args, ingressContext, undefined, true, presentationDeps);
     if ('cloudApproval' in prepared) return prepared.cloudApproval;
     const credentialPreview = await prepareWorkflowRunApprovalPreview(prepared.snapshot, presentationDeps, args.context);
-    const approvalPreview = prepared.repositoryReview
-      ? { ...credentialPreview, repositoryWorkflowReview: StrictJsonValueSchema.parse(prepared.repositoryReview) }
-      : credentialPreview;
+    const replay = readWorkflowFullReplayRequestV1(args.input.source);
+    let replayReviewInput: JsonValue | undefined;
+    if (replay && replay.intent === undefined && usesAgentApprovalDefault(args.context)) {
+      const { inputs, workspaceTarget, executionTarget, metadata } = prepared.snapshot;
+      // The submitted definition is only a carrier for the replay. Review the
+      // materialized operands, leaving the host's previous-round context private.
+      const { [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: _previousRoundContext, ...reviewedInputs } = inputs;
+      const { machineId, directory } = workspaceTarget.project;
+      replayReviewInput = projectTargetActionApprovalInput({
+        runId: args.input.runId,
+        source: { kind: 'inline', replay },
+        inputs: reviewedInputs,
+        workspaceTarget: { project: { machineId, directory } },
+        executionTarget,
+        ...(metadata ? { metadata } : {}),
+        ...(args.input.onComplete ? { onComplete: args.input.onComplete } : {}),
+      }, [])?.input;
+    }
+    const approvalPreview = prepared.repositoryReview || replayReviewInput !== undefined
+      ? { ...credentialPreview,
+        ...(prepared.repositoryReview ? { repositoryWorkflowReview: StrictJsonValueSchema.parse(prepared.repositoryReview) } : {}),
+        ...(replayReviewInput === undefined ? {} : { actionArgs: replayReviewInput }),
+      } : credentialPreview;
     const children = readWorkflowApprovedOperationLeaves(prepared.snapshot).flatMap(({ leaf, step }) => {
       const action = ActionIdSchema.safeParse(step.actionId);
       return action.success && !step.binding && hasDurableWorkflowApprovalInput(step)
