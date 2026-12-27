@@ -17,13 +17,28 @@ export type DeploymentBackupPruneResultV1 = Readonly<{
 }>;
 export { readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 
-/** Restic owns policy grouping/locking/compaction. This owner deletes only proven-owned, unprotected exact ids. */
-export async function pruneDeploymentBackupsV1(input: DeploymentBackupPruneInputV1): Promise<DeploymentBackupPruneResultV1> {
+type PruneEvidence = Pick<DeploymentBackupPruneInputV1, 'environmentId' | 'configuration' | 'verification'>;
+
+function requirePruneVerification(input: PruneEvidence) {
     const manifest = input.verification.manifest;
     if (manifest.environmentId !== input.environmentId || manifest.configRevision !== input.configuration.configRevision) {
         return backupOperationFailureV1('stale_input', 'verification');
     }
-    if (input.configuration.retention.kind === 'keepEverything') return { kind: 'kept', removedSnapshotIds: [] };
+    return manifest;
+}
+
+/** A no-work result still requires verification for the selected Environment and configuration. */
+export function readDeploymentBackupPruneNoopV1(input: PruneEvidence): DeploymentBackupPruneResultV1 | undefined {
+    if (input.configuration.retention.kind !== 'keepEverything') return undefined;
+    requirePruneVerification(input);
+    return { kind: 'kept', removedSnapshotIds: [] };
+}
+
+/** Restic owns policy grouping/locking/compaction. This owner deletes only proven-owned, unprotected exact ids. */
+export async function pruneDeploymentBackupsV1(input: DeploymentBackupPruneInputV1): Promise<DeploymentBackupPruneResultV1> {
+    const noop = readDeploymentBackupPruneNoopV1(input);
+    if (noop) return noop;
+    const manifest = requirePruneVerification(input);
     let removedSnapshotIds: string[] = [], uncertainSnapshotIds: string[] = [];
     try {
         const config = await executeBackupOperationStepV1(input, { kind: 'config' }, 'repository');

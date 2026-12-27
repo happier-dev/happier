@@ -65,7 +65,8 @@ import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination
     confirmOwnServerNativeRestore, recoverOwnServerNativeRestore, type OwnServerNativeRestoreInputFactory, type OwnServerNativeRestoreInput, type OwnServerNativeUploadRestoreInput,
     type OwnServerNativeRestoreRecoveryInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
-import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost, type AdmittedBackupExecutionForHost } from './backup';
+import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost,
+    readOwnServerBackupPruneNoopForHost, type AdmittedBackupExecutionForHost } from './backup';
 import { executeManagedPostgresBackupForHost, executeManagedPostgresRestoreForHost } from '../managedPostgresBackup';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
@@ -827,6 +828,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const generation = await host.readReceipt({ environmentId: input.environmentId, deploymentId: executionDeploymentId, context });
         if (generation.deployment.id !== executionDeploymentId || generation.deployment.environmentId !== input.environmentId
             || generation.deployment.targetLinkId !== input.targetLinkId) refuse('target_mismatch');
+        const noop = readOwnServerBackupPruneNoopForHost(request, configuration);
+        if (noop) return noop;
         let admitted = request;
         if (request.actionId === 'deployments.backups.prune') {
             if (!host.readBuildHistory) refuse('unsupported_action');

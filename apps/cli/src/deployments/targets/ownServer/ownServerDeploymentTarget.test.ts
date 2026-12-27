@@ -914,6 +914,7 @@ describe('own-server target at the Action host boundary', () => {
                 server: { routes: [material.route], errors: { routes: material.fallbackRoute ? [material.fallbackRoute] : [] },
                     tls_connection_policies: material.tls ? [material.tls.connectionPolicy] : [] } };
         };
+        let repositoryRuntimeUnavailable = false;
         const host: OwnServerDeploymentTargetHostInput = { credentials, serverId: 'home', serverHttpBaseUrl, machineId: 'machine-a',
             ...(scenario === 'private_publication_refused' || scenario === 'private_publication_withdrawal_refused'
                 || scenario === 'private_publication_failed_attempt' || scenario === 'private_publication_matching_restore' || scenario === 'private_publication_forward_withdrawal' || scenario === 'runtime_stage' ? { async settlePrivateWorkloadFirewall(
@@ -1167,7 +1168,10 @@ describe('own-server target at the Action host boundary', () => {
             } : {}),
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl, machineId: 'machine-a',
                 resolveRequesterIdentity,
-                async acquirePluginRuntimeRegistryLease() { return mounted.controller.tryAcquireRuntimeRegistry()!; },
+                async acquirePluginRuntimeRegistryLease() {
+                    if (repositoryRuntimeUnavailable) throw new Error('Repository runtime unavailable');
+                    return mounted.controller.tryAcquireRuntimeRegistry()!;
+                },
                 async readEnvironmentSecretLaunchAdmission(input) {
                     if (publicCopy && input.materialization.kind === 'copySourceRead') {
                         expect(input).toMatchObject({ environmentId: promotionSource.environment.id,
@@ -2340,10 +2344,13 @@ describe('own-server target at the Action host boundary', () => {
                             .toMatchObject({ ok: true, result: { kind: 'verified', configRevision: 2 } });
                         expect(backupNotice('prune')).toEqual(openPrune);
                         const beforeKeepEverything = (await readFile(boundary.eventsFile, 'utf8')).length;
-                        expect(await executor.execute('deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
-                            ...nextTarget, retention: { kind: 'keepEverything' },
-                        }), { ...actionContext, actionRequestId: 'retention-keep-everything-noop' }))
-                            .toMatchObject({ ok: true, result: { kind: 'noop', forgottenSnapshotIds: [] } });
+                        repositoryRuntimeUnavailable = true;
+                        try {
+                            const result = await executor.execute('deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
+                                ...nextTarget, retention: { kind: 'keepEverything' },
+                            }), { ...actionContext, actionRequestId: 'retention-keep-everything-noop' });
+                            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'noop', forgottenSnapshotIds: [] } });
+                        } finally { repositoryRuntimeUnavailable = false; }
                         const keepEverythingEvents = (await readFile(boundary.eventsFile, 'utf8')).slice(beforeKeepEverything);
                         const resticCommands = keepEverythingEvents.trim().split('\n').filter(Boolean)
                             .map(line => JSON.parse(line) as { kind: string; argv?: string[] }).filter(event => event.kind === 'restic');

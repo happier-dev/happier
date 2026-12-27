@@ -1,5 +1,5 @@
 import { inventoryDeploymentBackupsV1, runDeploymentBackupV1, verifyDeploymentBackupV1,
-    pruneDeploymentBackupsV1, testDeploymentBackupDestinationV1,
+    pruneDeploymentBackupsV1, readDeploymentBackupPruneNoopV1, testDeploymentBackupDestinationV1,
     type DeploymentBackupRunInputV1, type ResticAccessV1 } from '@happier-dev/deployments';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -14,6 +14,14 @@ export type AdmittedBackupExecutionForHost = Readonly<{
     signal: AbortSignal;
     execute(): Promise<DeploymentBackupActionResultV1>;
 }>;
+
+export function readOwnServerBackupPruneNoopForHost(request: OwnServerBackupRequestForHost,
+    configuration: DeploymentBackupConfigurationV1): DeploymentBackupActionResultV1 | undefined {
+    if (request.actionId !== 'deployments.backups.prune') return undefined;
+    const { environmentId } = request.input;
+    const noop = readDeploymentBackupPruneNoopV1({ environmentId, configuration, verification: request.verification });
+    return noop && { kind: 'noop', environmentId, configRevision: configuration.configRevision, forgottenSnapshotIds: [] };
+}
 
 /** Shared backup action dispatch for both full native backup runs and lightweight repository-only ops. */
 export async function executeOwnServerBackupOperationForHost(
