@@ -208,7 +208,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     let healthSources: Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1> | Readonly<{ kind: 'unavailable'; code: string; cause?: unknown }>> | null = null;
     const readHealthAlertSource = async (sourceInstanceId: string): Promise<SavedHealthCheckSourceRead> => {
         if (!input.readHealthSources) return { kind: 'unavailable', code: 'health_check_source_unavailable' };
-        const current = await (healthSources ??= input.readHealthSources().catch((error: unknown) => {
+        const pending = (healthSources ??= input.readHealthSources().catch((error: unknown) => {
             if (error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
                 return { kind: 'unavailable' as const, code: error.code };
             }
@@ -216,7 +216,11 @@ export function assembleAutomationRuntime(input: Readonly<{
             // transition. Keep the cause in-process; consumers disclose only code.
             return { kind: 'unavailable' as const, code: 'internal_error', cause: error };
         }));
-        if ('kind' in current) return current;
+        const current = await pending;
+        if ('kind' in current) {
+            if (healthSources === pending) healthSources = null;
+            return current;
+        }
         const source = current.get(sourceInstanceId);
         return source ? { kind: 'available', ...source } : { kind: 'unconfigured' };
     };

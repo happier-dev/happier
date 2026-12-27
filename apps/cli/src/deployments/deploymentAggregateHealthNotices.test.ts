@@ -285,6 +285,13 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
                 const unavailableNotice = await publish('down', 'up', 'up');
                 expect(unavailableNotice.notice.body).toContain('internal_error');
                 expect(push).toHaveBeenCalledTimes(2);
+                malformedSourceResponse = false;
+                saveAlerts({ channels: [{ channelId: 'changed-destination' }], phases: ['recovered'] });
+                const readsBeforeRecovery = savedSourceReads;
+                const afterSourceRecovery = await publish('up', 'up', 'up');
+                expect(afterSourceRecovery.notice).toMatchObject({ healthPhase: 'recovered' });
+                expect(push).toHaveBeenCalledTimes(3);
+                expect(savedSourceReads).toBe(readsBeforeRecovery + 1);
             }
             const beforeRetired = mutations;
             retirement.abort();
