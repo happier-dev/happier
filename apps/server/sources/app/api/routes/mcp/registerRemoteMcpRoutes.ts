@@ -740,6 +740,14 @@ export function registerRemoteMcpRoutes(
         });
         return mcpServer;
     }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
+    // The first complete tool list takes several seconds to build and an assistant may give up after five.
+    // Build it while somebody is still looking at the consent page.
+    const prepareToolList = () => {
+        const catalog = getStandaloneRemoteMcpCatalog(true);
+        void catalog.materializeTools(catalog.tools, false).catch((err: unknown) => {
+            app.log.warn({ err }, "Remote MCP tool list could not be prepared");
+        });
+    };
     app.addHook("preClose", () => {
         events.close();
         return mcp.close();
@@ -762,7 +770,7 @@ export function registerRemoteMcpRoutes(
         return reply.send(response.body ? Readable.fromWeb(response.body as NodeReadableStream) : undefined);
     };
 
-    registerRemoteMcpOAuthRoutes(app, dependencies.oauth);
+    registerRemoteMcpOAuthRoutes(app, { onConsentOpened: prepareToolList, ...dependencies.oauth });
 
     app.get(REMOTE_MCP_SERVER_CARD_PATH, async (request, reply) => {
         const publicBaseUrl = await resolveRemoteMcpPublicBaseUrl(
