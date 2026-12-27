@@ -1,4 +1,4 @@
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { forgetSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
 import { configuration } from '@/configuration';
 import { updateSettings, writeServerProfileLastUsedAt } from '@/persistence';
