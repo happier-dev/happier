@@ -4754,6 +4754,12 @@ preserve that cause. The released 0.2 contracts and stored data are unaffected.
 
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
+After a newly provisioned repository's pull request opens, Move to repository
+can return the resolved destination in its existing continuation when Source
+attachment is refused. The current CLI uses those coordinates to resume the
+original pull request. The optional `provisionedRepository` field requires
+matching development Protocol, CLI and app readers when returned.
+
 Finite GitHub preview Source reads use the enrolled trigger's stored observation
 transport. Home returns an assigned pull watcher or a managed repository webhook
 targeted to the current plugin installation. The existing private read and stored
