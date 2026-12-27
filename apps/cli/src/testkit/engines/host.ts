@@ -20,6 +20,7 @@ import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarn
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { StoredCredentials } from '@/persistence';
+import { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -357,6 +358,8 @@ export async function openSession(
   // Home's boundary: how a turn ended is read from the turn record and message the Session writes for the person.
   const writeTurn = async (mutation: SessionTurnMutationV1) => {
     written.push(mutation);
+    // Home keeps how a finished turn ended when a Stop arrives after it.
+    if (mutation.action === 'cancel' && mutation.reason === 'explicit_stop' && !turnOpen) return;
     const status = mutation.action === 'complete' ? 'completed' : mutation.action === 'cancel' ? 'cancelled' : mutation.action === 'fail' ? 'failed' : null;
     if (mutation.action === 'begin') turnOpen = true;
     if (!status) return;
@@ -367,6 +370,7 @@ export async function openSession(
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+      settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
       ...(engine.sessionPlan?.externalSessionHostOperations ? {
         // Home reports the committed rows from both the previous and current host.
         fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
