@@ -77,8 +77,9 @@ describe('probeServerVersion', () => {
       });
       const outgoing = Object.assign(new PassThrough(), { setTimeout: () => outgoing });
       outgoing.on('finish', () => {
-        if (typeof callback !== 'function') throw new Error('Expected the HTTPS response callback');
-        callback(response as unknown as http.IncomingMessage);
+        const onResponse: unknown = callback;
+        if (typeof onResponse !== 'function') throw new Error('Expected the HTTPS response callback');
+        onResponse(response);
         response.end(JSON.stringify({ status: 'ok' }));
       });
       // Only the Node HTTPS boundary is replaced by in-memory streams.
