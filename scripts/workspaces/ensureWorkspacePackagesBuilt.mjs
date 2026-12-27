@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
-import { readBundledPluginPackageNames } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
+import { bundledPluginPackageName } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
 import { createCliSourceLoader } from '../../packages/cli-common/cliSourceLoader.mjs';
 
 import { createOwnedBuildStaging } from '../../apps/stack/scripts/utils/fs/abandoned_build_staging.mjs';
@@ -647,15 +647,6 @@ function collectBundledWorkspaceDependencyNames(packageJson) {
 
 function hasBundledWorkspaceDependencies(packageJson) {
   return collectBundledWorkspaceDependencyNames(packageJson).length > 0;
-}
-
-function isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageDir }) {
-  const packageName = String(packageJson.name ?? '');
-  return packageName.startsWith('@happier-dev/plugins-')
-    && typeof packageJson.scripts?.['build:ui'] === 'string'
-    && Boolean(packageJson.scripts['build:ui'].trim())
-    && resolve(packageDir) === resolve(monorepoRoot, 'packages/plugins', packageName.slice('@happier-dev/plugins-'.length))
-    && readBundledPluginPackageNames(monorepoRoot).includes(packageName);
 }
 
 function collectExpectedPackageOutputTargets(packageJson) {
@@ -1779,14 +1770,18 @@ async function consumeWorkspacePackageBuildInputs({
   builtDependencies = capture.builtDependencies;
   let publishedRecord;
   const publishOutputs = async (tmpDistDir) => {
-    if (isBundledPluginUiWorkspacePackage(packageJson, { monorepoRoot, packageDir })) {
+    const pluginPackageName = dirname(buildPackageDir) === resolve(capture.repoDir, 'packages/plugins')
+      && typeof packageJson.scripts?.['build:ui'] === 'string'
+      && packageJson.scripts['build:ui'].trim()
+      && bundledPluginPackageName(basename(buildPackageDir), packageJson);
+    if (pluginPackageName) {
       // Derive the UI compiler's manifest from the same private authored inputs.
       // Later checkout edits invalidate the next demand, never this publication.
       bundledPluginUiManifestGenerator ??= createCliSourceLoader('happier-workspace-plugin-generator')
         .then(loader => loader.import(new URL('../../apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', import.meta.url).href, import.meta.url));
       const { prepareBundledPluginUiManifestForWorkspaceBuild } = await bundledPluginUiManifestGenerator;
       await prepareBundledPluginUiManifestForWorkspaceBuild({
-        repoRoot: capture.repoDir, packageName: packageJson.name, env: capture.env,
+        repoRoot: capture.repoDir, packageName: pluginPackageName, env: capture.env,
       });
     }
     const buildEnv = {

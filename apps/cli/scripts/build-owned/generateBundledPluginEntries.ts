@@ -1915,12 +1915,9 @@ export async function prepareBundledPluginUiManifestForWorkspaceBuild(params: Re
   packageName: string;
   heldLockValue?: string;
   env?: NodeJS.ProcessEnv;
-}>): Promise<boolean> {
-  if (!readBundledPluginPackageNames(params.repoRoot).includes(params.packageName)) return false;
+}>): Promise<void> {
   const pluginPackageId = pluginPackageNameToPackageId(params.packageName);
   const packageRoot = resolve(params.repoRoot, 'packages/plugins', pluginPackageId);
-  const packageJson = readJson(resolve(packageRoot, 'package.json')) as { scripts?: Record<string, unknown> };
-  if (typeof packageJson.scripts?.['build:ui'] !== 'string' || !packageJson.scripts['build:ui'].trim()) return false;
   await withWorkspaceBundleLock(async () => {
     await withTypescriptModuleInspectionSession(async () => {
       // The manifest and its Protocol validator are inputs from the same captured workspace.
@@ -1935,7 +1932,6 @@ export async function prepareBundledPluginUiManifestForWorkspaceBuild(params: Re
     env: params.env,
     errorLabel: 'bundled plugin manifest preparation',
   });
-  return true;
 }
 
 function manifestDeclaresAgentRuntime(
