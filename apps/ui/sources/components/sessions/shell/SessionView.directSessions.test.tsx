@@ -253,6 +253,7 @@ const featureEnabledState = vi.hoisted(() => ({
   providers: false,
   voice: false,
   'agents.goals': false,
+  'browser.context': false,
   'execution.runs': false,
   'files.reviewComments': false,
   'attachments.uploads': false,
@@ -1996,6 +1997,51 @@ describe('SessionView (direct sessions)', () => {
     );
   }
 
+  async function createBrowserComposerFixture() {
+    featureEnabledState['browser.context'] = true;
+    const { useSessionBrowserContextRuntimeContext } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
+    const { attachBrowserContextToComposer, markBrowserContextViewNavigation, selectBrowserContextComposerAttachments } =
+      await import('@/sync/domains/browser/context');
+    const { BrowserContextItemV1Schema } = await import('@happier-dev/protocol/browser/context/v1');
+    let runtime: ReturnType<typeof useSessionBrowserContextRuntimeContext>;
+    function Probe({ children }: React.PropsWithChildren) {
+      runtime = useSessionBrowserContextRuntimeContext();
+      return <>{children}</>;
+    }
+    function readRuntime() {
+      if (!runtime) throw new Error('Expected the mounted Session Browser context');
+      return runtime;
+    }
+    return {
+      renderComposer: ({ content }: import('@/components/sessions/composer/sessionComposerModel').SessionComposerModel) => <Probe>{content}</Probe>,
+      attachmentIds: () => selectBrowserContextComposerAttachments(readRuntime().state).map(attachment => attachment.attachmentId),
+      remove: async (attachmentId: string) => {
+        await act(async () => readRuntime().composerContext.onRemoveAttachment(attachmentId));
+      },
+      navigate: async () => {
+        await act(async () => {
+          const context = readRuntime().browserShellContext;
+          context.onStateChange(markBrowserContextViewNavigation(context.readState?.() ?? context.state, {
+            viewId: 'browser-view', navigationGeneration: 2,
+          }));
+        });
+      },
+      attach: async (contextId: string, attachmentId: string, url: string) => {
+        await act(async () => {
+          const context = readRuntime().browserShellContext;
+          const state = context.readState?.() ?? context.state;
+          const item = BrowserContextItemV1Schema.parse({ v: 1, kind: 'browserPageReference', contextId,
+            sourceViewId: 'browser-view', sourceAdapterKind: 'localPreview', fidelity: 'previewProxy', capturedAtMs: 1,
+            navigationGeneration: 1, lifecycleState: 'available', redactionLevel: 'metadataOnly', url });
+          const result = attachBrowserContextToComposer({ ...state, itemsById: { ...state.itemsById, [contextId]: item },
+            itemOrder: [...state.itemOrder, contextId] }, { attachmentId, contextId });
+          if (result.status !== 'attached') throw new Error('Expected attached browser page');
+          context.onStateChange(result.state);
+        });
+      },
+    };
+  }
+
   async function renderSessionViewAndSettle(props: Parameters<typeof renderSessionView>[0] = {}) {
     // Match the app bootstrap's persisted-draft preparation before mounting the real composer.
     const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -2416,6 +2462,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState.providers = false;
     featureEnabledState.voice = false;
     featureEnabledState['agents.goals'] = false;
+    featureEnabledState['browser.context'] = false;
     featureEnabledState['files.reviewComments'] = false;
     featureEnabledState['attachments.uploads'] = false;
     featureEnabledState['sessions.usageLimitRecovery'] = false;
@@ -8802,7 +8849,9 @@ describe('SessionView (direct sessions)', () => {
         });
       },
     );
-    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
+    const browser = await createBrowserComposerFixture();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId, renderComposer: browser.renderComposer });
+    await browser.attach('browser-page', 'browser-attachment', 'https://example.test/page');
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('continue this session');
@@ -8814,6 +8863,9 @@ describe('SessionView (direct sessions)', () => {
     agentInput = findAgentInput(screen);
     expect(readComposerText(agentInput)).toBe('');
 
+    expect(browser.attachmentIds()).toEqual(['browser-attachment']);
+    await browser.attach('later-page', 'later-attachment', 'https://example.test/later');
+
     await act(async () => {
       resolveSubmit();
     });
@@ -8821,6 +8873,19 @@ describe('SessionView (direct sessions)', () => {
 
     agentInput = findAgentInput(screen);
     expect(readComposerText(agentInput)).toBe('');
+    await vi.waitFor(() => expect(browser.attachmentIds()).toEqual(['later-attachment']));
+    expect(syncSubmitMessageSpy.mock.calls[0]?.[0]).toMatchObject({ message: { v: { meta: {
+      happierStructuredInputV1: { browserContext: { attachments: [
+        expect.objectContaining({ attachmentId: 'browser-attachment' }),
+      ] } },
+    } } } });
+
+    await browser.remove('later-attachment');
+    await browser.navigate();
+    await act(async () => findAgentInput(screen).props.onChangeText('follow up'));
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+    await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(2));
+    expect(syncSubmitMessageSpy.mock.calls[1]?.[0]).not.toHaveProperty('message.v.meta.happierStructuredInputV1.browserContext');
   });
 
   it('restores composer text when direct-session outbound handoff fails before acceptance', async () => {
@@ -8830,7 +8895,9 @@ describe('SessionView (direct sessions)', () => {
     syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
       return { ok: false, error: 'direct send rejected' };
     });
-    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId });
+    const browser = await createBrowserComposerFixture();
+    const screen = await renderSessionView({ routeServerId: canonicalDraftScope.serverId, renderComposer: browser.renderComposer });
+    await browser.attach('browser-page', 'browser-attachment', 'https://example.test/page');
     let agentInput = findAgentInput(screen);
     await act(async () => {
       agentInput.props.onChangeText('retry this direct send');
@@ -8843,6 +8910,7 @@ describe('SessionView (direct sessions)', () => {
 
     agentInput = findAgentInput(screen);
     expect(readComposerText(agentInput)).toBe('retry this direct send');
+    expect(browser.attachmentIds()).toEqual(['browser-attachment']);
     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array));
   });
 
@@ -9395,12 +9463,16 @@ describe('SessionView (direct sessions)', () => {
       const leafAttempt = (leafAttempts.get(leafSessionId) ?? 0) + 1;
       leafAttempts.set(leafSessionId, leafAttempt);
       expect(authorized.envelope).toMatchObject({ input: { sessionId: leafSessionId, message: withReview
-        ? expect.stringContaining('Preserve this original source evidence.') : messageText,
+        ? expect.stringContaining('Preserve this original source evidence.')
+        : withBrowserContext && leafAttempt === 2 ? 'What about the follow-up?' : messageText,
         reply: 'return', returnToSessionId: 's1', localId: expect.any(String) } });
       expect(authorized.envelope.input).not.toHaveProperty('recipient');
-      if (withBrowserContext) expect(authorized.envelope.input).toMatchObject({ structuredInput: { browserContext: {
+      if (withBrowserContext && leafAttempt === 1) expect(authorized.envelope.input).toMatchObject({ structuredInput: { browserContext: {
         contexts: [expect.objectContaining({ contextId: 'browser-page', kind: 'browserPageReference', url: 'https://example.test/page' })],
       } } });
+      if (withBrowserContext && leafAttempt === 2) {
+        expect(authorized.envelope.input).not.toHaveProperty('structuredInput.browserContext');
+      }
       if (withMedia) expect(authorized.envelope.input).toMatchObject({ structuredInput: { composerAttachments: [
         { ...mediaAttachment, content: { kind: 'stagedMedia', handle: { ...mediaHandle,
           id: leafSessionId === 'peer-session' ? 'target-captured' : `target-${leafSessionId}` } } },
@@ -9424,18 +9496,11 @@ describe('SessionView (direct sessions)', () => {
           errorCode: 'session_attachment_upload_checkpoint_stale', error: 'session_attachment_upload_checkpoint_stale' } } };
       const result = (withPartial && leafSessionId === 'second-peer' && leafAttempt === 1) || (withLegacyRetry && leafAttempt === 1)
         ? { status: 'outcomeUnknown', localId, code: 'session_input_admission_identity_mismatch' }
-        : { status: !withLegacyStale && leafAttempt > 1 && leafSessionId === 'peer-session' ? 'alreadyAccepted' : 'accepted', localId };
+        : { status: !withBrowserContext && !withLegacyStale && leafAttempt > 1 && leafSessionId === 'peer-session' ? 'alreadyAccepted' : 'accepted', localId };
       return { body: { v: 1, actionId: 'session.message.send', requestId: authorized.envelope.requestId, execution: { ok: true, result } } };
       } catch (error) { boundaryFailure = error; throw error; }
     } });
-    const { createBrowserContextState, attachBrowserContextToComposer } = await import('@/sync/domains/browser/context');
-    const { BrowserContextItemV1Schema } = await import('@happier-dev/protocol/browser/context/v1');
-    const item = BrowserContextItemV1Schema.parse({ v: 1, kind: 'browserPageReference', contextId: 'browser-page',
-      sourceViewId: 'browser-view', sourceAdapterKind: 'localPreview', fidelity: 'previewProxy', capturedAtMs: 1,
-      navigationGeneration: 1, lifecycleState: 'available', redactionLevel: 'metadataOnly', url: 'https://example.test/page' });
-    const browser = attachBrowserContextToComposer({ ...createBrowserContextState(), itemsById: { [item.contextId]: item },
-      itemOrder: [item.contextId] }, { attachmentId: 'browser-attachment', contextId: item.contextId });
-    if (browser.status !== 'attached') throw new Error('Expected attached browser page fixture');
+    const browser = withBrowserContext ? await createBrowserComposerFixture() : null;
     const unrelatedLegacyCheckpoint = { id: 'legacy-file', uploadedPath: '/other-target/note.txt', uploadedSizeBytes: 5,
       target: { ...canonicalDraftScope, sessionId: 'other-peer' },
       executionTarget: { serverId: canonicalDraftScope.serverId, machineId: 'other-machine' },
@@ -9453,7 +9518,8 @@ describe('SessionView (direct sessions)', () => {
     }
     const screen = await renderSessionViewAndSettle({ routeServerId: serverId,
       ...(withLegacy ? { initialAttachmentDrafts: legacyDrafts } : {}),
-      ...(withBrowserContext ? { browserContextStateForComposer: browser.state } : {}) });
+      ...(browser ? { renderComposer: browser.renderComposer } : {}) });
+    await browser?.attach('browser-page', 'browser-attachment', 'https://example.test/page');
     if (withLegacy) expect(findAgentInput(screen).props.hasSendableAttachments,
       JSON.stringify({ attachmentsEnabled: featureEnabledState['attachments.uploads'],
         machines: storage.getState().machineListByServerId,
@@ -9595,6 +9661,17 @@ describe('SessionView (direct sessions)', () => {
     expect(retained?.target.kind === 'session' ? retained.target.routing.agentContinuation.value : undefined).toEqual(sourceArm);
     expect(readCanonicalDraftRecipient()).toEqual(withBrowserContext ? { kind: 'execution_run', runId: 'run-source' } : undefined);
     if (withBrowserContext) expect(readCanonicalDraftDelivery()).toEqual({ v: 1, kind: 'enqueue' });
+    if (browser) {
+      await vi.waitFor(() => expect(browser.attachmentIds()).toEqual([]));
+      await browser.navigate();
+      await act(async () => findAgentInput(screen).props.onChangeText('What about the follow-up?'));
+      await act(async () => { findAgentInput(screen).props.onSend({ sessionMessage: { kind: 'ask', target } }); });
+      await waitForHomeGovernance(() => {
+        expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(2);
+        expect(boundaryFailure).toBeUndefined();
+        expect(readComposerText(findAgentInput(screen))).toBe('');
+      });
+    }
     if (withReview) expect(Object.values(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey).flat()
       .map(draft => draft.id)).toEqual(['excluded-source-review']);
     if (withMedia) {

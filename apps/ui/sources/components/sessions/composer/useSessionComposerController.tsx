@@ -221,7 +221,7 @@ import { getPermissionModeOverrideForSpawn } from "@/sync/domains/permissions/pe
 import { useSessionRecipientState } from "@/components/sessions/agentInput/routing/useSessionRecipientState";
 import { resolveParticipantRoutedSend } from "@/sync/domains/input/participants/resolveParticipantRoutedSend";
 import { useSessionAgentInputRoutingControls } from "@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls";
-import type { BrowserContextState } from "@/sync/domains/browser/context";
+import { selectBrowserContextComposerAttachments, type BrowserContextState } from "@/sync/domains/browser/context";
 import { hasBrowserContextComposerAttachments, mergeBrowserContextMessageMetaOverrides } from "@/sync/domains/session/input/browserContext";
 import { type SessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { tryBuildWorkspaceCacheKey } from "@/sync/domains/workspaces/workspaceScope";
@@ -7914,6 +7914,13 @@ export function useSessionComposerController({
                     const outboundAccountLifetime = sessionAccountLifetime;
                     if (!outboundAccountLifetime?.isCurrent()) return submissionResult;
                     const acceptedOutboundAccountLifetime = readServerAccountScopeOwnerLifetime(outboundAccountLifetime);
+                    const clearSubmittedBrowserContext = () => {
+                        if (!browserContextStateForComposer || !browserContextComposerContext
+                            || !acceptedOutboundAccountLifetime.isCurrent()) return;
+                        for (const { attachmentId } of selectBrowserContextComposerAttachments(browserContextStateForComposer)) {
+                            browserContextComposerContext.onRemoveAttachment(attachmentId);
+                        }
+                    };
                     if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
                     if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
                     reportHomeUnanswered(false);
@@ -8497,6 +8504,7 @@ export function useSessionComposerController({
                                     },
                                     clearAcceptedSnapshot: (acceptedSnapshot) => {
                                         if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
+                                        clearSubmittedBrowserContext();
                                         const cleared = clearSubmittedDraft({
                                             repositoryFieldIds: sessionMessaging.kind !== 'post_update' && submittedPermissionMode !== null
                                                 ? ['extensions.happier.nextPromptPermissionModeV1'] : [],
@@ -8795,10 +8803,11 @@ export function useSessionComposerController({
                         let didClearTextAtOutboundHandoff = false;
                         let outboundHandoffLocalId: string | null = null;
                         let didRecordOutboundAccepted = false;
-                        const recordOutboundAccepted = (localId = outboundHandoffLocalId) => {
+                        const recordOutboundAccepted = (localId = outboundHandoffLocalId, includesBrowserContext = true) => {
                             if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
+                            if (includesBrowserContext) clearSubmittedBrowserContext();
                             redirectDelivered = Boolean(redirectTargets);
                             if (currentPermissionRedirectFailure) setPermissionRedirectFailure(null);
                             trackMessageSent();
@@ -9528,7 +9537,7 @@ export function useSessionComposerController({
                                         return { status: 'rejected' };
                                     }
                                     admissionHandoff.accept();
-                                    recordOutboundAccepted();
+                                    recordOutboundAccepted(outboundHandoffLocalId, false);
                                     if (shouldSendReviewComments) {
                                         clearSentReviewCommentDrafts();
                                     }
