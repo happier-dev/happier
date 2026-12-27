@@ -146,11 +146,14 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         return isCurrent() && currentRoster?.accountLifetime === accountLifetime && currentRoster.discussionId === discussionId
             ? currentRoster.roster : null;
     }, [accountLifetime, discussionId, isCurrent, refresh]);
+    const readDemandedRoster = React.useCallback(() => {
+        if (demand.current > 0 && !latestRead.current) void refresh();
+    }, [refresh]);
     const watchRoster = React.useCallback(() => {
         demand.current += 1;
-        if (demand.current === 1 && !latestRead.current) void refresh();
+        if (demand.current === 1) readDemandedRoster();
         return () => { demand.current -= 1; };
-    }, [refresh]);
+    }, [readDemandedRoster]);
     React.useEffect(() => {
         if (discussionId === null || !input.enabled || !accountLifetime?.isCurrent()) return;
         const abort = new AbortController();
@@ -167,6 +170,8 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                     setProjection(null);
                 }
             } });
+        // A retained panel can keep demand while this effect retires its read.
+        readDemandedRoster();
         return () => {
             watch.dispose();
             retirement.dispose();
@@ -174,7 +179,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             admitted.current = null;
             latestRead.current = null;
         };
-    }, [accountLifetime, discussionId, input.enabled, refresh]);
+    }, [accountLifetime, discussionId, input.enabled, readDemandedRoster, refresh]);
     const [result, setResult] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null;
         discussionId: string; operation: DiscussionParticipantManagementOperation; modelAttempt?: ModelAttempt }> | null>(null);
     const currentResult = result?.accountLifetime === accountLifetime && result.discussionId === discussionId && live && input.enabled ? result : null;

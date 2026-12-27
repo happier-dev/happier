@@ -420,6 +420,83 @@ it.each(['plain', 'e2ee'] as const)('names shared model Agents before their rost
     }
 });
 
+it('settles the roster after reopening a Discussion with its Agents panel through a membership change', async () => {
+    const { serverId, scope, fixture, client, roster } = await prepareDiscussionHome();
+    const discussionId = 'committed-thread';
+    const route = `/v1/discussions/${discussionId}`;
+    const sessionId = 'private-reviewer';
+    const content = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
+    expect((await client.create({ creationLocalId: 'roster-reopen', messageLocalId: 'root', title: 'Review',
+        content: content('Initial question') })).kind).toBe('succeeded');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const paneRef: { current?: ReturnType<typeof useAppPaneScope> } = {};
+    function PaneControls() { paneRef.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+    const frame = (surface: 'inbox' | 'discussion', active = true) => <InjectedAuthProvider credentials={null} authenticatedDisplay>
+        <AppPaneProvider><PaneControls />{surface === 'inbox' ? null : <DiscussionPaneHost discussionId={discussionId} scope={scope}
+            main={<DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }}
+                active={active} standaloneSurface />} />}</AppPaneProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(frame('discussion'));
+    const held = createDeferred<void>();
+    try {
+        await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
+        await act(async () => screen.root.findByType(DiscussionComposer).props.onSend(content('Please review this')));
+        await vi.waitFor(() => expect(fixture.messages).toHaveLength(2));
+        await screen.update(frame('inbox'));
+        await act(async () => paneRef.current!.openRight({ tabId: 'discussionAgents' }));
+
+        expect((await client.post({ discussionId, localId: 'review-answer', content: content('Here is my review') })).kind).toBe('succeeded');
+        const agentReply = fixture.messages.at(-1)!;
+        agentReply.producerV1 = DiscussionProducerV1Schema.parse({ v: 1, kind: 'agent', sessionId });
+        homes.answer(serverId, `GET ${route}`, { body: { discussion: {
+            ...fixture.stored()!.discussion, messageSeq: agentReply.seq, participantSessionIds: [sessionId],
+        } } });
+        homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { status: 404, body: { error: 'Session not found' } });
+        const updatedRoster = DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: [{
+            participant: { kind: 'model', participantSlotId: 'reviewer' },
+            display: { agentIdentity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            sessionId, answerPolicy: 'when_addressed', createdAt: 1,
+        }] });
+        let reads = 0;
+        homes.answer(serverId, `GET ${route}/participants`, { select: () => ++reads <= 2
+            ? { body: roster, respondAfter: held.promise } : { body: updatedRoster } });
+
+        await screen.update(frame('discussion'));
+        const byline = () => screen.findHostByTestId(`session-discussion-message-actor-${agentReply.id}`)?.props.children;
+        await vi.waitFor(() => {
+            expect(reads).toBe(1);
+            expect(byline()).toBe('Session participant');
+            expect(screen.findHostByTestId('discussion-agents-tab')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Checking who’s here…');
+        });
+        await act(async () => publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
+            { cursor: 9, kind: 'discussion', entityId: discussionId, changedAt: 9, hint: null },
+        ] }));
+        await vi.waitFor(() => expect(reads).toBe(2));
+
+        await screen.update(frame('discussion', false));
+        // The panel remains open, while its Discussion stops reading.
+        expect(screen.findHostByTestId('discussion-agents-tab')).not.toBeNull();
+        await act(async () => { held.resolve(); await held.promise; });
+        await flushHookEffects();
+        expect(reads).toBe(2);
+
+        await screen.update(frame('discussion'));
+        await vi.waitFor(() => {
+            expect(byline()).toBe('OpenCode');
+            const panel = screen.findByTestId('discussion-agents-tab');
+            expect(panel?.findAll(node => typeof node.props.children === 'string'
+                && node.props.children.split(' · ').includes('OpenCode')).length).toBeGreaterThan(0);
+        });
+        expect(reads).toBe(3);
+    } finally {
+        held.resolve();
+        await screen.unmount();
+    }
+});
+
 it.each(['header menu', 'Details switch'] as const)('reports a refused check-in save and keeps the previous value from the %s', async surface => {
     const { serverId, client } = await prepareDiscussionHome();
     const discussionId = 'committed-thread';
