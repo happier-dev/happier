@@ -55,8 +55,7 @@ describe('processOwnershipRuntime root observation boundary', () => {
         if (read.status !== 'ok') throw new Error('One ended process must not make the whole read fail');
         const owned = Object.fromEntries(read.rows.filter(row => row.pid !== process.pid).map(row => [row.pid, [row.owner, row.level]]));
         const living = { kind: 'session', sessionId: 'living' };
-        expect(owned).toEqual({ 30: [living, 'proven'], 31: [living, 'proven'], 33: [living, 'proven'],
-            40: [null, 'not_happier'], 41: [null, 'unknown'] });
+        expect(owned).toEqual({ 30: [living, 'proven'], 33: [living, 'proven'], 40: [null, 'not_happier'] });
     });
     it('requires current Environment read before native process disclosure and refuses raw controls without another census owner', async () => {
         const id = 'b'.repeat(64);

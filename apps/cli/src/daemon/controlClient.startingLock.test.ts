@@ -20,7 +20,7 @@ const lockPid = 999_999_998;
 // Procfs descriptors and native helper execution are OS boundaries. Classification,
 // the census, lock admission and zombie-state interpretation remain real.
 const lockHolderProcfs = vi.hoisted(() => (path: string): string | null => {
-  const read = /^\/proc\/999999998\/(cmdline|status|stat)$/u.exec(path)?.[1];
+  const read = /^\/proc\/999999998\/(cmdline|status|stat|cgroup)$/u.exec(path)?.[1];
   if (read === 'cmdline') {
     processBoundary.command = processBoundary.commands.shift() ?? '';
     return processBoundary.command.replaceAll(' ', '\0');
@@ -29,6 +29,7 @@ const lockHolderProcfs = vi.hoisted(() => (path: string): string | null => {
     const uid = process.getuid?.() ?? 1000;
     return `Uid:\t${uid}\t${uid}\t${uid}\t${uid}\n`;
   }
+  if (read === 'cgroup') return '0::/fixture.scope\n';
   if (read !== 'stat') return null;
   const state = processBoundary.commands[0] ? 'S' : processBoundary.runStates[0] ?? 'S';
   return `999999998 (node) ${state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 12345 22`;
