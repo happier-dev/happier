@@ -66,7 +66,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     onOpen: () => void;
     /** The Session page `onOpen` navigates to, offered to the workspace (open in tab/split, drag). */
     href?: string;
-    onMarkRead: () => Promise<void> | void;
+    onMarkRead: () => unknown;
     /** What plugins say about this Session (a watched PR) and their declared controls, under its line. */
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     invokePluginSessionControl?: InboxPluginSessionControlInvoker;

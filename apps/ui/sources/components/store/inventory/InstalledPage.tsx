@@ -9,7 +9,6 @@ import {
 import { capabilityStatusLabels } from '@/components/capabilities/status/capabilityStatusPresentation';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
-import type { SettingsColumnFilterField } from '@/components/settings/shell/useSettingsColumnFilter';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -47,7 +46,6 @@ import {
   inventoryMachineKey,
   inventoryKindWord,
   readInventoryMachineTarget,
-  type ManagedInventoryField,
 } from './inventoryRows';
 import {
   ManagedInventoryDirectory,
@@ -117,7 +115,7 @@ export function InstalledPage(props: Readonly<{ projectKey?: string | null }>): 
   const contributedKinds = useContributedStoreKinds(draft.filters);
   const localize = useProjectedPluginLocalizedTextResolver();
   const fields = React.useMemo<
-    Readonly<Record<ManagedInventoryField, SettingsColumnFilterField>>
+    React.ComponentProps<typeof FilteredManagedInventorySections>['fields']
   >(() => {
     const names = new Map<string, string>();
     const serverIdentityId = reach.scope

@@ -28,9 +28,10 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { Text } from '@/components/ui/text/Text';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import { formatWorkflowMachineEventTitle } from '@/components/workflows/events/workflowEventFacts';
-import { buildTriggerTarget, readTriggerThen, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerTarget, readTriggerThen, type NotificationSendTo, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -295,7 +296,8 @@ function MachineDownResponses(props: Readonly<{
     const channels = tell?.then?.kind === 'notifyMe' ? tell.then.channels : NO_CHANNELS;
     const channelOptions = useNotifyMeChannelOptions(channels.length > 0, lifetime).result;
     const channelNames = channelOptions?.kind === 'ready'
-        ? channelOptions.options.filter(option => channels.includes(option.value)).map(option => option.label).join(', ') : '';
+        ? channels.map(({ channelId, destination }) => formatNotificationSendTo(
+            channelOptions.options.find(option => option.value === channelId)?.label ?? channelId, destination)).join(', ') : '';
     const edit = (automation: SavedResponse | undefined, name: string, definition: WorkflowDefinitionV1 | null) => {
         if (automation) {
             router.push(resolveTriggerEditorHref({ serverId, automationId: automation.automationId, triggerId: automation.triggerId }) as never);
@@ -322,7 +324,7 @@ function MachineDownResponses(props: Readonly<{
         </ItemGroup>
     );
 }
-const NO_CHANNELS: readonly string[] = [];
+const NO_CHANNELS: readonly NotificationSendTo[] = [];
 
 function notifyDefinition(message: string): WorkflowDefinitionV1 | null {
     const target = buildTriggerTarget({ kind: 'notifyMe', message, title: '', channels: [] }, 'account');
