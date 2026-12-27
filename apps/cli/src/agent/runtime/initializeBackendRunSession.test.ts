@@ -1254,6 +1254,134 @@ describe('initializeBackendRunSession', () => {
     expect(events).toEqual(['persist', 'fallback', 'report-start', 'initialized', 'report-end'])
   })
 
+  it('does not block fresh terminal-started session initialization on daemon report retries', async () => {
+    const metadata = { terminal: { mode: 'tmux' }, startedBy: 'terminal' } as unknown as Metadata
+    const state = { controlledByUser: false } as AgentState
+    const session = createSessionStub()
+
+    const api = {
+      getOrCreateSession: async () => createSessionResponse('fresh-terminal-daemon-report', metadata, state),
+      sessionSyncClient: () => session,
+    }
+
+    const events: string[] = []
+    const daemonReportBlocked = createDeferred<void>()
+    const daemonReportFinished = createDeferred<void>()
+    let settled = false
+
+    const initializePromise = initializeBackendRunSession(
+      {
+        api,
+        sessionTag: 'tag-fresh-terminal-daemon-report',
+        metadata,
+        state,
+        uiLogPrefix: '[Pi]',
+        startupMetadataOverrides: {
+          permissionModeOverride: { mode: 'default', updatedAt: 100 },
+        },
+      },
+      {
+        setupOfflineReconnectionFn: () => ({
+          session,
+          reconnectionHandle: null,
+          isOffline: false,
+        }),
+        primeAgentStateForUiFn: () => {},
+        reportSessionToDaemonIfRunningFn: async () => {
+          events.push('report-start')
+          await daemonReportBlocked.promise
+          events.push('report-end')
+          daemonReportFinished.resolve()
+        },
+        persistTerminalAttachmentInfoIfNeededFn: async () => {
+          events.push('persist')
+        },
+        sendTerminalFallbackMessageIfNeededFn: () => {
+          events.push('fallback')
+        },
+      },
+    ).then((result) => {
+      settled = true
+      events.push('initialized')
+      return result
+    })
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(settled).toBe(true)
+    expect(events).toEqual(['report-start', 'persist', 'fallback', 'initialized'])
+
+    daemonReportBlocked.resolve()
+    await daemonReportFinished.promise
+    const result = await initializePromise
+
+    expect(result.reportedSessionId).toBe('fresh-terminal-daemon-report')
+    expect(events).toEqual(['report-start', 'persist', 'fallback', 'initialized', 'report-end'])
+  })
+
+  it('awaits daemon report before resolving fresh daemon-started session initialization', async () => {
+    const metadata = { terminal: { mode: 'tmux' }, startedBy: 'daemon' } as unknown as Metadata
+    const state = { controlledByUser: false } as AgentState
+    const session = createSessionStub()
+
+    const api = {
+      getOrCreateSession: async () => createSessionResponse('fresh-daemon-started-report', metadata, state),
+      sessionSyncClient: () => session,
+    }
+
+    const events: string[] = []
+    const daemonReportBlocked = createDeferred<void>()
+    let settled = false
+
+    const initializePromise = initializeBackendRunSession(
+      {
+        api,
+        sessionTag: 'tag-fresh-daemon-started-report',
+        metadata,
+        state,
+        uiLogPrefix: '[Pi]',
+        startupMetadataOverrides: {
+          permissionModeOverride: { mode: 'default', updatedAt: 100 },
+        },
+      },
+      {
+        setupOfflineReconnectionFn: () => ({
+          session,
+          reconnectionHandle: null,
+          isOffline: false,
+        }),
+        primeAgentStateForUiFn: () => {},
+        reportSessionToDaemonIfRunningFn: async () => {
+          events.push('report-start')
+          await daemonReportBlocked.promise
+          events.push('report-end')
+        },
+        persistTerminalAttachmentInfoIfNeededFn: async () => {
+          events.push('persist')
+        },
+        sendTerminalFallbackMessageIfNeededFn: () => {
+          events.push('fallback')
+        },
+      },
+    ).then((result) => {
+      settled = true
+      events.push('initialized')
+      return result
+    })
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+    expect(settled).toBe(false)
+    expect(events).toEqual(['report-start'])
+
+    daemonReportBlocked.resolve()
+    const result = await initializePromise
+
+    expect(settled).toBe(true)
+    expect(result.reportedSessionId).toBe('fresh-daemon-started-report')
+    expect(events).toEqual(['report-start', 'report-end', 'persist', 'fallback', 'initialized'])
+  })
+
   it('runs startup side effects after offline reconnection swaps in a real session', async () => {
     const metadata = { terminal: { mode: 'tmux' }, startedBy: 'terminal' } as unknown as Metadata
     const state = { controlledByUser: false } as AgentState

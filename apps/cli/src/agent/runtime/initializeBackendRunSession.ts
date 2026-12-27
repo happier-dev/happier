@@ -294,7 +294,9 @@ export async function initializeBackendRunSession(
     && (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId)
   const startDaemonReport = async (sessionId: string, metadata: Metadata, mode: DaemonReportMode): Promise<void> => {
     const reportPromise = (async () => {
-      await opts.waitForDaemonReportReadiness?.()
+      if (opts.waitForDaemonReportReadiness) {
+        await opts.waitForDaemonReportReadiness()
+      }
       await reportSessionToDaemonIfRunningFn(
         { sessionId, metadata },
         opts.onDaemonSessionReported
@@ -431,6 +433,10 @@ export async function initializeBackendRunSession(
 
   const reportedSessionId = response ? response.id : null
   let ranStartupSideEffects = false
+  const freshSessionDaemonReportMode: DaemonReportMode =
+    opts.waitForDaemonReportReadiness || metadata.startedBy === 'terminal'
+      ? 'background'
+      : 'await'
   const runStartupSideEffectsOnce = async (sessionToUse: ApiSessionClient, sessionId: string): Promise<void> => {
     if (ranStartupSideEffects) return
     ranStartupSideEffects = true
@@ -438,7 +444,7 @@ export async function initializeBackendRunSession(
       sessionToUse,
       sessionId,
       metadata,
-      opts.waitForDaemonReportReadiness ? 'background' : 'await',
+      freshSessionDaemonReportMode,
     )
   }
 

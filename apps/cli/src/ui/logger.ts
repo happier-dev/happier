@@ -564,6 +564,15 @@ class Logger {
     }
   }
 
+  /** Show a command warning, or retain it locally while the provider owns the console. */
+  commandWarning(message: string): void {
+    if (this.consoleMuteHolders.size === 0) {
+      writeConsoleLogBestEffort(message)
+      return
+    }
+    if (this.warnFileEnabled) this.appendFileLogLine(`[${this.localTimezoneTimestamp()}]`, `[WARN] ${message}`, [])
+  }
+
   /**
    * Synchronously drain buffered log lines to disk. Wired to exit/fatal handlers;
    * also useful in tests and right before intentional hard exits. Never throws.
@@ -631,7 +640,7 @@ class Logger {
     }
   }
 
-  private logToFile(prefix: string, message: string, ...args: unknown[]): void {
+  private appendFileLogLine(prefix: string, message: string, args: readonly unknown[]): void {
     const logLine = `${prefix} ${message} ${args.map(arg => {
       if (typeof arg === 'string') return arg
       if (arg instanceof Error) return arg.stack || arg.message
@@ -644,6 +653,10 @@ class Logger {
       }
     }).join(' ')}\n`
 
+    this.fileAppender.append(logLine)
+  }
+
+  private logToFile(prefix: string, message: string, ...args: unknown[]): void {
     // Send to remote server if configured
     if (this.dangerouslyUnencryptedServerLoggingUrl) {
       // Determine log level from prefix
@@ -658,7 +671,7 @@ class Logger {
     }
 
     // Buffered async append; flushed on a short interval and synchronously on exit.
-    this.fileAppender.append(logLine)
+    this.appendFileLogLine(prefix, message, args)
   }
 
   private handleFileWriteError(error: unknown): void {
