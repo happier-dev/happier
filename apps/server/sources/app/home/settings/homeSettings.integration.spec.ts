@@ -1,7 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AccountStatusV1, HomeRoleV1 } from "@happier-dev/protocol";
 
+import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
+import { enforceGitHubLoginEligibility } from "@/app/auth/providers/github/loginEligibility";
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
+import { encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -300,6 +303,57 @@ describe("Home settings owner", () => {
         const env = await readHomeConfigEnv({});
         expect(env.AUTH_SIGNUP_PROVIDERS).toBe("github");
         expect(env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE).toBe("plain");
+    });
+
+    it.each([
+        { stored: "eligible", member: false, allowed: false },
+        { stored: "ineligible", member: true, allowed: true },
+    ] as const)("asks GitHub again after the allowed organizations change (stored $stored)", async ({ stored, member, allowed }) => {
+        const owner = await createAccount("owner");
+        const accountId = await createAccount();
+        const membership = { AUTH_GITHUB_ALLOWED_ORGS: ["acme"], AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE: "oauth_user_token" };
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: membership } });
+        const identity = await db.accountIdentity.create({ data: {
+            accountId, provider: "github", providerUserId: accountId, providerLogin: "octocat", profile: {},
+            eligibilityStatus: stored, eligibilityCheckedAt: new Date(), eligibilityNextCheckAt: new Date(Date.now() + 86_400_000),
+        } });
+        await db.accountIdentity.update({ where: { id: identity.id }, data: {
+            token: encryptString(["user", accountId, "github", "token"], "member-token"),
+        } });
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (input: string | URL) => {
+            asked.push(String(input));
+            return new Response(null, { status: member ? 204 : 404 });
+        });
+        try {
+            const signIn = async () => {
+                const env = await readHomeConfigEnv({});
+                return (await enforceGitHubLoginEligibility({ accountId, env, policy: resolveAuthPolicyFromEnv(env) })).ok;
+            };
+            const save = (expectedRevision: number, values: Record<string, string | string[]>) =>
+                setHomeSettings({ actorAccountId: owner, write: { expectedRevision, values } });
+
+            expect(await save(1, { AUTH_GITHUB_ALLOWED_USERS: ["octocat"] })).toMatchObject({ status: "applied" });
+            expect(await signIn()).toBe(stored === "eligible");
+            expect(asked).toEqual([]);
+
+            expect(await save(2, { AUTH_GITHUB_ALLOWED_ORGS: ["globex"] })).toMatchObject({ status: "applied" });
+            expect(await signIn()).toBe(allowed);
+            expect(asked).toEqual([expect.stringContaining("/orgs/globex/")]);
+
+            expect(await save(3, { AUTH_GITHUB_ORG_MATCH: "all" })).toMatchObject({ status: "applied" });
+            expect(await signIn()).toBe(allowed);
+            expect(asked).toHaveLength(2);
+
+            // Without organizations nobody is asked about, so an earlier refusal must not stay behind.
+            await db.accountIdentity.update({ where: { id: identity.id }, data: { eligibilityStatus: "ineligible" } });
+            expect(await save(4, { AUTH_GITHUB_ALLOWED_ORGS: [] })).toMatchObject({ status: "applied" });
+            expect(await signIn()).toBe(true);
+            expect(await db.accountIdentity.findUnique({ where: { id: identity.id } })).toMatchObject({ eligibilityStatus: "unknown" });
+            expect(asked).toHaveLength(2);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it("applies stored restart values at the next start and ignores an out-of-bounds value or an unreadable secret with its reason", async () => {

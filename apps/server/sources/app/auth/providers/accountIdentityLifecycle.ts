@@ -513,6 +513,21 @@ export async function publishProviderLinkedIdentityChangesInTx(
     return accountIds;
 }
 
+/**
+ * GitHub's stored answers belong to the organizations it was asked about. After those change, each
+ * linked Account is asked about again at its next request; one refused before stays refused until then,
+ * unless no organization is required any more.
+ */
+export async function reopenGitHubOrganizationChecksInTx(tx: Tx, required: boolean): Promise<void> {
+    await tx.accountIdentity.updateMany({
+        where: { provider: 'github', ...(required ? { eligibilityStatus: 'eligible' } : {}) },
+        data: { eligibilityStatus: 'unknown', eligibilityReason: null },
+    });
+    await tx.accountIdentity.updateMany({
+        where: { provider: 'github' }, data: { eligibilityCheckedAt: null, eligibilityNextCheckAt: null },
+    });
+}
+
 export type IdentityRefresh = Pick<Prisma.AccountIdentityUncheckedUpdateInput,
     'providerLogin' | 'profile' | 'token' | 'scopes' | 'eligibilityStatus' | 'eligibilityReason' | 'eligibilityCheckedAt' | 'eligibilityNextCheckAt'>;
 

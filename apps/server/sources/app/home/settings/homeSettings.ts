@@ -9,7 +9,7 @@ import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue }
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import {
-    MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx,
+    MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx, reopenGitHubOrganizationChecksInTx,
 } from "@/app/auth/providers/accountIdentityLifecycle";
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -643,6 +643,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     await applyMtlsMapping?.();
+    if (changes.some(({ key }) => key === SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key || key === SERVER_CONFIG.AUTH_GITHUB_ORG_MATCH.key)) {
+        const organizations = values[SERVER_CONFIG.AUTH_GITHUB_ALLOWED_ORGS.key];
+        await reopenGitHubOrganizationChecksInTx(tx, Array.isArray(organizations) && organizations.length > 0);
+    }
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
     if (changes.some((change) => registry[change.key]?.section === "policies")) {
