@@ -47,8 +47,6 @@ export type SecretKeyEntryFormProps = Readonly<{
 }>;
 
 const DESCRIPTION_ID = 'restore-manual-secret-help';
-/** A typed character before the person asks to see the key: only its separators ever reach the page's text unasked. */
-const MASK = '•';
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -199,7 +197,6 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     }, [keyEmpty, onPrimaryChange, submitPending, submitTitle]);
     React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
-    const shown = revealed ? secretKey : secretKey.replace(/[^\s:-]/gu, MASK);
     const helpLine = error
         ? <StepFieldHelp testID="restore-manual-secret-error" nativeID={DESCRIPTION_ID} tone="error">{error}</StepFieldHelp>
         : props.description
@@ -218,7 +215,6 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             accessibilityLabel={t('connect.secretKeyInputLabel')}
             accessibilityDescribedBy={helpLine ? DESCRIPTION_ID : undefined}
             value={secretKey}
-            shown={shown}
             onChangeText={changeKey}
             onSubmitEditing={() => { void submit(); }}
             invalid={error !== null}

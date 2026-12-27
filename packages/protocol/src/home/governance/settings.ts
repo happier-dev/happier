@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { FeatureDecisionSchema } from '../../features/decision.js';
+import { normalizeVerifiedEmail } from '../../auth/verifiedEmail.js';
 
 /**
  * Home settings: the persisted, owner-editable values of the server configuration registry
@@ -209,7 +210,7 @@ export const HomeMailDeliveryReadinessV1Schema = lazyZodSchema(() => z.strictObj
 export type HomeMailDeliveryReadinessV1 = z.infer<typeof HomeMailDeliveryReadinessV1Schema>;
 
 export const HomeMailDeliveryTestInputV1Schema = lazyZodSchema(() => z.strictObject({
-  to: z.string().check(z.trim(), z.minLength(3), z.maxLength(320), z.email()),
+  to: z.string().check(z.trim(), z.refine((value) => normalizeVerifiedEmail(value) !== null)),
 }));
 
 export type HomeMailDeliveryTestInputV1 = z.infer<typeof HomeMailDeliveryTestInputV1Schema>;

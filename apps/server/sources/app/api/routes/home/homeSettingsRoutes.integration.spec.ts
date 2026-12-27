@@ -1286,11 +1286,11 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         expect(saved.statusCode).toBe(200);
         expect(saved.body).not.toContain(PASSWORD);
 
-        const test = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@home.test" });
+        const test = await post(app, "/v1/home/mail-delivery/test", owner.token, { to: "owner@bücher.test" });
         expect(test.statusCode).toBe(200);
         expect(test.json()).toEqual({ status: "sent" });
         expect(sent.map(({ password, ...message }) => ({ ...message, usedStoredPassword: password === PASSWORD })))
-            .toEqual([{ kind: "mail_delivery_test", to: "owner@home.test", usedStoredPassword: true, host: "smtp.home.test" }]);
+            .toEqual([{ kind: "mail_delivery_test", to: "owner@xn--bcher-kva.test", usedStoredPassword: true, host: "smtp.home.test" }]);
 
         const readiness = await post(app, "/v1/home/mail-delivery/get", admin.token, {});
         expect(readiness.json()).toMatchObject({ transportConfigured: true, passwordUnreadable: false });
