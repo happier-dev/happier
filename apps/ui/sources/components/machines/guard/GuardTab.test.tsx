@@ -526,6 +526,22 @@ describe('GuardTab', () => {
         expect(policyControl(screen, 'machine-guard-idle-after-select').props.selectedId).toBe('900000');
     });
 
+    it('shows the saved cleanup delay and lets a manager edit it in Ask mode', async () => {
+        const baseMetadata = machine().metadata;
+        if (!baseMetadata) throw new Error('Expected machine metadata fixture');
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { leftBehind: { mode: 'ask', graceMs: 3_600_000 } } });
+        const answer = createDeferred<unknown>();
+        const { screen } = await mount({ overrides: { metadata: { ...baseMetadata, resourcesPolicyV1: policy } }, rpc: method => {
+            if (method === RPC_METHODS.MACHINES_GUARD_GET) return createMachineGuardViewFixture({ ...VIEW, policy: policy.guard });
+            return method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET ? answer.promise : undefined;
+        } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-live')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-guard-grace-select')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineVitals.alerts.durations.hours', { hours: 1 }));
+        await act(async () => { policyControl(screen, 'machine-guard-grace-select').props.onSelect('600000'); });
+        expect(policyControl(screen, 'machine-guard-grace-select').props.selectedId).toBe('600000');
+    });
+
     it('says a saved rule the machine has not applied yet, instead of passing the setting off as what runs', async () => {
         const running = createMachineGuardViewFixture({ ...VIEW, policy: { ...VIEW.policy, idleSessions: { ...VIEW.policy.idleSessions, enabled: true } } });
         const { screen } = await mount({ rpc: method => method === RPC_METHODS.MACHINES_GUARD_GET ? running : undefined });

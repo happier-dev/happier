@@ -25,7 +25,7 @@ const awakeCopy = {
 
 /**
  * Left-behind processes (lab `rg` G1 / G4): Off · Ask · Automatic, saying what is running now while
- * off, and the grace after a session ends when automatic (R39).
+ * off, and the grace after a session ends in Ask and Automatic (R39).
  */
 export const LeftBehindSection = React.memo(function LeftBehindSection(props: Readonly<{
     machineName: string;
@@ -49,7 +49,7 @@ export const LeftBehindSection = React.memo(function LeftBehindSection(props: Re
                     { id: 'automatic', label: t('machineGuard.leftBehind.automatic') },
                 ]}
                 onChange={mode => save('leftBehind', { leftBehind: { mode } })} />
-            {rule.mode === 'automatic' ? (
+            {rule.mode !== 'off' ? (
                 <GuardSelectRow testID="machine-guard-grace" title={t('machineGuard.leftBehind.graceTitle')} subtitle={t('machineGuard.leftBehind.graceHelp')}
                     label={t('machineGuard.leftBehind.graceTitle')} value={rule.graceMs} format={formatGuardGrace} presets={LEFT_BEHIND_GRACE_PRESETS_MS}
                     custom={{ title: t('machineGuard.leftBehind.customGrace.title'), body: t('machineGuard.leftBehind.customGrace.body'),
