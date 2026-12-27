@@ -13,7 +13,7 @@ import { useRegistryItem } from '@/registries/useRegistryItem';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 
-import { readCrewOwnership } from './crewOwnerGroups';
+import { indexCrewStoreCopies, matchCrewStoreCopy } from './crewStoreCopy';
 import type { CrewSummary } from './crewEditorActions';
 
 type StarterCrew = Readonly<{ id: string; copy: PortableCrewV1 }>;
@@ -65,22 +65,12 @@ export function useCrewBrowse(input: Readonly<{
         .map(entry => ({ id: entry.id, copy: entry.definition.copy, pluginId: entry.pluginId,
             pluginName: resolveInstalledPluginText(entry.pluginId, 'displayName', packages?.[entry.pluginId]?.installedPackage?.displayName) })) : NO_PLUGIN_CREWS, [family, packages]);
     const listings = React.useMemo(() => {
-        const copiesByItem = new Map<string, CrewSummary[]>();
-        for (const entry of saved) {
-            const source = entry.storeCopy?.lineage.source;
-            if (!source || !readCrewOwnership(entry).yours) continue;
-            const key = JSON.stringify([source.sourceId, source.itemId]);
-            const copies = copiesByItem.get(key) ?? [];
-            copies.push(entry);
-            copiesByItem.set(key, copies);
-        }
+        const copiesByItem = indexCrewStoreCopies(saved);
         return store.items.flatMap(item => {
             if (item.kind !== 'crew' || !item.version) return [];
             const pointer: RegistryItemPointerV1 = { sourceId: item.sourceId, itemId: item.itemId, version: item.version };
-            const copies = copiesByItem.get(JSON.stringify([pointer.sourceId, pointer.itemId])) ?? [];
-            const currentCopy = copies.find(crew => crew.storeCopy && !newerCrewStoreVersion(crew.storeCopy.lineage.source, pointer.version));
-            return [{ item, pointer, copiedCrewId: currentCopy?.crewId ?? copies[0]?.crewId,
-                updateAvailable: !currentCopy && copies.length > 0 }];
+            const { copy, updateAvailable } = matchCrewStoreCopy(copiesByItem, pointer);
+            return [{ item, pointer, copiedCrewId: copy?.crewId, updateAvailable }];
         });
     }, [saved, store.items]);
     return { starters: BUNDLED_CREW_STARTERS, plugins, pluginPhase: pluginProjection.phase,

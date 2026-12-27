@@ -8,6 +8,10 @@ import { CommunityIndexEngagementV1Schema, isWave2CommunityArtifactKindV1, type 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PortableCrewContents } from '@/components/settings/crews/PortableCrewContents';
 import { useOpenCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
+import { crewRoute, crewSettingsHref } from '@/components/settings/crews/crewCollectionRoutes';
+import { crewStoreCopyActions, indexCrewStoreCopies, matchCrewStoreCopy } from '@/components/settings/crews/crewStoreCopy';
+import { useCrewChanges, useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { useRegistryItem } from '@/registries/useRegistryItem';
@@ -429,6 +433,10 @@ export function StoreCrewKindListing(props: RegistryListingProps) {
     const { reference, children } = props;
     const openRoute = useOpenStoreListingRoute(props);
     const openDraft = useOpenCrewDraft();
+    const crews = useScopedCrewActions(undefined, props.presented !== false);
+    const collection = useCrewCollection(crews.api, crews.ready);
+    useCrewChanges(crews, collection.refresh);
+    const copies = React.useMemo(() => indexCrewStoreCopies(collection.items), [collection.items]);
     const content = React.useMemo<StoreArtifactListingContent>(() => ({
         render: (item, recipient) => {
             const copy = openStoreCrewCopy(item.payload);
@@ -442,7 +450,30 @@ export function StoreCrewKindListing(props: RegistryListingProps) {
         },
     }), [openDraft]);
     return <StoreArtifactListing kind="crew" reference={reference} openRoute={openRoute} content={content}>
-        {state => children({ kind: 'crew', ...state })}
+        {state => {
+            const baseFooter = state.config.detailFooter;
+            const scope = crews.scope;
+            if (!baseFooter || !scope) return children({ kind: 'crew', ...state });
+            return children({ kind: 'crew', ...state, config: { ...state.config, detailFooter: item => {
+                const footer = baseFooter(item);
+                if (item.payload.kind !== 'crew') return footer;
+                const { sourceId, itemId } = item.summary;
+                const { copy, updateAvailable } = matchCrewStoreCopy(copies, { sourceId, itemId, version: item.payload.version });
+                if (!copy) return footer;
+                const { primary, other, hint } = crewStoreCopyActions(copy, updateAvailable, footer.primary,
+                    () => openRoute(crewSettingsHref(crewRoute(copy.crewId), scope.serverId)));
+                return {
+                    ...footer,
+                    primary,
+                    provenance: <Text variant="meta" style={styles.consequence}>{hint}</Text>,
+                    secondary: <>
+                        <RoundButton testID="store.crew.another" display="secondary" title={other.label}
+                            action={async () => { await other.onPress(); }} />
+                        {footer.secondary}
+                    </>,
+                };
+            } } });
+        }}
     </StoreArtifactListing>;
 }
 

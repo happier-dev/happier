@@ -24,6 +24,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import type { CrewSummary } from './crewEditorActions';
+import { crewStoreCopyActions } from './crewStoreCopy';
 import { crewCopyCounts, CrewCopyMark, PortableCrewContents } from './PortableCrewContents';
 import { preparePortableCrewDraft, type PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 import { useCrewBrowse, useCrewCatalogMachineId } from './useCrewBrowse';
@@ -123,16 +124,12 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
         const copied = row.kind === 'listing' ? saved.find(crew => crew.crewId === row.copiedCrewId) : undefined;
         const own = { label: t('crews.makeMyOwn'), onPress: () => makeOwn(row) };
         if (copied) {
-            const open = { label: t('crews.openNamed', { name: copied.name }), onPress: async () => {
+            const { primary, other, hint } = crewStoreCopyActions(copied, row.kind === 'listing' && row.updateAvailable, own, () => {
                 onClose();
                 onOpen(copied.crewId);
-                return null;
-            } };
-            // A later version leads with getting it; otherwise the copy the person already has does.
-            const newer = row.kind === 'listing' && row.updateAvailable;
-            const [primary, other] = newer ? [own, open] : [open, own];
+            });
             return {
-                provenance: <Text variant="meta" style={styles.quiet}>{t(newer ? 'crews.newerHint' : 'crews.alreadyYours')}</Text>,
+                provenance: <Text variant="meta" style={styles.quiet}>{hint}</Text>,
                 primary,
                 secondary: <RoundButton testID={`${TEST_ID}.another`} display="secondary" title={other.label}
                     action={async () => { await other.onPress(); }} />,

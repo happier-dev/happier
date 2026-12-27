@@ -2457,6 +2457,18 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     expect(writes()).toBe(before + 2);
     expect(recordedUses()).toHaveLength(1);
     await second.dialog.unmount();
+    await second.home.unmount();
+
+    const openedListing = vi.fn();
+    const listing = await renderScreen(<StoreListingBody reference={reference} presentation="pane"
+        onClose={() => {}} onOpen={openedListing} />);
+    await waitForHomeGovernance(() => expect(listing.findByTestId('store.crew:primary')).not.toBeNull());
+    await waitForHomeGovernance(() => expect(listing.getTextContent()).toContain('crews.alreadyYours'));
+    await listing.pressByTestIdAsync('store.crew:primary');
+    const { crewRoute, crewSettingsHref } = await import('@/components/settings/crews/crewCollectionRoutes');
+    expect(openedListing).toHaveBeenLastCalledWith(crewSettingsHref(crewRoute(copy.crewId), scope.serverId));
+    expect(listing.findByTestId('store.crew.another')).not.toBeNull();
+    await listing.unmount();
 
     // With an earlier copy, the same listing leads with the newer version and still opens the copy.
     const { CrewBrowseModal } = await import('@/components/settings/crews/openCrewBrowseModal');
@@ -2492,6 +2504,18 @@ it('browses the Store from the Crews home, opens a listing as a draft and opens 
     const updatedListing = { fetchedAt: 2, summary: updatedSummary, payload: latest.publication.payload };
     answer(`/v1/community-index/listings/${itemId}/versions`, { body: updatedListing });
     answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: updatedListing });
+
+    const newestListing = await renderScreen(<StoreListingBody reference={{ ...reference, version }} presentation="pane"
+        onClose={() => {}} onOpen={openedListing} />);
+    await waitForHomeGovernance(() => expect(newestListing.getTextContent()).toContain('crews.newerHint'));
+    await newestListing.pressByTestIdAsync('store.crew.another');
+    expect(openedListing).toHaveBeenLastCalledWith(crewSettingsHref(crewRoute(copy.crewId), scope.serverId));
+    await newestListing.pressByTestIdAsync('store.crew:primary');
+    await waitForHomeGovernance(() => expect(push).toHaveBeenLastCalledWith(expect.objectContaining({
+        pathname: '/settings/crews/new',
+    })));
+    expect(writes()).toBe(before + 2);
+    await newestListing.unmount();
 
     const observed = { update: null as ReturnType<typeof useCrewStoreUpdate> };
     const installedCopy = savedCopy.ok ? savedCopy.value.storeCopy : undefined;
