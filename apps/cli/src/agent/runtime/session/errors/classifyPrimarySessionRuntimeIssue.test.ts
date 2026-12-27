@@ -54,8 +54,8 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     } else {
       await expect(admission.catch((error: unknown) => classifyPrimarySessionRuntimeIssue({
         cause: 'session_error', startupPhase: 'client_start', error, occurredAt: 100,
-      }))).resolves.toMatchObject({ code: 'agent_startup_model_reconciliation_failed',
-        failureCause: { phase: 'client_start', failureReason: 'model_selection_invalid', code: 'native_model_not_selectable' } });
+      }))).resolves.toMatchObject({ code: 'provider_model_not_found',
+        failureCause: { failureReason: 'model_selection_invalid', code: 'provider_model_not_found' } });
     }
     expect(paths).toContain('/provider');
   });
