@@ -123,18 +123,18 @@ export async function readRegistryAppUpdateAuthorizationInTx(tx: Tx, binding: Ex
     };
 }
 
-/** Finite registry work keeps its admitted Environments; only their current Artifact membership is selected here. */
-export async function readAdmittedRegistryAppUpdateScopeInTx(tx: Tx,
-    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission']>,
-): Promise<Readonly<{ environmentIds: readonly string[]; artifactContents: readonly DeploymentContentReference[] }>> {
+/** Select the requested current Artifact reference within the signed finite Environment scope. */
+export async function readAdmittedRegistryAppUpdateArtifactInTx(tx: Tx,
+    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission']>, artifactId: string,
+): Promise<DeploymentContentReference | undefined> {
     const environmentIds = admission.environments.map(demand => demand.environmentId);
-    const artifactContents: DeploymentContentReference[] = [];
     for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
-        const environments = await tx.deploymentEnvironment.findMany({ where: { id: { in: [...ids] } },
-            select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } });
-        artifactContents.push(...environments.filter(hasDeploymentArtifactContentV1));
+        const reference = await tx.deploymentEnvironment.findFirst({
+            where: { id: { in: [...ids] }, contentArtifactId: artifactId },
+            select: { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+        });
+        if (reference?.contentArtifactId === artifactId) return { ...reference, contentArtifactId: artifactId };
     }
-    return { environmentIds, artifactContents };
 }
 
 /** A finite read spends its signed scope; these reads select content custody, not fresh permission. */

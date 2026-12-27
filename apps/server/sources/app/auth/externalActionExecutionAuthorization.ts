@@ -101,7 +101,7 @@ import { openDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentP
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
     deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readDeploymentDatabaseEnvironmentControllerInTx, readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateScopeInTx,
+import { readDeploymentDatabaseEnvironmentControllerInTx, readDeploymentReadAuthorizationInTx, readAdmittedRegistryAppUpdateArtifactInTx,
     readAdmittedDeploymentReadScopeInTx, readAdmittedProjectReadinessScopeInTx, readDeploymentTargetAuthorizationInTx } from '@/app/deployments/deploymentReadAuthorization';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
@@ -7030,13 +7030,11 @@ export async function verifyExternalActionDomainExecutionRequest(
             && isAccountActionHttpOperation('deployments.environments.get', proof)
             && await isAdmittedDeclaredDeploymentReadInScope(verified.binding, verified.effectActionId, proof)
             ? DeploymentEnvironmentGetInputV1Schema.parse(proof.routeInput).environmentId : undefined;
-        const current = environmentId ? undefined
-            : await readAdmittedRegistryAppUpdateScopeInTx(db, verified.binding.registryAppUpdateAdmission);
-        const artifact = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(proof.path);
-        const artifactContent = artifact === null ? undefined
-            : current?.artifactContents.find(reference => encodeURIComponent(reference.contentArtifactId) === artifact[1]);
-        const content = verified.effectActionId === verified.binding.actionId && isReadOnlyArtifactHttpPurpose(proof)
-            && (isAccountEncryptionCurrentnessHttpRead(proof) || artifactContent !== undefined);
+        const readsRootContent = verified.effectActionId === verified.binding.actionId;
+        const artifactId = readsRootContent ? readArtifactGetHttpPurpose(proof) : null;
+        const artifactContent = artifactId === null ? undefined
+            : await readAdmittedRegistryAppUpdateArtifactInTx(db, verified.binding.registryAppUpdateAdmission, artifactId);
+        const content = readsRootContent && (isAccountEncryptionCurrentnessHttpRead(proof) || artifactContent !== undefined);
         if (!isAdmittedRootRelay && !readsExecutionMachine && !environmentId && !content) return refuse('deployment_registry_purpose');
         if (environmentId) registryAppUpdateRead = { environmentId };
         if (content && artifactContent) deploymentChildArtifactRead = {

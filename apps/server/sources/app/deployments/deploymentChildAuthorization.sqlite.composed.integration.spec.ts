@@ -12846,7 +12846,27 @@ describe('deployment children retain their controller Action authority', () => {
                     effectActionId: actionId, target, installationId: f.controller.installationId, requestId: envelope.requestId,
                     method: 'GET', path, privateKey: f.controller.keys.secretKey }) });
         };
-        expect(await read(f.environment.contentArtifactId)).not.toBeNull();
+        const selectedRows: number[] = [];
+        const stopSelection = observeSqliteRequests({ after: ({ model, args }, result) => {
+            if (model === 'DeploymentEnvironment' && (args as { select?: { contentBodyVersion?: boolean } }).select?.contentBodyVersion) {
+                selectedRows.push(Array.isArray(result) ? result.length : result ? 1 : 0);
+            }
+        } });
+        try {
+            expect(await read(f.environment.contentArtifactId)).not.toBeNull();
+            expect(selectedRows).toEqual([1]);
+            selectedRows.length = 0;
+            const path = ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1;
+            const currentness = await verifyExternalActionDomainExecutionRequest({
+                authorizationToken: authorization.token, effectActionId: actionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+                method: 'GET', path, body: undefined,
+                machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                    effectActionId: actionId, target, installationId: f.controller.installationId, requestId: envelope.requestId,
+                    method: 'GET', path, privateKey: f.controller.keys.secretKey }),
+            });
+            expect(currentness).not.toBeNull();
+            expect(selectedRows).toEqual([]);
+        } finally { stopSelection(); }
         if (change === 'revision') await db.deploymentEnvironment.update({ where: { id: sibling.id },
             data: { revision: { increment: 1 } } });
         else await db.teamMembership.delete({ where: { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } } });
