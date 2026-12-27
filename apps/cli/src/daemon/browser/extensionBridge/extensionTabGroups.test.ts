@@ -283,6 +283,52 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('hears Cancel while a new tab is still being checked, and offers Hand back for it', async () => {
+    const ext = await connectExtension();
+    try {
+      const { get } = ext.mock.chrome.tabs;
+      let answerLookup!: () => void;
+      const lookup = new Promise<void>(resolve => { answerLookup = resolve; });
+      const readTab = get.getMockImplementation()!;
+      get.mockImplementationOnce(async tabId => { await lookup; return readTab(tabId); });
+      const opening = expect(ext.open()).rejects.toMatchObject({ code: 'user_revoked' });
+      await vi.waitFor(() => expect(get).toHaveBeenCalled());
+      const [tabId] = ext.mock.tabs.keys();
+      ext.mock.emitDebuggerDetach(tabId!, 'canceled_by_user');
+      answerLookup();
+      await opening;
+      expect(ext.controller.getAttachedTabs().size).toBe(0);
+      expect(ext.mock.tabs.has(tabId!)).toBe(true);
+      expect((await ext.popup()).notices[0]).toMatchObject({ actionLabel: 'Hand back', groupKey: 'surface-sess-auth' });
+      await expect(ext.mock.sendPopupMessage({ kind: 'popup_handback', groupKey: 'surface-sess-auth' })).resolves.toEqual({ ok: true });
+      expect([...ext.controller.getAttachedTabs().keys()]).toEqual([tabId]);
+    } finally { ext.dispose(); }
+  });
+
+  it.each([
+    ['open', 55], ['open', -1], ['attach', 55], ['attach', -1],
+  ] as const)('leaves a tab where the person moved it while it was being set up (%s, group %i)', async (kind, movedTo) => {
+    const ext = await connectExtension();
+    try {
+      const { mock } = ext;
+      if (kind === 'attach') mock.tabs.set(7, { id: 7, url: 'https://example.test/', title: 'Mine', groupId: 3, windowId: 1 });
+      mock.chrome.debugger.attach.mockImplementationOnce(async () => {
+        const [tabId] = mock.tabs.keys();
+        mock.tabs.get(tabId!)!.groupId = movedTo;
+        mock.emitTabUpdated(tabId!, { groupId: movedTo });
+      });
+      mock.emitNativeMessage(kind === 'open'
+        ? { kind: 'open_tab', requestId: 'setup', url: 'https://example.test/', sessionId: 's1' }
+        : { kind: 'attach_tab', requestId: 'setup', tabId: 7, sessionId: 's1' });
+      await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(
+        expect.objectContaining({ kind: 'bridge_reply', requestId: 'setup', ok: false, errorCode: 'debugger_detached' })));
+      expect([...mock.tabs.values()].map(tab => tab.groupId)).toEqual([movedTo]);
+      expect(mock.chrome.debugger.detach).toHaveBeenCalledTimes(1);
+      expect(ext.controller.getAttachedTabs().size).toBe(0);
+      expect((await ext.popup()).groups).toEqual([]);
+    } finally { ext.dispose(); }
+  });
+
   it('keeps a group listed while Cancel holds it paused, and hands back every tab of it', async () => {
     const ext = await connectExtension();
     try {

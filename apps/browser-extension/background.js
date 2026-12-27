@@ -599,27 +599,7 @@ export function createExtensionController(chromeApi) {
 
   async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
-    if (typeof groupId === 'number' && groupId >= 0 && typeof chromeApi.tabs?.get === 'function') {
-      let currentTab = null;
-      try {
-        currentTab = await chromeApi.tabs.get(tabId);
-      } catch {
-        currentTab = null;
-      }
-      const activeGroup = sessionGroups.get(ownerSessionId);
-      if (
-        !currentTab ||
-        currentTab.groupId !== groupId ||
-        (activeGroup && activeGroup.groupId !== groupId)
-      ) {
-        await Promise.resolve()
-          .then(() => chromeApi.debugger.detach({ tabId }))
-          .catch(() => {
-            // Already detached.
-          });
-        throw new Error('Tab left its Happier session group during debugger attach.');
-      }
-    }
+    // Recorded before anything else is awaited: from here on Chrome can report Cancel or a move for this tab.
     const targetId = `tab-${tabId}`;
     const sessionId = `ext-tab-${tabId}`;
     const attachmentId = crypto.randomUUID();
@@ -638,7 +618,16 @@ export function createExtensionController(chromeApi) {
     attachedTabs.set(tabId, record);
     syncKeepaliveAlarm();
     try {
-      await Promise.all([
+      if (typeof groupId === 'number' && groupId >= 0 && typeof chromeApi.tabs?.get === 'function') {
+        const currentTab = await chromeApi.tabs.get(tabId).catch(() => null);
+        const activeGroup = sessionGroups.get(ownerSessionId);
+        if (!currentTab || (activeGroup && activeGroup.groupId !== groupId)) {
+          throw new Error('Tab left its Happier session group during debugger attach.');
+        }
+        // The person moved it, possibly before the attachment was recorded: it stays where they put it.
+        if (currentTab.groupId !== groupId) await detachTabRecord(tabId, { reason: 'group_exit', closeIfMine: false });
+      }
+      if (attachedTabs.get(tabId) === record) await Promise.all([
         Promise.resolve()
           .then(() => chromeApi.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }))
           .catch(() => {
@@ -675,8 +664,9 @@ export function createExtensionController(chromeApi) {
 
   function pruneEmptySessionGroup(ownerSessionId, hadExistingGroup) {
     if (hadExistingGroup) return;
-    for (const attached of attachedTabs.values()) {
-      if (attached.ownerSessionId === ownerSessionId) return;
+    // A paused tab keeps its group, or its Hand back would have nowhere to show.
+    for (const member of [...attachedTabs.values(), ...pausedTabs.values()]) {
+      if (member.ownerSessionId === ownerSessionId) return;
     }
     sessionGroups.delete(ownerSessionId);
   }
