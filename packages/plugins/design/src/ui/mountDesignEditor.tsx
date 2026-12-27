@@ -38,7 +38,7 @@ import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
 import { DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema, encodeDesignRepoActionMedia, type DesignRepoRef, type DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
-import { isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions,
+import { designCommentPerson, isDesignLinkReviewParent, projectDesignDiscussionMessage, projectDesignDiscussionRead, projectDesignLinkReview, readDesignCanvasDiscussions,
   type DesignLinkReviewComment, type DesignLinkReviewLink, type DesignLinkReviewParent } from '../actions/designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { PERSONAL_DESIGN_LIBRARY_TITLE, type DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
@@ -780,12 +780,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function loadMoreDiscussions() { void loadDiscussions(); }
 
-  async function readPeople(discussionId: string): Promise<ReadonlyMap<string, string>> {
+  async function readPeople(discussionId: string) {
     const { accountActors = [] } = DiscussionParticipantsListResponseV1Schema.parse(
       await input.executeAction('discussion.participants.list', { discussionId }, { signal: observationSignal }));
     return new Map(accountActors.flatMap(actor => {
       const label = classifyAccountActorLabelV1(actor, false);
-      return label.kind === 'profile' ? [[actor.accountId, label.label] as const] : [];
+      const avatarUrl = actor.profile?.avatarUrl;
+      return label.kind === 'profile'
+        ? [[actor.accountId, designCommentPerson({ name: label.label, ...(avatarUrl ? { avatarUrl } : {}) })] as const] : [];
     }));
   }
 

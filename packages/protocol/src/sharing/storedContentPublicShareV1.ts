@@ -230,13 +230,14 @@ export const PublicShareReviewCommentV1Schema = lazyZodSchema(() => z.strictObje
 }));
 /** Who wrote a review comment, decided by the server from the guest and reply-target hashes. */
 export const PublicShareReviewAuthorV1Schema = lazyZodSchema(() => z.enum(['guest', 'owner']));
+const PublicShareGuestActorIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 export const PublicShareReviewGuestCommentsV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOpenV1Schema, {
-  guestActorId: z.optional(z.string().check(z.minLength(1))),
+  guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
     reactions: z.optional(z.array(PublicShareGuestReactionV1Schema)),
     author: z.optional(PublicShareReviewAuthorV1Schema),
     /** The guest's reaction identity on this link, so a reaction reads as the name its author signed with. */
-    guestActorId: z.optional(z.string().check(z.minLength(1))),
+    guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
   })),
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
 }));
@@ -248,6 +249,7 @@ export const PublicShareReviewOwnerCommentsV1Schema = lazyZodSchema(() => z.stri
   nextBeforeSeq: z.nullable(z.number().check(z.int(), z.positive())),
   comments: z.array(z.extend(PublicShareReviewCommentV1Schema, {
     email: z.optional(PublicShareReviewEmailV1Schema), hidden: z.boolean(), author: PublicShareReviewAuthorV1Schema,
+    guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
   })),
 }));
 export const PublicShareReviewDiscussionHistoryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -264,6 +266,7 @@ export const PublicShareReviewOwnerOpenedCommentsV1Schema = lazyZodSchema(() => 
     createdAt: z.number().check(z.nonnegative(), z.int()),
     hidden: z.boolean(),
     author: PublicShareReviewAuthorV1Schema,
+    guestActorId: z.optional(PublicShareGuestActorIdV1Schema),
     content: z.nullable(z.lazy(() => DiscussionTextMessageContentV1Schema)),
     email: z.optional(z.string().check(z.minLength(1))),
     reactions: z.optional(z.array(z.extend(OpenedMessageReactionV1Schema, { mine: z.boolean() }))),

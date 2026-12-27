@@ -188,6 +188,8 @@ export type DesignCommentThread = Readonly<{
     reviewNote?: string;
     /** Guest review on the Work's preview link rather than a Work Discussion. */
     source?: 'link';
+    /** Guests of this preview link, keyed by their link-scoped reaction identity. */
+    people?: DesignReactionPeople;
     /** Home Discussion admitted by the owner review read. */
     reactionDiscussionId?: string;
     /** No pin on the current canvas: its layer is gone (`earlier`) or its content could not be read. */
@@ -208,8 +210,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     reopenThread?: (threadId: string) => Promise<void>;
     viewerAccountId?: string | null;
     changeReaction?: (threadId: string, messageId: string, change: DesignReactionChange) => Promise<void>;
-    /** Names of the people in one Work Discussion by Account id, for who reacted. */
-    readPeople?: (threadId: string) => Promise<ReadonlyMap<string, string>>;
+    /** The admitted people in one Work Discussion by Account id, for who reacted. */
+    readPeople?: (threadId: string) => Promise<DesignReactionPeople>;
     loadMore?: () => void;
     /** Every open comment has been read, guests' included, so their number can be named. */
     counted?: boolean;
@@ -386,26 +388,37 @@ function DesignPostedGif({ expression: { providerId, vendorId, label, attributio
     return <span>{state.label}{state.kind === 'unavailable' ? say('plugins.design.ui.gifUnavailable', ' · GIF unavailable') : ''}</span>;
 }
 
-const NO_PEOPLE: ReadonlyMap<string, string> = new Map();
+type DesignReactionPerson = Omit<DesignCommentAuthor, 'agent'>;
+export type DesignReactionPeople = ReadonlyMap<string, DesignReactionPerson>;
+const NO_PEOPLE: DesignReactionPeople = new Map();
 
 /** Who a reaction is from: you first, then the people we can name, then how many others. */
-function designReactors(actorIds: readonly string[], viewerAccountId: string | null, people: ReadonlyMap<string, string>): string {
-    const names = actorIds.flatMap(id => id === viewerAccountId ? [] : people.get(id) ?? []);
-    if (viewerAccountId !== null && actorIds.includes(viewerAccountId)) names.unshift(say('plugins.design.ui.you', 'You'));
-    const others = actorIds.length - names.length;
-    if (others) names.push(names.length ? sayCount(others, ['plugins.design.ui.1Other', '1 other'], ['plugins.design.ui.others', '{count} others']) : sayCount(others, ['plugins.design.ui.1Person', '1 person'], ['plugins.design.ui.people', '{count} people']));
-    return names.length > 1 ? say('plugins.design.ui.and', '{list} and {last}', { list: names.slice(0, -1).join(', '), last: names.at(-1)! }) : names[0] ?? '';
+function designReactors(actorIds: readonly string[], viewerAccountId: string | null, people: DesignReactionPeople) {
+    const named = actorIds.flatMap(id => {
+        const person = people.get(id);
+        return id !== viewerAccountId && person ? [{ id, person, name: person.name }] : [];
+    });
+    const mine = viewerAccountId !== null && actorIds.includes(viewerAccountId);
+    const you = mine ? say('plugins.design.ui.you', 'You') : null;
+    const others = actorIds.length - named.length - Number(mine);
+    const rest = others === 0 ? null : mine || named.length
+        ? sayCount(others, ['plugins.design.ui.1Other', '1 other'], ['plugins.design.ui.others', '{count} others'])
+        : sayCount(others, ['plugins.design.ui.1Person', '1 person'], ['plugins.design.ui.people', '{count} people']);
+    const names = [...(you ? [you] : []), ...named.map(({ name }) => name), ...(rest ? [rest] : [])];
+    const label = names.length > 1 ? say('plugins.design.ui.and', '{list} and {last}', { list: names.slice(0, -1).join(', '), last: names.at(-1)! }) : names[0] ?? '';
+    return { named, you, rest, label };
 }
 
 function DesignCommentReactions({ reactions, viewerAccountId, people, expressionHost, changeReaction, pickReaction }: {
     reactions: readonly DesignCommentReaction[];
     viewerAccountId: string | null;
-    people: ReadonlyMap<string, string>;
+    people: DesignReactionPeople;
     expressionHost?: DesignCommentExpressionHost;
     changeReaction?: (change: DesignReactionChange) => Promise<void>;
     pickReaction?: () => Promise<DesignCommentExpressionPick | undefined>;
 }) {
     const pills = summarizeMessageReactions(reactions, viewerAccountId, null);
+    const roster = pills.map(pill => ({ ...pill, people: designReactors(pill.actorIds, viewerAccountId, people) }));
     const [pending, setPending] = useState(false);
     const run = async (operation: () => Promise<void>) => {
         setPending(true);
@@ -415,19 +428,27 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
     if (!pills.length && !changeReaction) return null;
     const toggle = (reaction: (typeof pills)[number]['reaction']) =>
         changeReaction!(resolveMessageReactionToggle(pills, reaction).change);
-    const whoReacted = pills.length ? <ul className="who-reacted" aria-label={say('plugins.design.ui.whoReacted', 'Who reacted')}>{pills.map(({ key, reaction, actorIds }) => <li key={key}>
+    const whoReacted = pills.length ? <ul className="who-reacted" aria-label={say('plugins.design.ui.whoReacted', 'Who reacted')}>{roster.map(({ key, reaction, people: { named, you, rest } }) => <li key={key}>
         <span>{reaction.kind === 'unicode' ? reaction.emoji
             : <DesignCommentPartView part={{ text: formatExpressionFallbackV1(reaction), expression: reaction }} expressionHost={expressionHost} />}</span>
-        {designReactors(actorIds, viewerAccountId, people)}
+        <ul className="people">
+            {you ? <li>{you}</li> : null}
+            {named.map(({ id, person, name }) => <li key={id}>
+                <span className="dce-av sm" style={{ background: person.color }} aria-hidden="true">
+                    <DesignFace avatarUrl={person.avatarUrl} initials={person.initials} />
+                </span>
+                <span>{name}</span>
+            </li>)}
+            {rest ? <li>{rest}</li> : null}
+        </ul>
     </li>)}</ul> : null;
     return (
         <div className="reactions" role="list" aria-label={say('plugins.design.ui.reactions', 'Reactions')}>
-            {pills.map(({ key, reaction, count, mine, actorIds }) => {
+            {roster.map(({ key, reaction, count, mine, people: { label: who } }) => {
                 const label = reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
                 const summary = `${label}, ${sayCount(count, ['plugins.design.ui.1Reaction', '1 reaction'], ['plugins.design.ui.reactions2', '{count} reactions'])}${mine ? say('plugins.design.ui.includingYours', ', including yours') : ''}`;
                 const expression = reaction.kind === 'unicode' ? label
                     : <DesignCommentPartView part={{ text: label, expression: reaction }} expressionHost={expressionHost} />;
-                const who = designReactors(actorIds, viewerAccountId, people);
                 if (changeReaction) {
                     return <div key={key} role="listitem" aria-label={summary}><button type="button" className={mine ? 'mine' : undefined}
                         aria-pressed={mine} aria-label={mine ? say('plugins.design.ui.removeReaction', 'Remove reaction {reaction}, {count}', { reaction: label, count }) : say('plugins.design.ui.addReaction', 'Add reaction {reaction}, {count}', { reaction: label, count })} title={who}
@@ -538,17 +559,18 @@ export function DesignCommentPopover(props: {
     useEffect(() => {
         return threadId ? openThread?.(threadId) : undefined;
     }, [threadId, openThread]);
-    // Names are read only for a thread somebody else reacted in; a failed read leaves them as a number.
+    // The existing participant read supplies profiles for the active thread when somebody else reacts.
     const readPeople = props.thread && props.thread.source !== 'link' ? discussionDemand?.readPeople : undefined;
-    const [people, setPeople] = useState(NO_PEOPLE);
-    const unnamed = [...new Set((props.thread?.messages ?? []).flatMap(message => (message.reactions ?? []).map(reaction => reaction.actorId)))]
-        .filter(id => id !== discussionDemand?.viewerAccountId && !people.has(id)).sort().join();
+    const [loadedPeople, setLoadedPeople] = useState<Readonly<{ threadId: string; people: DesignReactionPeople }>>();
+    const people = props.thread?.people ?? (loadedPeople?.threadId === threadId ? loadedPeople?.people : undefined) ?? NO_PEOPLE;
+    const otherReactors = [...new Set((props.thread?.messages ?? []).flatMap(message => (message.reactions ?? []).map(reaction => reaction.actorId)))]
+        .filter(id => id !== discussionDemand?.viewerAccountId).sort().join();
     useEffect(() => {
-        if (!threadId || !readPeople || !unnamed) return;
+        if (!threadId || !readPeople || !otherReactors) return;
         let open = true;
-        void readPeople(threadId).then(next => { if (open) setPeople(next); }, () => {});
+        void readPeople(threadId).then(next => { if (open) setLoadedPeople({ threadId, people: next }); }, () => {});
         return () => { open = false; };
-    }, [threadId, readPeople, unnamed]);
+    }, [threadId, readPeople, otherReactors]);
     const [value, setValue] = useState<DesignCommentDraft>({ text: '', expressions: [] });
     const latestDraft = useRef(value);
     const [itemEncryptionMode, setItemEncryptionMode] = useState(props.itemEncryptionMode);
@@ -1177,6 +1199,8 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-react .quick .more{color:var(--dce-text2)}
 .dce-react .who-reacted{display:grid;gap:6px;margin:4px 0 0;padding:8px 8px 6px;border-top:1px solid var(--dce-divider);list-style:none;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
 .dce-react .who-reacted li{display:flex;gap:8px}
+.dce-react .who-reacted .people{display:grid;gap:4px;padding:0;list-style:none}
+.dce-react .who-reacted .people li{align-items:center}
 /* A picture can come without a size of its own (SVG), which leaves a sticker's button empty. */
 .dce-expr-img{display:block;width:72px;height:72px;object-fit:contain}
 .dce-expr-img.emoji{display:inline-block;width:1.4em;height:1.4em;vertical-align:-.3em}

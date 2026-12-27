@@ -525,13 +525,19 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 expect.objectContaining({ actorId: 'owner', author: 'owner', mine: false }),
             ]));
 
-            // Owner review-comments projection includes both reactions with mine: true only for owner
+            // The owner projection includes the guest identity and marks only the owner's reaction as theirs.
+            const ownerCommentsUrl = `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}`;
             const ownerComments = await app.inject({
-                method: 'GET',
-                url: `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}`,
-                headers: { 'x-test-user-id': owner.id },
+                method: 'GET', url: ownerCommentsUrl, headers: { 'x-test-user-id': owner.id },
             });
             expect(ownerComments.statusCode, ownerComments.body).toBe(200);
+            expect(ownerComments.json().comments[0]).toMatchObject({ id: commentId, guestActorId: guestAActorId });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const refusedComments = await app.inject({
+                method: 'GET', url: ownerCommentsUrl, headers: { 'x-test-user-id': outsider.id },
+            });
+            expect(refusedComments.statusCode, refusedComments.body).toBe(403);
+            expect(refusedComments.json()).not.toHaveProperty('comments');
             expect(ownerComments.json().comments[0].reactions).toEqual(expect.arrayContaining([
                 expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
                 expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
@@ -551,7 +557,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
             });
             expect(exactOwnerComment.statusCode, exactOwnerComment.body).toBe(200);
             expect(exactOwnerComment.json()).toMatchObject({
-                nextBeforeSeq: null, comments: [{ id: commentId, reactions: expect.arrayContaining([
+                nextBeforeSeq: null, comments: [{ id: commentId, guestActorId: guestAActorId, reactions: expect.arrayContaining([
                     expect.objectContaining({ actorId: guestAActorId, equalityToken: thumbsUpToken, mine: false }),
                     expect.objectContaining({ actorId: owner.id, equalityToken: ownerToken, mine: true }),
                 ]) }],

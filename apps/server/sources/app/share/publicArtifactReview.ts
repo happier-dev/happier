@@ -327,6 +327,8 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
         orderBy: { seq: 'desc' }, take: page.limit + 1,
     }) : [];
     const selected = rows.slice(0, page.limit);
+    const guestHashes = selected.flatMap(row => row.publicReviewGuestHash ?? []);
+    const guestActorIds = guestHashes.length ? await readPublicShareGuestGrantIdsInTx(tx, share.id, guestHashes) : undefined;
     const targetIds = selected.map(row => row.id);
     let accountFactsByTarget: Awaited<ReturnType<typeof readMessageReactionsForTargetsInTx>> = new Map();
     let guestFactsByTarget: Awaited<ReturnType<typeof readPublicShareGuestReactionsForTargetsInTx>> = new Map();
@@ -338,6 +340,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
         comments: selected.map(row => {
             const comment = projectReviewComment(row);
             const email = PublicShareReviewEmailV1Schema.safeParse(row.publicReviewEmail);
+            const guestActorId = row.publicReviewGuestHash ? guestActorIds?.get(row.publicReviewGuestHash) : undefined;
             return {
                 ...comment,
                 ...projectPublicShareReviewReactions({
@@ -348,6 +351,7 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
                 }),
                 hidden: row.publicReviewHidden,
                 author: reviewCommentAuthor(row),
+                ...(guestActorId ? { guestActorId } : {}),
                 ...(email.success ? { email: email.data } : {}),
             };
         }),

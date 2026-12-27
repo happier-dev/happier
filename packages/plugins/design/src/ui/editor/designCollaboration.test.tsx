@@ -77,7 +77,7 @@ describe('Design collaboration', () => {
                 reactions: [{ actorId: 'mira', equalityToken: 'reaction-one', reaction: { kind: 'unicode', emoji: '👍' } }] }],
         };
         const editor = await mount({ work, chrome, comments: [thread], initialSelection: null },
-            { viewerAccountId: 'viewer', openThread: () => undefined, readPeople: async () => new Map([['mira', 'Mira']]) });
+            { viewerAccountId: 'viewer', openThread: () => undefined, readPeople: async () => new Map([['mira', { name: 'Mira', initials: 'M', color: '#888' }]]) });
         onTestFinished(editor.unmount);
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         const who = editor.button('Who reacted');

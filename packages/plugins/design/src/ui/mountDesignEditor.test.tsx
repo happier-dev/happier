@@ -1901,7 +1901,7 @@ describe('hosted Design editor mounted observation', () => {
             if (id === 'discussion.participants.list') return {
                 discussionId, ownerAccountId: 'designer', access: 'owner', grants: [], participants: [],
                 accountActors: [{ v: 1, accountId: 'reviewer', accessibility: 'current',
-                    profile: { name: 'Mika Tanaka', firstName: null, lastName: null, username: 'mika', avatarUrl: null } }],
+                    profile: { name: 'Mika Tanaka', firstName: null, lastName: null, username: 'mika', avatarUrl: 'https://example.test/mika.png' } }],
             };
             throw new Error(id);
         });
@@ -1957,7 +1957,9 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('[aria-label="Add reaction 👍, 1"]')?.textContent).toBe('👍');
         expect(host.querySelector<HTMLButtonElement>('[aria-label="Add reaction 👍, 1"]')?.title).toBe('Mika Tanaka');
         await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add reaction"]')!.click());
-        expect(host.querySelector('[aria-label="Who reacted"] li')?.textContent).toBe('👍Mika Tanaka');
+        const signedRoster = host.querySelector('[aria-label="Who reacted"] li');
+        expect(signedRoster?.textContent).toContain('Mika Tanaka');
+        expect(signedRoster?.querySelector('img')?.getAttribute('src')).toBe('https://example.test/mika.png');
         expect(resolvePackAsset).toHaveBeenCalledWith(packReaction, false);
         expect(host.querySelector('[aria-label="Add reaction :celebrate:, 1"] img')?.getAttribute('alt')).toBe(':celebrate:');
     });
@@ -1972,13 +1974,13 @@ describe('hosted Design editor mounted observation', () => {
         const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
         const approval = { kind: 'unicode', emoji: '👍' } as const;
-        const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', email: 'jules@example.test', content: { v: 1,
+        const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', guestActorId: 'guest:jules', email: 'jules@example.test', content: { v: 1,
             parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } },
             reactions: [
                 { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
-        const otherGuest = { ...guest, id: 'c2', createdAt: 2, content: { ...guest.content,
+        const otherGuest = { ...guest, id: 'c2', guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } } };
         let comments: unknown[] = [];
         let reviewDiscussionId = initialDiscussionId;
@@ -2094,6 +2096,13 @@ describe('hosted Design editor mounted observation', () => {
         const removeGuestCommentReaction = host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Remove reaction 👍, 2"]');
         expect(removeGuestCommentReaction).toBeInstanceOf(HTMLButtonElement);
         expect(removeGuestCommentReaction?.getAttribute('aria-pressed')).toBe('true');
+        const addLinkReaction = host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add reaction"]')!;
+        await act(async () => addLinkReaction.click());
+        const guestRoster = host.querySelector('.dce-thread [aria-label="Who reacted"]');
+        expect(guestRoster?.textContent).toContain('Jules Roche');
+        expect(guestRoster?.textContent).not.toContain('Another guest');
+        expect([...guestRoster!.querySelectorAll('.dce-av')].map(face => face.textContent)).toContain('JR');
+        await act(async () => addLinkReaction.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
         await act(async () => removeGuestCommentReaction?.click());
         expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId: 'review', messageId: 'c1', change: {
             operation: 'remove', equalityToken: 'B'.repeat(42) + 'A',

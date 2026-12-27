@@ -12,7 +12,7 @@ import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import type { DesignCommentPart, DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import type { DesignCommentAuthor, DesignCommentPart, DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -56,6 +56,11 @@ export function projectDesignCommentParts(parts: readonly DiscussionMessagePartV
     });
 }
 
+export function designCommentPerson(person: Pick<DesignCommentAuthor, 'name' | 'avatarUrl' | 'relation'>): Omit<DesignCommentAuthor, 'agent'> {
+    return { ...person, initials: person.name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
+        color: 'var(--dce-accent)' };
+}
+
 export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1, selfAccountId?: string | null) {
     const content = row.content;
     const text = content && ('parts' in content ? content : content.kind === 'canvas_node_comment' ? content.content : null);
@@ -74,8 +79,7 @@ export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1, s
     return { row, name, comment: {
         id: row.id, text: body, ...(parts.length ? { parts } : {}),
         ...(row.reactions?.length ? { reactions: row.reactions } : {}),
-        author: { ...author, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
-            color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
+        author: { ...designCommentPerson(author), agent: row.producerV1?.kind === 'agent' },
         at: formatDesignTime(row.createdAt),
     }, proposal: projectedProposal };
 }
@@ -216,6 +220,7 @@ export type DesignLinkReviewComment = Readonly<{
     createdAt: number;
     hidden: boolean;
     author: 'guest' | 'owner';
+    guestActorId?: string;
     email?: string;
     reactions?: readonly DesignCommentReaction[];
     content: Readonly<{
@@ -245,6 +250,12 @@ export function projectDesignLinkReview(
     reactionDiscussionId?: string,
 ): DesignCommentThread[] {
     const byId = new Map(comments.map(comment => [comment.id, comment]));
+    const guestPeople = new Map<string, Omit<DesignCommentAuthor, 'agent'>>();
+    for (const comment of comments) {
+        const { guestActorId, content } = comment;
+        if (comment.author !== 'guest' || !guestActorId || !content?.publicReview || guestPeople.has(guestActorId)) continue;
+        guestPeople.set(guestActorId, designCommentPerson({ name: content.publicReview.name, relation: GUEST_RELATION }));
+    }
     const rootOf = (comment: DesignLinkReviewComment) => {
         if (!comment.replyTo || !byId.has(comment.replyTo)) return comment;
         let current = comment;
@@ -274,6 +285,7 @@ export function projectDesignLinkReview(
             where: pinned && frame ? `${frameTitle} › ${designLayerName(frame, pin!.nodeId)}` : frameTitle,
             resolved: false,
             source: 'link' as const,
+            ...(guestPeople.size ? { people: guestPeople } : {}),
             startedAt: messages[0]!.createdAt,
             ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
             ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
@@ -287,8 +299,7 @@ export function projectDesignLinkReview(
                 return {
                     id: message.id, text, ...(parts.length ? { parts } : {}), hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
                     ...(message.reactions?.length ? { reactions: message.reactions } : {}),
-                    author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
-                        color: 'var(--dce-accent)', agent: false, relation: owner ? 'Owner' : GUEST_RELATION },
+                    author: { ...designCommentPerson({ name, relation: owner ? 'Owner' : GUEST_RELATION }), agent: false },
                     at: formatDesignTime(message.createdAt),
                 };
             }),

@@ -541,6 +541,11 @@ unpublished 0.3 direct cut. Existing guest links and Discussions still use
 their stored keys, and current owner readers accept retained `plain` and
 `encrypted` email. There is no migration.
 
+The preview owner review response can include the guest’s link-scoped reaction
+identity on each guest comment. Studio uses it to match a reaction to the name
+provided in an opened guest comment. Serve this field with matching Home or
+Cloud, protocol host and Studio versions under the unpublished 0.3 direct cut.
+
 Design’s preview publication Action saves Home content, then refreshes the
 captured Cloud share through the closed `artifact.public_link.update` input.
 The connected Directory read returns encrypted preview body content only on
