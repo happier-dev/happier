@@ -11,7 +11,7 @@ import type { Credentials } from '@/persistence';
 await import('@/api/api');
 await import('./testkit/startMemoryWorker');
 
-type SessionsPageArgs = Readonly<{ activeOnly?: boolean; archivedOnly?: boolean; cursor?: string; limit?: number }>;
+type SessionsPageArgs = Readonly<{ activeOnly?: boolean; archivedOnly?: boolean; includePinned?: boolean; cursor?: string; limit?: number }>;
 
 const CREDENTIALS: Credentials = {
   token: 't',
@@ -207,6 +207,30 @@ describe('memoryWorker archived eligibility and derived-index removal', () => {
       expect(worker.getWorkerStatus()).toMatchObject({ state: 'idle', currentPhase: null });
     });
     worker.stop();
+  });
+
+  it.each(['last_30_days', 'new_only'] as const)('reaches the next eligible page despite old pins under %s', async backfillPolicy => {
+    const now = Date.now();
+    const first = sessionRow('eligible-first', { createdAt: now - 1_000, meaningfulActivityAt: now - 1_000 });
+    const second = sessionRow('eligible-second', { createdAt: now - 2_000, meaningfulActivityAt: now - 2_000 });
+    const old = sessionRow('old-pin', { meaningfulActivityAt: 1_000 });
+    mockSessionsHttp(({ archivedOnly, cursor, includePinned }) => {
+      if (archivedOnly) return { sessions: [], nextCursor: null, hasNext: false };
+      if (cursor === 'next') return { sessions: [second], nextCursor: null, hasNext: false };
+      // Home prepends pins in pin order, dedupes the ordinary rows and retains
+      // the ordinary cursor. For New only, the first ordinary row is itself pinned.
+      const sessions = includePinned === false ? [first] : backfillPolicy === 'new_only' ? [first, old] : [old, first];
+      return { sessions, nextCursor: 'next', hasNext: true };
+    });
+    const worker = await startWorker({
+      backfillPolicy, enabledAtMs: now - 3_000, worker: { sessionListPageLimit: 1 },
+    });
+
+    await worker.ensureUpToDate();
+
+    expect(worker.getWorkerStatus().sessionProgress?.map(row => row.sessionId)).toEqual(
+      expect.arrayContaining(['eligible-first', 'eligible-second']),
+    );
   });
 
   it('reports a background indexing failure instead of remaining indexing', async () => {

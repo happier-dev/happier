@@ -369,10 +369,8 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
         });
         scopeSignal.throwIfAborted();
         await collectEligible(page.sessions);
-        // The first active page may prepend pinned rows ahead of its
-        // meaningful-activity ordering. Its final row still belongs to the
-        // ordered page used to derive nextCursor, so only that row can prove
-        // this inventory has crossed the enablement boundary.
+        // Only the end of the activity-ordered page proves the inventory has
+        // crossed the enablement boundary.
         const finalOrderedRow = page.sessions.at(-1);
         const crossedEnablementBoundary = enabledAtMs > 0
           && finalOrderedRow !== undefined

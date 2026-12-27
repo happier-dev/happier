@@ -357,7 +357,7 @@ export async function createMemoryIndexer(params: Readonly<{
     return await fetchSessionsPage({
       token: params.credentials.token,
       ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
-      ...(args.scope === 'archived' ? { archivedOnly: true } : { activeOnly: false }),
+      ...(args.scope === 'archived' ? { archivedOnly: true } : { activeOnly: false, includePinned: false }),
       limit: args.limit,
       ...(args.signal ? { signal: args.signal } : {}),
     });
