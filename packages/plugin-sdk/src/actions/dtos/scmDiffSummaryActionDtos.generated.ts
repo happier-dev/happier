@@ -231,6 +231,7 @@ export type ScmDiffSummaryActionResultById = {
             updatedAtMs: number;
             sessionId?: string | undefined;
             title?: string | undefined;
+            reviewScopeId?: string | undefined;
         }[];
         count: number;
         bytes: number;

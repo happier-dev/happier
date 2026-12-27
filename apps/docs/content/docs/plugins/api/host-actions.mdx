@@ -3084,7 +3084,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Capture browser semantic snapshot** — Capture a semantic accessibility snapshot of the browser view.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
@@ -20601,6 +20601,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `connectedServices` (json): Connected services
 - `connectedServicesByBackendTargetKey` (json): Connected services by backend target key
 - `modelSelection` (json): Model selection
+- `sessionConfigOptionOverrides` (json): Session config option overrides
 - `teamCredentialSessionBindingConsent` (json): Team credential session binding consent
 
 ## `review.walkthrough`

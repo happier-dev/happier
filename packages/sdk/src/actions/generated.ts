@@ -114,7 +114,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.automation.scroll",
   "browser.automation.secret.fill",
   "browser.automation.select",
-  "browser.automation.semanticSnapshot",
   "browser.automation.setValue",
   "browser.automation.tap",
   "browser.automation.type",
