@@ -352,6 +352,15 @@ export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.stric
   && new Set(value.requestIds).size === value.requestIds.length
   && new Set(value.requests.map(request => request.requestId)).size === value.requests.length
   && value.requests.every(request => value.requestIds.includes(request.requestId)), { message: 'Permission occurrence identities must match request ids' })));
+
+/** Attention without the request identities needed to answer the Run. */
+export const ExecutionRunAttentionKindsSchema = lazyZodSchema(() => z.array(z.enum(['permission', 'user_action'])).check(z.maxLength(2)));
+
+export function projectExecutionRunAttentionKinds(attention: z.infer<typeof ExecutionRunPermissionAttentionSchema> | undefined): z.infer<typeof ExecutionRunAttentionKindsSchema> | undefined {
+  if (!attention) return undefined;
+  if (attention.kind === 'user_action_required') return ['user_action'];
+  return attention.questionRequestIds ? ['permission', 'user_action'] : ['permission'];
+}
 const ExecutionRunUsageLimitRecoverySchema = lazyZodSchema(() => z.strictObject({
   ...z.pick(SessionUsageLimitRecoveryV1Schema, { status: true, resetAtMs: true, nextCheckAtMs: true }).shape,
   reason: z.enum(['usage_limit', 'rate_limit', 'capacity', 'temporary_throttle']),

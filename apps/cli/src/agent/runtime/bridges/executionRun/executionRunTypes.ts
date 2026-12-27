@@ -388,6 +388,8 @@ export type ExecutionRunState = Readonly<{
   resumeHandle?: ExecutionRunResumeHandle | null;
   /** Permission-store projection for the retained content-free Follow frontier; never resume authority. */
   attention?: ExecutionRunPublicState['attention'];
+  /** Last public turn observation for the computer's Run list. Controller reads own live readiness. */
+  turnInFlight?: ExecutionRunPublicState['turnInFlight'];
   voiceAgentConfig?: Readonly<{
     profileId?: string | null;
     chatModelId: string;

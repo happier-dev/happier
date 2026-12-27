@@ -30,7 +30,7 @@ import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
-import { readExecutionRunAgentActivityStatus, resolveAgentActivityStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
@@ -804,12 +804,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const setupServerId = explicitServerId ?? session?.serverId ?? pendingScopeServerId;
     const setupWait = useRunSetupWait(state.status === 'loaded' ? state.run : null, setupServerId);
     // The setup notice names the question; the Run status names who it waits for.
-    const attention = setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action']) : runAttention;
+    const attention = setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action'])
+        : props.sessionId === null ? undefined : runAttention;
     const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
     const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
     const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
-    const runStatus = state.status === 'loaded' ? resolveAgentActivityStatusPresentation(
-        readExecutionRunAgentActivityStatus(state.run.status), isExecutionRunActive(state.run), machineReachable, setupWait, attention).label : null;
+    const runStatus = state.status === 'loaded'
+        ? resolveExecutionRunStatusPresentation(state.run, machineReachable, setupWait, attention).label : null;
     const runAnnouncement = stopFailure?.message ?? interactionError ?? (runStatus === null
         ? ''
         : t('executionRuns.details.labels.statusValue', { value: runStatus }));

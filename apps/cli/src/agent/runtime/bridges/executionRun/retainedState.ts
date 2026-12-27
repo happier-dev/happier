@@ -83,6 +83,7 @@ const RetainedRunStateSchema = z.strictObject({
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   ownedVendorSessionId: z.optional(z.string().check(z.minLength(1))),
   attention: z.optional(ExecutionRunPermissionAttentionSchema),
+  turnInFlight: ExecutionRunPublicStateSchema.shape.turnInFlight,
   startContentOmissions: ExecutionRunPublicStateSchema.shape.startContentOmissions,
   error: z.optional(z.strictObject(ExecutionRunErrorSchema.shape)),
   summary: z.optional(z.string()), structuredMeta: z.optional(z.pipe(z.strictObject({ kind: z.string(), payload: z.unknown() }), z.transform((value) => ({ kind: value.kind, payload: value.payload })))),

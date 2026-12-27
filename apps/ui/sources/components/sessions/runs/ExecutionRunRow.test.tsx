@@ -76,11 +76,19 @@ describe('ExecutionRunRow', () => {
         standardCleanup();
     });
 
-    it('says a failed Run\'s typed cause in its row instead of only its process facts', async () => {
+    it('shows a computer Run waiting for approval after a turn has started', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, turnInFlight: true, attentionKinds: ['permission'] }} />);
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.attention.permission');
+        standardCleanup();
+    });
+
+    it('says a failed Run\'s typed cause and reset time instead of only its process facts', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed', error: { code: 'usage_limit', runtimeIssueV1: {
-            v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'usage_limit', source: 'usage_limit',
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt: Date.now(), code: 'usage_limit', source: 'usage_limit',
+            usageLimit: { v: 1, resetAtMs: Date.now() + 60 * 60 * 1000, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' },
             sanitizedPreview: 'Codex usage limit reached' } } }} subtitle="PID 123" />);
         expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.title');
+        expect(screen.getTextContent()).toContain('usage.board.plans.capacityResets');
         expect(screen.getTextContent()).not.toContain('PID 123');
         standardCleanup();
     });

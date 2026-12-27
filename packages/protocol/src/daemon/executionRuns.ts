@@ -9,7 +9,7 @@ import { RequesterWorkAttributionV1Schema } from '../machines/requesterWorkAttri
 import { ExecutionRunClassSchema, ExecutionRunIntentSchema, ExecutionRunIoModeSchema, ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { ExecutionRunDisplaySchema, ExecutionRunLaunchOriginSchema, normalizeLegacyExecutionRunBackendTargetInput, ExecutionRunResumeHandleSchema } from '../execution/runs/startRequest.js';
 import { ExecutionRunRequestedConfigurationSchema, ExecutionRunResolvedSelectionSchema } from '../execution/runs/requestedConfiguration.js';
-import { ExecutionRunStatusSchema } from '../execution/runs/responseSchemas.js';
+import { ExecutionRunAttentionKindsSchema, ExecutionRunSessionUpdateStateSchema, ExecutionRunStatusSchema } from '../execution/runs/responseSchemas.js';
 import {
   BackendTargetRefV2Schema,
   BackendTargetSourceKindV2Schema,
@@ -624,6 +624,9 @@ export const DaemonExecutionRunProcessInfoSchema = lazyZodSchema(() => z.looseOb
 export type DaemonExecutionRunProcessInfo = z.infer<typeof DaemonExecutionRunProcessInfoSchema>;
 
 const DaemonExecutionRunEntrySchemaCore = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(DaemonExecutionRunMarkerSchemaCore, {
+  turnInFlight: ExecutionRunSessionUpdateStateSchema.shape.turnInFlight,
+  attentionKinds: z.optional(ExecutionRunAttentionKindsSchema),
+  error: ExecutionRunSessionUpdateStateSchema.shape.error,
   process: z.optional(DaemonExecutionRunProcessInfoSchema),
 })));
 export const DaemonExecutionRunEntrySchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeLegacyExecutionRunBackendTargetInput), DaemonExecutionRunEntrySchemaCore));

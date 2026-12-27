@@ -3,12 +3,9 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { isExecutionRunActive, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import {
-    readExecutionRunAgentActivityStatus,
-    resolveAgentActivityStatusPresentation,
-} from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { WORK_STATUS_PILL_VARIANT } from '@/components/work/status/resolveWorkStatusTone';
+import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
+import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { Text } from '@/components/ui/text/Text';
@@ -30,9 +27,8 @@ export type ExecutionRunRowRun =
     Pick<ExecutionRunPublicState, 'runId' | 'intent' | 'status' | 'display'>
     /** A Session's Run and a daemon marker name their Agent in different forms; the label owners read both. */
     & Readonly<{ backendTarget: BackendTargetRefV2Input }>
-    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor'>>
-    /** A daemon marker records only its failure code. */
-    & Readonly<{ errorCode?: string }>
+    & Partial<Pick<ExecutionRunPublicState, 'error' | 'waitingFor' | 'attention'>>
+    & Pick<DaemonExecutionRunEntry, 'attentionKinds'>
     & Partial<Pick<ExecutionRunPublicState, 'startedAtMs' | 'finishedAtMs' | 'runClass' | 'turnInFlight' | 'resolvedSelection' | 'requestedConfiguration'>>;
 
 function ExecutionRunScopedSubtitle(props: Readonly<{
@@ -78,16 +74,15 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     // A failed Run says its typed cause (the shared presenter's one line) instead of its process facts, first on
     // its line: a phone row ellipsizes what follows, so the cause stays visible.
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
-    const failure = run.status !== 'failed' ? null
-        : presentExecutionRunFailureSummary(run.error ?? (run.errorCode ? { code: run.errorCode } : null), backendLabel)?.summary ?? null;
+    const presentedFailure = run.status === 'failed' ? presentExecutionRunFailureSummary(run.error, backendLabel) : null;
+    const failure = presentedFailure ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ') : null;
     const subtitle = failure ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const agentMarkId = resolveExecutionRunAgentMarkId(run.backendTarget, theme);
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).
-    const activityStatus = readExecutionRunAgentActivityStatus(run.status);
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
     const setupWait = useRunSetupWait(run, props.serverId);
-    const status = resolveAgentActivityStatusPresentation(activityStatus, isExecutionRunActive(run),
-        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait).workStatus;
+    const status = resolveExecutionRunStatusPresentation(run,
+        presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable', setupWait);
     const display = run.display && typeof run.display === 'object' ? run.display as { title?: unknown; participantLabel?: unknown } : null;
     const participantLabel = typeof display?.participantLabel === 'string' ? display.participantLabel.trim() : '';
     const givenTitle = typeof display?.title === 'string' ? display.title.trim() : '';
@@ -123,9 +118,9 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
                     <StatusPill
                         testID="execution-run-row-status"
-                        variant={WORK_STATUS_PILL_VARIANT[status.tone]}
-                        label={status.word}
-                        labelVariant={setupWait ? 'phrase' : 'micro'}
+                        variant={status.variant}
+                        label={status.label}
+                        labelVariant={setupWait || status.attention ? 'phrase' : 'micro'}
                         hideDot
                     />
                     {props.rightAccessory ?? null}

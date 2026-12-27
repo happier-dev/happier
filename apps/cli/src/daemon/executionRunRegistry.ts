@@ -6,7 +6,8 @@ import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFil
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonExecutionRunMarkerPersistenceReadSchema, DaemonExecutionRunMarkerOwnerWriteSchema, DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
-import type { DaemonExecutionRunMarker, DaemonExecutionRunMarkerPersistenceRead, DaemonExecutionRunMarkerOwnerWrite } from '@happier-dev/protocol';
+import type { DaemonExecutionRunEntry, DaemonExecutionRunMarker, DaemonExecutionRunMarkerPersistenceRead, DaemonExecutionRunMarkerOwnerWrite } from '@happier-dev/protocol';
+import { ExecutionRunSessionUpdateStateSchema, projectExecutionRunAttentionKinds } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -1443,6 +1444,23 @@ export async function listExecutionRunMarkers(scope?: Readonly<
           ? scope.homeServerIdentityId : null);
   }) : markers;
   return visibleMarkers.map(projectExecutionRunMarkerForPublication);
+}
+
+/** Enrich only the admitted rows whose current work or failure the person can see. */
+export async function listExecutionRunEntries(scope?: Parameters<typeof listExecutionRunMarkers>[0]): Promise<DaemonExecutionRunEntry[]> {
+  const markers = await listExecutionRunMarkers(scope);
+  let storage: Promise<DeviceLocalSecretStorage> | undefined;
+  const getStorage = () => (storage ??= readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile }));
+  return Promise.all(markers.map(async marker => {
+    if (marker.status !== 'running' && marker.status !== 'failed') return marker;
+    const record = await readRetainedExecutionRunRecordWithStorage(marker.runId, getStorage).catch(() => null);
+    if (record?.ownerPid !== marker.pid || record.state.status !== marker.status) return marker;
+    if (marker.status === 'failed') {
+      const error = ExecutionRunSessionUpdateStateSchema.shape.error.parse(record.state.error);
+      return error ? { ...marker, error } : marker;
+    }
+    return { ...marker, turnInFlight: record.state.turnInFlight, attentionKinds: projectExecutionRunAttentionKinds(record.state.attention) };
+  }));
 }
 
 export async function readExecutionRunMarker(runId: string): Promise<ExecutionRunMarker | null> {

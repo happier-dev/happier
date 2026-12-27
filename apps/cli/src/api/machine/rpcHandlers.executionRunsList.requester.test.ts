@@ -1,8 +1,11 @@
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { reloadConfiguration } from '@/configuration';
+import { withClaudeEngine } from '@/testkit/engines/claude';
+import { startRun } from '@/testkit/engines/host';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { writeExecutionRunMarker } from '@/daemon/executionRunRegistry';
@@ -37,7 +40,7 @@ describe('DAEMON_EXECUTION_RUNS_LIST requester scope', () => {
     homeDir = null;
   });
 
-  it('gives an Agent working for a guest on the owner’s Machine only the guest’s Runs', async () => {
+  async function registerRunList() {
     homeDir = await createTempDir('happier-rpc-runs-list-requester-', tmpdir());
     envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' });
     reloadConfiguration();
@@ -53,7 +56,11 @@ describe('DAEMON_EXECUTION_RUNS_LIST requester scope', () => {
       },
       deps: { currentMachineId: MACHINE, currentServerId: HOME, resolveHostHomeServerIdentityId: async () => HOME },
     });
-    const list = registered.get(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)!;
+    return registered.get(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)!;
+  }
+
+  it('gives an Agent working for a guest on the owner’s Machine only the guest’s Runs', async () => {
+    const list = await registerRunList();
     // Each Account has its own Run on the same Machine, so a fallback to the Machine owner shows the wrong one.
     await writeRun('run-owner', OWNER);
     await writeRun('run-guest', GUEST);
@@ -67,4 +74,48 @@ describe('DAEMON_EXECUTION_RUNS_LIST requester scope', () => {
     expect(await runIds({ machineAdmission: { ...guestAdmission.machineAdmission, actorAccountId: 'someone-else',
       installationId: 'installation-someone-else' } })).toEqual([]);
   });
+
+  it.each(['idle', 'approval', 'limit', 'exit'] as const)('lists the Run as seen on its page when it reaches %s', async situation => {
+    const list = await registerRunList();
+    await withClaudeEngine(async engine => {
+      const { vendor } = engine;
+      if (situation === 'exit') vendor.loseNextAnswer();
+      const run = await startRun(engine, 'one');
+      try {
+        await vi.waitFor(() => expect(vendor.prompts).not.toHaveLength(0));
+        if (situation === 'approval') {
+          void vendor.askForTool({ name: 'Bash', input: { command: 'touch a' } }).catch(() => {});
+          await vi.waitFor(() => expect(run.readRun()?.attention?.kind).toBe('permission_required'));
+        } else {
+          if (situation === 'limit') await vendor.hitUsageLimit();
+          if (situation === 'idle') {
+            await vendor.say('Answer');
+            await vendor.finishTurn();
+          }
+          await run.outcome();
+        }
+        const page = run.readRun()!;
+        await vi.waitFor(async () => {
+          const entry = DaemonExecutionRunListResponseSchema.parse(await list({})).runs.find(row => row.runId === page.runId);
+          expect(entry?.status).toBe(page.status);
+          if (situation === 'idle') {
+            expect(page.turnInFlight).toBe(false);
+            expect(entry?.turnInFlight).toBe(false);
+          } else if (situation === 'approval') {
+            expect(entry?.attentionKinds).toEqual(['permission']);
+          } else {
+            const issue = page.error?.runtimeIssueV1;
+            expect(issue?.source).toBe(situation === 'limit' ? 'usage_limit' : 'agent_process_exit');
+            expect(entry?.error).toMatchObject({ runtimeIssueV1: { source: issue?.source } });
+            if (situation === 'limit') {
+              expect(issue?.usageLimit?.resetAtMs).toEqual(expect.any(Number));
+              expect(entry?.error).toMatchObject({ runtimeIssueV1: { usageLimit: { resetAtMs: issue?.usageLimit?.resetAtMs } } });
+            }
+          }
+        });
+      } finally {
+        await run.dispose();
+      }
+    });
+  }, 20_000);
 });

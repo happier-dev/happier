@@ -1,6 +1,6 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { projectExecutionRunAttentionKinds, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
 import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -81,8 +81,7 @@ export function reviewRoundReviewerWaitingLabel(
   const attention = reviewer.outcome === 'running' ? reviewer.run?.attention : undefined;
   if (!attention) return reviewer.outcome === 'running' && reviewer.waitsForApproval
     ? resolveSessionAgentActivityAttention(['permission'])?.label ?? null : null;
-  return resolveSessionAgentActivityAttention(attention.kind === 'user_action_required' ? ['user_action']
-    : attention.questionRequestIds ? ['permission', 'user_action'] : ['permission'])?.label ?? null;
+  return resolveSessionAgentActivityAttention(projectExecutionRunAttentionKinds(attention) ?? [])?.label ?? null;
 }
 
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */

@@ -1,5 +1,5 @@
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { isExecutionRunActive, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import * as React from 'react';
@@ -8,9 +8,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { formatRunDiscussionOriginLabel } from '@/components/sessions/agents/presentation/useSessionAgentRowOriginLabels';
 import {
-    readExecutionRunAgentActivityStatus,
     type RunSetupWait,
-    resolveAgentActivityStatusPresentation,
+    resolveExecutionRunStatusPresentation,
     type SessionAgentActivityAttentionPresentation,
 } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
@@ -144,8 +143,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     /** Hands the finished result to the lead Session (⋯ → Send to …). */
     sendToSession?: Readonly<{ sessionTitle: string; onSend: (resultText: string) => void }> | null;
     /**
-     * What the Run is waiting on a person for, from the roster's canonical attention (the only owner
-     * that observes pending prompts). Replaces the status while present — the agent is not working.
+     * The viewer-scoped attention for a Session Run. Detached Runs use their own public attention.
      */
     attention?: SessionAgentActivityAttentionPresentation | null;
     /** The Run has not begun: its setup question waits for this person or somebody else. */
@@ -153,10 +151,8 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
-    const status = readExecutionRunAgentActivityStatus(props.run.status);
-    const attention = props.attention ?? null;
-    const running = isExecutionRunActive(props.run);
-    const statusPresentation = resolveAgentActivityStatusPresentation(status, running, props.machineReachable, props.setupWait, attention);
+    const statusPresentation = resolveExecutionRunStatusPresentation(props.run, props.machineReachable, props.setupWait, props.attention);
+    const { attention, running } = statusPresentation;
     const agentId = resolveAgentId(props.run);
     const originLabel = resolveLaunchOriginLabel(props.run, props.hostSessionId ?? null, props.originTitle ?? null);
     const modelId = readExecutionRunModelId(props.run);
@@ -174,7 +170,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
     // duration made from it would be presented as though it were a fact (D-8).
     const startedAtMs = typeof props.run.startedAtMs === 'number' && props.run.startedAtMs > 0 ? props.run.startedAtMs : null;
     const finishedAtMs = typeof props.run.finishedAtMs === 'number' && props.run.finishedAtMs > 0 ? props.run.finishedAtMs : null;
-    const tookSeconds = status !== 'running' && startedAtMs !== null && finishedAtMs !== null && finishedAtMs >= startedAtMs
+    const tookSeconds = props.run.status !== 'running' && startedAtMs !== null && finishedAtMs !== null && finishedAtMs >= startedAtMs
         ? Math.round((finishedAtMs - startedAtMs) / 1000)
         : null;
 

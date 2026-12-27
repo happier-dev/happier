@@ -2776,8 +2776,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const runtimeId = run.retentionPolicy === 'resumable' ? readBackendResumableRuntimeId(controller ?? null, run.resumeHandle) : null;
     const ownedVendorSessionId = controller?.kind === 'backend' ? controller.backend.readOwnedVendorSessionId?.() : null;
     const inputTurns = this.projectInputTurns(run, controller);
+    const turnInFlight = run.status !== 'running' ? undefined
+      : controller?.kind === 'backend' ? readBackendExecutionRunTurnInFlight(controller)
+      : controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined;
     return {
       ...run, ...(ownedVendorSessionId ? { ownedVendorSessionId } : {}), attention: this.readRunAttention(run, controller), ...(inputTurns ? { inputTurns } : {}),
+      turnInFlight,
       ...(runtimeId ? { resumeHandle: { kind: 'provider_session.v1' as const, backendTarget: readBackendTargetRefV2(run.backendTarget), providerSessionId: runtimeId } } : {}),
     };
   }

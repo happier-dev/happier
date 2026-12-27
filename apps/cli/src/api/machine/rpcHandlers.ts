@@ -21,8 +21,7 @@ import {
 } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
-import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
-import { listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
+import { listExecutionRunEntries, listExecutionRunMarkersForRehydration } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import { readProcessCensus } from '@/processes/census/processCensus';
@@ -1155,16 +1154,16 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     const serverId = params.deps?.currentServerId ?? configuration.activeServerId;
     // The registry filters private attribution before publishing marker fields.
     // Only the authenticated receiving admission establishes the requester.
-    const markers = await listExecutionRunMarkers(admission?.role === 'use' ? {
+    const entries = await listExecutionRunEntries(admission?.role === 'use' ? {
       requester: { serverId, accountId: admission.actorAccountId, machineId: admission.machineId,
         installationId: admission.installationId },
       homeServerIdentityId: await (params.deps?.resolveHostHomeServerIdentityId?.()
         ?? resolveServerProfileHomeIdentityId(serverId)),
     } : undefined);
 
-    const isRunningMarker = (marker: (typeof markers)[number]): boolean =>
+    const isRunningMarker = (marker: DaemonExecutionRunEntry): boolean =>
       marker.status === 'running' && typeof marker.finishedAtMs !== 'number';
-    const runningPids = [...new Set(markers.filter(isRunningMarker).map((marker) => marker.pid))];
+    const runningPids = [...new Set(entries.filter(isRunningMarker).map((marker) => marker.pid))];
     let processIndex = new Map<number, DaemonExecutionRunProcessInfo>();
     if (runningPids.length > 0) {
       try {
@@ -1185,7 +1184,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       }
     }
 
-    const runs: DaemonExecutionRunEntry[] = markers.map((marker) => {
+    const runs = entries.map((marker) => {
       const process = isRunningMarker(marker) ? processIndex.get(marker.pid) : undefined;
       return process ? { ...marker, process } : marker;
     });

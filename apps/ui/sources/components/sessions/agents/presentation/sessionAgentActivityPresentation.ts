@@ -1,4 +1,5 @@
 import { isInProgressAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
+import { isExecutionRunActive, projectExecutionRunAttentionKinds, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
@@ -172,6 +173,22 @@ export function resolveAgentActivityStatusPresentation(
     const visibleAttention = workStatus.bucket === 'offline' ? null : attention;
     const word = visibleAttention?.label ?? label;
     return { label: word, variant: visibleAttention?.variant ?? WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word } };
+}
+
+export function resolveExecutionRunStatusPresentation(
+    run: Pick<ExecutionRunPublicState, 'status' | 'turnInFlight' | 'attention'>
+        & Partial<Pick<ExecutionRunPublicState, 'runClass'>>
+        & Readonly<{ attentionKinds?: readonly SessionAgentActivityAttentionKind[] }>,
+    machineReachable?: boolean,
+    setupWait?: RunSetupWait | null,
+    scopedAttention?: SessionAgentActivityAttentionPresentation | null,
+) {
+    const attention = scopedAttention === undefined
+        ? resolveSessionAgentActivityAttention(run.attentionKinds ?? projectExecutionRunAttentionKinds(run.attention) ?? [])
+        : scopedAttention;
+    const running = isExecutionRunActive(run);
+    return { ...resolveAgentActivityStatusPresentation(readExecutionRunAgentActivityStatus(run.status),
+        running, machineReachable, setupWait, attention), attention, running };
 }
 
 /** What a waiting agent or Run asks of the person, in the words every surface shares. */
