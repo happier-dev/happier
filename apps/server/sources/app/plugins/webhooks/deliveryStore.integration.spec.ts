@@ -303,7 +303,7 @@ describe("plugin webhook durable delivery admission", () => {
         return { account, route, endpoint };
     }
 
-    async function seedStoppedWakeTarget(accountId: string, wakeEnabled = true) {
+    async function seedStoppedWakeTarget(accountId: string, wakeEnabled = true, power: "stopped" | "suspended" = "stopped") {
         const controller = { machineId: "machine-controller", installationId: "installation-controller" };
         await db.machine.create({ data: {
             accountId: accountId, id: controller.machineId, installationId: controller.installationId, metadata: "{}",
@@ -316,7 +316,7 @@ describe("plugin webhook durable delivery admission", () => {
             launch: { provider: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, name: "Retained", choices: {} },
             resource: { contributionRef: { pluginId: "fixture.compute", localId: "vm" }, schemaVersion: 1, value: {} },
             desired: "stop", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: wakeEnabled,
-            observation: { observedAt: 1, availability: "present", power: "stopped", storage: "retained" },
+            observation: { observedAt: 1, availability: "present", power, storage: "retained" },
         } });
         return { controller, managed };
     }
@@ -673,11 +673,12 @@ describe("plugin webhook durable delivery admission", () => {
     });
 
     it.each([
-        { mode: "plain", notice: null, wakeEnabled: true },
-        { mode: "e2ee", notice: "delivered", wakeEnabled: true },
-        { mode: "e2ee", notice: "outcomeUnknown", wakeEnabled: true },
-        { mode: "plain", notice: "delivered", wakeEnabled: false },
-    ] as const)("keeps verified Telegram custody and only announces a wake that was armed ($mode, $notice, wake=$wakeEnabled)", async ({ mode, notice, wakeEnabled }) => {
+        { mode: "plain", notice: null, wakeEnabled: true, power: "stopped" },
+        { mode: "e2ee", notice: "delivered", wakeEnabled: true, power: "stopped" },
+        { mode: "plain", notice: "delivered", wakeEnabled: true, power: "suspended" },
+        { mode: "e2ee", notice: "outcomeUnknown", wakeEnabled: true, power: "stopped" },
+        { mode: "plain", notice: "delivered", wakeEnabled: false, power: "stopped" },
+    ] as const)("keeps verified Telegram custody and only announces a wake that was armed ($mode, $notice, $power, wake=$wakeEnabled)", async ({ mode, notice, wakeEnabled, power }) => {
         const { account, route, endpoint } = await seedCurrentTarget("telegram_secret_token_v1");
         const contentKey = mode === "e2ee" ? tweetnacl.box.keyPair() : null;
         if (contentKey) {
@@ -692,7 +693,7 @@ describe("plugin webhook durable delivery admission", () => {
                 })),
             } });
         }
-        const { controller, managed } = await seedStoppedWakeTarget(account.id, wakeEnabled);
+        const { controller, managed } = await seedStoppedWakeTarget(account.id, wakeEnabled, power);
         if (notice) {
             const resourceId = randomUUID();
             await db.savedSecretResource.create({ data: {
@@ -784,7 +785,7 @@ describe("plugin webhook durable delivery admission", () => {
                 expect(custody.json()).toMatchObject({
                     deliveryId: delivery.id, stages: !wakeEnabled ? ["received"]
                         : notice === "delivered" ? ["received", "statusNoteSent", "wakingMachine"] : ["received", "wakingMachine"],
-                    machine: { machineId: "machine-1", managedId: managed.id, power: "stopped" },
+                    machine: { machineId: "machine-1", managedId: managed.id, power },
                     incoming: delivery.payload, incomingConversation: null, statusNotice: notice === null || !wakeEnabled ? null : {
                         outcome: notice, sentAt: notice === "delivered" ? expect.any(Number) : null,
                     }, reply: null,

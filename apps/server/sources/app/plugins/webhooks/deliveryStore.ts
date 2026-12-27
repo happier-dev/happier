@@ -1,3 +1,4 @@
+import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
@@ -643,7 +644,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 });
             });
         }
-        const binding = wake?.power === "stopped" && endpoint.telegramStatusNoticeBinding
+        const binding = isManagedPowerAsleepV1(wake?.power) && endpoint.telegramStatusNoticeBinding
             ? PluginWebhookTelegramStatusNoticeBindingV1Schema.safeParse(endpoint.telegramStatusNoticeBinding) : null;
         return { kind: "admitted", deliveryId: created.id, ...(binding?.success ? { hostedStatusNotice: {
             accountId, pluginId: endpoint.pluginId, deliveryId: created.id, bindingId: endpoint.id,
