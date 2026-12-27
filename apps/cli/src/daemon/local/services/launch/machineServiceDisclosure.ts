@@ -8,7 +8,8 @@ import type { MachineResourceRpcAdmission } from '@/rpc/handlers/machineResource
 /** Captured host-private reads, never serialized service or reboot operands. */
 export type MachineServiceDisclosureRequest = Readonly<{
     requesterAccountId?: string | null;
-    context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>;
+    context?: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'machineAdmission'
+        | 'actionCaller' | 'authenticatedLocalRootCustody'>;
     machineAdmission?: MachineResourceRpcAdmission;
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     observeEnvironmentAccessChanges?: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
@@ -24,7 +25,14 @@ type DisclosableProjectService = Pick<ProjectManagedServiceHandle, 'serviceId' |
 export async function isMachineServiceCustodian(target: Readonly<{ serverId: string; machineId: string }>, request: MachineServiceDisclosureRequest): Promise<boolean> {
     // Resource admission already bound custody to the receiving target.
     if (request.machineAdmission) return request.machineAdmission.isCustodian;
-    const custody = readRequesterAccountActionContext(request.context?.externalActionExecutionAuthorization);
+    const context = request.context;
+    if (!context?.externalActionExecutionAuthorization && !context?.machineAdmission
+        && context?.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'background') {
+        const local = context.authenticatedLocalRootCustody;
+        return !!local && local.accountId === request.requesterAccountId
+            && local.machineId === target.machineId && local.serverIdentityId === target.serverId;
+    }
+    const custody = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
     const binding = custody?.authorization.binding;
     return custody !== null && binding !== undefined && binding.accountId === request.requesterAccountId
         && binding.accountId === binding.custodianAccountId

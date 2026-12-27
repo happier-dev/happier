@@ -33,6 +33,7 @@ import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createExecutionRunLiveWorkProducer } from './executionRunRegistry';
 import type { ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './startup/managedMachinePolicyRuntime';
@@ -2227,6 +2228,8 @@ export async function startDaemon(
     let localInference: Promise<import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService> | undefined;
     const loadLocalInference = () => localInference ??= import('./inference/createLocalInferenceService')
       .then(({ createLocalInferenceService }) => createLocalInferenceService(() => machineBootstrapRuntime?.readInferenceWorker() ?? null));
+    const readDaemonRequesterWorkAttribution = () => projectDaemonRequesterWorkAttribution(
+      machineResourceTarget(), resolveBoundHomeServerIdentityId());
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
       connectMcpEventServer,
       localInference: {
@@ -2289,16 +2292,29 @@ export async function startDaemon(
       ...(managedResourcePreflight ? { managedResourcePreflight } : {}),
       daemonDatabaseLimits: createMachinePluginDaemonDatabaseLimitsPolicy(),
       resolveCurrentMachineId: () => machineId,
-      readDaemonRequesterWorkAttribution: () => projectDaemonRequesterWorkAttribution(
-        machineResourceTarget(), resolveBoundHomeServerIdentityId()),
+      readDaemonRequesterWorkAttribution,
       machineAdmissionTransport,
       executeClientAction: createClientActionMachineRpcExecutor(() => apiMachineForSessions),
       machineActionDirectTargetTransport: {
         machineId,
         get prepareRequesterCredentials() { return apiMachineForSessions?.prepareRequesterCredentials; },
-        machineServiceAction: request => apiMachineForSessions
-          ? apiMachineForSessions.executeMachineServiceAction(request)
-          : Promise.resolve(machineServiceAdmissionFailure('service.runtime.port')),
+        machineServiceAction: async request => {
+          const machine = apiMachineForSessions;
+          if (!machine) return machineServiceAdmissionFailure('service.runtime.port');
+          const { actionCaller, requesterWorkAttributionV1, externalActionExecutionAuthorization, machineAdmission } = request.context;
+          if (actionCaller?.kind === 'plugin' && actionCaller.originSurface === 'background' && !actionCaller.initiatingCaller
+            && !externalActionExecutionAuthorization && !machineAdmission && requesterWorkAttributionV1
+            && getActionSpec(request.actionId).bindings?.rpcMethod === RPC_METHODS.MACHINES_SERVICE_DETAIL) {
+            const local = readDaemonRequesterWorkAttribution();
+            if (local && isDeepStrictEqual(requesterWorkAttributionV1, local)) {
+              // This native detail read carries the daemon background requester's held custody.
+              return machine.executeMachineServiceAction({ ...request, context: { ...request.context,
+                authenticatedLocalRootCustody: { serverIdentityId: local.serverId, accountId: local.accountId,
+                  machineId: local.machineId, installationId: local.installationId } } });
+            }
+          }
+          return machine.executeMachineServiceAction(request);
+        },
         invoke: async (method, request, options) => {
           const machine = apiMachineForSessions;
           if (!machine) throw Object.assign(new Error('Machine transport is unavailable'), { code: 'machine_transport_unavailable' });

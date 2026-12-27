@@ -44,6 +44,42 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ManagedServiceNativeLogResultV1Schema, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { DaemonPluginUiResourceReadResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+it('serves an installed infrastructure service detail to the local background custodian and hides it from other Accounts', async () => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+    const target = { serverId: 'home', machineId: 'machine' };
+    const runtime = createMachineServicesRuntime({ target,
+        readMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        captureMetadataPort: () => { throw new Error('No metadata mutation expected'); },
+    });
+    try {
+        await fixture.registry.projectManagedServices.reconcileInfrastructureServices({ ...target, sourceId: 'caddy' }, [{
+            identity: { kind: 'infrastructure', machineId: target.machineId, serviceId: 'caddy', declarationRevision: 'revision' },
+            name: 'Caddy',
+            signal: new AbortController().signal,
+            lifecycle: {
+                async inspect() { return { phase: 'running', readiness: 'ready', endpoint: null }; },
+                async observe() { return { async dispose() {} }; },
+            },
+        }]);
+        const attribution = { ...target, accountId: 'owner', installationId: 'installation' };
+        const custody = { serverIdentityId: target.serverId, accountId: attribution.accountId,
+            machineId: target.machineId, installationId: attribution.installationId };
+        const read = (requesterAccountId: string, authenticatedLocalRootCustody?: typeof custody) =>
+            runtime.execute({ actionId: 'machines.services.detail', input: { ...target, serviceId: 'caddy' }, requesterAccountId,
+                context: { surface: 'plugin', authority: 'account_automation',
+                    actionCaller: { kind: 'plugin', pluginId: 'happier.machine.services', originSurface: 'background' },
+                    requesterWorkAttributionV1: { ...attribution, accountId: requesterAccountId }, authenticatedLocalRootCustody },
+            });
+
+        expect(await read('guest', custody)).toEqual({ kind: 'unavailable', reason: 'unavailable' });
+        expect(await read('owner')).toEqual({ kind: 'unavailable', reason: 'unavailable' });
+        expect(await read('owner', custody)).toMatchObject({ kind: 'service', service: { serviceId: 'caddy' } });
+    } finally {
+        await runtime.dispose();
+        await fixture.dispose();
+    }
+});
+
 describe('Machine managed-service summary publication', () => {
     it.each([2, 20])('resolves one log target across %i services without repeated inventory reads', async count => {
         const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
