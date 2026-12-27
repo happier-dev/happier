@@ -8,6 +8,8 @@ import { readAgentConnectedAccountServiceKeysV1 } from '@happier-dev/protocol/te
 import { readAdmittedAgentCatalogSnapshotForRequest, readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import {
   indexAgentRoutingIdsByContributionIdentity,
@@ -80,7 +82,8 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   readMachineAgentProjection?: ReadMachineAgentProjection;
 }>): Promise<(NonNullable<ReturnType<typeof resolveSessionCreationAgentTarget>> & SessionCreationAgentConnectedAccounts) | null> {
   const { agentTarget, executionTarget, context, localMachineId, readMachineAgentProjection } = input;
-  const admitted = localMachineId === executionTarget.machineId
+  const isLocalMachine = localMachineId === executionTarget.machineId;
+  const admitted = isLocalMachine
     ? await readAdmittedAgentCatalogSnapshotForRequest({ pluginId: agentTarget.identity.pluginId, signal: context.signal })
     : undefined;
   if (admitted) {
@@ -92,11 +95,13 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   // receiver still resolves the selected contribution and checks readiness.
   const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
   if (!selectedTarget.success) return null;
-  const bundled = getResolvedContributionRegistryForPlugin(selectedTarget.data.identity.pluginId);
+  const bundled = isLocalMachine
+    ? getResolvedContributionRegistryForPlugin(selectedTarget.data.identity.pluginId)
+    : createResolvedContributionRegistry(resolveSelectedBuiltInContributions({ agentIdentity: selectedTarget.data.identity }));
   const bundledTarget = resolveSessionCreationAgentTarget(agentTarget, bundled);
   if (bundledTarget) return { ...bundledTarget,
     connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(bundled.catalogEntriesById[bundledTarget.agentId]) };
-  if (!readMachineAgentProjection || localMachineId === executionTarget.machineId) return null;
+  if (!readMachineAgentProjection || isLocalMachine) return null;
   const projection = await readMachineAgentProjection(executionTarget, context);
   if (!projection) return null;
   const agentId = readAgentRoutingIdForContributionIdentity(
