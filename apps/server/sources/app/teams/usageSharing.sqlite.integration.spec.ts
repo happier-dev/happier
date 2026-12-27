@@ -249,6 +249,27 @@ describe('Team usage sharing', () => {
         }
     });
 
+    it('uses the same finished-day cutoff for every member when midnight passes during the read', async () => {
+        const [owner, first, second] = [await account(), await account(), await account()];
+        const { id: teamId } = await team({ [owner.id]: 'owner', [first.id]: 'member', [second.id]: 'member' });
+        for (const member of [first, second]) {
+            await recordUsage(member.id);
+            expect((await share(member.id, teamId)).statusCode).toBe(200);
+        }
+        vi.useFakeTimers({ toFake: ['Date'], now: START + 2 * DAY - 1 });
+        const stop = observePrismaRequests(db, { after(request) {
+            if (request.model === 'UsageEvent' && request.action === 'findMany') vi.setSystemTime(START + 2 * DAY);
+        } });
+        try {
+            const { members } = await readShared(owner.id, teamId);
+            expect(Date.now()).toBe(START + 2 * DAY);
+            expect([first, second].map(({ id }) => members.get(id)?.usage?.totals.tokens.total)).toEqual([1100, 1100]);
+        } finally {
+            stop();
+            vi.useRealTimers();
+        }
+    });
+
     it('is read by this Team\'s owners and admins only', async () => {
         const [owner, admin, member, guest, other, homeAdmin] = [await account(), await account(), await account(),
             await account(), await account(), await account('admin')];

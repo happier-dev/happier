@@ -135,12 +135,14 @@ type SharedUsageDays = Pick<TeamSharedUsageInputV1, 'firstDay' | 'lastDay' | 'ac
 /** What each of these members shares now. Who may learn it is the caller's decision. */
 export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accountId: string; usageSharingLevel: string; usageSharingIncludesOutside: boolean }>[],
     input: SharedUsageDays): Promise<TeamSharedUsageResponseV1['members']> {
+    // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
+    const today = startOfUtcDay(Date.now());
     const members: TeamSharedUsageResponseV1['members'] = [];
     // One after the other: a large Team must not take the Home's database connections from everybody else.
     for (const membership of memberships) {
         const sharing = projectSharing(membership);
         members.push({ accountId: membership.accountId, sharing,
-            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input).catch(error => {
+            usage: sharing.level === 'none' ? null : await foldSharedUsage(membership.accountId, sharing, input, today).catch(error => {
                 if (input.isReaderClosed()) throw error;
                 warn({ module: 'teams', error }, 'A Team member\'s shared usage could not be read');
                 return UNREAD_USAGE;
@@ -151,9 +153,7 @@ export async function foldTeamSharedUsage(memberships: readonly Readonly<{ accou
 
 /** The fold of the member's own usage page, cut to what their choice shows. */
 async function foldSharedUsage(accountId: string, sharing: TeamUsageSharingV1,
-    input: SharedUsageDays): Promise<TeamSharedUsageV1> {
-    // Whole UTC days that are over: a finer or shifted period, or today's running total, would show single turns.
-    const today = startOfUtcDay(Date.now());
+    input: SharedUsageDays, today: number): Promise<TeamSharedUsageV1> {
     const toFinishedDay = (at: number) => Math.min(Math.max(0, at), today);
     const covered = TEAM_USAGE_NAME_LISTS_V1[sharing.level];
     const withProjects = covered.includes('projects');
