@@ -457,7 +457,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     }
     const finalPayload = settledAuthority ? payload : {
         ...payload,
-        meta: projectSettledSessionInputMeta({ meta, request, authority, inputAdmissionReceipt }),
+        meta: projectSettledSessionInputMeta({ meta, request, authority, inputAdmissionReceipt, encryptionMode: params.crypto.mode }),
     };
     const finalContent = settledAuthority ? params.message.content : params.message.content.t === 'plain'
         ? { t: 'plain' as const, v: finalPayload }

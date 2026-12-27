@@ -17,7 +17,10 @@ import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/sessio
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
-import { buildPendingSessionWakeBindingV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+  buildPendingSessionWakeBindingV1, buildTrustedHostSessionInputAdmissionV1,
+  projectSettledSessionInputMeta, readSessionInputRequest, settleSessionInputRequest,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
@@ -26,7 +29,7 @@ describe('ordinary Session Send selected pending target', () => {
     { record: 'without a model', runtime: {} },
     { record: 'with the model chosen for a start on somebody else\u2019s computer', runtime: { modelSelectionIntentV2: { v: 2, updatedAt: 42,
       ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'model' } } } },
-    { record: 'retried after the Agent learns its conversation ID', runtime: {}, replay: true },
+    { record: 'retried after the Agent finishes its first turn', runtime: {}, replay: true },
   ])('a paired terminal sends a message $record', async ({ runtime, replay }) => {
     const app = fastify();
     const sessionId = 'c123456789012345678901237';
@@ -52,7 +55,7 @@ describe('ordinary Session Send selected pending target', () => {
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
-      id: sessionId, active: replay === true, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
+      id: sessionId, active: replay === true && !nativeSession, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
       metadata: encryptSessionPayload({ ctx, payload: sharedMetadata }), metadataLayoutVersion: 1, ownerMetadata: sealOwnerMetadata() }) }));
     const machineRow = { id: 'machine-a', kind: 'persistent' as const, managedResource: null, metadata: 'sealed', metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: 'installation', seq: 1, active: true,
@@ -64,10 +67,11 @@ describe('ordinary Session Send selected pending target', () => {
       ? serializeMachineHostFacts(machineRow, access)
       : serializeAccessibleMachineRow(machineRow, { access, owned: true, callerDataEncryptionKey: null }) }));
     const stored: string[] = [];
-    // Home hands over a delivered message with its stored text.
+    let committedCiphertext: string | undefined;
+    // Home hands over the Agent's settled transcript, while equality still uses the original Pending request.
     app.get(`/v2/sessions/${sessionId}/pending`, async () => ({ pending: [] }));
-    app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async (_request, reply) => stored.length
-      ? { message: { id: 'message', seq: 1, localId: 'paired-input', content: { t: 'encrypted', c: stored[0] }, createdAt: 1, updatedAt: 1 } }
+    app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId`, async (_request, reply) => committedCiphertext
+      ? { message: { id: 'message', seq: 1, localId: 'paired-input', content: { t: 'encrypted', c: committedCiphertext }, createdAt: 1, updatedAt: 1 } }
       : reply.code(404).send({ error: 'Message not found' }));
     app.post(`/v2/sessions/${sessionId}/pending`, async (request, reply) => {
       const body = request.body as { localId: string; ciphertext: string; requestedAction: unknown };
@@ -99,6 +103,15 @@ describe('ordinary Session Send selected pending target', () => {
       expect(stored).toHaveLength(1);
       if (replay) {
         expect(first).toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+        const original = decryptSessionPayload({ ctx, ciphertextBase64: stored[0]! }) as { meta: Record<string, unknown> };
+        const request = readSessionInputRequest(original.meta, 'stored');
+        if (!request) throw new Error('Pending input did not carry its protected request');
+        const receipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' } as const;
+        const authority = settleSessionInputRequest({ request, inputAdmissionReceipt: receipt,
+          currentSessionPermissionCeiling: 'default' });
+        committedCiphertext = encryptSessionPayload({ ctx, payload: { ...original,
+          meta: projectSettledSessionInputMeta({ meta: original.meta, request, authority, inputAdmissionReceipt: receipt, encryptionMode: 'e2ee' }),
+        } });
         nativeSession = { codexSessionId: 'provider-conversation' };
         const result = await send();
         const opened = stored.map(ciphertextBase64 => decryptSessionPayload({ ctx, ciphertextBase64 }));
