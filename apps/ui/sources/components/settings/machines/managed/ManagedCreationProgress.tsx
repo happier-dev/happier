@@ -66,12 +66,14 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     guestPayloadStale?: boolean;
     /** What starts it again once asleep, from the wake owner. */
     asleepWake?: ManagedCreationContext['asleepWake'];
-    startWaiting?: boolean }>) {
+    startWaiting?: boolean;
+    /** Why its Delete can't work from here, when the page knows more than the failed operation recorded. */
+    deleteRefusal?: string }>) {
     const { machine } = props;
     const name = props.title ?? machine.launch.name;
     const state = managedCreationState(machine, { controller: props.controller, provider: props.provider,
         providerAvailable: props.providerAvailable, operation: props.operation, enrolledMachine: props.enrolledMachine,
-        asleepWake: props.asleepWake, startWaiting: props.startWaiting });
+        asleepWake: props.asleepWake, startWaiting: props.startWaiting, deleteRefusal: props.deleteRefusal });
     const lifecycle = describeManagedLifecycleState(state);
     const nothingCreated = state.kind === 'notCreated' || state.kind === 'creationCanceled';
     const checkNow = nothingCreated ? undefined : props.handlers?.checkNow;

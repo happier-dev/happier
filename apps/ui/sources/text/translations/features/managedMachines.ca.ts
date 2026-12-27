@@ -438,6 +438,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "La sessió del compte del proveïdor ha caducat i Happier no pot crear, engegar, aturar ni eliminar aquest ordinador. Torna a iniciar la sessió en aquest compte a «Credencials».",
             computerUnreadable: "Happier no ha pogut obrir el que havia desat sobre aquest ordinador i no el pot engegar ni aturar. Fes-ho al seu proveïdor.",
             computerKeyUnavailable: "Happier ja no té la clau amb què es va crear aquest ordinador i no el pot engegar, aturar ni eliminar. Elimina’l al seu proveïdor.",
+            connectionRemoved: ({ provider }: { provider?: string }) => `S’ha eliminat la connexió amb què es va crear aquest ordinador i Happier no el pot eliminar. Elimina’l a ${provider ?? 'la web del proveïdor'} i després arxiva’l aquí.`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier ja no té la clau amb què es va crear ${name} i no el pot engegar, aturar ni eliminar. Elimina’l a ${provider}.`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier no pot aturar ni eliminar ${name}, i pot ser que continuï costant diners a ${provider}. ${reconnect ? `Torna a connectar el compte del proveïdor a «Credencials» i després atura o elimina l’ordinador aquí, o elimina’l a ${provider}.` : `Elimina’l a ${provider}.`}`,
             stillOn: "Encara engegat",

@@ -438,6 +438,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "プロバイダーアカウントのサインインの有効期限が切れたため、Happier はこのコンピューターを作成、起動、停止、削除できません。「認証情報」でそのアカウントにもう一度サインインしてください。",
             computerUnreadable: "Happier はこのコンピューターについて保存した情報を開けなかったため、起動も停止もできません。プロバイダー側で行ってください。",
             computerKeyUnavailable: "このコンピューターの作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。プロバイダー側で削除してください。",
+            connectionRemoved: ({ provider }: { provider?: string }) => `このコンピューターの作成に使った接続は削除されたため、Happier からは削除できません。${provider ?? 'プロバイダー'} で削除してから、ここでアーカイブしてください。`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `${name} の作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。${provider} で削除してください。`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier は ${name} を停止も削除もできないため、${provider} で料金がかかり続ける可能性があります。${reconnect ? `「認証情報」でプロバイダーアカウントを接続し直してから、ここでこのコンピューターを停止または削除するか、${provider} で削除してください。` : `${provider} で削除してください。`}`,
             stillOn: "まだ起動中",

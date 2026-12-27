@@ -438,6 +438,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "O início de sessão na conta do provedor expirou, por isso o Happier não pode criar, ligar, desligar nem eliminar este computador. Inicie sessão novamente nessa conta em “Credenciais”.",
             computerUnreadable: "O Happier não conseguiu abrir o que guardou sobre este computador e não pode ligá-lo nem desligá-lo. Faça no provedor dele.",
             computerKeyUnavailable: "O Happier já não tem a chave com que este computador foi criado e não pode ligá-lo, desligá-lo nem eliminá-lo. Elimine-o no provedor dele.",
+            connectionRemoved: ({ provider }: { provider?: string }) => `A ligação com que este computador foi criado foi removida, por isso o Happier não pode eliminá-lo. Elimine-o ${provider ? `em ${provider}` : 'no provedor'} e depois arquive-o aqui.`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `O Happier já não tem a chave com que ${name} foi criado e não pode ligá-lo, desligá-lo nem eliminá-lo. Elimine-o em ${provider}.`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `O Happier não pode desligar nem eliminar ${name}, que pode continuar a custar dinheiro em ${provider}. ${reconnect ? `Volte a ligar a conta do provedor em “Credenciais” e depois pare ou elimine o computador aqui, ou elimine-o em ${provider}.` : `Elimine-o em ${provider}.`}`,
             stillOn: "Ainda ligado",

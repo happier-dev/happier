@@ -453,6 +453,7 @@ export const managedMachinesEn = {
             signInEnded: "The sign-in of the provider account has ended, so Happier can’t create, start, stop or delete this computer. Sign in to that account again under Credentials.",
             computerUnreadable: "Happier couldn’t open what it saved about this computer, so it can’t turn it on or off. Do it at its provider.",
             computerKeyUnavailable: "Happier no longer has the key this computer was made with, so it can’t turn it on or off, or delete it. Delete it at its provider.",
+            connectionRemoved: ({ provider }: { provider?: string }) => `The connection this computer was made with was removed, so Happier can’t delete it. Delete it at ${provider ?? 'its provider'}, then archive it here.`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier no longer has the key ${name} was made with, so it can’t turn it on or off, or delete it. Delete it at ${provider}.`,
             /** A machine the Home could not turn off or delete. `reconnect`: its account can be connected again. */
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier can’t turn off or delete ${name}, so it may go on costing money at ${provider}. ${reconnect ? `Connect the provider account again under Credentials, then stop or delete the computer here, or delete it at ${provider}.` : `Delete it at ${provider}.`}`,

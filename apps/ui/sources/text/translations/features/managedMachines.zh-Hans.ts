@@ -438,6 +438,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "提供商账户的登录已过期，因此 Happier 无法创建、开启、关闭或删除这台电脑。请在“凭据”中重新登录该账户。",
             computerUnreadable: "Happier 无法打开它为这台电脑保存的信息，因此不能开启或关闭它。请在其提供商处操作。",
             computerKeyUnavailable: "Happier 不再持有创建这台电脑时使用的密钥，因此无法开启、关闭或删除它。请在其提供商处删除。",
+            connectionRemoved: ({ provider }: { provider?: string }) => `创建这台电脑时使用的连接已被移除，因此 Happier 无法删除它。请在 ${provider ?? '提供商'} 处删除，然后在这里归档。`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier 不再持有创建 ${name} 时使用的密钥，因此无法开启、关闭或删除它。请在 ${provider} 处删除。`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier 无法关闭或删除 ${name}，因此它可能会在 ${provider} 继续产生费用。${reconnect ? `请在“凭据”中重新连接提供商账户，然后在这里关闭或删除这台电脑，或在 ${provider} 处删除它。` : `请在 ${provider} 处删除。`}`,
             stillOn: "仍在运行",

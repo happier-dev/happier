@@ -438,6 +438,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "La sesión de la cuenta del proveedor ha caducado, así que Happier no puede crear, encender, apagar ni eliminar este equipo. Vuelve a iniciar sesión en esa cuenta en «Credenciales».",
             computerUnreadable: "Happier no pudo abrir lo que guardó sobre este equipo y no puede encenderlo ni apagarlo. Hazlo en su proveedor.",
             computerKeyUnavailable: "Happier ya no tiene la clave con la que se creó este equipo y no puede encenderlo, apagarlo ni eliminarlo. Elimínalo en su proveedor.",
+            connectionRemoved: ({ provider }: { provider?: string }) => `Se eliminó la conexión con la que se creó este equipo, así que Happier no puede eliminarlo. Elimínalo en ${provider ?? 'la web del proveedor'} y después archívalo aquí.`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier ya no tiene la clave con la que se creó ${name} y no puede encenderlo, apagarlo ni eliminarlo. Elimínalo en ${provider}.`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier no puede apagar ni eliminar ${name}, así que puede seguir costando dinero en ${provider}. ${reconnect ? `Vuelve a conectar la cuenta del proveedor en «Credenciales» y luego detén o elimina el equipo aquí, o elimínalo en ${provider}.` : `Elimínalo en ${provider}.`}`,
             stillOn: "Sigue encendido",

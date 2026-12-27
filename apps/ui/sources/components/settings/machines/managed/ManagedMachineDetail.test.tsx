@@ -1272,9 +1272,10 @@ describe('managed Machine detail', () => {
         }
         await screen.unmount();
     });
-    it.each(['signed out', 'removed', 'removed, no organization on record'] as const)('names the connection a failed Delete misses, offers to connect it only where that helps, and the way to remove the computer (%s)', async connection => {
+    it.each(['signed out', 'removed', 'removed, no organization on record', 'removed, no organization on record, opened again'] as const)('names the connection a failed Delete misses, offers to connect it only where that helps, and the way to remove the computer (%s)', async connection => {
         const removed = connection !== 'signed out';
-        const helps = connection !== 'removed, no organization on record';
+        const openedAgain = connection === 'removed, no organization on record, opened again';
+        const helps = connection !== 'removed, no organization on record' && !openedAgain;
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-delete-connection.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_delete_connection');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -1285,6 +1286,7 @@ describe('managed Machine detail', () => {
         const machine: ManagedMachineFullV1 = { id: 'delete-connection', homeId: 'srv_managed_delete_connection', custodianAccountId: 'owner',
             launch, allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1,
                 value: { resourceId: 'native-id', ...(connection === 'removed' ? { organizationId: 'org-a' } : {}) } },
+            ...(openedAgain ? { controller: { machineId: 'controller', installationId: 'installation' } } : {}),
             creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 4, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             cleanup: { disposition: 'pending', reason: 'delete_requested' },
             submittedNativeEffect: { requestId: 'earlier-delete', intentRevision: 4, intent: 'delete' },
@@ -1322,10 +1324,25 @@ describe('managed Machine detail', () => {
             await act(async () => control!.props.onPress());
             await flushHookEffects({ cycles: 10 });
         };
-        await press('managed-machine.delete');
-        await press('managed-machine.delete-confirm');
+        if (openedAgain) {
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            onTestFinished(() => { actionOperationStore.reset(); });
+            await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ version: 1, operationId: 'earlier-delete', revision: 1,
+                actionId: 'machines.managed.delete', state: 'failed', scope: { accountId: 'owner', machineId: 'controller' }, title: 'Delete',
+                createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported', error: { errorCode: code, error: code },
+                domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } }] }));
+        } else {
+            await press('managed-machine.delete');
+            await press('managed-machine.delete-confirm');
+        }
         const card = screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error' && node.props.title)[0];
-        expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
+        if (helps) expect(card?.props.title).toBe(t('managedMachines.creation.signInEnded'));
+        else {
+            // Signing in again can't bring a removed connection back: the page says once what the person can do instead.
+            const page = screen.getTextContent();
+            expect(page.split(t('managedMachines.creation.connectionRemoved', {})).length - 1, page).toBe(1);
+            expect(page).not.toContain(t('managedMachines.creation.signInEnded'));
+        }
         if (!removed) expect(card?.props.reason).toBe('Work cloud');
         if (helps) {
             expect(card?.props.action.label).toBe(t('managedMachines.actions.reconnect'));

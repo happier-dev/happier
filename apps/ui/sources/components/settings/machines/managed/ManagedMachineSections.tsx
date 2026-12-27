@@ -876,18 +876,24 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             ...(account ? { intent: 'reconnect', account } : {}) }),
             { tag: 'ManagedMachineSections.reconnect' });
     };
+    // Without that connection or an organization to replace it by, the computer can only be deleted at its provider.
+    const connectionRemoved = useProfile(profile => missesConnection && recordedAccount !== undefined && profile.id === machine.custodianAccountId
+        && profile.connectedAccountsV4?.every(candidate => !sameQualifiedConnectedAccountRef(candidate.ref, recordedAccount)) === true, ['id', 'connectedAccountsV4'])
+        && readRetainedOrganizationId(machine) === undefined ? t('managedMachines.creation.connectionRemoved', { provider: providerName }) : undefined;
+    const removedInBanner = connectionRemoved !== undefined && deleteOperationMissesConnection
+        && managedCreationState(machine, creationContext).kind === 'cleanupPending';
     const reconnectAction = missesConnection && canMutate && props.binding?.accountId === machine.custodianAccountId
         // A connection that was removed can't be signed in to again. A new one takes over only where the machine's record
         // names the provider's organization; elsewhere it would change nothing, and Remove is the way out.
         && (recordedProfile || readRetainedOrganizationId(machine) !== undefined)
         ? { label: t('managedMachines.actions.reconnect'), onPress: () => connectProviderAccount(recordedProfile ? recordedAccount : undefined) } : undefined;
     // A Setup, installation or Check now failure answers beside the control that was pressed; the others close the page.
-    const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
+    const failureCard = removedInBanner ? null : error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
         ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
-            ? t('managedController.moveIncomplete') : failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
-        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection ? connectionName : undefined} action={reconnectAction}
+            ? t('managedController.moveIncomplete') : connectionRemoved ?? failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
+        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : missesConnection && !connectionRemoved ? connectionName : undefined} action={reconnectAction}
         testID="managed-machine.control-error" /> : missesConnection ? <SurfaceStateCard kind="error" size="line"
-            title={connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
+            title={connectionRemoved ?? connectionName ?? t('managedMachines.creation.signInEnded')} action={reconnectAction} testID="managed-machine.missing-connection" /> : null;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const
         : pending === 'machines.managed.setup.skip' ? 'skip' as const : undefined;
@@ -1032,7 +1038,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
             hasCheckFailure={attached && failure?.placement === 'check'}
             enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
-            startWaiting={creationContext.startWaiting}
+            startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved}
             guestPayloadStale={guestPayloadStale}
             {...(props.staleRead ? { staleRead: props.staleRead } : {})}
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(
@@ -1164,9 +1170,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                             () => setRebuildReview(null), () => setRebuildReview(null)), { tag: 'ManagedMachineSections.rebuild' });
                     } }} />
         </> : null}
-        {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete. */}
+        {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete.
+            A failed Delete stays pressable, so a computer whose connection was removed offers both. */}
         {canRemove && !(deletesEnded && offersDeleteNow) && removeReviewKey !== reviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
-            && !receiptActions.some(action => action.testID === 'managed-machine.delete')
+            && (connectionRemoved !== undefined || !receiptActions.some(action => action.testID === 'managed-machine.delete'))
             ? <ItemGroup surface="none"><SectionButtonRow testID="managed-machine.remove-row"
                 trailing={<RoundButton title={t('managedMachines.actions.remove')} display="secondary" size="small"
                     testID="managed-machine.remove" onPress={reviewRemoval} />}>

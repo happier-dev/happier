@@ -439,6 +439,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             signInEnded: "Logowanie do konta dostawcy wygasło, więc Happier nie może utworzyć, włączyć, wyłączyć ani usunąć tego komputera. Zaloguj się ponownie na to konto w sekcji „Dane logowania”.",
             computerUnreadable: "Happier nie mógł otworzyć zapisanych informacji o tym komputerze, więc nie może go włączyć ani wyłączyć. Zrób to u jego dostawcy.",
             computerKeyUnavailable: "Happier nie ma już klucza, którym utworzono ten komputer, więc nie może go włączyć, wyłączyć ani usunąć. Usuń go u jego dostawcy.",
+            connectionRemoved: ({ provider }: { provider?: string }) => `Połączenie, za pomocą którego utworzono ten komputer, zostało usunięte, więc Happier nie może go usunąć. Usuń go w ${provider ?? 'panelu dostawcy'}, a potem zarchiwizuj tutaj.`,
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier nie ma już klucza, którym utworzono ${name}, więc nie może włączyć, wyłączyć ani usunąć tego komputera. Usuń go w ${provider}.`,
             unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier nie może wyłączyć ani usunąć ${name}, więc ten komputer może nadal generować koszty w ${provider}. ${reconnect ? `Połącz ponownie konto dostawcy w sekcji „Dane logowania”, a potem zatrzymaj lub usuń komputer tutaj, albo usuń go w ${provider}.` : `Usuń go w ${provider}.`}`,
             stillOn: "Nadal włączony",

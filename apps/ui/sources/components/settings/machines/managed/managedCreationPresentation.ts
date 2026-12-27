@@ -147,6 +147,8 @@ export type ManagedCreationContext = Readonly<{
     asleepWake?: ManagedAsleepWake;
     /** A Start is already waiting for the person (`useOpenManagedMachineStartApprovalId`): asleep says so, never asks again. */
     startWaiting?: boolean;
+    /** Why its Delete can't work from here, when the page knows more than the failed operation recorded. */
+    deleteRefusal?: string;
 }>;
 
 /** Compare the two identities already published by the controller and enrolled guest. */
@@ -232,7 +234,7 @@ function managedDeletionStopped(machine: ManagedMachineReadSnapshotV1, context: 
     if (machine.desired !== 'delete' || machine.cleanup?.disposition !== 'pending' || !operation || operation.state === 'accepted' || operation.state === 'running') return null;
     const failed = operation.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.state !== 'succeeded';
     if (!failed && !(operation.actionId === 'machines.managed.inspect' && machine.cleanup.reason === 'native_effect_unknown')) return null;
-    const reason = failed ? describeManagedInstallationFailure(operation.error, operation.progress) : null;
+    const reason = failed ? context.deleteRefusal ?? describeManagedInstallationFailure(operation.error, operation.progress) : null;
     return { kind: 'cleanupPending', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }),
         ...(failed ? { failedName: machine.launch?.name ?? t('common.machine') } : {}), ...(reason ? { reason } : {}) };
 }
