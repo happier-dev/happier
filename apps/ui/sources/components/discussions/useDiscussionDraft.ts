@@ -11,8 +11,10 @@ import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussio
 import type { DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useNewSessionDraftAutoPersist } from '@/components/sessions/new/hooks/useNewSessionDraftAutoPersist';
+import { whenSyncRuntimeReady } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     captureSessionDraftCurrentness,
@@ -31,6 +33,7 @@ import {
     subscribeSessionDraft,
     writeDiscussionSessionDraft,
     writeSessionDraftLocalSupplement,
+    type DiscussionSessionDraftPatch,
     type SessionDiscussionDraftMutationAttempt,
     type SessionDiscussionDraftMutationAttemptInput,
     type SessionDraftConflict,
@@ -316,8 +319,9 @@ export function useDiscussionDraftSessionMentionLabel(params: Readonly<{
  * no persistence, retry queue or draft lifecycle; desktop and mobile consumers
  * therefore observe the same exact Home/Account/address document.
  */
-export function useDiscussionDraft(params: Readonly<{
+type DiscussionDraftViewParams = Readonly<{
     scope: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
     address: DiscussionDraftAddress;
     /**
      * `false` for a page that hosts the composer but never reads its text: a keystroke then renders only
@@ -325,7 +329,9 @@ export function useDiscussionDraft(params: Readonly<{
      * `prepareContent`) always read the current document.
      */
     composer?: boolean;
-}>): DiscussionDraft {
+}>;
+
+function useDiscussionDraftView(params: DiscussionDraftViewParams) {
     const scope = React.useMemo<ServerAccountScope>(() => ({
         serverId: params.scope.serverId,
         accountId: params.scope.accountId,
@@ -337,10 +343,14 @@ export function useDiscussionDraft(params: Readonly<{
         [address, scope],
     );
     const includeComposer = params.composer ?? true;
+    const { accountLifetime } = params;
     React.useEffect(() => {
         if (!includeComposer) return;
-        fireAndForget(materializeExactSessionDraft(scope, address, undefined, 'held'), { tag: 'DiscussionDraft.restore' });
-    }, [address, includeComposer, scope]);
+        const restore = accountLifetime
+            ? whenSyncRuntimeReady().then(({ sync }) => sync.prepareSessionDraftSurface(accountLifetime, [address], { demand: 'held' }))
+            : materializeExactSessionDraft(scope, address, undefined, 'held');
+        fireAndForget(restore, { tag: 'DiscussionDraft.restore' });
+    }, [accountLifetime, address, includeComposer, scope]);
     // One retained view of what this hook reads; a write that changes none of it (a page's view of a
     // keystroke, a revision or timestamp) keeps the view and renders nothing.
     const readView = React.useMemo(() => {
@@ -413,6 +423,19 @@ export function useDiscussionDraft(params: Readonly<{
         };
     }, [address, includeComposer, scope]);
     const view = React.useSyncExternalStore(subscribe, readView, readView);
+    return { scope, address, addressKey, view };
+}
+
+/** Subscribe to the input without giving it a second save schedule. */
+export function useDiscussionDraftComposerValue(
+    params: Omit<DiscussionDraftViewParams, 'composer'>,
+): DiscussionComposerValue {
+    const { view: { fields: { text, mentions, attachments } } } = useDiscussionDraftView(params);
+    return React.useMemo(() => ({ text, mentions, attachments }), [text, mentions, attachments]);
+}
+
+export function useDiscussionDraft(params: DiscussionDraftViewParams): DiscussionDraft {
+    const { scope, address, addressKey, view } = useDiscussionDraftView(params);
     const fields = view.fields;
     const text = fields.text;
     const mentions = fields.mentions;
@@ -427,23 +450,38 @@ export function useDiscussionDraft(params: Readonly<{
     const attempt = view.attempt;
     const attemptLocalId = attempt?.kind === 'create' ? attempt.creationLocalId : attempt?.localId;
     const submitted = attemptLocalId && fields.submitted?.attemptLocalId === attemptLocalId ? fields.submitted : null;
+    const persistDraftNow = React.useCallback(() => {
+        fireAndForget(flushSessionDraft({ scope, address }), { tag: 'DiscussionDraft.autosave' });
+    }, [scope, address]);
+    const draftText = React.useMemo(() => ({
+        getLength: () => {
+            const text = readDiscussionComposerSnapshot(scope, address)?.composer.text.value;
+            return typeof text === 'string' ? text.length : 0;
+        },
+    }), [scope, address]);
+    const scheduleDraftSave = useNewSessionDraftAutoPersist({
+        persistDraftNow, draftText, draftIdentity: JSON.stringify([serverAccountScopeKeySuffix(scope), addressKey]),
+    });
+    const writeDraftEdit = React.useCallback((patch: DiscussionSessionDraftPatch) => {
+        if (writeDiscussionSessionDraft({ scope, address, patch })) scheduleDraftSave();
+    }, [scope, address, scheduleDraftSave]);
     const setPassage = React.useCallback((value: DocPassageRefV1 | null) => {
-        writeDiscussionSessionDraft({ scope, address, patch: { passage: value } });
-    }, [address, scope]);
+        writeDraftEdit({ passage: value });
+    }, [writeDraftEdit]);
     const setRecipients = React.useCallback((value: readonly DiscussionParticipantRefV1[]) => {
-        writeDiscussionSessionDraft({ scope, address, patch: { recipients: value } });
-    }, [address, scope]);
+        writeDraftEdit({ recipients: value });
+    }, [writeDraftEdit]);
     const setReplyTarget = React.useCallback((value: DiscussionReplyTargetV1 | null) => {
-        writeDiscussionSessionDraft({ scope, address, patch: { replyTarget: value } });
-    }, [address, scope]);
+        writeDraftEdit({ replyTarget: value });
+    }, [writeDraftEdit]);
     const setParticipants = React.useCallback((value: readonly DiscussionInitialParticipantV1[]) => {
         if (address.kind !== 'newDiscussion') {
             throw new Error('An existing discussion invites through the participant Action');
         }
-        writeDiscussionSessionDraft({ scope, address, patch: {
+        writeDraftEdit({
             participants: includeMentionedDiscussionParticipants(value, readDiscussionDraftFields(scope, address).mentions, scope.accountId),
-        } });
-    }, [address, scope]);
+        });
+    }, [address, scope, writeDraftEdit]);
     const prepareContent = React.useCallback((content: DiscussionMessageContentV1,
         options?: DiscussionDraftContentOptions): DiscussionMessageContentV1 => {
         const basis = readDiscussionDraftFields(scope, address);
@@ -456,38 +494,33 @@ export function useDiscussionDraft(params: Readonly<{
         const invited = address.kind === 'newDiscussion' && value.mentions.length > 0
             ? readDiscussionDraftFields(scope, address).participants : null;
         const participants = invited && includeMentionedDiscussionParticipants(invited, value.mentions, scope.accountId);
-        writeDiscussionSessionDraft({ scope, address, patch: { ...discussionComposerDraftPatch(value),
-            ...(participants && participants !== invited ? { participants } : {}) } });
-    }, [address, scope]);
+        writeDraftEdit({ ...discussionComposerDraftPatch(value),
+            ...(participants && participants !== invited ? { participants } : {}) });
+    }, [address, scope, writeDraftEdit]);
 
     const setText = React.useCallback((nextText: string) => {
         const current = readDiscussionDraftFields(scope, address);
-        writeDiscussionSessionDraft({
-            scope,
-            address,
-            patch: {
-                text: nextText,
-                mentions: mentionValues(reconcileStructuredInputMentionsWithText({
-                    previousText: current.text,
-                    nextText,
-                    mentions: current.mentions,
-                })),
-            },
+        writeDraftEdit({
+            text: nextText,
+            mentions: mentionValues(reconcileStructuredInputMentionsWithText({
+                previousText: current.text,
+                nextText,
+                mentions: current.mentions,
+            })),
         });
-    }, [address, scope]);
+    }, [address, scope, writeDraftEdit]);
 
     const setMentions = React.useCallback((nextMentions: readonly ComposerStructuredInputMention[]) => {
         const currentText = readDiscussionComposerSnapshot(scope, address)?.composer.text.value ?? '';
-        writeDiscussionSessionDraft({ scope, address,
-            patch: { mentions: discussionComposerDraftPatch({ text: currentText, mentions: nextMentions }).mentions } });
-    }, [address, scope]);
+        writeDraftEdit({ mentions: discussionComposerDraftPatch({ text: currentText, mentions: nextMentions }).mentions });
+    }, [address, scope, writeDraftEdit]);
 
     const setTitle = React.useCallback((nextTitle: string) => {
         if (address.kind !== 'newDiscussion') {
             throw new Error('An existing discussion title is changed through the rename Action');
         }
-        writeDiscussionSessionDraft({ scope, address, patch: { title: nextTitle } });
-    }, [address, scope]);
+        writeDraftEdit({ title: nextTitle });
+    }, [address, writeDraftEdit]);
 
     const captureSubmittedCurrentness = React.useCallback<DiscussionDraft['captureSubmittedCurrentness']>((attempt, submitted) => {
         if (attempt) {

@@ -186,7 +186,7 @@ import { DiscussionDetailsPanel } from './DiscussionDetailsPanel';
 import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
 import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
 import { createDiscussionPassageBadge, createDiscussionReplyBadge } from './discussionComposerContextItems';
-import { useDiscussionDraft } from './useDiscussionDraft';
+import { useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
 import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
 import { formatDiscussionPresenceLine } from '@/components/discussions/discussionPresenceLine';
 import { answerPolicyLabel, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
@@ -415,10 +415,9 @@ export function DiscussionDetailsView(props: Readonly<{
  * The composer binds its own draft text, so a keystroke renders the composer and never the Discussion page
  * around it (the page reads the same draft with `composer: false`).
  */
-function DiscussionDraftComposer(props: Omit<React.ComponentProps<typeof DiscussionComposer>, 'value' | 'onChange'>) {
-    const { text, mentions, attachments, setComposer } = useDiscussionDraft({ scope: props.scope, address: props.draftAddress });
-    const value = React.useMemo(() => ({ text, mentions, attachments }), [attachments, mentions, text]);
-    return <DiscussionComposer {...props} value={value} onChange={setComposer} />;
+function DiscussionDraftComposer(props: Omit<React.ComponentProps<typeof DiscussionComposer>, 'value'>) {
+    const value = useDiscussionDraftComposerValue({ scope: props.scope, address: props.draftAddress, accountLifetime: props.accountLifetime });
+    return <DiscussionComposer {...props} value={value} />;
 }
 
 type DiscussionSurfacePresentation = Readonly<{
@@ -603,7 +602,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
             availability: 'available', disabled: composerDisabled, isSendDisabled: createDisabled,
             isSending: mutation?.status === 'sending' || mutation?.status === 'checking',
             onSend: (content, attachments) => void submit(content, attachments),
-            draftAddress, invited: composerInvited, contextItems,
+            onChange: draft.setComposer, draftAddress, invited: composerInvited, contextItems,
             note: props.create.commentStorageNotice ? <Text variant="meta" style={styles.composerNote}>{props.create.commentStorageNotice}</Text> : undefined },
         // What each rail tab holds before the first message: who is invited, that agents join when
         // mentioned, and that the Discussion's own actions come once it starts.
@@ -797,7 +796,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const draftAddress = React.useMemo(() => discussionId === null
         ? { kind: 'newDiscussion' as const, ...(draftId ? { draftId } : {}) }
         : { kind: 'discussion' as const, discussionId }, [discussionId, draftId]);
-    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, composer: accessRevoked });
+    const draft = useDiscussionDraft({ scope: props.scope, address: draftAddress, accountLifetime: props.accountLifetime, composer: accessRevoked });
     // A discussion opened from a link, an Activity item or a mention carries no title yet, so
     // its Details tab shows the generic label. Report the opened summary through the same
     // channel creation uses; the tab owner replaces the tab under its existing key.
@@ -2040,7 +2039,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
             disabled: composerDisabled,
             isSendDisabled: sendDisabled,
-            onSend: (content, attachments) => void send(content, attachments), draftAddress,
+            onSend: (content, attachments) => void send(content, attachments), onChange: draft.setComposer, draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientChoices, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
 }

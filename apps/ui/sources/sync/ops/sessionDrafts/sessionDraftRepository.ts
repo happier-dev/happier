@@ -1661,7 +1661,7 @@ export class SessionDraftRepository {
         address: SessionDraftAddressV2,
         writes: ReadonlyArray<Readonly<{ path: DraftFieldPathV1; value: StrictJsonValue | undefined }>>,
         materializationIntent: SessionDraftMaterializationIntent,
-    ): void {
+    ): boolean {
         const existing = this.readReplica(scope, address);
         let document = existing?.localRawDocument ?? createEmptyDocument(address, this.randomUUID);
         let pending = [...(existing?.pendingFieldMutations ?? [])];
@@ -1696,7 +1696,7 @@ export class SessionDraftRepository {
         }
         // A Send turns an opener's untouched context into a kept draft, so that its attempt survives a reload.
         const launchKeepsContext = materializationIntent === 'launchInterrupted' && existing?.materialized === false;
-        if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return;
+        if (!changed && !launchKeepsContext && (existing || materializationIntent === 'passiveHydration')) return false;
         const now = this.now();
         const materialized = existing?.materialized === true
             || materializationIntent === 'seeded'
@@ -1709,8 +1709,9 @@ export class SessionDraftRepository {
         // An unauthored New Session stays entry context: only an opener's context write (or a later
         // edit of that local context) is kept, unsynced and unlisted, and nothing else is stored.
         const entryContext = !materialized && address.kind === 'newSession';
-        if (entryContext && !existing && materializationIntent !== 'seededContext') return;
+        if (entryContext && !existing && materializationIntent !== 'seededContext') return false;
         const meaningfulContent = hasMeaningfulContent(document, address, { localSupplement: existing?.localSupplement });
+        const shouldSync = !entryContext && this.isSyncEnabledForScope(scope);
         this.writeReplica(scope, {
             address,
             baseRevision: existing?.baseRevision ?? 'absent',
@@ -1719,7 +1720,7 @@ export class SessionDraftRepository {
             documentRevision: (existing?.documentRevision ?? 0) + (changed ? 1 : 0),
             pendingFieldMutations: pending,
             unansweredFieldIds: existing?.unansweredFieldIds,
-            status: !entryContext && this.isSyncEnabledForScope(scope) ? 'pending' : 'clean',
+            status: shouldSync ? 'pending' : 'clean',
             conflict: existing?.conflict ?? null,
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
@@ -1727,6 +1728,7 @@ export class SessionDraftRepository {
             deleteWhenEmpty: changed && meaningfulContent ? false : existing?.deleteWhenEmpty ?? false,
             localSupplement: existing?.localSupplement ?? {},
         });
+        return shouldSync;
     }
 
     writeSessionDraftLocalSupplement(params: Readonly<{
@@ -1880,13 +1882,13 @@ export class SessionDraftRepository {
         this.applyWrites(params.scope, address, writes, params.materializationIntent ?? 'userEdit');
     }
 
-    /** Human conversation drafts share this repository, cipher and lifecycle. */
+    /** Returns whether this edit queued a Home save. */
     writeDiscussionSessionDraft(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
         patch: DiscussionSessionDraftPatch;
         materializationIntent?: SessionDraftMaterializationIntent;
-    }>): void {
+    }>): boolean {
         const writes: Array<{ path: DraftFieldPathV1; value: StrictJsonValue }> = [];
         if (params.patch.replyTarget !== undefined) writes.push({ path: { kind: 'replyTarget' }, value: params.patch.replyTarget === null ? null : DiscussionReplyTargetV1Schema.parse(params.patch.replyTarget) });
         if (params.patch.recipients !== undefined) writes.push({ path: { kind: 'recipients' }, value: DiscussionInitialParticipantsV1Schema.parse(params.patch.recipients) });
@@ -1912,7 +1914,7 @@ export class SessionDraftRepository {
             }
             writes.push({ path: { kind: 'title' }, value: params.patch.title });
         }
-        this.applyWrites(params.scope, params.address, writes, params.materializationIntent ?? 'userEdit');
+        return this.applyWrites(params.scope, params.address, writes, params.materializationIntent ?? 'userEdit');
     }
 
     writeNewSessionDraft(params: Readonly<{

@@ -8,6 +8,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { isPublicRouteForUnauthenticated, PROTECTED_DESTINATION_PARAM, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
 import { resolveSignInRouteReturningTo } from '@/auth/routing/signInRouteReturningTo';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { readDiscussionRouteDraftId } from '@/components/discussions/discussionRoutes';
 import {
     isSessionRouteInAuthRecoverySubtree,
     resolveSessionRouteAuthRecoveryState,
@@ -69,6 +70,7 @@ function admitProtectedPath(value: unknown): string | null {
 /** The one query value a protected destination keeps through sign-in; every other one is dropped. */
 const PROTECTED_DESTINATION_VALUES: Readonly<Record<string, Readonly<{ param: string; admits: (value: unknown) => boolean }>>> = {
     [SETTINGS_ROUTES.plan]: { param: CUSTOMER_REFERRAL_LINK_PARAM, admits: value => CustomerReferralCodeV1Schema.safeParse(value).success },
+    '/discussions/new': { param: 'draftId', admits: value => typeof value === 'string' && typeof readDiscussionRouteDraftId(value) === 'string' },
     '/workflows/new': { param: 'importJson', admits: value => value === WORKFLOW_IMPORT_LINK_PARAM },
 };
 

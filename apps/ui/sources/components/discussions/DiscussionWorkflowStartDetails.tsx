@@ -72,7 +72,7 @@ function DiscussionWorkflowStartBody(props: Readonly<{
     const snapshot = useDiscussionRepositorySnapshot(repository);
     const thread = snapshot.threads[discussionId];
     const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId }), [discussionId]);
-    const draft = useDiscussionDraft({ scope: accountLifetime.scope, address: draftAddress });
+    const draft = useDiscussionDraft({ scope: accountLifetime.scope, address: draftAddress, accountLifetime });
     const [retained] = React.useState(() => ({
         text: draft.text, mentions: draft.mentions, currentness: draft.captureSubmittedCurrentness().currentness,
     }));

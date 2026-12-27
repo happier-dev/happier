@@ -3825,7 +3825,7 @@ class Sync {
     /** Foreground editors prepare the repository and materialize their exact addresses. */
     public async prepareSessionDraftSurface(
         lifetime: ServerAccountScopeLifetime,
-        addresses: readonly Extract<SessionDraftAddressV2, { kind: 'session' | 'newSession' }>[],
+        addresses: readonly Extract<SessionDraftAddressV2, { kind: 'session' | 'newSession' | 'discussion' | 'newDiscussion' }>[],
         options: Readonly<{ demand?: 'held'; isDemandCurrent?: () => boolean }> = {},
     ): Promise<boolean> {
         const scope = lifetime.scope;

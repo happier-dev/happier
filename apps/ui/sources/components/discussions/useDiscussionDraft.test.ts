@@ -21,7 +21,7 @@ import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncrypti
 import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
-import { seedDiscussionDraft, useDiscussionDraft } from './useDiscussionDraft';
+import { seedDiscussionDraft, useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
 import { buildDiscussionContent, projectDiscussionEntryParts } from './discussionComposerDocument';
 
 function mention(kind: string, ref: string, label: string, start: number) {
@@ -48,6 +48,52 @@ afterEach(() => {
 });
 
 describe('useDiscussionDraft', () => {
+    it.each([
+        existingAddress,
+        { kind: 'newDiscussion', draftId: '00000000-0000-5000-8000-000000000003' } as const,
+    ])('coalesces edits into one Home write while the $kind editor stays open', async (address) => {
+        vi.useFakeTimers();
+        const mutate = vi.fn<SessionDraftRepositoryTransport['mutate']>(async ({ address, content }) => ({
+            status: 'updated', record: { address, content, createdAt: 1, updatedAt: 1, revision: 0 },
+        }));
+        configureSessionDraftRepository({
+            scope, syncEnabled: true,
+            cipher: createSessionDraftCipher({
+                accountStorage: createSessionDraftAccountStorageFixture('plain'),
+                getSessionContext: () => null,
+            }),
+            transport: { read: async () => ({ status: 'absent' }), list: async () => ({ items: [] }), mutate },
+        });
+        const editor = await renderHook(() => ({
+            draft: useDiscussionDraft({ scope, address, composer: false }),
+            value: useDiscussionDraftComposerValue({ scope, address }),
+        }));
+        try {
+            expect(mutate).toHaveBeenCalledTimes(0);
+            if (address.kind === 'newDiscussion') {
+                act(() => editor.getCurrent().draft.setTitle('Design question'));
+            }
+            for (const text of ['How', 'How could', 'How could this work?']) {
+                act(() => editor.getCurrent().draft.setComposer({ text, mentions: [] }));
+                await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+            }
+            expect(editor.getCurrent().value.text).toBe('How could this work?');
+            expect(mutate).toHaveBeenCalledTimes(0);
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(mutate).toHaveBeenCalledTimes(1);
+            expect(mutate.mock.calls[0]?.[0]).toMatchObject({
+                address,
+                content: { t: 'plain', v: { document: {
+                    composer: { text: { value: 'How could this work?' } },
+                    ...(address.kind === 'newDiscussion' ? { title: { value: 'Design question' } } : {}),
+                } } },
+            });
+        } finally {
+            await editor.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it.each([
         ['reply', existingAddress],
         ['new Discussion', { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000003' }],

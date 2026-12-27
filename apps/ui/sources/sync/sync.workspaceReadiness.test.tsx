@@ -28,6 +28,7 @@ describe('Sync workspace readiness', () => {
         const home = await network.addHome('https://draft-context.example.test', 'draft-context-account');
         const scope = { serverId: home.id, accountId: home.accountId };
         const address = { kind: 'session', sessionId: 'offscreen-draft' } as const;
+        const discussionAddress = { kind: 'newDiscussion', draftId: '00000000-0000-4000-8000-000000000904' } as const;
         const { createSessionDraftRepository } = await import('./ops/sessionDrafts/sessionDraftRepository');
         const { createSessionDraftCipher } = await import('./encryption/sessionDraftEncryption');
         const { requireComposerDraftDocument } = await import('@/dev/testkit');
@@ -40,6 +41,11 @@ describe('Sync workspace readiness', () => {
         author.writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { text: 'Recovered draft' } });
         const document = author.getSessionDraftSnapshot(scope, address)!.document;
         const record = { address, revision: 1, createdAt: 1, updatedAt: 1, content: await cipher.seal(address, document) };
+        author.writeDiscussionSessionDraft({ scope, address: discussionAddress, patch: { title: 'Recovered title', text: 'Recovered reply' } });
+        const discussionDocument = author.getSessionDraftSnapshot(scope, discussionAddress)!.document;
+        const discussionRecord = { ...record, address: discussionAddress, content: await cipher.seal(discussionAddress, discussionDocument) };
+        const { useDiscussionDraft } = await import('@/components/discussions/useDiscussionDraft');
+        let discussionEditor: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useDiscussionDraft>>>> | undefined;
         const { profileDefaults } = await import('./domains/profiles/profile');
         let exactReads = 0;
         let listReads = 0;
@@ -58,8 +64,9 @@ describe('Sync workspace readiness', () => {
                 return Response.json({ items: [record] });
             }
             if (path === '/v2/account/session-drafts/read') {
-                draftReads.push(JSON.parse(String(init?.body)).address);
-                return Response.json({ status: 'present', record });
+                const requested = JSON.parse(String(init?.body)).address;
+                draftReads.push(requested);
+                return Response.json({ status: 'present', record: requested.kind === 'newDiscussion' ? discussionRecord : record });
             }
             const sessionRoute = /^\/v2\/sessions\/([^/]+)$/.exec(path);
             if (sessionRoute && sessionRoute[1] !== 'active') return Response.json({
@@ -101,17 +108,22 @@ describe('Sync workspace readiness', () => {
             expect(exactReads).toBe(0);
             const lifetime = captureActiveServerAccountScopeLifetime();
             expect(lifetime?.isCurrent()).toBe(true);
+            await (await import('./ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+            discussionEditor = await renderHook(() => useDiscussionDraft({ scope, address: discussionAddress, accountLifetime: lifetime! }));
+            await vi.waitFor(() => expect(discussionEditor?.getCurrent()).toMatchObject({ title: 'Recovered title', text: 'Recovered reply' }));
+            expect(draftReads).toEqual([discussionAddress]);
             storage.getState().applyServerScopedSessionListRows(home.id, [createSessionListRenderableSessionFixture({
                 id: address.sessionId, encryptionMode: 'plain',
             })], { source: 'ordinary', mode: 'append' });
             await sync.materializeExistingSessionDraft(address.sessionId, lifetime!);
             expect(listReads).toBe(0);
-            expect(draftReads).toEqual([address]);
+            expect(draftReads).toEqual([discussionAddress, address]);
             expect(requireComposerDraftDocument(getSessionDraftSnapshot(scope, address)?.document)?.composer.text.value).toBe('Recovered draft');
             expect(storage.getState().sessions[address.sessionId]).toBeUndefined();
             storage.setState(state => ({ settings: { ...state.settings, clientEncryptionRequirementV1: 'require_e2ee' } }));
             await expect(materializeExactSessionDraft(scope, address)).rejects.toMatchObject({ code: 'CLIENT_E2EE_REQUIRED' });
         } finally {
+            await discussionEditor?.unmount();
             await disconnectActiveServerConnection();
             await network.dispose();
             vi.restoreAllMocks();

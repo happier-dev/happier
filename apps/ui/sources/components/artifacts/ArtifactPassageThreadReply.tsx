@@ -57,7 +57,7 @@ function Reply(props: Readonly<{
     // Every guest of a link is in its one Discussion, so an answer is drafted at the comment it answers.
     const draftAddress = React.useMemo(() => ({ kind: 'discussion' as const, discussionId,
         ...(guestMessageId === undefined ? {} : { messageId: guestMessageId }) }), [discussionId, guestMessageId]);
-    const storedDraft = useDiscussionDraft({ scope: binding.scope, address: draftAddress });
+    const storedDraft = useDiscussionDraft({ scope: binding.scope, address: draftAddress, accountLifetime: binding });
     const draft = React.useMemo(() => guestMessageId === undefined ? storedDraft
         : { ...storedDraft, replyTarget: { kind: 'message' as const, messageId: guestMessageId } }, [guestMessageId, storedDraft]);
     const participants = useDiscussionParticipantManagement({ accountLifetime: binding, discussionId, repository, summary,

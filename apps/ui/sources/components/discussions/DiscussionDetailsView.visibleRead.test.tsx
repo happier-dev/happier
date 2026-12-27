@@ -92,7 +92,10 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   useKeyboardShortcutHandlers: () => true,
 }));
 vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {} } }));
-vi.mock('@/components/discussions/useDiscussionDraft', () => ({ useDiscussionDraft: () => draftState }));
+vi.mock('@/components/discussions/useDiscussionDraft', () => ({
+    useDiscussionDraft: () => draftState,
+    useDiscussionDraftComposerValue: () => draftState,
+}));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: Readonly<{ onSend: (content: DiscussionMessageContentV1) => void }>) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
     TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
@@ -192,6 +195,7 @@ async function reportAllRowsVisible(): Promise<void> {
 describe('DiscussionDetailsView visible read', () => {
     beforeEach(async () => {
         await homes.reset();
+        await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
         address.serverId = await homes.addHome({ name: 'Discussion', serverUrl: 'https://discussion.test', serverIdentityId: 'server-a', accountId: 'viewer', currentAccount: true });
         exactHomeBinding.scope.serverId = address.serverId;
         const state = getStorage().getState();

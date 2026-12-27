@@ -221,6 +221,23 @@ it('returns to a second protected entry in the same document after signing in ag
     }
 });
 
+it('reopens the exact Discussion draft after a cold sign-in', async () => {
+    await upsertAndActivateServer({ serverUrl: 'https://arrival-home.example.test', source: 'manual', scope: 'device' });
+    const draftId = '00000000-0000-4000-8000-000000000904';
+    openEntry(`/discussions/new?draftId=${draftId}&sourceSurface=discussions`);
+    const screen = await renderScreen(<ArrivalApp published={null} />);
+    try {
+        expect(window.location.pathname).toBe('/');
+        await screen.update(<ArrivalApp published={credentials} />);
+        await vi.waitFor(() => {
+            expect(window.location.pathname).toBe('/discussions/new');
+            expect(window.location.search).toBe(`?draftId=${draftId}`);
+        });
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('carries the protected entry through the recovery route until recovery chooses to return', async () => {
     await upsertAndActivateServer({ serverUrl: 'https://arrival-home.example.test', source: 'manual', scope: 'device' });
     openEntry('/settings/account');

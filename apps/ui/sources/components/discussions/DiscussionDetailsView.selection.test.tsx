@@ -479,6 +479,7 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({
 }));
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({
   useDiscussionDraft: () => draftState,
+  useDiscussionDraftComposerValue: () => draftState,
 }));
 vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
   useSessionViewShellSession: () => shellSession.current,

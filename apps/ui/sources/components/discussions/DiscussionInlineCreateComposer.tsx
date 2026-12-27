@@ -12,7 +12,7 @@ import { t } from '@/text';
 import { DiscussionComposer, type DiscussionComposerPresentation } from './DiscussionComposer';
 import type { DiscussionDetailsTarget } from './discussionDetailsTarget';
 import { discussionFailureLabel, itemDiscussionSendRecoveryLabel } from './discussionFailureLabel';
-import { useDiscussionDraft } from './useDiscussionDraft';
+import { useDiscussionDraftComposerValue } from './useDiscussionDraft';
 import { useNewDiscussionCreate } from './useNewDiscussionCreate';
 
 /**
@@ -50,9 +50,10 @@ export function DiscussionInlineCreateComposer(
     ...(props.anchor ? { anchor: props.anchor } : {}),
     onCreated: props.onCreated,
   });
-  const { text, mentions, setComposer } = useDiscussionDraft({
+  const { text, mentions } = useDiscussionDraftComposerValue({
     scope: binding.scope,
     address: create.draftAddress,
+    accountLifetime: binding,
   });
   const value = React.useMemo(() => ({ text, mentions }), [mentions, text]);
   const { mutation } = create;
@@ -118,7 +119,7 @@ export function DiscussionInlineCreateComposer(
             mutation?.status === 'sending' || mutation?.status === 'checking'
           }
           value={value}
-          onChange={setComposer}
+          onChange={create.draft.setComposer}
           onSend={(content, attachments) =>
             void create.submit(content, attachments)
           }

@@ -66,13 +66,15 @@ export function resolveNewSessionDraftAutoPersistDelayMs(params: Readonly<{
  */
 export type NewSessionDraftTextSource = Readonly<{
     getLength: () => number;
-    subscribe: (listener: () => void) => () => void;
+    subscribe?: (listener: () => void) => () => void;
 }>;
 
 export function useNewSessionDraftAutoPersist(params: Readonly<{
     persistDraftNow: () => void;
     persistenceEnabled?: boolean;
     draftText?: NewSessionDraftTextSource;
+    /** A route may reuse the editor for a different retained draft. */
+    draftIdentity?: string;
     /** Stable semantic identity for the current draft, independent of text length. */
     draftChangeKey?: string;
     /**
@@ -83,9 +85,8 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
      * navigating away does not drop recent edits.
      */
     focused?: boolean;
-}>): void {
-    // Persist the current wizard state so it survives remounts and screen navigation
-    // Uses debouncing to avoid excessive writes
+}>): () => void {
+    // Coalesce edits before persisting the current draft.
     const draftSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const cancelIdlePersistRef = React.useRef<(() => void) | null>(null);
     const persistDraftNowRef = React.useRef(params.persistDraftNow);
@@ -251,7 +252,7 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
     // lives in a store, so a keystroke is a store notification rather than a state update.
     React.useEffect(() => {
         const draftText = params.draftText;
-        if (!draftText) {
+        if (!draftText?.subscribe) {
             return;
         }
         return draftText.subscribe(() => {
@@ -265,5 +266,7 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
     // Teardown cannot leave an idle callback behind after its presentation guard releases.
     React.useEffect(() => {
         return flushPendingDraft;
-    }, [flushPendingDraft]);
+    }, [flushPendingDraft, params.draftIdentity]);
+
+    return armDebouncedPersist;
 }
