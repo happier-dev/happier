@@ -9843,8 +9843,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.telemetry.exceptions.lastSeen'
     | 'plugins.telemetry.exceptions.latestVersion'
     | 'plugins.telemetry.exceptions.libraryFrames'
-    | 'plugins.telemetry.exceptions.loadOccurrences'
-    | 'plugins.telemetry.exceptions.loadStack'
     | 'plugins.telemetry.exceptions.logEmpty'
     | 'plugins.telemetry.exceptions.logUnavailable'
     | 'plugins.telemetry.exceptions.newestOccurrence'
@@ -21592,8 +21590,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.telemetry.exceptions.lastSeen",
   "plugins.telemetry.exceptions.latestVersion",
   "plugins.telemetry.exceptions.libraryFrames",
-  "plugins.telemetry.exceptions.loadOccurrences",
-  "plugins.telemetry.exceptions.loadStack",
   "plugins.telemetry.exceptions.logEmpty",
   "plugins.telemetry.exceptions.logUnavailable",
   "plugins.telemetry.exceptions.newestOccurrence",
