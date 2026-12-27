@@ -386,6 +386,53 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(events).toEqual(['settings:force', 'pending', 'snapshot', 'cursor:200']);
   });
 
+  it.each([true, undefined])('retains the reconnect cursor until catalog recovery succeeds (full: %s)', async (full) => {
+    const changesCursor = createChangesCursorStore(3);
+    const changes = Array.from({ length: full ? 1 : 200 }, (_, index) => ({
+      cursor: index + 4,
+      kind: 'session',
+      entityId: `session-${index}`,
+      changedAt: index + 4,
+      hint: null,
+    }));
+    fetchChanges.mockResolvedValue({
+      status: 'ok',
+      response: { changes, nextCursor: 203, ...(full ? { full } : {}) },
+    });
+    const refreshDemandedAccountCatalogs = vi.fn(async () => {});
+    refreshDemandedAccountCatalogs
+      .mockRejectedValueOnce(new Error('Catalog unavailable'))
+      .mockRejectedValueOnce(new Error('Catalog unavailable'));
+    const catchUpSessionMessages = vi.fn(async () => {});
+    const syncSessionSnapshotFromServer = vi.fn(async () => true);
+    const params = {
+      reason: 'reconnect' as const,
+      token: 'token-1',
+      sessionId: 's1',
+      lastObservedMessageSeq: 11,
+      getAccountId: async () => 'account-1',
+      ...changesCursor,
+      catchUpSessionMessages,
+      syncSessionSnapshotFromServer,
+      refreshDemandedAccountCatalogs,
+      onDebug: vi.fn(),
+    };
+
+    for (const attempt of [1, 2]) {
+      await runSessionChangesSyncOnConnect(params);
+      expect(catchUpSessionMessages).toHaveBeenCalledTimes(attempt);
+      expect(syncSessionSnapshotFromServer).toHaveBeenCalledTimes(attempt);
+      expect(refreshDemandedAccountCatalogs).toHaveBeenCalledTimes(attempt);
+      expect(fetchChanges).toHaveBeenCalledTimes(attempt);
+      expect(await changesCursor.readChangesCursor('account-1')).toBe(3);
+    }
+
+    await runSessionChangesSyncOnConnect(params);
+    expect(fetchChanges.mock.calls.map(([request]) => request.after)).toEqual([3, 3, 3]);
+    expect(changesCursor.writeChangesCursor).toHaveBeenCalledTimes(1);
+    expect(await changesCursor.readChangesCursor('account-1')).toBe(203);
+  });
+
   it('force-refreshes settings for cursor-gone reconnect and advances only after transcript and snapshot convergence', async () => {
     const events: string[] = [];
     fetchChanges.mockResolvedValueOnce({ status: 'cursor-gone', currentCursor: 12 });

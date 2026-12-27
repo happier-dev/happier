@@ -592,7 +592,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             });
         }
         const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        if (!transcriptCatchUpFailed && snapshotSucceeded) {
+        if (catalogsSucceeded && !transcriptCatchUpFailed && snapshotSucceeded) {
             await params.writeChangesCursor(accountId, nextCursor);
         }
         return;
