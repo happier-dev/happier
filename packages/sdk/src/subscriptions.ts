@@ -261,6 +261,9 @@ export function createTranscriptIterable(params: Readonly<{
         ...(params.options?.maxItems === undefined ? {} : { maxItems: params.options.maxItems }),
         ...(params.options?.idleTtlMs === undefined ? {} : { idleTtlMs: params.options.idleTtlMs }),
         }, { signal });
+        if (page.changes?.some((change) => change.kind === 'session' || change.kind === 'reset')) {
+          knownActive = undefined;
+        }
         return page;
       },
       release: async ({ leaseId: activeLeaseId }) => {
