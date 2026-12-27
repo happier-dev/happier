@@ -8814,7 +8814,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.comparedWith": "對照",
   "plugins.seo.ui.comparedWith2": "對照 {period}",
   "plugins.seo.ui.comparedWith3": "{before} 對照 {after}",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "在稽核觀測到查詢和頁面資料之前，無法顯示互相競爭的頁面。",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "下次同步 Search Console 後，會顯示互相競爭的頁面。",
   "plugins.seo.ui.competitorDomain": "競爭對手網域",
   "plugins.seo.ui.competitorKeywordGap": "與競爭對手的關鍵字差距",
   "plugins.seo.ui.connect": "連線",

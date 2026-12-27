@@ -8814,7 +8814,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.comparedWith": "w porównaniu z",
   "plugins.seo.ui.comparedWith2": "W porównaniu z okresem {period}",
   "plugins.seo.ui.comparedWith3": "{before} w porównaniu z {after}",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Konkurujące strony będą niedostępne, dopóki audyt nie zbierze danych o zapytaniach i stronach.",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "Konkurujące strony pojawią się po następnej synchronizacji z Search Console.",
   "plugins.seo.ui.competitorDomain": "Domena konkurencji",
   "plugins.seo.ui.competitorKeywordGap": "Luka słów kluczowych względem konkurencji",
   "plugins.seo.ui.connect": "Połącz",

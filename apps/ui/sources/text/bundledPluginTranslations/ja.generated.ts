@@ -8814,7 +8814,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.comparedWith": "比較対象",
   "plugins.seo.ui.comparedWith2": "{period} と比較",
   "plugins.seo.ui.comparedWith3": "{before} と {after} の比較",
-  "plugins.seo.ui.competingPagesUnavailableUntilAn": "監査でクエリとページのデータが観測されるまで、競合するページは表示できません。",
+  "plugins.seo.ui.competingPagesUnavailableUntilAn": "競合するページは、次回のSearch Console同期後に表示されます。",
   "plugins.seo.ui.competitorDomain": "競合のドメイン",
   "plugins.seo.ui.competitorKeywordGap": "競合とのキーワードギャップ",
   "plugins.seo.ui.connect": "接続",
