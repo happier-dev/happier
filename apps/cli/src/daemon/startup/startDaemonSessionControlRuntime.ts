@@ -9021,7 +9021,7 @@ export async function startDaemonSessionControlRuntime(
     sessionId: string,
     options?: StopSessionOptions,
     resumeAdmission?: ReturnType<SessionRunnerRespawnManager['prepareFreshExplicitResumeAdmission']>,
-    recordExplicitIntent?: () => Promise<void | false>,
+    recordExplicitIntent?: () => Promise<boolean | void>,
     stopCredentials = params.credentials,
   ): Promise<StopSessionResult> => {
     logger.infoFile('[DAEMON STOP] Received Stop', { event: 'session_stop_received', sessionId,
@@ -9042,7 +9042,8 @@ export async function startDaemonSessionControlRuntime(
     const result = await disconnectedTerminalHostResumeLifecycle.runStop(
       sessionId,
       async () => {
-        if (await recordExplicitIntent?.() === false) return { stopResult: { status: 'not_found' as const } };
+        const recordedExplicitStop = await recordExplicitIntent?.();
+        if (recordedExplicitStop === false) return { stopResult: { status: 'not_found' as const } };
         if (!options?.expectedTrackedRunner && !resumeAdmission && recordExplicitIntent) {
           sessionRunnerRespawnManager.markStopRequested(sessionId, request);
         }
@@ -9107,15 +9108,17 @@ export async function startDaemonSessionControlRuntime(
         // immediately follows it must not retire the attested writer first.
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
         if (tracked) await protectedOwnerPublications.get(tracked);
+        const stopOptions: StopSessionOptions | undefined =
+          recordedExplicitStop === true ? { ...options, stoppedByPerson: true } : options;
         const trackedStopResult = await stopSessionCore(sessionId, options?.expectedTrackedRunner ? {
-          ...options,
+          ...stopOptions,
           beforeSignalExactTrackedRunner: async (tracked) => {
             if (await options.beforeSignalExactTrackedRunner?.(tracked) === false) return false;
             sessionRunnerRespawnManager.markStopRequested(sessionId,
               { reason: 'daemon_stop_session', requestedAtMs: Date.now() });
             return true;
           },
-        } : options);
+        } : stopOptions);
         logger.infoFile('[DAEMON STOP] Physical stop owner completed', {
           sessionId,
           elapsedMs: Date.now() - stopStartedAtMs,

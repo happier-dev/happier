@@ -108,16 +108,18 @@ describe('createRequesterSessionStopEffect', () => {
       return { status: 200, data: { success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: rawSession.metadataVersion }, agentState: { version: rawSession.agentStateVersion } } };
     });
+    let recordedExplicitStop: boolean | void;
     const stop = createRequesterSessionStopEffect({ requester, purpose: { kind: 'external_action' },
       machineId: machineTarget.machineId, installation: { installationId: 'installation-1', privateKey: encodeBase64(keys.secretKey, 'base64url') },
       // Only physical process exit is replaced; publication uses the real retirement owner.
       stopSession: async (id, options, _resume, recordExplicitIntent) => {
-        await recordExplicitIntent();
+        recordedExplicitStop = await recordExplicitIntent();
         await retireExactTerminalControlServiceability({ ...options.metadataContext!, credentials, sessionId: id,
           attachmentId: 'voice-runner', terminalMode: 'tmux', stoppedAt: 1234 });
         return { status: 'stopped' };
       } });
     const result = await stop({ sessionId, stopIntent: 'explicit_stop', context });
+    expect(recordedExplicitStop).toBe(true);
     const stopTarget = targetKind === 'session' ? { kind: 'session', sessionId } : machineTarget;
     expect(signedPatches).toEqual([
       { effect: 'session.stop', target: stopTarget },

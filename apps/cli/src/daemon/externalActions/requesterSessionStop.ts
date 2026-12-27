@@ -26,7 +26,7 @@ export function createRequesterSessionStopEffect(params: Readonly<{
   machineId: string;
   installation: Pick<MachineInstallationIdentityV1, 'installationId' | 'privateKey'>;
   stopSession(sessionId: string, options: StopSessionOptions, resumeAdmission: undefined,
-    recordExplicitIntent: () => Promise<void | false>, credentials: StoredCredentials): Promise<StopSessionResult>;
+    recordExplicitIntent: () => Promise<boolean | void>, credentials: StoredCredentials): Promise<StopSessionResult>;
 }>): NonNullable<ActionExecutorDeps['sessionStop']> {
   const { requester, purpose, installation } = params;
   const rootActionId = requester.authorization.binding.actionId;
@@ -68,18 +68,19 @@ export function createRequesterSessionStopEffect(params: Readonly<{
       const owner = resolveSessionOwningMachineId({ credentials: requester.credentials, rawSession,
         accountEncryptionMode: accountEncryptionCurrentness.mode });
       if (!owner.ok || owner.machineId !== params.machineId) throw new Error('Native Stop target changed');
+      const metadata = tryReadSessionMetadataRecord({ rawSession, credentials: requester.credentials,
+        accountEncryptionMode: accountEncryptionCurrentness.mode });
+      const stop = readSessionExplicitStopV1FromMetadata(metadata);
+      const recordedExplicitStop = stop && !('status' in stop) && stop.requestId === requester.authorization.binding.requestId;
       if (purpose.kind === 'machine_rpc' && purpose.method === RPC_METHODS.STOP_SESSION
         && requester.authorization.binding.actionId === 'session.stop') {
-        const metadata = tryReadSessionMetadataRecord({ rawSession, credentials: requester.credentials,
-          accountEncryptionMode: accountEncryptionCurrentness.mode });
-        const stop = readSessionExplicitStopV1FromMetadata(metadata);
         // A delayed receiving RPC cannot recreate a cleared hold or stop its
         // replacement. A local source Action owns its just-admitted intent,
         // including lifecycle/automatic Stop, which deliberately has no hold.
-        if (!stop || 'status' in stop || stop.requestId !== requester.authorization.binding.requestId) return false;
+        if (!recordedExplicitStop) return false;
       }
       if (context?.signal?.aborted || !await requester.isCurrent()) throw new Error('Native Stop requester retired');
-      return undefined;
+      return recordedExplicitStop ? true : undefined;
     }, requester.credentials);
   };
   return async ({ sessionId, stopIntent, context, signal }) => {
