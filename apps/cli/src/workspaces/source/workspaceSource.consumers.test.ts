@@ -243,6 +243,7 @@ describe('workspace source consumers', () => {
   it('serves approved ACP terminal traffic through the holder and stops it with the Session', async () => {
     const root = process.platform === 'win32' ? '/session-workspace' : visibleRoot;
     const { source, calls } = createFakeTargetSource(root, backingRoot, 'linux');
+    const spawn = vi.spyOn(source, 'spawn');
     let approve = false;
     const requesters: Array<string | undefined> = [];
     const terminal = runInHostedSessionScope({ environment: {} }, () => {
@@ -264,7 +265,11 @@ describe('workspace source consumers', () => {
       .onRequest('test/terminal', () => ({}), async ({ client }) => {
         const request = {
           sessionId: 'provider-session', command: 'fixture-terminal', outputByteLimit: 2,
-          env: [{ name: 'TERM', value: 'dumb' }],
+          env: [
+            { name: 'TERM', value: 'dumb' },
+            { name: 'GIT_CONFIG_COUNT', value: '0' },
+            { name: 'HAPPIER_TEST_EXTRA_ENV', value: 'omitted' },
+          ],
         };
         const created = await client.request(methods.client.terminal.create, request);
         if (!created || typeof created !== 'object' || !('terminalId' in created) || typeof created.terminalId !== 'string') {
@@ -297,7 +302,7 @@ describe('workspace source consumers', () => {
         status: { exitCode: 7, signal: null },
         output: { output: 'B', truncated: true, exitStatus: { exitCode: 7, signal: null } },
       });
-      expect(calls).toContain(`spawn:fixture-terminal:${root}`);
+      expect(spawn).toHaveBeenLastCalledWith({ command: 'fixture-terminal', args: [], cwd: root, env: { TERM: 'dumb' } });
       const blocked = await connection.peer.requestExtension('test/blocked', {});
       const exit = connection.peer.requestExtension('test/wait-blocked', blocked);
       await terminal.stopWhile(async () => {});

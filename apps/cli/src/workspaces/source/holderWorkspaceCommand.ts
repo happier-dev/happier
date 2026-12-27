@@ -7,7 +7,12 @@ import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHando
 import { workspacePathApi, type WorkspaceSpawnRequest } from './workspaceSource';
 
 /** Workspace command overlays, never host credentials or native launch configuration. */
-const TARGET_COMMAND_ENV = /^(?:GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|GIT_(?:INDEX_FILE|TERMINAL_PROMPT|OPTIONAL_LOCKS|NO_REPLACE_OBJECTS|NO_LAZY_FETCH|LITERAL_PATHSPECS|CONFIG_NOSYSTEM|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_(?:KEY|VALUE)_\d+)|LANG|LANGUAGE|LC_[A-Z]+|TERM|NO_COLOR|COLUMNS)$/u;
+const TARGET_GIT_COMMAND_ENV = /^(?:GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|GIT_(?:INDEX_FILE|TERMINAL_PROMPT|OPTIONAL_LOCKS|NO_REPLACE_OBJECTS|NO_LAZY_FETCH|LITERAL_PATHSPECS|CONFIG_NOSYSTEM|CONFIG_GLOBAL|CONFIG_SYSTEM|CONFIG_COUNT|CONFIG_(?:KEY|VALUE)_\d+))$/u;
+const TARGET_DISPLAY_ENV = /^(?:LANG|LANGUAGE|LC_[A-Z]+|TERM|NO_COLOR|COLUMNS)$/u;
+
+export function isWorkspaceDisplayEnvKey(key: string): boolean {
+  return TARGET_DISPLAY_ENV.test(key);
+}
 
 // These explicit overlays must reach Git even if the controller has the same value.
 const GIT_PROCESS_CUSTODY_ENV: Readonly<Record<string, string>> = {
@@ -48,7 +53,8 @@ export function resolveHolderWorkspaceCommand(
   const env = request.env ? Object.fromEntries(Object.entries(request.env)
     .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
     .filter(([key, value]) => key === 'GIT_ALLOW_PROTOCOL' || Object.hasOwn(GIT_PROCESS_CUSTODY_ENV, key)
-      && value === GIT_PROCESS_CUSTODY_ENV[key] || value !== process.env[key] && TARGET_COMMAND_ENV.test(key))) : undefined;
+      && value === GIT_PROCESS_CUSTODY_ENV[key]
+      || value !== process.env[key] && (TARGET_GIT_COMMAND_ENV.test(key) || isWorkspaceDisplayEnvKey(key)))) : undefined;
   // Git's non-editing commit hooks receive the no-op editor in the target too.
   if (env && request.env?.GIT_EDITOR === ':') env.GIT_EDITOR = ':';
   if (env?.GIT_INDEX_FILE !== undefined) {
