@@ -5282,6 +5282,9 @@ mixed-version quietness or released availability from current source tests.
 
 `usage.coach.apply` and `usage.coach.undo` delegate effects to the existing
 settings, Session-model, MCP, recovery and prepared-Session Action owners.
+A prepared repository review uses the Session's mapped workspace on the target
+Machine when the mapping matches. When no matching mapping is retained, Apply
+uses the recorded Session path.
 `usage.coach.dismiss` and `usage.coach.snooze` use the requester's mode-aware
 Account JSON-KV record at `workspace:usage-coach:suppressions`. The current development query also
 admits reversible proposals from real retained evidence. Only Apply queries

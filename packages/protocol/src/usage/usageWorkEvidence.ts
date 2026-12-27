@@ -10,6 +10,7 @@ import { projectUsagePrivateCollaborationSources, retainUsagePrivateDetailPartit
 import { SessionPermissionAnsweringClientCategoryV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
 import { SessionActionConfirmationsV1Schema } from '../sessions/metadata/sessionActionConfirmationsV1.js';
 import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
+import { SessionWorkspaceLocationV1Schema } from '../sessions/metadata/sessionWorkspaceLocationV1.js';
 import { TranscriptRawAgentEventV1Schema, TranscriptRawAgentRecordV1Schema, type TranscriptRawAgentEventV1 } from '../sessions/messages/transcriptRawRecordV1.js';
 import { UsagePromptCompositionSchema, UsageCoachModelRequestSchema, type UsagePromptComposition, type UsageCoachModelRequest } from '../usage/coach/usagePromptComposition.js';
 import type { UsageCoachCompactionFact } from '../usage/coach/coachFinding.js';
@@ -85,6 +86,7 @@ const UsageSessionWorkDetailSchema = lazyZodSchema(() => z.strictObject({
 const UsageWorkFactOwnerMetadataProjection = lazyZodSchema(() => z.object({
     machineId: SessionOwnerCompatibilityViewV1Schema.shape.machineId,
     path: z.optional(SessionOwnerCompatibilityViewV1Schema.shape.path),
+    sessionWorkspaceLocationV1: z.optional(z.object(SessionWorkspaceLocationV1Schema.shape)),
     modelSelectionIntentV1: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV1,
     modelSelectionIntentV2: SessionOwnerCompatibilityViewV1Schema.shape.modelSelectionIntentV2,
     mcpSelectionV1: SessionOwnerCompatibilityViewV1Schema.shape.mcpSelectionV1,

@@ -5,7 +5,12 @@ import { UsagePromptCompositionSchema } from '@happier-dev/protocol/usage/coach/
 import { createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildUsageCoachRemedies as buildProjectedRemedies } from './buildUsageCoachRemedies';
 import { projectUsageSessionInput } from './usageWorkEvidence';
-import { evaluateUsageCoach } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
+import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { executeUsageCoachAction } from '@happier-dev/protocol/actions/executor/usageCoachActions';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { createUsageSessionWorkFactsV1, UsageSessionWorkFactsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { admitUsageCoachRemedies, evaluateUsageCoach } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
 import { UsageMcpBindingUsageSchema } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 
@@ -103,14 +108,47 @@ describe('Coach repository remedy preparation', () => {
             ...target.metadata.modelSelectionIntentV1, selection: { ...selection, modelId: 'intervening' } } } })).toEqual([]);
         expect(read({ ...target, access: createSessionAccessFixture('view') })).toEqual([]);
     });
-    it.each([0, 1] as const)('prepares a review-prompt Session from the admitted owner at layout %s', metadataLayoutVersion => {
-        const source = metadataLayoutVersion === 0 ? session : { ...session, metadataLayoutVersion,
-            ownerMetadataView: session.metadata, metadata: { path: '/shared/wrong', host: '', machineId: 'wrong-machine' } };
-        const proposals = buildProjectedRemedies({ findings, composition: [composition], sessions: [projectUsageSessionInput(source)], serverId: 'home' });
-        expect(proposals).toMatchObject([{ detectorId: 'duplicated_instructions', evidenceIds: ['composition'],
-            remedy: { kind: 'prepared_session', input: { executionTarget: { serverId: 'home', machineId: 'machine' },
-                directory: { kind: 'path', path: '/workspace/project' }, initialInput: { text: expect.any(String) } } } }]);
-        expect(proposals[0]?.remedy.kind).toBe('prepared_session');
+    it.each([
+        { layout: 0, storage: 'fresh', agentPath: '/workspace/project', expectedPath: '/machine/project' },
+        { layout: 1, storage: 'compact', agentPath: '/workspace/project', expectedPath: '/machine/project' },
+        { layout: 1, storage: 'compact', agentPath: '/workspace/previous', expectedPath: '/workspace/project' },
+        { layout: 1, storage: 'legacy', agentPath: null, expectedPath: '/workspace/project' },
+    ] as const)('applies the review in $expectedPath from $storage layout $layout ($agentPath)', async ({
+        layout, storage, agentPath, expectedPath,
+    }) => {
+        const metadata = { ...session.metadata!, ...(agentPath === null ? {} : {
+            sessionWorkspaceLocationV1: { v: 1 as const, machineId: 'machine', agentPath, machinePath: '/machine/project' },
+        }) };
+        const source = { ...session, active: false, ...(layout === 0 ? { metadata } : { metadataLayoutVersion: layout,
+            ownerMetadataView: metadata, metadata: { path: '/shared/wrong', host: '', machineId: 'wrong-machine' } }) };
+        const projected = projectUsageSessionInput(source);
+        const facts = storage === 'fresh' ? undefined : UsageSessionWorkFactsV1Schema.parse(
+            JSON.parse(JSON.stringify(createUsageSessionWorkFactsV1(projected, { status: 'available' }))));
+        const admitted = facts ? { id: projected.id, serverId: projected.serverId, active: false, access: projected.access,
+            ownerMetadata: facts.session?.ownerMetadata ?? null, agentTarget: facts.session?.agentTarget ?? null } : projected;
+        const period = { startMs: 100, endMs: 200 };
+        const query = normalizeUsageQuery({ period });
+        const key = getUsageQueryKey(query);
+        const evaluation = evaluateUsageCoach({ queryKey: key, period, asOfMs: 200,
+            currentness: 'current', composition: [composition] }, bundledUsageModelPriceCatalog);
+        const proposals = buildProjectedRemedies({ findings: evaluation.findings, composition: [composition],
+            sessions: [admitted], serverId: 'home' });
+        const coach = admitUsageCoachRemedies(evaluation, proposals);
+        const finding = coach.findings.find(row => row.detectorId === 'duplicated_instructions')!;
+        const applied = await executeUsageCoachAction(USAGE_COACH_APPLY_ACTION_ID, { query, evidenceKey: finding.evidenceKey },
+            async (actionId, input) => {
+                if (actionId === USAGE_QUERY_ACTION_ID_V1) return { ok: true, result: { v: 1, results: [
+                    { key, requestedQuery: query, shownQuery: query,
+                        sources: [{ source: 'how_you_work', status: 'available' }], pending: false, coach },
+                ] } };
+                expect(actionId).toBe(SESSION_SPAWN_NEW_ACTION_ID_V1);
+                expect(input).toMatchObject({ executionTarget: { serverId: 'home', machineId: 'machine' },
+                    directory: { kind: 'path', path: expectedPath }, initialInput: { text: expect.any(String) } });
+                return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'review-session',
+                    executionTarget: { serverId: 'home', machineId: 'machine' }, organizationPlacement: { sectionId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'review-input' } } };
+            });
+        expect(applied).toMatchObject({ ok: true, result: { spawnedSessionId: 'review-session' } });
     });
     it('withholds a prepared remedy when its source is ambiguous, foreign or has no input authority', () => {
         const read = (sessions: readonly typeof session[], records = [composition]) => buildUsageCoachRemedies({
