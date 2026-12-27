@@ -5,7 +5,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { readDemoActionDispatch } from '@/sync/runtime/demoDispatchSlots';
 import { DEMO_UNAVAILABLE, demoUnavailableError, demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
-import { isSessionAccessOwner, isSessionModelChoiceByOwnerForViewer } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { openSessionAtHome } from './openSessionAtHome';
 import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
@@ -623,6 +623,7 @@ import { createPlanActionDeps } from './planActionDeps';
 import {
   resolveSessionActionDefaultBackend,
   resolveSessionActionDefaultTarget,
+  resolveSessionModelActionTarget,
 } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
 
 import { readSessionModeActionInventory } from './sessionModeActionSupport';
@@ -6011,7 +6012,8 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
-      if (isSessionModelChoiceByOwnerForViewer(session)) return sessionModelChoiceByOwnerRefusal;
+      const target = resolveSessionModelActionTarget(session);
+      if (target === SESSION_MODEL_CHOICE_BY_OWNER_V1) return sessionModelChoiceByOwnerRefusal;
 
       const teamCredentialModel = args.teamCredentialModel ?? (
         modelSelection || Object.prototype.hasOwnProperty.call(args, 'providerConnectionId') ? null
@@ -6024,7 +6026,6 @@ function deferActionPort<T>(create: () => T): () => T {
           return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' };
         }
         const requested = teamCredentialModel;
-        const target = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }));
         if (!target || buildBackendTargetKeyV2(target) !== requested.agentTargetKey) {
           return { ok: false, errorCode: 'model_selection_agent_target_unknown', error: 'model_selection_agent_target_unknown' };
         }
@@ -6072,13 +6073,9 @@ function deferActionPort<T>(create: () => T): () => T {
         args,
         'providerConnectionId',
       );
-      const resolveRequest = (candidateSession: typeof session) => {
-        const backend = resolveSessionActionDefaultBackend({
-          session: candidateSession,
-        });
-        const target = resolveSessionActionDefaultTarget(backend);
-        if (!target) return null;
-        const agentTargetKey = buildBackendTargetKeyV2(target);
+      const resolveRequest = (candidateSession: typeof session, candidateTarget: ReturnType<typeof resolveSessionActionDefaultTarget>) => {
+        if (!candidateTarget) return null;
+        const agentTargetKey = buildBackendTargetKeyV2(candidateTarget);
         const ownerMetadata = readSessionOwnerMetadataView(candidateSession);
         const currentIntent = resolveModelSelectionIntentFromSessionMetadata(
           ownerMetadata,
@@ -6123,7 +6120,7 @@ function deferActionPort<T>(create: () => T): () => T {
           }
           : null;
       };
-      const initialRequest = resolveRequest(session);
+      const initialRequest = resolveRequest(session, target);
       if (initialRequest && 'refusal' in initialRequest) {
         return {
           ok: false,
@@ -6294,7 +6291,9 @@ function deferActionPort<T>(create: () => T): () => T {
               },
             };
           }
-          const currentRequest = resolveRequest(currentSession);
+          const currentTarget = resolveSessionModelActionTarget(currentSession);
+          if (currentTarget === SESSION_MODEL_CHOICE_BY_OWNER_V1) return sessionModelChoiceByOwnerRefusal;
+          const currentRequest = resolveRequest(currentSession, currentTarget);
           if (currentRequest && 'refusal' in currentRequest) {
             return {
               ok: false,

@@ -53,7 +53,7 @@ import { SessionComposerAgentInput } from "@/components/sessions/composer/Sessio
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
-import { hasSessionAgentInputAccess, isSessionAccessOwner, isSessionModelChoiceByOwnerForViewer } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -290,7 +290,7 @@ import { SessionWorkStatePopover } from "@/components/sessions/workState/Session
 import type { SessionWorkStateGoalSetRequest, SessionWorkStateOperationResult } from "@/components/sessions/workState/SessionWorkStateContent";
 import { isSessionGoalEditingAvailable } from "@/components/sessions/workState/sessionGoalEditingAvailability";
 import { createGoalActionChip } from "@/components/sessions/agentInput/definitions/createGoalActionChip";
-import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget, resolveSessionActionDefaultTargetKey } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
+import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget, resolveSessionActionDefaultTargetKey, resolveSessionModelActionTarget } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { resolveSessionActionDefaultBackendTitle } from "@/sync/domains/session/resolveSessionActionDefaultBackendTitle";
 import type { OpenApprovalAttentionArtifactForSession } from "@/sync/domains/artifacts/approvalArtifacts";
 import { resolveServerIdForSessionIdFromLocalCache } from "@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache";
@@ -368,7 +368,7 @@ import type { ComposerSnapshotV1, ComposerTransactionResultV1 } from "@happier-d
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from "@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1";
 import { isHiddenSystemSession } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { readSessionProviderBindingMetadataV1 } from "@happier-dev/protocol/providers/sessions/bindingMetadataV1";
-import { SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SessionModelTransitionResultV1Schema, type SessionModelTransitionResultV1 } from "@happier-dev/protocol/sessions/control/modelTransitionV1";
 import { sameStrictJsonValue, StrictJsonValueSchema } from "@happier-dev/protocol/json/strictJsonValue";
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY, withSessionMessageModelSelectionV1, type ProviderBoundModelRef } from "@happier-dev/protocol/providers/model-selection";
 import { useProviderSettings } from "@/providers/hooks/useProviderSettings";
@@ -1673,9 +1673,17 @@ export function useSessionComposerController({
     const hasWriteAccess = hasSessionAgentInputAccess(session);
     // Changing the model is its own capability: text submission, or an embed credential that grants
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
-    const modelChoiceByOwner = isSessionModelChoiceByOwnerForViewer(session);
+    const hasGrantedEmbedModelPicker = embedded?.modelSelectionGranted === true && embedded.modelPicker === true;
+    const modelChoiceByOwner = React.useMemo(() => resolveSessionModelActionTarget({
+        metadata: session.metadata,
+        metadataLayoutVersion: session.metadataLayoutVersion,
+        ownerMetadataView: session.ownerMetadataView,
+        access: session.access,
+        accessLevel: session.accessLevel,
+    }, hasGrantedEmbedModelPicker) === SESSION_MODEL_CHOICE_BY_OWNER_V1,
+    [session.metadata, session.metadataLayoutVersion, session.ownerMetadataView, session.access, session.accessLevel, hasGrantedEmbedModelPicker]);
     const canSelectModel = !modelChoiceByOwner && (hasWriteAccess
-        || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true));
+        || (!session.historicalContentReadOnly && hasGrantedEmbedModelPicker));
     // Send keeps its composer, but Resume is offered only to a person who may start this Session; an embed
     // window spends its own grant.
     const canOpenSession = isEmbedWindowContext()

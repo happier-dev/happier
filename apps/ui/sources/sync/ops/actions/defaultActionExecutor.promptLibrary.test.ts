@@ -1511,10 +1511,19 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             ownerMetadataView: null }]);
 
         const result = await executeModel(modelInput('claude-sonnet-5', null));
-        expect(result).toMatchObject({ ok: false, errorCode: gateway
-            ? 'session_model_choice_by_owner' : 'model_selection_agent_target_unknown' });
-        expect(resolveActionExecutionFailureMessage(result, 'Request failed', { closedCodesOnly: true })).toBe(gateway
-            ? "The Session's owner chooses the model here." : 'Request failed');
+        expect(result).toMatchObject({ ok: false, errorCode: 'session_model_choice_by_owner' });
+        expect(resolveActionExecutionFailureMessage(result, 'Request failed', { closedCodesOnly: true }))
+            .toBe("The Session's owner chooses the model here.");
+        expect(rpc.session).not.toHaveBeenCalled();
+    });
+
+    it('keeps the unknown target refusal while a shared Session has no metadata yet', async () => {
+        const session = seedSession(true);
+        storage.getState().applySessions([{ ...session, accessLevel: 'edit', access: createSessionAccessFixture('edit'),
+            metadata: null, ownerMetadataView: null }]);
+
+        expect(await executeModel(modelInput('claude-sonnet-5', null)))
+            .toMatchObject({ ok: false, errorCode: 'model_selection_agent_target_unknown' });
         expect(rpc.session).not.toHaveBeenCalled();
     });
 

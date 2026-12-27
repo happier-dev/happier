@@ -1957,6 +1957,7 @@ describe('SessionView (direct sessions)', () => {
     routeServerId?: string;
     jumpToSeq?: number | null;
     presentation?: SessionViewPresentation;
+    routeHydrationState?: import('@/sync/domains/session/sessionRouteHydrationState').SessionRouteHydrationState;
     browserContextStateForComposer?: import('@/sync/domains/browser/context').BrowserContextState;
     initialAttachmentDrafts?: readonly AttachmentDraft[];
     renderComposer?: import('@/components/sessions/composer/sessionComposerModel').SessionComposerRenderer;
@@ -1981,6 +1982,7 @@ describe('SessionView (direct sessions)', () => {
         <SessionView
           id={sessionId}
           routeServerId={props.routeServerId ?? (sessions[sessionId]?.serverId as string | undefined)}
+          routeHydrationState={props.routeHydrationState}
           jumpToSeq={props.jumpToSeq}
           presentation={props.presentation}
           browserContextStateForComposer={props.browserContextStateForComposer}
@@ -6212,7 +6214,8 @@ describe('SessionView (direct sessions)', () => {
       { route: 'gateway', active: true },
       { route: 'gateway', active: false },
       { route: 'ordinary', active: true },
-    ] as const)('presents model choice to an editor of a $route Session (active: $active)', async ({ route, active }) => {
+      { route: 'ordinary', active: false },
+    ] as const)("shows an editor who chooses the model for the $route Session (active: $active)", async ({ route, active }) => {
       const agentTargetKey = 'agent:happier.agent.claude/claude';
       const modelId = 'private-gateway-model';
       const gatewayRef = { source: 'connected_account', agentTargetKey, modelId,
@@ -6243,17 +6246,33 @@ describe('SessionView (direct sessions)', () => {
       };
       const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
       const input = findAgentInput(screen);
-      if (route === 'ordinary') {
-        expect((await mountSessionModelPicker(screen)).props.nativeModels)
-          .toEqual(expect.arrayContaining([expect.objectContaining({ value: 'default' })]));
-        expect(typeof input.props.onModelModeChange).toBe('function');
-      } else {
-        expect(input.props.engineLabel).toBe("The Session's owner chooses the model here.");
-        expect(input.props.engineControls).toBe('none');
-        expect(input.props.onModelModeChange).toBeUndefined();
-        expect(input.props.modelContentOverride).toBeUndefined();
-        expect(shared).toEqual({ v: 1, agentPresentation: { agentId: 'claude' }, modelChoiceByOwner: true });
-      }
+      expect(input.props.engineLabel).toBe("The Session's owner chooses the model here.");
+      expect(input.props.engineControls).toBe('none');
+      expect(input.props.onModelModeChange).toBeUndefined();
+      expect(input.props.modelContentOverride).toBeUndefined();
+      expect(shared).toEqual({ v: 1, agentPresentation: { agentId: 'claude' },
+        ...(route === 'gateway' ? { modelChoiceByOwner: true } : {}) });
+    });
+
+    it('keeps the loading surface while a shared Session has no metadata yet', async () => {
+      storageState.sessions.s1 = {
+        ...storageState.sessions.s1,
+        accessLevel: 'edit',
+        access: createSessionAccessFixture('edit'),
+        metadataLayoutVersion: 1,
+        encryptionMode: 'e2ee',
+        encryptedContentAvailability: undefined,
+        metadata: null,
+        ownerMetadataView: null,
+      };
+
+      const screen = await renderSessionViewAndSettle({
+        routeServerId: 'server-route-1',
+        routeHydrationState: { kind: 'loading', sessionId: 's1', serverId: 'server-route-1', reason: 'cold' },
+      });
+      const { SessionViewRouteLoading } = await import('./SessionViewRouteLoading');
+      expect(screen.root.findByType(SessionViewRouteLoading).props.initialLoading).toBe(true);
+      expect(findAgentInput(screen)).toBeNull();
     });
 
     const providerRef = {
@@ -6325,12 +6344,16 @@ describe('SessionView (direct sessions)', () => {
   });
 
   it('admits an embed\'s granted model change without Send in a controls-only composer', async () => {
-    // Send off, Change model on: the credential grants `session.model.set` on its own, so the
-    // model control is reachable and its mutation is admitted without text submission.
+    // A plaintext embed uses its credential to change the model, with only the scoped composer projection.
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       accessLevel: 'view',
       access: createSessionAccessFixture('view'),
+      metadataLayoutVersion: 1,
+      metadata: projectSessionSharedMetadataV1({ metadata: storageState.sessions.s1.metadata }),
+      ownerMetadataView: null,
+      composerOptionsInput: {},
+      metadataProjection: 'sessionOnly',
     };
     const screen = await renderSessionViewAndSettle({
       routeServerId: 'server-route-1',
@@ -6424,7 +6447,11 @@ describe('SessionView (direct sessions)', () => {
     });
     const runnerProcessIdentity = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
     getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity });
-    storageState.sessions.s1 = { ...storageState.sessions.s1, accessLevel: 'owner', access: createSessionAccessFixture('owner') };
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      accessLevel: 'owner',
+      access: { ...createSessionAccessFixture('owner'), primaryTeamId: teamCredentialModel.teamId },
+    };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     // Existing Team bindings require an owner tuple. Use its real migration,
     // rather than simulating a committed selection inside the Action.

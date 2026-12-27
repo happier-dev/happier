@@ -1,5 +1,6 @@
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV2, PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -13,6 +14,7 @@ import {
 import { isLegacyCompatAgentType } from '@/agents/backendCatalog/legacyCompatAgents';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
 export type ResolvedSessionActionDefaultBackend = Readonly<{
   /** Current Agent identity used by fork/replay/Run and ordinary resume. */
@@ -29,6 +31,22 @@ export function resolveSessionActionDefaultTarget(
   resolved: ResolvedSessionActionDefaultBackend | null | undefined,
 ): PersistedBackendTargetRefV2 | null {
   return resolved?.agentTarget ?? resolved?.backendTarget ?? null;
+}
+
+export function resolveSessionModelActionTarget(
+  session: Pick<Session, 'metadata' | 'metadataLayoutVersion' | 'ownerMetadataView' | 'access' | 'accessLevel'>,
+  scopedModelActionGranted = false,
+): PersistedBackendTargetRefV2 | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1 | null {
+  const target = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }));
+  if (session.metadata == null || !isSessionAccessRecipient(session.access, session.accessLevel)) return target;
+
+  // A granted embed invokes its token-scoped model Action without the owner's Agent target.
+  // The shared gateway bit still tells that frame when it cannot change the model.
+  const gatewayOwnerChooses = session.metadataLayoutVersion === 1
+    && 'modelChoiceByOwner' in session.metadata && session.metadata.modelChoiceByOwner === true;
+  return gatewayOwnerChooses || (!scopedModelActionGranted && target === null)
+    ? SESSION_MODEL_CHOICE_BY_OWNER_V1
+    : target;
 }
 
 export function resolveSessionActionDefaultTargetKey(
