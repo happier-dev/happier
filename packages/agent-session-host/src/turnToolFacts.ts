@@ -52,6 +52,8 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
     if (/[(){}]|(?:^|[;|\n&])\s*(?:if|case|for|while|until|select|function|exit|return|exec|set)\b/.test(shell)) return null;
     const lists = shell.split(/((?<![&<|])&(?![&>])|[;\n])/);
     let action: PullRequestAction | null = null;
+    // A second hosting command, such as `gh pr view`, could have printed the address instead.
+    const onlyHostingCommand = shell.match(/\b(?:gh|glab)\s/g)?.length === 1;
     let openedWithHiddenResult = false;
     for (let index = 0; index < lists.length; index += 2) {
         const list = lists[index] ?? '';
@@ -63,7 +65,7 @@ export function readToolCallPullRequestEvidence(toolName: string, input: unknown
             const candidate = readPullRequestCommand(words);
             if (!candidate || candidate === 'merged' && words.some(word => word === '--auto' || word.startsWith('--auto='))) continue;
             if (index < lists.length - 1 || commands[offset + 1]?.startsWith('|')) {
-                openedWithHiddenResult ||= candidate === 'opened';
+                openedWithHiddenResult ||= candidate === 'opened' && onlyHostingCommand;
             } else {
                 action = strongerPullRequestAction(action, candidate);
             }
@@ -78,6 +80,8 @@ export function resolvePullRequestCallResult(
 ): PullRequestAction | null {
     if (!evidence.openedWithHiddenResult) return evidence.action;
     const text = typeof output === 'string' ? output : JSON.stringify(output) ?? '';
+    // `gh pr create` prints the address of the pull request that already exists when it refuses.
+    if (/\balready exists\b/i.test(text)) return evidence.action;
     return /https?:\/\/[^\s"'<>\\]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*(?=$|[\s"'<>\\/#?)\]])/.test(text)
         ? strongerPullRequestAction(evidence.action, 'opened')
         : evidence.action;

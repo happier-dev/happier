@@ -481,7 +481,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             }
 
             if (event.kind === 'tool-result' && testRunToolCallIds.has(event.toolCallId)) {
-                testsFailed = reportsFailedTests(event.output);
+                if (reportsFailedTests(event.output)) testsFailed = true;
+                else if (event.isError !== true) testsFailed = false;
             }
 
             if (event.kind === 'usage-observed' && event.context?.windowTokens) {

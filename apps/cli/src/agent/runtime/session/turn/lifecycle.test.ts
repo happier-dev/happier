@@ -239,7 +239,11 @@ describe('createSessionTurnLifecycle', () => {
         ['git push && gh pr create --fill && echo ok', 'done', 'opened'],
         ['gh pr create --fill 2>&1 | tail -5', 'https://github.com/team/repo/pull/42\nok', 'opened'],
         ['glab mr create --fill\nprintf done', { stdout: 'https://gitlab.example/team/repo/-/merge_requests/42' }, 'opened'],
+        ['cd app && git push && gh pr create --fill 2>&1 | tail -5', 'https://github.com/team/repo/pull/42', 'opened'],
+        ['gh pr create --fill 2>&1 | tail -5', 'a pull request for branch "x" into branch "main" already exists:\nhttps://github.com/team/repo/pull/42', undefined],
         ['gh pr create --fill; echo ok', 'done', undefined],
+        ['false && gh pr create; gh pr view 42 --json url', '{"url":"https://github.com/team/repo/pull/42"}', undefined],
+        ['gh pr create --fill 2>/dev/null; gh pr view 42 --json url --jq .url', 'https://github.com/team/repo/pull/42', undefined],
         ['gh pr create --fill |& tail -5', 'https://github.com/team/repo/pull/42', 'opened'],
         ['gh pr create --fill | tail -5', 'https://github.com/team/repo/issues/42', undefined],
         ['gh pr merge 42; echo ok', 'https://github.com/team/repo/pull/42', undefined],
@@ -308,12 +312,13 @@ describe('createSessionTurnLifecycle', () => {
         turn('failure before help', ['pytest', '1 failed'], ['pytest --help', 'Usage: pytest [options]']);
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
+        turn('refused rerun', ['npm test', '1 failed', true], ['npm test', 'The user refused this command', true]);
         turn('read', ['cat vitest.log', '2 failed | 5 passed'], ['npm install vitest', '1 failed']);
         await lifecycle.drainAcceptedLifecycle();
         lifecycle.dispose();
 
         expect(mutations.flatMap(mutation => mutation.action === 'complete' && mutation.automationLifecycleFacts?.testsFailed
-            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'failure before help']);
+            ? [mutation.turnId] : [])).toEqual(['piped', 'structured', 'cut off', 'failure before help', 'refused rerun']);
     });
 
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {
