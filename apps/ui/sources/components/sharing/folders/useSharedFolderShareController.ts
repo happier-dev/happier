@@ -105,7 +105,7 @@ function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
 
 export function confirmSharedFolderAccessChange(
   previousName: string | undefined,
-  preview: z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema> & { losesAccess?: boolean },
+  preview: Omit<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>, 'currentFolderId'> & { losesAccess?: boolean },
 ): Promise<boolean> {
   const losses = [
     ...preview.accessLost.map(person => listSharedFolderPeople([person])),
