@@ -10,11 +10,13 @@ import { createProjectNativeInvocationCustody } from '@/workspaces/projectSetup/
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { logger } from '@/ui/logger';
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
+import { observeOwnDaemonReachability } from '../reachability/observeOwnDaemonReachability';
 import { applyMachineSetup } from './applyMachineSetup';
 import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 
 /** What the setup of a Preset needs from the computer it runs on. */
-export type OwnCreationSetupHost = Pick<ApiMachineClient, 'getFiniteTerminalSessions' | 'captureMachineAdminAccess' | 'getMachineReachabilitySnapshot'>;
+export type OwnCreationSetupHost = Pick<ApiMachineClient, 'getFiniteTerminalSessions' | 'captureMachineAdminAccess' | 'getMachineReachabilitySnapshot'
+  | 'callConnectedClientRpc' | 'isMachineControlRegistrationReady'>;
 
 /** The Home reads the reason of a Run. A code from a program, a plugin or an error could hold what setup said, so none of them goes there. */
 const SETUP_FAILED = 'machine_setup_setup_failed';
@@ -65,6 +67,7 @@ export async function finishArmedCreationSetup(input: Readonly<{
     if (needsCredential) return 'credential_unavailable';
     const applied = await applyMachineSetup({ homeId, machineId, preset, requesterAccountId: accountId, userHomeDirectory: homedir(),
       setup: sources.map(source => source.setup), recipePlans: planned.recipePlans, operation, terminalSessions, isCurrent, elevation,
+      readDaemonProof: () => observeOwnDaemonReachability({ client: host, custodianAccountId: accountId, signal }),
       settleNative: () => custody.release(),
       environmentIo: createProjectNativeIo().environmentIo.createInvocation({ signal, retainCapture: custody.retain }),
       resolveSetupScriptServiceEffects: async serviceIds => (await readRegistry()).projectManagedServices

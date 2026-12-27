@@ -28,6 +28,11 @@ import { projectBackupReceiverPlanResults } from './backupReceiverResult';
 import { observeMachineSetupInitialPresence } from './initialPresence';
 import { applyMachineSetup } from './applyMachineSetup';
 import { createDeferred } from '@/testkit/async/deferred';
+import { finishArmedCreationSetup } from './armedCreationSetup';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // Genuine OS boundary only. All file bytes, native backend, schema/digest,
 // elevation framing, root entry and undo execution remain real.
@@ -673,6 +678,47 @@ describe('firewall through the same P10 installed root invocation', () => {
         })).toMatchObject({ ok: true });
         expect(f.readTable()).toContain('ct state new drop');
         expect(backupReceivers).toMatchObject([{ itemIndex: 1, status: 'ready', hostKey: `receiver.test ${publicKey}` }]);
+    });
+
+    it('uses the admitted account to ask the Home to reach the armed creation while the firewall is staged', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') } });
+        const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.disk('/home/runtime'),
+            controller: pluginReloadController, runtimeOptions: { pluginIds: [PLUGIN_MANIFEST.id] } });
+        const sessions = createTerminalPtySessionManager({ env: {}, config: { bufferMaxBytes: 1000, bufferMaxEvents: 10,
+            urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 } });
+        const definition = PLUGIN_MANIFEST.contributes!.machineRecipes!.find(recipe => recipe.id === 'firewall')!;
+        const creationSetup = { preset: { id: 'armed-preset', revision: 1, setupRevision: 1 },
+            setup: { items: [{ kind: 'softwareRecipe' as const, selection: {
+                ref: { pluginId: PLUGIN_MANIFEST.id, recipeId: definition.id, revision: definition.revision },
+                inputs: { open: { tcp: ['8443'] } },
+            } }] } };
+        let reachable = false;
+        const callConnectedClientRpc = vi.fn(async <TResult = unknown>() => {
+            expect(f.readTable()).toContain('ct state new drop');
+            return reachable ? { ok: true as const, result: {} as TResult } : { ok: false as const, error: 'Offline' };
+        });
+        const host = { getFiniteTerminalSessions: () => sessions, getMachineReachabilitySnapshot: () => undefined,
+            captureMachineAdminAccess: () => ({ ...f.deps, readDaemonIdentity: f.deps.observe }),
+            callConnectedClientRpc, isMachineControlRegistrationReady: () => reachable };
+        const signal = new AbortController().signal;
+        const execute = (requestId: string) => finishArmedCreationSetup({ creationSetup, delegation: { presetId: creationSetup.preset.id },
+            homeId: 'home', machineId: 'machine', accountId: 'armed-owner', installationId: 'installation', requestId, signal, host });
+        try {
+            expect(await execute('armed-offline')).toBe('machine_setup_setup_failed');
+            expect(f.frames).toContainEqual(expect.objectContaining({ mode: 'apply' }));
+            expect(f.readTable()).toBeUndefined();
+            reachable = true;
+            expect(await execute('armed-ready')).toBeNull();
+            expect(f.readTable()).toContain('tcp dport 8443 accept');
+            expect(callConnectedClientRpc).toHaveBeenCalledTimes(2);
+            expect(callConnectedClientRpc).toHaveBeenLastCalledWith(
+                RPC_METHODS.CAPABILITIES_DESCRIBE, {}, { signal, timeoutMs: null, principalAccountId: 'armed-owner' },
+            );
+        } finally {
+            await sessions.dispose();
+            await mounted.dispose();
+        }
     });
 
     it('asks for the password once when the firewall comes with something else', async () => {
