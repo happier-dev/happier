@@ -10,7 +10,7 @@ import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
 import { attachDesignFrameRenderer, DESIGN_FRAME_PAPER } from './renderDesignFrame.js';
-import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
+import { resolveDesignFrameModeId, resolveDesignRenderScene } from './resolveDesignRenderScene.js';
 
 const previewCss = `
 .design-preview__empty{color:var(--fg)}
@@ -205,7 +205,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
         let viewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
-        let modeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
+        const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
+        // Each frame opens in the mode it was saved with; the guest's own pick then holds for every frame.
+        let chosenModeId: string | undefined;
         let playing = false;
         let zoom: number | undefined;
         let dimensions = { width: 0, height: 0 };
@@ -225,13 +227,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             return { id, label: locked ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
         }), frameId);
         framePicker.hidden = frameIds.length === 1;
-        function drawThemes() {
+        function drawThemes(modeId: string | undefined) {
             if (!themePicker) return;
             setSegments(themePicker, work.themeModes.map(mode => ({ id: mode.id, name: mode.name,
                 content: mode.kind === 'light' || mode.kind === 'dark' ? [icon(document, mode.kind === 'light' ? 'sun' : 'moon')] : [mode.name] })),
-            modeId, id => { modeId = id; drawThemes(); draw(); });
+            modeId, id => { chosenModeId = id; draw(); });
         }
-        drawThemes();
         // The share's review layer: a comment tool while the person may pin, and the pins of the comments it holds.
         const review = input.review;
         let commenting = false;
@@ -341,6 +342,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 viewportId, id => { viewportId = id; draw(); });
             viewportPicker.hidden = available.length === 1;
             viewportDivider.hidden = viewportPicker.hidden || framePicker.hidden;
+            const savedModeId = work.themeModes.some(mode => mode.id === frame.modeId) ? frame.modeId : undefined;
+            const modeId = resolveDesignFrameModeId(savedModeId, chosenModeId, preferredModeId);
+            drawThemes(modeId);
             const scene = resolveDesignRenderScene(work, { frameId, frameRevision: frame.frameRevision, viewportId, modeId });
             if (!scene.ok) return;
             dimensions = scene.viewport;

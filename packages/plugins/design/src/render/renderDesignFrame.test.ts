@@ -177,6 +177,49 @@ function layer(host: HTMLElement, id: string): HTMLElement {
   return found;
 }
 
+it('opens each shared frame in its own saved mode until the guest picks an appearance', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const root = document.createElement('main');
+  document.body.append(root);
+  const saved = (frameId: string, modeId?: string) => ({ ...frame(DesignLayerTreeV1Schema.parse({ roots: ['root'], nodes: { root: el('p', []) } })), frameId, ...(modeId ? { modeId } : {}) });
+  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [],
+    nodes: { day: { kind: 'frame', title: 'Day', children: [] }, night: { kind: 'frame', title: 'Night', children: [] },
+      plain: { kind: 'frame', title: 'Plain', children: [] } },
+    roots: ['day', 'night', 'plain'],
+    frames: { day: saved('day', 'light'), night: saved('night', 'dark'), plain: saved('plain') },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 }],
+    themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }, { id: 'dark', name: 'Dark', kind: 'dark', tokens: {} }],
+  });
+  const dispose = designPreviewBrowser.mount(root, {
+    title: 'Two moods', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'binary', bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] }), mime: DESIGN_PACKAGE_MIME_V1 },
+    signal: new AbortController().signal,
+  });
+  try {
+    // jsdom has no scrolling.
+    Object.assign(root.querySelector('.design-preview__stage')!, { scrollTo: () => {} });
+    const shown = () => root.querySelector('[aria-label="Appearance"] [aria-pressed="true"]')?.getAttribute('aria-label');
+    const open = (frameId: string) => {
+      const picker = root.querySelector<HTMLSelectElement>('select[aria-label="Frame"]')!;
+      picker.value = frameId;
+      picker.dispatchEvent(new Event('change'));
+    };
+    expect(shown()).toBe('Light');
+    open('night');
+    expect(shown()).toBe('Dark');
+    open('plain');
+    expect(shown()).toBe('Light');
+    root.querySelectorAll<HTMLButtonElement>('[aria-label="Appearance"] button')[1]!.click();
+    open('day');
+    expect(shown()).toBe('Dark');
+  } finally {
+    dispose?.();
+    root.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('attachDesignFrameRenderer', () => {
   it('credits a copied image while its source bytes are selected, including after Undo', () => {
     const host = mountHost();
