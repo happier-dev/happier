@@ -148,17 +148,30 @@ export function isRunFollowOriginalV1(original: SessionFollowInputV1['original']
   return 'source' in original;
 }
 
+type ExecutionRunFollowAttention = Readonly<{
+  kind: z.infer<typeof ExecutionRunAttentionKindSchema>;
+  requestIds: readonly string[];
+  questionRequestIds?: readonly string[];
+  requests?: readonly Readonly<{ requestId: string; createdAt: number }>[];
+}>;
+
+/** Omitting the delivery type captures every open request for a baseline. */
+export function projectExecutionRunFollowRequestWitnesses(
+  attention: ExecutionRunFollowAttention | undefined,
+  deliveryType?: 'approval' | 'decision',
+) {
+  const requestIds = deliveryType ? readExecutionRunAttentionRequestIds(attention, deliveryType) : attention?.requestIds ?? [];
+  return (attention?.requests ?? []).filter(request => requestIds.includes(request.requestId))
+    .map(projectExecutionRunPermissionRequestWitness).sort((left, right) =>
+      left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0);
+}
+
 /** Current request-store identities are originals; clearing never fabricates a terminal occurrence. */
 export function resolveExecutionRunFollowOccurrenceV1(frontier: Readonly<{
   sessionId?: string | null; machineId?: string; source?: z.infer<typeof ExecutionRunFollowSourceV1Schema>;
   runId: string; status: string; terminalEventId: string | null;
   outputs?: readonly z.infer<typeof ExecutionRunFollowOutputV1Schema>[];
-  attention?: Readonly<{
-    kind: z.infer<typeof ExecutionRunAttentionKindSchema>;
-    requestIds: readonly string[];
-    questionRequestIds?: readonly string[];
-    requests?: readonly Readonly<{ requestId: string; createdAt: number }>[];
-  }>;
+  attention?: ExecutionRunFollowAttention;
 }>, outputRef?: ExecutionRunOutputRefV1): z.infer<typeof ExecutionRunFollowOccurrenceV1Schema> | null {
   const source = ExecutionRunFollowSourceV1Schema.parse(frontier.source ?? { kind: 'execution_run', runId: frontier.runId,
     ...(typeof frontier.sessionId === 'string' ? { sessionId: frontier.sessionId } : {}),
@@ -171,9 +184,7 @@ export function resolveExecutionRunFollowOccurrenceV1(frontier: Readonly<{
   }
   if (frontier.status === 'running') {
     const type = frontier.attention?.kind === 'user_action_required' ? 'decision' : 'approval';
-    const requestIds = readExecutionRunAttentionRequestIds(frontier.attention, type);
-    const permissionRequests = (frontier.attention?.requests ?? []).filter(request => requestIds.includes(request.requestId)).map(projectExecutionRunPermissionRequestWitness).sort((left, right) =>
-      left.requestId < right.requestId ? -1 : left.requestId > right.requestId ? 1 : 0);
+    const permissionRequests = projectExecutionRunFollowRequestWitnesses(frontier.attention, type);
     return permissionRequests.length ? { original: { source, permissionRequests }, event: {
       kind: 'needs_you', type,
     } } : null;

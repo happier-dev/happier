@@ -30,7 +30,7 @@ import { hasCanonicalFollowProviderInputAcceptanceInTx } from "./providerInputAc
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { matchesPersonalFollowOnceOccurrenceV1, parsePersistedPersonalFollowOnceV1, projectPersonalFollowCustodyV1, resolveAccountFollowVoiceSelectionV1, type PersonalFollowOnceOccurrenceV1, type PersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { FollowPolicyV1Schema, isFollowPolicyEqualV1, serializeFollowPolicyV1, resolveFollowDeliveryV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { deriveSessionFollowOriginalOccurrenceKeyV1, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowOriginalOccurrenceKeyV1, projectExecutionRunFollowRequestWitnesses, resolveExecutionRunFollowOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
@@ -452,6 +452,11 @@ export async function setOtherAccountFollow(input: Readonly<{
             sessionId: 'sessionId' in runFrontier.source ? runFrontier.source.sessionId : null,
             ...('machineId' in runFrontier.source ? { machineId: runFrontier.source.machineId } : {}),
             runId: runFrontier.source.runId }) : null;
+        const currentRunRequests = newlyArmed.length && runFrontier?.status === 'running'
+            ? projectExecutionRunFollowRequestWitnesses(runFrontier.attention) : [];
+        const baselineRunOriginal = currentRunRequests.length && runFrontier
+            ? { source: runFrontier.source, permissionRequests: currentRunRequests }
+            : runOccurrence?.original ?? null;
         const workflowRevision = input.source.kind === 'workflow_run' && (reseed || newlyArmed.length > 0)
             ? (await tx.automationRun.findUniqueOrThrow({ where: { id: input.source.runId }, select: { revision: true } })).revision : null;
         let notifyOnce = existing?.notifyOnce ?? null;
@@ -462,7 +467,7 @@ export async function setOtherAccountFollow(input: Readonly<{
                 if (retained) { intents.push(retained); continue; }
                 const baseline: PersonalRunFollowOnceBaselineV1 = { original: input.source.kind === 'workflow_run'
                     && workflowRevision !== null && workflowRevision > 0 ? { source: input.source, revision: workflowRevision }
-                    : runOccurrence?.original ?? null };
+                    : baselineRunOriginal };
                 if (intent.kind === 'output_ready') {
                     const output = runFrontier?.outputs?.find(output => isDeepStrictEqual(output.outputRef, intent.outputRef));
                     if (!output) return { ok: false, error: 'source_unavailable' };

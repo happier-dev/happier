@@ -301,6 +301,37 @@ describe('Account Follow service', () => {
         expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { once } } });
     });
 
+    it('waits for a new question after arming a Run with an open approval and question', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true } });
+        const source = { kind: 'execution_run' as const, machineId: machine.id, runId: 'attention-run' };
+        const approval = { requestId: 'approval', createdAt: 1 };
+        const question = { requestId: 'question', createdAt: 2 };
+        const frontier: ExecutionRunFollowFrontierWitness = { source, status: 'running', terminalEventId: null,
+            machineCustodianAccountId: account.id,
+            target: { accountId: account.id, machineId: machine.id, installationId: machine.installationId! },
+            publisherGeneration: null,
+            attention: { kind: 'permission_required', requestIds: [approval.requestId, question.requestId],
+                questionRequestIds: [question.requestId], requests: [approval, question] } };
+        const input = { accountId: account.id, source, authentication: defaultAuthentication };
+        const once = [{ kind: 'first_needs_you' as const }];
+        expect(await setOtherAccountFollow({ ...input, once, executionRunFrontier: frontier }))
+            .toMatchObject({ ok: true, value: { follow: { once } } });
+        const accept = (request: typeof question) => {
+            const executionRunFrontier: ExecutionRunFollowFrontierWitness = { ...frontier,
+                attention: { kind: 'user_action_required', requestIds: [request.requestId], requests: [request] } };
+            const occurrence = resolveExecutionRunFollowOccurrenceV1({ ...executionRunFrontier, runId: source.runId });
+            if (!occurrence) throw new Error('Expected an open question');
+            return acceptAccountFollowPersonalProgress({ ...input, executionRunFrontier, occurrence: { original: occurrence.original } });
+        };
+        expect(await accept(question)).toMatchObject({ ok: true, value: { accepted: false } });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: { once } } });
+        expect(await accept({ requestId: 'later-question', createdAt: 3 }))
+            .toMatchObject({ ok: true, value: { accepted: true } });
+    });
+
     it('preserves independent Run intents and persistent Voice policy while accepting an exact settled output', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
