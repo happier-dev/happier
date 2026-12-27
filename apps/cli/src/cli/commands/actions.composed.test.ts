@@ -726,6 +726,37 @@ describe('actions root command', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('reports a Projects Open refusal without its own guidance as a failure', async () => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    await seedTestServerProfile({ id: 'home', homeId: 'srv_refused_home', serverUrl: 'https://refused-home.example' });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
+        v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'projects.open': Object.keys(ActionSurfaceSchema.shape) },
+      }),
+      projectsOpen: async () => ({ kind: 'refused' as const, code: 'COMMAND_FAILED', effectAttempted: true,
+        failureCause: { phase: 'project_open.checkout_ref', errorClass: 'Error', errorCode: 'COMMAND_FAILED', httpStatus: null } }),
+    });
+    await handleActionsCommand(['invoke', 'projects.open', '--server-id', 'home', '--input-json', JSON.stringify({
+      serverId: 'srv_refused_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' },
+      materialization: { kind: 'attach' },
+    }), '--json'], {
+      readCredentialsForServerIdFn: async () => credentials('stored_session'),
+      createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('No Session'); } }),
+    });
+    expect(JSON.parse(output), output).toMatchObject({ ok: false, error: { code: 'COMMAND_FAILED',
+      details: { kind: 'refused', effectAttempted: true },
+      failureCause: { phase: 'project_open.checkout_ref' } } });
+    expect(process.exitCode).toBe(1);
+  });
+
   it('wait preserves a settled result from an Action that declares an operation', async () => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {

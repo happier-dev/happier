@@ -89,7 +89,7 @@ async function loadWorkflowAuthoringPresentation(): Promise<ActionCliPresentatio
 }
 
 async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
-  const { OpenProjectResultV1Schema, projectOpenProjectRefusalV1, readProjectOpenRefusalGuidanceV1 } =
+  const { OpenProjectResultV1Schema, projectOpenProjectRefusalV1 } =
     await import('@happier-dev/protocol/projects/openProjectV1');
   const { normalizeActionExecuteResult } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   return {
@@ -104,7 +104,7 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
     },
     classifyResult: (payload) => {
       const { data } = OpenProjectResultV1Schema.safeParse(payload);
-      if (data?.kind !== 'refused' || !readProjectOpenRefusalGuidanceV1(data.code)) return null;
+      if (data?.kind !== 'refused') return null;
       const failure = normalizeActionExecuteResult(projectOpenProjectRefusalV1(data));
       return failure.ok ? null : failure;
     },
