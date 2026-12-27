@@ -3,6 +3,7 @@ import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import type { Prisma } from "@prisma/client";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
+import { isPrismaUniqueConstraintError } from "@/storage/prisma";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getOrCreateServerIdentityId, initializeServerIdentityCache, readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
@@ -489,6 +490,9 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
         issuerSigningKeyId: body.issuerSigningKeyId,
         issuerSigningPublicKeyBase64Url: body.issuerSigningPublicKeyBase64Url,
     });
+    if (body.issuerSubjectId !== params.accountId && body.issuerServerIdentityId === await getOrCreateServerIdentityId()) {
+        throw new AccountDirectoryError("invalid_request", "Local issuer subject must match the Account");
+    }
     await inTx((tx) => upsertAccountDirectoryLinkInTx(tx, {
         accountId: params.accountId,
         issuerServerIdentityId: params.issuerServerIdentityId,
@@ -496,7 +500,12 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
         issuerSigningKeyId: body.issuerSigningKeyId,
         issuerSigningPublicKey: storedPublicKey,
         relink: body.relink,
-    }));
+    })).catch((error: unknown) => {
+        if (isPrismaUniqueConstraintError(error)) {
+            throw new AccountDirectoryError("directory_link_conflict", "Issuer identity is already linked");
+        }
+        throw error;
+    });
 }
 
 export async function readAccountDirectoryLinkSubject(

@@ -653,6 +653,7 @@ describe("Account Directory service", () => {
         });
 
         it("rejects an issuer subject change without re-link", async () => {
+            mocks.getOrCreateServerIdentityId.mockResolvedValue("srv_home");
             const { upsertAccountDirectoryLink } = await import("./accountDirectoryService");
             const keyPair = signingKeyPair(11);
             mocks.txLinkFindFirst.mockResolvedValue(linkRowFor(keyPair));
@@ -663,6 +664,7 @@ describe("Account Directory service", () => {
         });
 
         it("re-creates the link under a new subject only when relink is explicit", async () => {
+            mocks.getOrCreateServerIdentityId.mockResolvedValue("srv_home");
             const { upsertAccountDirectoryLink } = await import("./accountDirectoryService");
             const keyPair = signingKeyPair(11);
             mocks.txLinkFindFirst.mockResolvedValue(linkRowFor(keyPair));
