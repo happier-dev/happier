@@ -11,6 +11,7 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
     HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultSuccessV1Schema,
     HostedDataViewReadResultFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
+import { NotFoundSchema } from '@/app/api/schemas/notFoundSchema';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewDefinition';
@@ -102,7 +103,7 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         schema: { params: HostedDataViewReadResultInputV1Schema, response: {
             200: HostedDataViewReadResultSuccessV1Schema,
             403: AccountRouteAuthenticationForbiddenResponseSchema,
-            404: HostedDataViewReadResultFailureV1Schema,
+            404: z.union([HostedDataViewReadResultFailureV1Schema, NotFoundSchema]),
             409: HostedDataViewReadResultFailureV1Schema,
         } },
     }, async (request, reply) => {
@@ -132,7 +133,7 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { body: HostedDataViewPublishInputV1Schema, response: {
             200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema,
-            403: z.union([FailureSchema, PresentUserRequiredResponseSchema]), 404: FailureSchema, 409: FailureSchema,
+            403: z.union([FailureSchema, PresentUserRequiredResponseSchema]), 404: z.union([FailureSchema, NotFoundSchema]), 409: FailureSchema,
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
@@ -155,7 +156,7 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
     app.get('/v3/data-views/hosted/:id', {
         preHandler: app.authenticate,
         schema: { params: ParamsSchema, response: {
-            200: MetadataSchema, 403: FailureSchema, 404: FailureSchema,
+            200: MetadataSchema, 403: FailureSchema, 404: z.union([FailureSchema, NotFoundSchema]),
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');

@@ -87,13 +87,18 @@ describe('apiSessionDrafts', () => {
         await expect(createApiSessionDraftsTransport({ request }).read(address)).rejects.toThrow('Invalid session draft response');
     });
 
-    it.each([{ status: 400, retryable: false }, { status: 500, retryable: true }])('preserves HTTP retry eligibility for a $status draft rejection', async ({ status, retryable }) => {
+    it.each([
+        { status: 400, body: {}, retryable: false },
+        { status: 404, body: { error: 'not_found' }, retryable: false },
+        { status: 500, body: {}, retryable: true },
+    ])('preserves HTTP retry eligibility for a $status draft rejection', async ({ status, body, retryable }) => {
         const { createApiSessionDraftsTransport } = await import('./apiSessionDrafts');
         const { shouldRetryError } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
-        request.mockResolvedValueOnce(jsonResponse({}, status));
+        request.mockResolvedValueOnce(jsonResponse(body, status));
         const error = await createApiSessionDraftsTransport({ request }).mutate({ address, expectedRevision: 'absent', content: null }).catch(error => error);
         expect(error).toBeInstanceOf(Error);
         expect(shouldRetryError(error)).toBe(retryable);
+        expect(request).toHaveBeenCalledTimes(1);
     });
 
     it.each([
@@ -159,7 +164,7 @@ describe('successor newSession content epoch', () => {
 
     it('keeps non-representable encrypted newSession content on V2 and retains intent when unavailable', async () => {
         const { createApiSessionDraftsTransport } = await import('./apiSessionDrafts');
-        request.mockResolvedValueOnce(jsonResponse({}, 404));
+        request.mockResolvedValueOnce(jsonResponse({ error: 'not_found' }, 404));
         await expect(createApiSessionDraftsTransport({ request }).mutate({
             address: newAddress, expectedRevision: 'absent', content: { t: 'encrypted', c: 'cipher', v: 2 },
         })).rejects.toMatchObject({ code: 'session_draft_epoch_unavailable' });

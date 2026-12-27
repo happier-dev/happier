@@ -5,6 +5,7 @@ import { PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeSta
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 
+import { NotFoundSchema } from "@/app/api/schemas/notFoundSchema";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
     createPluginWebhookEndpointActionsV1,
@@ -301,7 +302,7 @@ export function registerPluginWebhookEndpointRoutes(
             body: PluginWebhookDeliveryWakeReadInputV1Schema,
             response: {
                 200: PluginWebhookDeliveryWakeReadResultV1Schema,
-                404: z.strictObject({ error: z.literal("delivery_not_found") }),
+                404: z.union([z.strictObject({ error: z.literal("delivery_not_found") }), NotFoundSchema]),
             },
         },
     }, async (request, reply) => {

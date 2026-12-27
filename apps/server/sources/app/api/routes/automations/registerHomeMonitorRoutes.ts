@@ -1,9 +1,11 @@
+import { z } from 'zod/mini';
 import { HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     HomeMonitorPlacementSetFailureV1Schema, HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { NotFoundSchema } from '@/app/api/schemas/notFoundSchema';
 import type { Fastify } from '@/app/api/types';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
@@ -16,7 +18,8 @@ export function registerHomeMonitorRoutes(app: Fastify): void {
             body: HomeMonitorPlacementSetInputV1Schema,
             response: {
                 200: HomeMonitorPlacementSetResultV1Schema, 403: PresentUserRequiredResponseSchema,
-                404: HomeMonitorPlacementSetFailureV1Schema, 409: HomeMonitorPlacementSetFailureV1Schema,
+                404: z.union([HomeMonitorPlacementSetFailureV1Schema, NotFoundSchema]),
+                409: HomeMonitorPlacementSetFailureV1Schema,
             },
         },
     }, async (request, reply) => {

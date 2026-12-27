@@ -1,3 +1,4 @@
+import { NOT_FOUND_HTTP_BODY } from "@/app/api/schemas/notFoundSchema";
 import type { FeaturesResponse } from "@/app/features/types";
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -72,7 +73,7 @@ type RoutePreHandler = (request: any, reply: any) => void | Promise<unknown>;
  */
 export type ServerFeatureUnavailableBody = Readonly<Record<string, unknown>>;
 
-export const DEFAULT_SERVER_FEATURE_UNAVAILABLE_BODY: ServerFeatureUnavailableBody = { error: "not_found" };
+export const DEFAULT_SERVER_FEATURE_UNAVAILABLE_BODY: ServerFeatureUnavailableBody = NOT_FOUND_HTTP_BODY;
 
 export function createServerFeatureGatePreHandler(
     featureId: FeatureId,

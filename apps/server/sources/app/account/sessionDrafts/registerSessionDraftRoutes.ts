@@ -4,6 +4,7 @@ import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_PRESENCE_ROUTE, Ses
 import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftListRequestV1Schema, SessionDraftListResponseV1Schema, SessionDraftMutateRequestV1Schema, SessionDraftMutateResponseV1Schema, SessionDraftReadRequestV1Schema, SessionDraftReadResponseV1Schema, SessionDraftRouteErrorResponseV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftListRequestV2Schema, SessionDraftListResponseV2Schema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2Schema, SessionDraftEpochUnavailableResponseV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
+import { NotFoundSchema } from "@/app/api/schemas/notFoundSchema";
 import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { type Fastify } from "@/app/api/types";
@@ -97,7 +98,7 @@ export function registerSessionDraftRoutes(app: Fastify): void {
             response: {
                 200: SessionDraftMutateResponseV1Schema,
                 400: SessionDraftRouteErrorResponseV1Schema,
-                404: SessionDraftRouteErrorResponseV1Schema,
+                404: z.union([SessionDraftRouteErrorResponseV1Schema, NotFoundSchema]),
                 409: z.union([SessionDraftEpochUnavailableResponseV2Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },
@@ -155,7 +156,7 @@ export function registerSessionDraftRoutes(app: Fastify): void {
             response: {
                 200: SessionDraftMutateResponseV2Schema,
                 400: SessionDraftRouteErrorResponseV1Schema,
-                404: SessionDraftRouteErrorResponseV1Schema,
+                404: z.union([SessionDraftRouteErrorResponseV1Schema, NotFoundSchema]),
                 409: z.union([SessionDraftEpochUnavailableResponseV2Schema, AccountScopedWritePolicyChangedResponseSchema]),
             },
         },

@@ -4,6 +4,7 @@ import { AccountPetAssetReadResponseV1Schema, AccountPetCreateResponseV1Schema, 
 
 import { deriveAccountPetEncryptedLimitsV1 } from '@happier-dev/protocol/pets/accountPetEncryptionV1';
 
+import { NotFoundSchema } from "@/app/api/schemas/notFoundSchema";
 import { readPetsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
@@ -147,7 +148,7 @@ export function registerAccountPetLibraryRoutes(app: Fastify): void {
             }),
             response: {
                 200: AccountPetDeleteResponseV1Schema,
-                404: AccountPetDeleteResponseV1Schema,
+                404: z.union([AccountPetDeleteResponseV1Schema, NotFoundSchema]),
                 500: AccountPetDeleteResponseV1Schema,
             },
         },
