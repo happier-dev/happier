@@ -1625,7 +1625,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
         const coverage = populationObserved
             ? projectSelectedUsageSessionCoverage(query, selectedIds.length, sessions, selected) : undefined;
         history?.coverage(selectedIdSet,
-            readTranscriptOnOpen ? 0 : [...selected.values()].filter(value => value
+            readTranscriptOnOpen && !saveHistory ? 0 : [...selected.values()].filter(value => value
                 && canReadUnconvertedSessionHistory(value, readUsageSessionInputAvailability(value.session) === 'ready')).length);
         return { query, asOfMs: Date.now(), sessions, detail, opened, ...coverage,
             ...(updateRequired ? { errorCode: 'update_required', updateRequired }

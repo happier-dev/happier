@@ -19,6 +19,7 @@ import { useUsageHistory } from '@/components/settings/usage/useUsageHistory';
 import { createUiClientActionReverseHandler } from './clientActionReverseDispatch';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { createUsageHistoryConversionFixture } from '@happier-dev/protocol/testing/usageHistoryConversionFixture';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -312,6 +313,28 @@ describe('Usage history through the shared Account Action', () => {
       expect(transcriptRequests).toEqual([ids, [ids[1]]]);
       expect([...stored.keys()]).toEqual(ids);
     } finally { await screen.unmount(); }
+  });
+
+  it('keeps an incomplete seven-day transcript unread in the App History Action', async () => {
+    const fixture = createUsageHistoryConversionFixture();
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-history-incomplete.test', accountId: 'account-a' }],
+      route: request => {
+        if (request.path === '/v1/kv/bulk') return Response.json({ values: [] });
+        if (request.path === '/v2/usage/query') return Response.json(fixture.accounting);
+        if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+        const response = fixture.evidence(UsageSessionEvidenceRequestSchema.parse(request.body));
+        return Response.json({ ...response, results: response.results.map(row => row.messageEvidence
+          ? { ...row, messagesComplete: false } : row) });
+      } });
+    const focused = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
+    const query = normalizeUsageQuery({ ...fixture.query(), period: { relative: '7days' } });
+    const result = await createDefaultActionExecutor().execute(USAGE_HISTORY_ACTION_IDS.read, { query },
+      { surface: 'ui', authority: 'present_user', serverId: focused.id });
+    expect(result).toEqual({ ok: true, result: { status: 'partial',
+      progress: { selected: 1, notRead: 1, completed: 0, failed: 0 },
+    } });
+    expect(home.requests.filter(request => request.method === 'PUT')).toHaveLength(0);
   });
 
   it('keeps a focused restricted Action read on its admitted request transport', async () => {

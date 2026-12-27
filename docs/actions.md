@@ -4979,7 +4979,9 @@ message facts and successfully opened partial pages can be reused after admissio
 proves the same sequence, readable transcript access and content mode. Partial
 pages retain partial coverage; repeating the same page is not historical catch-up.
 Failed or wholly unopened reads remain retryable, and Account or credential
-retirement clears the private evidence.
+retirement clears the private evidence. An explicit `usage.history.read` reports
+`partial` while selected transcripts still need conversion. A later History read
+can finish converting them when complete evidence is available.
 
 Accounting dispatch is acknowledged by the shared read owner before a new
 Resource read publishes or traverses retained Session inputs. This waits for
