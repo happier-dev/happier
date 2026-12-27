@@ -257,6 +257,31 @@ describe('withHostSessionRuntimeIdentityPublication', () => {
     });
   });
 
+  it('disposes the opened runtime when publishing its identity fails', async () => {
+    const writeError = new Error('metadata write unavailable');
+    const resetOrDisposeRuntime = vi.fn(async () => { throw new Error('provider cleanup unavailable'); });
+    const descriptor = { v: 1, agentId: 'claude', agent: { backendMode: 'native' } } as const;
+    const plan = {
+      kind: HOST_SESSION_RUNTIME_PLAN_KIND,
+      agentId: 'claude',
+      opts: {},
+      config: {
+        createSessionRuntime: async () => ({
+          operations: createRuntimeTurnOperations({ resetOrDisposeRuntime }),
+          runtimeDescriptorV1: descriptor,
+        }),
+      },
+    } as unknown as HostSessionRuntimePlan;
+    const wrapped = withHostSessionRuntimeIdentityPublication({
+      plan, identity: { runtimeDescriptor: descriptor, runtimeCapabilities: null, runtimeFacets: null },
+    });
+
+    await expect(wrapped.config.createSessionRuntime!({
+      session: { updateMetadata: async () => { throw writeError; } },
+    } as never)).rejects.toBe(writeError);
+    expect(resetOrDisposeRuntime).toHaveBeenCalledOnce();
+  });
+
   it('publishes live capability facts supplied by an external Agent Session runtime', async () => {
     const runtimeCapabilities = {
       backend: { session: { media: { acceptsImageInput: { supported: true } } } },
