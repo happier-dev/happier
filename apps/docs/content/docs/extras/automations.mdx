@@ -986,6 +986,13 @@ minutes, hours, or days. Cron has presets for the common cases
 cron schedule. A daily midnight workflow then follows that clock, even when
 its machine is in a different time zone.
 
+For a daily **02:30** cron schedule in **Europe/Berlin**, the spring clock
+change moves that day's occurrence to **03:30**. The autumn clock change
+uses the first **02:30**, while summer time is still in effect. **Every hour**
+skips the missing hour in spring and repeats the local **02:00** hour in autumn,
+with a separate occurrence at each offset. An hourly interval keeps one hour
+of elapsed time between occurrences.
+
 In unreleased 0.3 development source, a one-time schedule saves one absolute
 instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
 the delay is resolved when you confirm the trigger. Save the Workflow to keep
