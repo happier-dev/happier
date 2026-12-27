@@ -1,3 +1,5 @@
+import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+
 import { writeAccountNotice, writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
 import { deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import type { Tx } from '@/storage/inTx';
@@ -9,6 +11,16 @@ type HomeMonitorNotice = Readonly<{
     triggerId: string;
     name: string | undefined;
 }>;
+
+/** What an unnamed check watches, as its list shows it. A query can hold a token, so it stays out. */
+export function homeMonitorAddress({ target }: HomeMonitorDefinitionV1): string | undefined {
+    if ('endpoint' in target) {
+        const { host, pathname } = new URL(target.endpoint);
+        return pathname === '/' ? host : host + pathname;
+    }
+    if ('hostname' in target) return target.hostname;
+    return 'host' in target ? `${target.host}:${target.port}` : undefined;
+}
 
 export async function publishHomeMonitorNotice(
     { accountId, automationId, triggerId, name }: HomeMonitorNotice,

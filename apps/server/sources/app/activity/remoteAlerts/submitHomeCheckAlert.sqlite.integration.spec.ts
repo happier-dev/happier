@@ -98,7 +98,7 @@ describe('a failing check of the Home (real SQLite)', () => {
         let next = 0;
         expect(await setHomeMonitor({ accountId: saved.accountId, now: new Date(clock), input: { placement: 'server',
             automationId: saved.automationId, triggerId, expectedRevision: null, ...added, definition: { kind: 'http',
-                target: { endpoint: 'https://private-shop.example.com/health', expectStatus: 200 }, ...(unnamed ? {} : { name: 'Private checkout' }),
+                target: { endpoint: 'https://private-shop.example.com/health?token=private', expectStatus: 200 }, ...(unnamed ? {} : { name: 'Private checkout' }),
                 intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 } } })).toMatchObject({ ok: true });
         const worker = startHomeMonitorWorker({ now: () => clock, http: async () => found[next++]!, arm: (at, wake) => {
             timers.set(at, wake);
@@ -347,9 +347,9 @@ describe('a failing check of the Home (real SQLite)', () => {
             const bytes = openArtifactStoredContentBytes({ accountId: waiting.accountId, artifactId: row.id, field: 'header',
                 mode: 'plain', content: row.header, dataEncryptionKey: row.dataEncryptionKey })!;
             expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes))).toMatchObject({
-                homeCheck: { automationId: waiting.automationId, triggerId },
+                homeCheck: { automationId: waiting.automationId, triggerId, name: 'private-shop.example.com/health' },
                 healthPhase: reading < 5 ? 'open' : 'recovered',
-                title: reading < 5 ? 'Check is failing' : 'Check is passing again',
+                title: `private-shop.example.com/health ${reading < 5 ? 'is failing' : 'is passing again'}`,
             });
         });
         expect(sent()).toHaveLength(1);

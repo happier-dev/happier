@@ -24,7 +24,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
-import { publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
+import { homeMonitorAddress, publishHomeMonitorNotice, removeHomeMonitorNotice } from './homeMonitorNotices';
 import type { probeHomeMonitor } from './homeMonitorProbe';
 import { configuredHomeMonitorWhere, homeMonitorPresenceMachineWhere, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
@@ -173,7 +173,7 @@ export function startHomeMonitorWorker(options: Readonly<{
             if (!probeAdmission.ok) return { parked: probeAdmission.park === true };
         }
         const notice = { accountId, automationId: trigger.automationId, triggerId: trigger.id,
-            name: state.definition.name?.trim() || undefined };
+            name: state.definition.name?.trim() || homeMonitorAddress(state.definition) };
         const noticeFailed = (error: unknown) => {
             if (!(error instanceof SupersededMonitorClaim)) warn({ module: 'home-monitor', triggerId: trigger.id,
                 errorName: error instanceof Error ? error.name : undefined }, 'Failed to write Home check Inbox notice');
