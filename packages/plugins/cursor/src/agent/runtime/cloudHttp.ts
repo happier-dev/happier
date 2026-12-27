@@ -9,7 +9,7 @@ import { CURSOR_CLOUD_SESSION_PURPOSE } from '../cloudIdentity.js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function cursorCloudRequestBinding(method: 'GET' | 'POST') {
+function cursorCloudRequestBinding(method: 'GET' | 'POST') {
   return { kind: 'connectedAccountPurpose', purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose,
     origin: CURSOR_CLOUD_ORIGIN, method, headerNames: ['authorization'] } as const;
 }
@@ -59,11 +59,18 @@ function readRefusal(
   });
 }
 
-export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
-  function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>, authorization?: string) {
+export function createCursorCloudHttp(http: Pick<HttpService, 'request'>, authorization?: string) {
+  function authentication(method: 'GET' | 'POST') {
+    return authorization === undefined
+      ? { credentialBinding: cursorCloudRequestBinding(method) }
+      : { headers: { authorization } };
+  }
+
+  function request(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
+    const auth = authentication(method);
     const input: HttpRequest = { url: CURSOR_CLOUD_ORIGIN + path, method, redirect: 'error',
-      ...(authorization === undefined ? { credentialBinding: cursorCloudRequestBinding(method) } : {}),
-      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(authorization ? { authorization } : {}) },
+      ...auth,
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...auth.headers },
       ...(body ? { body: encoder.encode(JSON.stringify(body)) } : {}) };
     return http.request(input, { signal });
   }
@@ -79,10 +86,10 @@ export function createCursorCloudHttp(http: Pick<HttpService, 'request'>) {
     return JSON.parse(decoder.decode(response.body)) as unknown;
   }
 
-  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>, authorization?: string) {
-    const response = await request(method, path, signal, body, authorization);
+  async function json(method: 'GET' | 'POST', path: string, signal: AbortSignal, body?: Readonly<Record<string, unknown>>) {
+    const response = await request(method, path, signal, body);
     return readJson(response, method);
   }
 
-  return { request, readJson, json };
+  return { authentication, request, readJson, json };
 }
