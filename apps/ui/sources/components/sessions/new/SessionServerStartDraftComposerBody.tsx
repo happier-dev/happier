@@ -160,7 +160,12 @@ function ComposerChips(props: Readonly<{
                         testIDPrefix="server-start-draft-control"
                     />
                 </View>
-            ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />}
+            ) : (
+                // Its reason wraps inside the row too, instead of running past the sheet's edge.
+                <View style={styles.agentState}>
+                    <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={1} />
+                </View>
+            )}
             {/* Machine and folder are New Session's two chips and pickers (owner 2026-11-12). */}
             {props.showPlacement ? <SessionPlacementChips
                 serverId={selectedTarget.serverId}
@@ -327,6 +332,7 @@ const styles = StyleSheet.create((theme) => ({
     form: { gap: theme.space.s12 },
     chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     authoringChips: { maxWidth: '100%' },
+    agentState: { width: '100%' },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
     chipError: { ...Typography.variant('meta'), color: theme.colors.state.danger.textForeground },
     toolsGroup: { paddingTop: 0 },
