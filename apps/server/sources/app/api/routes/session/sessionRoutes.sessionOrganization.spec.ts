@@ -1112,32 +1112,6 @@ describe("session organization routes", () => {
         expect(txSessionOrganizationTagUpsert).not.toHaveBeenCalled();
     });
 
-    it("rejects an omitted plaintext tag display value before mutation", async () => {
-        const plainAccount = {
-            encryptionMode: "plain" as const,
-            publicKey: null,
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        };
-        accountFindUnique.mockResolvedValue(plainAccount);
-        txAccountFindUnique.mockResolvedValue(plainAccount);
-
-        const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/tags");
-        const { response, reply } = await route.invoke({
-            body: {
-                tagId: "tag-1",
-                tagKey: "tag:key",
-                sortKey: "tag-sort",
-                display: { t: "plain" },
-            },
-        });
-
-        expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-tag" });
-        expect(txSessionOrganizationTagUpsert).not.toHaveBeenCalled();
-        expect(accountChanges).toEqual([]);
-    });
-
     it("enforces the product maximum when creating a new tag", async () => {
         txSessionOrganizationTagFindMany.mockResolvedValue([]);
         txSessionOrganizationTagCount.mockResolvedValue(SESSION_ORGANIZATION_MAX_TAGS);
@@ -1276,21 +1250,6 @@ describe("session organization routes", () => {
         expect(response).toEqual({ error: "session-organization-label-limit-exceeded" });
         expect(txSessionOrganizationLabelUpsert).not.toHaveBeenCalled();
         expect(accountChanges).toEqual([]);
-    });
-
-    it("rejects oversized label display envelopes", async () => {
-        const route = await createSessionRouteTestBuilder("POST", "/v2/session-organization/labels");
-        const { response, reply } = await route.invoke({
-            body: {
-                labelKind: "workspace",
-                scopeKey: "server_1:/private/project",
-                display: { t: "encrypted", c: "x".repeat(70 * 1024) },
-            },
-        });
-
-        expect(reply.code).toHaveBeenCalledWith(400);
-        expect(response).toEqual({ error: "invalid-session-organization-label" });
-        expect(txSessionOrganizationLabelUpsert).not.toHaveBeenCalled();
     });
 
     it("archives labels idempotently and includes labels in the next snapshot", async () => {

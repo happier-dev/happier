@@ -11,7 +11,14 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/uti
 
 export function registerSessionReadStateRoutes(app: Fastify) {
     app.post(SESSION_READ_STATE_HTTP_PATHS_V1.set, {
-        preHandler: [app.authenticate, requireRouteActionAuthority("session.read_state.set")],
+        attachValidation: true,
+        preHandler: [
+            async (request, reply) => {
+                if (request.validationError) return reply.code(400).send({ error: "invalid-read-state" });
+            },
+            app.authenticate,
+            requireRouteActionAuthority("session.read_state.set"),
+        ],
         config: { apiTokenSessionAction: 'session.read_state.set',
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId', allowSessionRuntime: false } },
         schema: {
@@ -27,14 +34,9 @@ export function registerSessionReadStateRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedBody = SessionReadStateRouteRequestBodyV1Schema.safeParse(request.body);
-        if (!parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-read-state" });
-        }
-
         const userId = request.userId;
         const { sessionId } = request.params;
-        const state = parsedBody.data.state;
+        const { state } = request.body;
 
         const result = await applySessionReadCursorOperation({
             actorUserId: userId,

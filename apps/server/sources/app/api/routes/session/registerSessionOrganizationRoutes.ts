@@ -342,7 +342,13 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
     });
 
     app.post("/v2/session-organization/labels", {
-        preHandler: app.authenticate,
+        attachValidation: true,
+        preHandler: [
+            async (request, reply) => {
+                if (request.validationError) return reply.code(400).send({ error: "invalid-session-organization-label" });
+            },
+            app.authenticate,
+        ],
         schema: {
             body: UpsertSessionOrganizationLabelRequestSchema,
             response: {
@@ -352,14 +358,9 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedBody = UpsertSessionOrganizationLabelRequestSchema.safeParse(request.body);
-        if (!parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-organization-label" });
-        }
-
         const result = await upsertSessionOrganizationLabel({
             accountId: request.userId,
-            request: parsedBody.data,
+            request: request.body,
         });
         if ("error" in result) {
             if (result.error === "invalid-display-envelope") {
@@ -430,7 +431,13 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
     });
 
     app.post("/v2/session-organization/tags", {
-        preHandler: app.authenticate,
+        attachValidation: true,
+        preHandler: [
+            async (request, reply) => {
+                if (request.validationError) return reply.code(400).send({ error: "invalid-session-organization-tag" });
+            },
+            app.authenticate,
+        ],
         schema: {
             body: CreateOrUpdateSessionOrganizationTagRequestSchema,
             response: {
@@ -440,14 +447,9 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
             },
         },
     }, async (request, reply) => {
-        const parsedBody = CreateOrUpdateSessionOrganizationTagRequestSchema.safeParse(request.body);
-        if (!parsedBody.success) {
-            return reply.code(400).send({ error: "invalid-session-organization-tag" });
-        }
-
         const result = await upsertSessionOrganizationTag({
             accountId: request.userId,
-            request: parsedBody.data,
+            request: request.body,
         });
         if ("error" in result) {
             if (result.error === "invalid-display-envelope") {

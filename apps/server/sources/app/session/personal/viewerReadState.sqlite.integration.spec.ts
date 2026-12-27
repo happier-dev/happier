@@ -10,6 +10,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { applySessionReadCursorOperation, applySessionTurnMutation, updateSessionAgentState, updateSessionMessageActivityProjection, updateSessionMetadata } from "@/app/session/sessionWriteService";
 import { createLegacyLayout0SessionInTx } from "@/app/session/create/createLegacyLayout0Session";
 import { writeSessionTranscriptMessageInTx } from "@/app/session/sessionTranscriptWrite";
+import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { registerSessionReadStateRoutes } from "@/app/api/routes/session/registerSessionReadStateRoutes";
 import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
 import { createAuthenticatedFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
@@ -107,6 +108,42 @@ describe("private viewer read state (SQLite integration)", () => {
         });
         return { owner, collaborator, session };
     }
+
+    it("returns the declared validation errors for malformed Session writes without saving them", async () => {
+        const { owner, session } = await createSharedSession({ seq: 1 });
+        const accountId = owner.id;
+        const readStatePath = `/v2/sessions/${session.id}/read-state`;
+        const before = await db.accountSessionReadState.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId, sessionId: session.id } },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerSessionReadStateRoutes(app);
+            registerSessionOrganizationRoutes(app);
+        }, async app => {
+            const headers = { "x-test-user-id": accountId };
+            const cases = [
+                [readStatePath, { state: "pending" }, "invalid-read-state"],
+                [readStatePath, { state: "unread", accountId: "another-account" }, "invalid-read-state"],
+                ["/v2/session-organization/labels", {
+                    labelKind: "workspace", scopeKey: "home:/project", display: { t: "encrypted", c: "x".repeat(70 * 1024) },
+                }, "invalid-session-organization-label"],
+                ["/v2/session-organization/tags", {
+                    tagKey: "tag", sortKey: "a", display: { t: "plain" },
+                }, "invalid-session-organization-tag"],
+            ] as const;
+            const results = [];
+            for (const [url, payload] of cases) {
+                const response = await app.inject({ method: "POST", url, headers, payload });
+                results.push({ url, status: response.statusCode, body: response.json() });
+            }
+            expect(results).toEqual(cases.map(([url, , error]) => ({ url, status: 400, body: { error } })));
+        });
+        expect(await db.accountSessionReadState.findUniqueOrThrow({
+            where: { accountId_sessionId: { accountId, sessionId: session.id } },
+        })).toEqual(before);
+        expect(await db.sessionOrganizationLabel.count({ where: { accountId } })).toBe(0);
+        expect(await db.sessionOrganizationTag.count({ where: { accountId } })).toBe(0);
+    });
 
     it("inserts the owner cursor for a fresh Session with one SQL statement", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
