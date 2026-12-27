@@ -142,21 +142,36 @@ describe('public-profile Actions through the shared executor', () => {
     }, context);
     expect(result).toMatchObject({ ok: false, failureCause });
   });
-  it('prepares metadata-only All with the incumbent bounded artifact period and no Usage read', async () => {
+  it.each([
+    { query: {}, period: { relative: 'all' }, startMs: 0, endMs: expect.any(Number) },
+    { query: { period: { relative: '30days' } }, period: { relative: '30days' }, startMs: expect.any(Number), endMs: expect.any(Number) },
+    { query: { period: { startMs: 100, endMs: 1_000 } }, period: { startMs: 100, endMs: 1_000 }, startMs: 100, endMs: 1_000 },
+  ])('prepares metadata-only Preview and Publish without Usage reads for $period', async ({ query, period, startMs, endMs }) => {
     const current = owner();
     const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields } };
     for (const field of PUBLIC_PROFILE_FIELDS_V1) policy.fields[field] = field === 'name';
+    const writes: unknown[] = [];
+    const queryUsage = vi.fn(async () => { throw new Error('Metadata-only profiles need no Usage facts'); });
     const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async args => {
       if (args.actionId === 'account.public_profile.get') return current;
-      throw new Error('Preview cannot mutate Home');
+      writes.push(bindPublicProfilePreparedHttpRequestV1(args.actionId, args.preparedRequest));
+      return { kind: 'updated', record: null };
     };
     const executor = createActionExecutor({ homeDomainAction, readActionsSettings: approvalRequired,
-      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {} }),
+      publicProfileActions: bindPublicProfileActionPorts({ homeDomainAction, assertCurrent: () => {},
+        usage: { query: queryUsage }, buildSnapshot: buildPublicProfileSnapshot,
+      }),
     } as ActionExecutorDeps);
-    const result = await executor.execute('account.public_profile.preview', { policy, metadataSelection: {},
-      query: normalizeUsageQuery({ period: { relative: 'all' } }), layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 }, context);
-    expect(result).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot: { period: { startMs: 0,
-      endMs: expect.any(Number) }, facts: {} } } } });
+    const input = { policy, metadataSelection: {}, query, layout, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 };
+    const preview = await executor.execute('account.public_profile.preview', input, context);
+    const published = await executor.execute('account.public_profile.publish', { ...input, intent: 'publish' }, {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' }, reviewPublicProfilePreparedAction: async () => true,
+    });
+    const snapshot = { period: { startMs, endMs, timeZoneOffsetMinutes: 0 }, facts: {} };
+    expect(queryUsage).not.toHaveBeenCalled();
+    expect.soft(preview).toMatchObject({ ok: true, result: { kind: 'ready', view: { snapshot } } });
+    expect.soft(published).toMatchObject({ ok: true, result: { kind: 'updated' } });
+    expect(writes).toMatchObject([{ body: { query: { period }, snapshot } }]);
   });
   it.each([
     { fields: ['tokens'], session: false, work: false, activity: false },

@@ -108,6 +108,9 @@ selections. Ready previews and acknowledged Publish/Update Action results carry
 `omittedPrivateProjectCount` when any were left out. That feedback stays local to
 the Action result, outside the public view, HTTP body and stored edition;
 unknown visibility or a failed repository read still refuses preparation.
+An empty Public Profile Action query period uses the rolling `all` period.
+For metadata-only profiles, Preview and Publish resolve that period without
+reading Usage facts. Explicit relative and absolute periods keep their meaning.
 The server lifecycle keeps consent and snapshot
 writes in one `AccountPublicProfile` row. Ordinary mutations condition their
 writes on the admitted row and use the canonical transaction replay on a

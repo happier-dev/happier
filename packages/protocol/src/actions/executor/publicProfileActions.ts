@@ -171,7 +171,9 @@ async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports:
 
 /** Public preparation never inherits the ordinary private-history population. */
 function publicQuery(query: UsageQuery) {
-  return normalizeUsageQuery({ ...query, population: 'public_eligible_personal', includeAccounting: true,
+  const { relative, startMs, endMs } = query.period;
+  const period = relative === undefined && startMs === undefined && endMs === undefined ? { relative: 'all' } : query.period;
+  return normalizeUsageQuery({ ...query, period, population: 'public_eligible_personal', includeAccounting: true,
     includeActivity: true, activityResolution: 'both', includeSessionEvidence: true, includeWorkEvidence: true,
     includeQuotaHistory: false, includeTranscriptEvidence: false });
 }
