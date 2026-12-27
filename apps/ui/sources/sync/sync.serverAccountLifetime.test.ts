@@ -1070,16 +1070,13 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(eventRunDetail.id)]?.automation).toMatchObject({ id: eventRunDetail.id, replyHandoffState: 'ready' });
     });
 
-    it('keeps account Automation settings direct and refreshes the canonical Run projection after clearing history', async () => {
+    it('reads account Automation settings directly and refreshes the canonical Run projection after clearing history', async () => {
         const settings = { maxActiveRunsPerMachine: 4, runRetention: 'thirtyDays' as const };
         answer('/v3/automations/settings', settings);
-        answer('/v3/automations/settings', { maxActiveRunsPerMachine: 2, runRetention: 'keepForever' }, 'PUT');
         answer(`${runPath()}/clear-history`, { clearedRuns: 3 }, 'POST');
         answer(runPath(), { runs: [runSummary], nextCursor: null });
         await expect(sync.getAutomationSettings()).resolves.toEqual(settings);
-        await expect(sync.updateAutomationSettings(settings)).resolves.toEqual({ maxActiveRunsPerMachine: 2, runRetention: 'keepForever' });
         await expect(sync.clearAutomationRunHistory(eventRunDetail.automationId)).resolves.toEqual({ clearedRuns: 3 });
-        expect(requests).toContainEqual(expect.objectContaining({ path: '/v3/automations/settings', method: 'PUT', body: settings }));
         expect(storage.getState().automationRunIdsByAutomationId[eventRunDetail.automationId]).toEqual([runSummary.id]);
     });
 

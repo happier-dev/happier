@@ -444,7 +444,6 @@ import {
     getAutomationSettings,
     isAutomationApiErrorCode,
     replaceAutomationDefinitionAssignments,
-    updateAutomationSettings,
     type AutomationRequestContext,
 } from './api/automations/apiAutomations';
 import { kvBulkGet } from './api/account/apiKv';
@@ -10834,20 +10833,6 @@ class Sync {
         }
         const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
         const settings = await getAutomationSettings(credentials, requestContext);
-        if (!shouldContinue()) {
-            throw new Error('Automation server-account scope changed');
-        }
-        return settings;
-    }
-
-    /** The server validates and owns the complete Automation settings record. */
-    public async updateAutomationSettings(input: AutomationV3Settings): Promise<AutomationV3Settings> {
-        const credentials = this.credentials;
-        if (!credentials) {
-            throw new Error('Not authenticated');
-        }
-        const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
-        const settings = await updateAutomationSettings(credentials, input, requestContext);
         if (!shouldContinue()) {
             throw new Error('Automation server-account scope changed');
         }
