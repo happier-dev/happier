@@ -120,7 +120,7 @@ export async function executeCrewActionV1(
       };
     });
     try {
-      await acknowledgement.acknowledge({ sessionId, crewId, revision, saved });
+      await acknowledgement.acknowledge({ sessionId, crewId, revision, saved, savedCrewMembers: members });
       return { ok: true, result: { crewId, revision, sessionEditAcknowledged: true } };
     } catch {
       return { ok: true, result: { crewId, revision, sessionEditAcknowledged: false } };
