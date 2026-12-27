@@ -1731,7 +1731,9 @@ test('vendoring accepts a PNPM override only for its exact installed requester e
     const declared = { 'child-dep': '^5.0.0' };
     const requester = manifest('requester', '1.0.0', declared);
     const otherRequester = manifest('other-requester', '1.0.0', declared);
+    const scopedRequester = manifest('@scope/requester', '1.0.0', { 'scoped-dep': '^5.0.0' });
     const installed = manifest('child-dep', '6.0.0');
+    manifest('scoped-dep', '6.0.0');
     const yamlManifest = createRequire(import.meta.url).resolve('yaml/package.json');
     symlinkSync(dirname(yamlManifest), resolve(installedModules, 'yaml'), 'junction');
     mkdirSync(resolve(installedModules, '.pnpm'));
@@ -1739,7 +1741,11 @@ test('vendoring accepts a PNPM override only for its exact installed requester e
 importers: { '.': {} }
 overrides:
   child-dep: 6.0.0
+  '@scope/requester@1.0.0>scoped-dep': 6.0.0
 snapshots:
+  '@scope/requester@1.0.0(peer@2.0.0)':
+    dependencies:
+      scoped-dep: 6.0.0
   requester@1.0.0:
     dependencies:
       child-dep: 6.0.0
@@ -1754,6 +1760,9 @@ snapshots:
     vendor(requester);
     const published = resolve(destPackageDir, 'node_modules/child-dep/package.json');
     assert.equal(readFileSync(published, 'utf8'), readFileSync(installed, 'utf8'));
+
+    vendor(scopedRequester);
+    assert.ok(existsSync(resolve(destPackageDir, 'node_modules/scoped-dep/package.json')));
 
     assert.throws(() => vendor(otherRequester), /child-dep@6\.0\.0 does not satisfy declared range/);
     manifest('child-dep', '7.0.0');

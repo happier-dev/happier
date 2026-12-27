@@ -643,9 +643,13 @@ function matchesInstalledRuntimeOverride({
       installedPnpmGraphs.set(lockfilePath, readInstalledPnpmGraph(dir, lockfilePath));
     }
     const graph = installedPnpmGraphs.get(lockfilePath);
-    if (graph?.overrides?.[dependency.name] !== actualVersion) return false;
     const requester = readJson(requesterPath);
-    const snapshot = graph.snapshots?.[`${requester.name}@${requester.version}`];
+    const requesterId = `${requester.name}@${requester.version}`;
+    const override = graph?.overrides?.[`${requesterId}>${dependency.name}`] ?? graph?.overrides?.[dependency.name];
+    if (override !== actualVersion) return false;
+    // A package with peers is recorded as `name@version(peer@version)`.
+    const snapshot = Object.entries(graph.snapshots ?? {})
+      .find(([id]) => id === requesterId || id.startsWith(`${requesterId}(`))?.[1];
     const dependencyKind = dependency.optional ? 'optionalDependencies' : 'dependencies';
     return snapshot?.[dependencyKind]?.[dependency.name] === actualVersion;
   }
