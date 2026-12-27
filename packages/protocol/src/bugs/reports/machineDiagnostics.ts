@@ -81,6 +81,8 @@ export function resolveBugReportLogSelection(input?: Partial<BugReportLogSelecti
 export const BugReportDiagnosticsRequestSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.optional(z.string()), logSelection: z.optional(z.partial(BugReportLogSelectionSchema)),
   scope: z.optional(z.literal('doctor')),
+  /** The report's own artifact budget: how much of each log the Machine reads. */
+  maxArtifactBytes: z.optional(z.number()),
 }));
 export type BugReportDiagnosticsRequest = z.infer<typeof BugReportDiagnosticsRequestSchema>;
 export const BugReportSessionDiagnosticsSchema = lazyZodSchema(() => z.object({

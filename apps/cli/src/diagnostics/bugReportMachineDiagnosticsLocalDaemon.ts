@@ -24,6 +24,7 @@ export async function collectBugReportMachineDiagnosticsOnHost(
     const response: unknown = await daemonPost('/diagnostics/bug-report/collect', {
       sessionId: diagnostics.context.sessionId,
       logSelection: { daemon: false, session: false, provider: true },
+      ...(scope.maxArtifactBytes === undefined ? {} : { maxArtifactBytes: scope.maxArtifactBytes }),
     }, { timeoutMs: null, ...(scope.signal ? { signal: scope.signal } : {}) });
     scope.signal?.throwIfAborted();
     const parsed = BugReportMachineDiagnosticsSnapshotSchema.safeParse(response);

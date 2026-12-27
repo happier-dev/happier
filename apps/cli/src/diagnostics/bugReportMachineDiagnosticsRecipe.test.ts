@@ -163,4 +163,28 @@ describe('selected bug report machine diagnostics', () => {
     });
   });
 
+  it('never answers a mistyped Session id with the logs of a Session it only resembles', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-report-exact-id-' }, async () => {
+      const { default: axios } = await import('axios');
+      await mkdir(configuration.logsDir, { recursive: true });
+      const other = join(configuration.logsDir, 'other.log');
+      await writeFile(other, 'OTHER_SESSION_BODY');
+      const session = { id: 'c123456789012345678901234', seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-a', sessionLogPath: other }),
+        metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null };
+      // The Home knows no Session with the typed id; its tag lookup finds another one.
+      vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/encryption/currentness')
+        ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+        : String(url).endsWith(session.id) ? { status: 200, data: { session } } : { status: 404, data: { error: 'Session not found' } });
+      vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { sessions: [session] } });
+      vi.stubGlobal('fetch', async () => new Response('{}', { status: 404 }));
+      const credentials = { token: 'fixture-token', credentialProvenance: 'stored_session' as const, encryption: null };
+      const collect = (sessionId: string) => collectBugReportMachineDiagnosticsSnapshotForBugReport(
+        { sessionId, logSelection: { session: true } }, { credentials, machineId: 'machine-a' });
+      expect(JSON.stringify(await collect(session.id))).toContain('OTHER_SESSION_BODY');
+      const mistyped = await collect(session.id.slice(0, 14));
+      expect(mistyped.sessionDiagnostics?.context).toEqual({ sessionId: session.id.slice(0, 14), metadataStatus: 'unavailable' });
+      expect(JSON.stringify(mistyped)).not.toContain('OTHER_SESSION_BODY');
+    });
+  });
 });

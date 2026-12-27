@@ -20,6 +20,7 @@ import { isInteractiveTerminal, promptInput } from '@/cli/commands/server/comman
 import {
   bugReportUsage,
   parseBugReportArgs,
+  parseBugReportIssueNumber,
 } from '@/diagnostics/bugReportCommandArgs';
 import {
   DEFAULT_BUG_REPORT_FEATURE,
@@ -275,26 +276,22 @@ export async function runBugReportCommand(
       .map((part) => String(part).trim())
       .filter(Boolean)
       .join('\n');
-    try {
-        const similar = await deps.searchSimilarIssues({
-          providerUrl,
-          owner: BUG_REPORT_DEFAULT_ISSUE_OWNER,
-          repo: BUG_REPORT_DEFAULT_ISSUE_REPO,
-          query,
-          limit: 8,
-        });
-      if (similar.issues.length > 0) {
-        const answer = (await deps.promptInput(formatSimilarIssuesPrompt(similar.issues))).trim();
-        if (answer) {
-          const selected = Number(answer);
-          if (!Number.isFinite(selected) || !Number.isInteger(selected) || selected <= 0) {
-            throw new Error(`Invalid issue number: ${answer}`);
-          }
-          existingIssueNumber = selected;
-        }
+    // If search fails, proceed without blocking bug report submission.
+    const similar = await deps.searchSimilarIssues({
+      providerUrl,
+      owner: BUG_REPORT_DEFAULT_ISSUE_OWNER,
+      repo: BUG_REPORT_DEFAULT_ISSUE_REPO,
+      query,
+      limit: 8,
+    }).catch(() => ({ issues: [] }));
+    if (similar.issues.length > 0) {
+      let question = formatSimilarIssuesPrompt(similar.issues);
+      while (existingIssueNumber === undefined) {
+        const answer = (await deps.promptInput(question)).trim();
+        if (!answer) break;
+        existingIssueNumber = parseBugReportIssueNumber(answer) ?? undefined;
+        question = `"${answer}" is not an issue number. Enter one such as #${similar.issues[0]!.number}, or press Enter to create a new issue: `;
       }
-    } catch {
-      // If search fails, proceed without blocking bug report submission.
     }
   }
 

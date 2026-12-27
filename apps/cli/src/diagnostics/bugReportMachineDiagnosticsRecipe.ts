@@ -62,7 +62,7 @@ export async function collectBugReportMachineDiagnosticsSnapshotForBugReport(
     if (credentials) {
       try {
         const transport = await resolveSessionTransportContext({
-          reason: 'session-query', credentials, idOrPrefix: requestedSessionId,
+          reason: 'session-query', credentials, idOrPrefix: requestedSessionId, exact: true,
           ...(scope.signal ? { signal: scope.signal } : {}),
         });
         if (transport.ok) {
@@ -137,7 +137,7 @@ export async function collectBugReportMachineDiagnosticsSnapshotForBugReport(
         if (!path) {
           return { kind, status: 'unavailable', detail: 'No matching local log file' };
         }
-        const content = await readBugReportLogTail(path, scope.maxArtifactBytes, { signal: scope.signal });
+        const content = await readBugReportLogTail(path, scope.maxArtifactBytes ?? request.maxArtifactBytes, { signal: scope.signal });
         if (!content.trim()) {
           return { kind, status: 'unavailable', detail: 'Log file is empty' };
         }
