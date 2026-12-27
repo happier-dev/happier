@@ -300,6 +300,15 @@ describe('Windows scheduled task lifecycle PowerShell helpers', () => {
     );
   });
 
+  it('marks a finished wrapper as UTF-8 before any non-ASCII path', () => {
+    const wrapper = renderWindowsScheduledTaskWrapperPs1({
+      workingDirectory: 'C:\\Users\\Zoë',
+    });
+    expect([...Buffer.from(wrapper, 'utf8').subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(wrapper.slice(1)).not.toContain('\uFEFF');
+    expect(wrapper).toContain('Zoë');
+  });
+
   it('records wrapper startup errors and preserves the managed process exit code', () => {
     const wrapper = renderWindowsScheduledTaskWrapperPs1({
       workingDirectory: 'C:\\Happier',

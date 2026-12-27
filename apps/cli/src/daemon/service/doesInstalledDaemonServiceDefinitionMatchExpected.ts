@@ -31,6 +31,11 @@ export function doesInstalledDaemonServiceDefinitionMatchExpected(params: Readon
     return false;
   }
 
+  if (/\.ps1$/iu.test(params.installedPath)) {
+    // Keep the UTF-8 BOM significant so a legacy wrapper is refreshed once.
+    return installedRaw.trimEnd() === params.expectedContents.trimEnd();
+  }
+
   // Fast-path: exact byte-equal (post-trim). Cheap win for freshly-installed
   // services where nothing has drifted yet.
   if (installedRaw.trim() === params.expectedContents.trim()) return true;

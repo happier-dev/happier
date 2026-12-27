@@ -86,6 +86,17 @@ function writePlistFile(dir: string, contents: string): string {
 }
 
 describe('doesInstalledDaemonServiceDefinitionMatchExpected', () => {
+  it('refreshes an unmarked Windows wrapper once', async () => {
+    await withTempDir('windows-wrapper-', async (dir) => {
+      const installedPath = join(dir, 'daemon.ps1');
+      const content = "Set-Location -LiteralPath 'C:\\Users\\Zoë'";
+      const expectedContents = '\uFEFF' + content;
+      writeFileSync(installedPath, content, 'utf8');
+      expect(doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath, expectedContents })).toBe(false);
+      writeFileSync(installedPath, expectedContents, 'utf8');
+      expect(doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath, expectedContents })).toBe(true);
+    });
+  });
   const systemdUnit = (path: string) => renderSystemdServiceUnit({
     description: 'Happier CLI daemon (default)',
     execStart: ['/home/test/.happier/bin/happier', 'daemon', 'start-sync', '--takeover'],

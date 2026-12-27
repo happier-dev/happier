@@ -354,13 +354,24 @@ function quoteWindowsCommandLineArgument(value: string): string {
   return `"${source.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/gu, '$1$1')}"`;
 }
 
-export function renderWindowsScheduledTaskWrapperPs1(params: Readonly<{
+type WindowsScheduledTaskWrapperParams = Readonly<{
   workingDirectory?: string;
   programArgs?: readonly string[];
   env?: Record<string, string>;
   stdoutPath?: string;
   stderrPath?: string;
-}>): string {
+}>;
+
+/** Windows PowerShell 5.1 needs a BOM to read non-ASCII UTF-8 literals. */
+export function formatWindowsPowerShellScriptFile(body: string): string {
+  return '\uFEFF' + body;
+}
+
+export function renderWindowsScheduledTaskWrapperPs1(params: WindowsScheduledTaskWrapperParams): string {
+  return formatWindowsPowerShellScriptFile(renderWindowsScheduledTaskWrapperPs1Body(params));
+}
+
+export function renderWindowsScheduledTaskWrapperPs1Body(params: WindowsScheduledTaskWrapperParams): string {
   const wd = String(params.workingDirectory ?? '').trim();
   const args = Array.isArray(params.programArgs) ? params.programArgs.map((a) => String(a ?? '')).filter(Boolean) : [];
   const out = String(params.stdoutPath ?? '').trim();
