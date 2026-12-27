@@ -1,6 +1,7 @@
 import type { TeamIdentityConnectionUserActionIdV1, IdentityConnectionUserActionIdV1, HomeIdentityConnectionUserActionIdV1 } from '@happier-dev/protocol/teams/identity/actionIds';
 import type { IdentityConnectionV1, TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
 import type { HomeIdentityConnectionV1 } from '@happier-dev/protocol/home';
+import { TeamIdentityConnectionExternalReferenceV1Schema } from '@happier-dev/protocol/teams';
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 
 import { resolveTeamAuthenticationPolicy, resolveTeamAuthenticationPolicyInTx } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
@@ -26,11 +27,26 @@ export function projectIdentityConnectionResult<Details extends object>(
         : { ...details, connection };
 }
 
+export function readWorkosOrganizationId(externalReference: unknown): string | null {
+    const parsed = TeamIdentityConnectionExternalReferenceV1Schema.safeParse(externalReference);
+    return parsed.success && parsed.data.kind === "workos_sso" ? parsed.data.organizationId : null;
+}
+
+/** WorkOS organizations the Home itself signs in with. Their administration page belongs to who manages sign-in for the Home. */
+export async function readHomeWorkosOrganizationIdsInTx(tx: Tx): Promise<ReadonlySet<string>> {
+    const connections = await tx.teamIdentityConnection.findMany({
+        where: { teamId: null, providerInstance: { kind: "workos_sso" } }, select: { externalReference: true },
+    });
+    return new Set(connections.flatMap(({ externalReference }) => readWorkosOrganizationId(externalReference) ?? []));
+}
+
 export type TeamIdentityConnectionCurrentness = Readonly<{
     runtimeAvailable: boolean;
     providerAllowedByHome: boolean;
     policyStatus: "available" | "in_use" | "unavailable";
     workosPlatformAvailable: boolean;
+    /** Only on a Team's connection. */
+    usesHomeWorkosOrganization?: boolean;
     teamsUsingIt?: HomeIdentityConnectionV1["teamsUsingIt"];
 }>;
 
@@ -83,6 +99,7 @@ export type TeamIdentityCurrentnessInputs = Readonly<{
     home: Awaited<ReturnType<typeof readHomeGovernancePolicyInTx>>;
     policyStatusFor: (connectionId: string) => TeamIdentityConnectionCurrentness["policyStatus"];
     workosPlatformAvailable: boolean;
+    homeWorkosOrganizationIds: ReadonlySet<string>;
     teamsUsingHomeMethods: ReadonlyMap<string, NonNullable<HomeIdentityConnectionV1["teamsUsingIt"]>>;
     runtimeCurrentness?: ReadonlyMap<string, IdentityProviderRuntimeCurrentness>;
 }>;
@@ -118,6 +135,7 @@ export async function readTeamIdentityCurrentnessInputsInTx(
                 : "available";
         },
         workosPlatformAvailable: resolveWorkosPlatformRuntimeMetadata(input.env).available,
+        homeWorkosOrganizationIds: input.teamId === null ? new Set() : await readHomeWorkosOrganizationIdsInTx(tx),
         teamsUsingHomeMethods,
         ...(input.runtimeCurrentness ? { runtimeCurrentness: input.runtimeCurrentness } : {}),
     };
@@ -160,6 +178,9 @@ export async function resolveTeamIdentityConnectionCurrentnessInTx(
             providerAllowedByHome: resolveIdentityConnectionProviderKindPolicy(shared.home, identityConnectionOwner(input.teamId), input.connection.providerKind) === "allowed",
             policyStatus: shared.policyStatusFor(input.connection.id),
             workosPlatformAvailable: shared.workosPlatformAvailable,
+            usesHomeWorkosOrganization: input.connection.externalReference.kind === "workos_sso"
+                && input.connection.externalReference.organizationId !== null
+                && shared.homeWorkosOrganizationIds.has(input.connection.externalReference.organizationId),
             ...(input.teamId === null ? {
                 teamsUsingIt: shared.teamsUsingHomeMethods.get(normalizeAuthMethodId(input.connection.providerInstanceId)) ?? [],
             } : {}),
@@ -265,7 +286,7 @@ function projectTeamIdentityConnectionScope(
         && connection.externalReference.kind === "workos_sso"
         && current.workosPlatformAvailable
     ) {
-        actions.push("teams.identity.workos.adminPortalLink.create");
+        if (!current.usesHomeWorkosOrganization) actions.push("teams.identity.workos.adminPortalLink.create");
         if (connection.externalReference.organizationId !== null) {
             actions.push(
                 "teams.identity.workos.reconcile",

@@ -39,7 +39,7 @@ import {
     authorizeTeamIdentityConnectionAdministrationInTx as authorizeTeamIdentityAdministrationInTx,
     identityConnectionOwner,
 } from "./teamIdentityAdministrationAuthority";
-import { projectCurrentTeamIdentityConnectionV1InTx, projectIdentityConnectionResult, type ScopedIdentityConnectionV1 as IdentityConnectionV1 } from "./teamIdentityConnectionProjection";
+import { projectCurrentTeamIdentityConnectionV1InTx, projectIdentityConnectionResult, readHomeWorkosOrganizationIdsInTx, type ScopedIdentityConnectionV1 as IdentityConnectionV1 } from "./teamIdentityConnectionProjection";
 import { resolveTeamIdentityConnectionReturnUrl } from "./teamIdentityConnectionUrls";
 
 
@@ -297,7 +297,13 @@ export async function createTeamWorkosAdminPortalLink(
     }>,
     dependencies: WorkosAdministrationDependencies = {},
 ): Promise<Result<Readonly<{ url: string }>>> {
-    const preflight = await inTx((tx) => preflightWorkosConnectionInTx(tx, input));
+    const preflight = await inTx(async (tx) => {
+        const result = await preflightWorkosConnectionInTx(tx, input);
+        const organizationId = result.ok ? result.value.connection.externalReference.organizationId : null;
+        if (input.teamId === null || organizationId === null || !(await readHomeWorkosOrganizationIdsInTx(tx)).has(organizationId)) return result;
+        const home = await authorizeIdentityAdministrationPreflightInTx(tx, { ...input, teamId: null });
+        return home.ok ? result : home;
+    });
     if (!preflight.ok) return preflight;
     if (input.teamId === null && input.intent !== "sso") return { ok: false, error: "identity_connection_invalid" };
     const initialConnectionRevision = preflight.value.connection.revision;

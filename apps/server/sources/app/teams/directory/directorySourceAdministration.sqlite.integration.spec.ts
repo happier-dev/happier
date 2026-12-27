@@ -221,6 +221,37 @@ describe("directory source administration", () => {
         });
     });
 
+    it("leaves out the WorkOS setup connection where the Home itself signs in with the same organization", async () => {
+        const f = await createFixture();
+        const scope = { v: 1 as const, teamId: f.team.id, actorAccountId: f.owner.id };
+        const useOrganization = async (organizationId: string) => await db.teamIdentityConnection.update({
+            where: { id: f.connection.id },
+            data: { externalReference: { v: 1, kind: "workos_sso", organizationId, connectionId: null } },
+        });
+        const homeProvider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: null, kind: "workos_sso", displayName: "Company SSO", config: { v: 1, kind: "workos_sso" } } });
+        const homeConnection = await db.teamIdentityConnection.create({ data: {
+            teamId: null, providerInstanceId: homeProvider.id, settings: { v: 1, kind: "workos_sso" },
+            externalReference: { v: 1, kind: "workos_sso", organizationId: "org_home_directory", connectionId: null },
+        } });
+        const setupConnections = async () => {
+            const listed = await listDirectorySourcesForActor(scope);
+            const read = await getDirectorySourceForActor({ ...scope, sourceId: f.source.id });
+            const synced = await syncDirectorySourceForActor({ ...scope, sourceId: f.source.id });
+            if (!listed.ok || !read.ok || !synced.ok) throw new Error("directory source unavailable");
+            return [listed.value.items[0], read.value, synced.value.source].map(source => source?.workosAdminPortalConnectionId);
+        };
+        try {
+            await useOrganization("org_home_directory");
+            expect(await setupConnections()).toEqual([null, null, null]);
+            await useOrganization("org_team_directory");
+            expect(await setupConnections()).toEqual([f.connection.id, f.connection.id, f.connection.id]);
+        } finally {
+            await db.teamIdentityConnection.delete({ where: { id: homeConnection.id } });
+            await db.identityProviderInstance.delete({ where: { id: homeProvider.id } });
+        }
+    });
+
     it("projects the bound Account's same-Team membership without claiming its management", async () => {
         const f = await createFixture();
         const nativeMembership = await db.teamMembership.findUniqueOrThrow({

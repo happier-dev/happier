@@ -410,6 +410,48 @@ describe("Team WorkOS administration", () => {
         expect(await db.teamIdentityConnection.count({ where: { providerInstanceId: provider.id } })).toBe(2);
     });
 
+    it("opens the Home's WorkOS organization only for who may manage sign-in for the Home", async () => {
+        const admin = await db.account.create({ data: {} });
+        const homeOwner = await db.account.create({ data: { homeRole: "owner" } });
+        const env = { WORKOS_API_KEY: "sk_test_exact", WORKOS_CLIENT_ID: "client_exact",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_WEBAPP_URL: "https://app.example.test" };
+        const connect = async (teamId: string | null, providerInstanceId: string, organizationId: string) => await db.teamIdentityConnection.create({ data: {
+            teamId, providerInstanceId, settings: { v: 1, kind: "workos_sso" },
+            externalReference: { v: 1, kind: "workos_sso", organizationId, connectionId: null },
+        } });
+        const homeProvider = async () => await db.identityProviderInstance.create({ data: {
+            ownerTeamId: null, kind: "workos_sso", displayName: "Company SSO", enabled: true, config: { v: 1, kind: "workos_sso" } } });
+        const team = await db.team.create({ data: { name: "Company Team" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: admin.id, role: TeamRole.owner, status: TeamMembershipStatus.active },
+            { teamId: team.id, accountId: homeOwner.id, role: TeamRole.owner, status: TeamMembershipStatus.active },
+        ] });
+        const shared = await homeProvider();
+        const ownOnly = await homeProvider();
+        await connect(null, shared.id, "org_home_portal");
+        const throughHome = await connect(team.id, shared.id, "org_home_portal");
+        const ownOrganization = await connect(team.id, ownOnly.id, "org_team_portal");
+        const generateLink = vi.fn(async () => ({ link: "https://setup.workos.test/portal" }));
+        const dependencies = platform({ adminPortal: { generateLink } } as unknown as WorkOS);
+        const open = (actorAccountId: string, connectionId: string) => createTeamWorkosAdminPortalLink({
+            ...interactiveAuthentication, actorAccountId, teamId: team.id, connectionId, intent: "sso", env }, dependencies);
+
+        expect(await open(admin.id, throughHome.id)).toEqual({ ok: false, error: "home_forbidden" });
+        expect(dependencies.resolvePlatform).not.toHaveBeenCalled();
+        expect(generateLink).not.toHaveBeenCalled();
+        const listed = await listTeamIdentityConnectionsForActor({ teamId: team.id, actorAccountId: admin.id, env, ...interactiveAuthentication });
+        if (!listed.ok) throw new Error(listed.error);
+        const actions = new Map(listed.value.items.map(item => [item.id, item.allowedActions]));
+        expect(actions.get(throughHome.id)).not.toContain("teams.identity.workos.adminPortalLink.create");
+        expect(actions.get(throughHome.id)).toContain("teams.identity.workos.reconcile");
+        // The Team's own organization stays theirs, also when the Home owns the provider.
+        expect(actions.get(ownOrganization.id)).toContain("teams.identity.workos.adminPortalLink.create");
+
+        expect(await open(homeOwner.id, throughHome.id)).toMatchObject({ ok: true });
+        expect(await open(admin.id, ownOrganization.id)).toMatchObject({ ok: true });
+        expect(generateLink.mock.calls).toMatchObject([[{ organization: "org_home_portal" }], [{ organization: "org_team_portal" }]]);
+    });
+
     it("binds directory-recovery portal links to the exact current WorkOS source", async () => {
         const fixture = await createFixture({ organizationId: "org_exact", connectionId: null });
         const source = await db.teamDirectorySource.create({

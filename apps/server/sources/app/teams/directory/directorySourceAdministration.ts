@@ -38,6 +38,7 @@ import {
 import { acquireTeamMutationLockInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { authorizeTeamIdentityAdministrationInTx } from "../identity/teamIdentityAdministrationAuthority";
+import { readHomeWorkosOrganizationIdsInTx, readWorkosOrganizationId } from "../identity/teamIdentityConnectionProjection";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { acquireExternalSourceAccountAdmissionInTx } from "../memberships/externalFacts";
 import { projectTeamDirectorySourceSummary } from "./directorySourceProjection";
@@ -418,6 +419,7 @@ const sourceProjectionSelect = {
     state: true,
     displayName: true,
     teamIdentityConnectionId: true,
+    identityConnection: { select: { externalReference: true } },
     activeReconcileRunId: true,
     activeReconcileStartedAt: true,
     lastAttemptAt: true,
@@ -437,8 +439,23 @@ async function authorizeDirectoryAdministrationInTx(
     return authority.ok ? { ok: true, value: null } : authority;
 }
 
-function projectSource(source: Parameters<typeof projectTeamDirectorySourceSummary>[0]["source"], now?: Date) {
-    return projectTeamDirectorySourceSummary({ source, now });
+type ProjectedSourceRow = Parameters<typeof projectTeamDirectorySourceSummary>[0]["source"]
+    & Readonly<{ identityConnection: Readonly<{ externalReference: unknown }> | null }>;
+
+/** The WorkOS setup connection is left out where the Home signs in with that organization: its page isn't the Team's to open. */
+async function projectSourcesInTx(tx: Tx, sources: readonly ProjectedSourceRow[], now?: Date): Promise<TeamDirectorySourceSummaryV1[]> {
+    const homeOrganizationIds = sources.some((source) => source.kind === "workos_directory")
+        ? await readHomeWorkosOrganizationIdsInTx(tx)
+        : new Set<string>();
+    return sources.map((source) => {
+        const organizationId = readWorkosOrganizationId(source.identityConnection?.externalReference);
+        const usesHomeOrganization = organizationId !== null && homeOrganizationIds.has(organizationId);
+        return projectTeamDirectorySourceSummary({ source: usesHomeOrganization ? { ...source, teamIdentityConnectionId: null } : source, now });
+    });
+}
+
+async function projectSourceInTx(tx: Tx, source: ProjectedSourceRow, now?: Date): Promise<TeamDirectorySourceSummaryV1> {
+    return (await projectSourcesInTx(tx, [source], now))[0];
 }
 
 async function readDirectorySourceRemovalImpactInTx(
@@ -538,7 +555,7 @@ export async function listDirectorySourcesForActor(
         return {
             ok: true,
             value: {
-                items: pageRows.map((source) => projectSource(source, input.now)),
+                items: await projectSourcesInTx(tx, pageRows, input.now),
                 nextCursor: rows.length > limit && last
                     ? encodeTeamKeysetCursorV1({ queryKey, parts: [last.createdAt.getTime(), last.id] })
                     : null,
@@ -561,7 +578,7 @@ export async function getDirectorySourceForActor(input: Partial<TeamOperationAut
             select: sourceProjectionSelect,
         });
         return source
-            ? { ok: true, value: projectSource(source, input.now) }
+            ? { ok: true, value: await projectSourceInTx(tx, source, input.now) }
             : { ok: false, error: "directory_source_not_found" };
     });
 }
@@ -792,7 +809,7 @@ export async function createDirectorySourceForActor(
             select: sourceProjectionSelect,
         });
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
-        return { ok: true, value: projectSource(source, input.now) } as const;
+        return { ok: true, value: await projectSourceInTx(tx, source, input.now) } as const;
     }, { isolationLevel: "ReadCommitted" /* Existing Team admission covers authority and provider reads; unique keys and FKs own source identity. */ });
     // Initial creation enters `initializing` with a durable run token. Wake the
     // local worker only after that transaction commits; other worker processes
@@ -822,7 +839,7 @@ export async function syncDirectorySourceForActor(input: Partial<TeamOperationAu
         if (!requested.ok) return { ok: false, error: requested.code } as const;
         return {
             ok: true,
-            value: { v: 1, status: requested.status, source: projectSource(source, input.now) },
+            value: { v: 1, status: requested.status, source: await projectSourceInTx(tx, source, input.now) },
         } as const;
     }, { isolationLevel: "ReadCommitted" /* Existing actor admission plus the source request CAS replays stale marker decisions. */ });
     if (result.ok) requestEnterpriseIdentitySyncNudge();
@@ -895,7 +912,7 @@ export async function setDirectorySourcePausedForActor(input: Partial<TeamOperat
             select: sourceProjectionSelect,
         });
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
-        return { ok: true, value: projectSource(committed, input.now) } as const;
+        return { ok: true, value: await projectSourceInTx(tx, committed, input.now) } as const;
     }, { isolationLevel: "ReadCommitted" /* The source update owns pause/reset; Resume reads request state after that row is held. */ });
     // Resume records a durable repair request in the transaction above. Wake
     // the local worker after commit so an in-process worker observes it
