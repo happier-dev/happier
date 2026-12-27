@@ -88,7 +88,6 @@ import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
 import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { isTerminalAutomationRunStateV3 } from "@happier-dev/protocol/automations/automationRunStateV3";
 import { latestSucceededTriggerRunQuery } from "@/app/automations/automationPersistenceSelect";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
@@ -3658,7 +3657,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
             select: { id: true, state: true },
         });
         if (incumbent) {
-            if (!isTerminalAutomationRunStateV3(incumbent.state)) return { reserved: false, runId: incumbent.id };
+            if (!isReleasedAutomationRunState(incumbent.state)) return { reserved: false, runId: incumbent.id };
             if (incumbent.state === "succeeded") {
                 const latest = await tx.automationRun.findFirst({
                     ...latestSucceededTriggerRunQuery({ accountId: params.accountId, triggerId, causeTriggerKind: run.causeTriggerKind }),
@@ -3666,7 +3665,7 @@ export async function reserveWorkflowRunObservation(params: Readonly<{
                 });
                 if (latest?.id === incumbent.id) return { reserved: false, runId: incumbent.id };
             }
-            // Failed handoffs and a success superseded by a newer observation release their key.
+            // Interrupted Runs, failed handoffs, and a superseded success release their key.
             await tx.automationRun.updateMany({
                 where: { id: incumbent.id, accountId: params.accountId, observationReservationKey: params.key },
                 data: { observationReservationKey: null },

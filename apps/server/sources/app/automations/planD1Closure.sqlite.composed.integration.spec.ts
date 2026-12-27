@@ -4,12 +4,13 @@ import {
     openWorkflowCheckpointStoredEnvelopeV1,
     parseWorkflowStoredContentEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
-import { listWorkflowRuns, reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { listWorkflowRuns, recoverWorkflowInvocations, reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
@@ -162,7 +163,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
     });
 
-    it("D1-C01: starts one Agent for two concurrent occurrences with the same observation", async () => {
+    it("D1-C01: starts one Agent for concurrent observations and retries an interrupted repair", async () => {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const dueAt = new Date("2026-12-09T12:00:00.000Z");
         const automation = await createAutomation({ accountId, input: {
@@ -174,8 +175,8 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
         const agentStarts: string[] = [];
         const checkout = { machineId: MACHINE_ID, directory: '/tmp/d1-closure', checkoutRootPath: '/tmp/d1-closure' };
-        async function claimTick(tick: Date) {
-            await runAutomationScheduleWorkerPass({ now: tick });
+        async function claimRun(tick?: Date) {
+            if (tick) await runAutomationScheduleWorkerPass({ now: tick });
             const { run, accountCurrentness } = await claimAutomationRun({ accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
                 claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: `d1-concurrent-${randomUUID()}`,
                     expiresAt: new Date(Date.now() + 300_000) },
@@ -183,20 +184,24 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             if (!run || !accountCurrentness) throw new Error('expected a due occurrence to be claimed');
             return { ...run, accountCurrentness };
         }
-        const first = await claimTick(dueAt);
-        const second = await claimTick(new Date(dueAt.getTime() + 60_000));
+        const first = await claimRun(dueAt);
+        const second = await claimRun(new Date(dueAt.getTime() + 60_000));
+        const firstStore = createInMemoryWorkflowCoordinatorStore();
+        const secondStore = createInMemoryWorkflowCoordinatorStore();
         const reserve = (claim: typeof first, key = Buffer.alloc(32, 7).toString('base64url')) => reserveWorkflowRunObservation({
             accountId, runId: claim.id, machineId: MACHINE_ID, parentAttempt: claim.attempt,
             accountCurrentness: claim.accountCurrentness,
             key,
         });
-        const execute = (claim: typeof first) => createTestWorkflowCoordinator({
-            store: createInMemoryWorkflowCoordinatorStore(),
+        const execute = (claim: typeof first, store: typeof firstStore, failRepair = false) => createTestWorkflowCoordinator({
+            store,
             resolveWorkspace: async () => ({ ok: true, workspace: checkout }),
             executeStep: async (invocation) => {
                 await invocation.beforeInputAdmission();
                 agentStarts.push(claim.id);
-                return { kind: 'completed', result: 'investigated' };
+                return failRepair
+                    ? { kind: 'failed', code: 'repair_failed' }
+                    : { kind: 'completed', result: 'investigated' };
             },
         }).run({
             runId: claim.id, definition: observationDefinition, inputs: { snapshot: 'same-failed-head' },
@@ -206,19 +211,85 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             reserveObservation: async () => (await reserve(claim)).reserved,
         });
         expect(second.id).not.toBe(first.id);
-        const outcomes = await Promise.all([execute(first), execute(second)]);
+        const [firstOutcome, secondOutcome] = await Promise.all([execute(first, firstStore, true), execute(second, secondStore, true)]);
         expect(agentStarts).toHaveLength(1);
-        expect(outcomes).toContainEqual(expect.objectContaining({ state: 'skipped', skippedReason: 'unchanged' }));
+        expect([firstOutcome, secondOutcome]).toContainEqual(expect.objectContaining({ state: 'skipped', skippedReason: 'unchanged' }));
         expect(await db.automationRun.count({ where: { automationId: automation.id, observationReservationKey: { not: null } } })).toBe(1);
 
-        const [winner, duplicate] = agentStarts[0] === first.id ? [first, second] : [second, first];
+        const [winner, duplicate, winnerStore, failure] = agentStarts[0] === first.id
+            ? [first, second, firstStore, firstOutcome] as const
+            : [second, first, secondStore, secondOutcome] as const;
         expect(await reserve(winner)).toEqual({ reserved: true, runId: winner.id });
         expect(await reserve(winner, Buffer.alloc(32, 8).toString('base64url'))).toEqual({ reserved: true, runId: winner.id });
         expect(await reserve(duplicate)).toEqual({ reserved: false, runId: winner.id });
-        await db.automationRun.update({ where: { id: winner.id }, data: { state: 'failed' } });
+        expect(failure).toMatchObject({ state: 'interrupted', reason: 'repair_failed' });
+        const failedStep = winnerStore.list().find(row => row.blockKind === 'step' && row.lifecycle === 'failed');
+        if (!failedStep) throw new Error('expected a failed repair step');
 
-        const next = await claimTick(new Date(dueAt.getTime() + 120_000));
-        expect(await reserve(next)).toEqual({ reserved: true, runId: next.id });
+        const rootId = randomUUID();
+        // Bridge the in-memory coordinator fixture into the server's real step recovery operation.
+        const invocation = (id: string, parentRecordId: string | null, sequence: bigint, attempt: bigint) => ({
+            id, runId: winner.id, parentRecordId, sequence, attempt, memberOrdinal: 0n,
+            contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain',
+                binding: { v: 1, purpose: 'invocation_progress', accountId, runId: winner.id, recordId: id,
+                    sequence: String(sequence), parentRecordId, memberOrdinal: '0', attempt: String(attempt) },
+                progress: { kind: 'happier.workflow-progress.v1', blockKind: parentRecordId === null ? 'root' : 'step',
+                    invocationPath: parentRecordId === null ? { blockId: '$root', scope: [] } : failedStep.path,
+                    attempt: String(attempt), logicalInvocationRecordId: parentRecordId === null ? id : failedStep.recordId,
+                    ...(attempt > 0n ? { previousAttemptRecordId: failedStep.recordId } : {}) },
+            })),
+        });
+        await db.workflowRunInvocation.createMany({ data: [
+            { ...invocation(rootId, null, 0n, 0n), lifecycle: 'running' },
+            { ...invocation(failedStep.recordId, rootId, 1n, 0n), lifecycle: 'failed' },
+        ] });
+        function checkpoint(runId: string, rootRecordId: string, nextSequence: string, frontier: Awaited<ReturnType<typeof winnerStore.readFrontier>>, fingerprint?: string) {
+            return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence, frontier,
+                    ...(fingerprint === undefined ? {} : { observationFingerprint: fingerprint }) },
+            }));
+        }
+        const interrupted = await transitionWorkflowRun({
+            accountId, runId: winner.id, machineId: MACHINE_ID, parentAttempt: winner.attempt,
+            accountCurrentness: winner.accountCurrentness, expectedRevision: winner.revision,
+            checkpointEnvelope: checkpoint(winner.id, rootId, '2', await winnerStore.readFrontier()),
+            state: failure.state, errorCode: failure.reason,
+        });
+        expect(interrupted).toMatchObject({ state: 'interrupted', errorCode: 'repair_failed' });
+
+        const next = await claimRun(new Date(dueAt.getTime() + 120_000));
+        const nextStore = createInMemoryWorkflowCoordinatorStore();
+        const retried = await execute(next, nextStore);
+        expect(retried).toMatchObject({ state: 'succeeded', observationFingerprint: 'same-failed-head' });
+        expect(agentStarts).toEqual([winner.id, next.id]);
+        if (typeof retried.observationFingerprint !== 'string') throw new Error('expected the successful fingerprint');
+        expect(await transitionWorkflowRun({
+            accountId, runId: next.id, machineId: MACHINE_ID, parentAttempt: next.attempt,
+            accountCurrentness: next.accountCurrentness, expectedRevision: next.revision,
+            checkpointEnvelope: checkpoint(next.id, 'root', '1', await nextStore.readFrontier(), retried.observationFingerprint),
+            state: retried.state, custodyState: 'settled',
+        })).toMatchObject({ state: 'succeeded' });
+
+        const retry = invocation(randomUUID(), rootId, 2n, 1n);
+        const resumedCheckpoint = checkpoint(winner.id, rootId, '3', await winnerStore.readFrontier());
+        expect(await recoverWorkflowInvocations({
+            accountId, runId: winner.id, accountCurrentness: winner.accountCurrentness, expectedRevision: interrupted.revision,
+            checkpointEnvelope: resumedCheckpoint,
+            recoveries: [{ invocationId: failedStep.recordId, newInvocationId: retry.id, contentEnvelope: retry.contentEnvelope }],
+        })).toMatchObject({ run: { state: 'queued' } });
+        await winnerStore.admitReplacement({ kind: 'retry', prior: failedStep, recordId: retry.id });
+        const resumed = await claimRun();
+        expect(resumed.id).toBe(winner.id);
+        const resumedResult = await execute(resumed, winnerStore);
+        expect(resumedResult).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+        expect(agentStarts).toEqual([winner.id, next.id]);
+        expect(await transitionWorkflowRun({
+            accountId, runId: resumed.id, machineId: MACHINE_ID, parentAttempt: resumed.attempt,
+            accountCurrentness: resumed.accountCurrentness, expectedRevision: resumed.revision,
+            checkpointEnvelope: resumedCheckpoint, state: resumedResult.state, errorCode: resumedResult.skippedReason,
+        })).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
     });
 
     it.each(['older first', 'newer first', 'same reading after success'] as const)(
