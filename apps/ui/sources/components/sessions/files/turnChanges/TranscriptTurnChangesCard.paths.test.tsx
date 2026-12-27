@@ -76,7 +76,7 @@ describe('transcript captured file navigation', () => {
                 turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
                 ...(repositoryRelative ? { repositoryCheckpoint: { version: 1, scopeId: 'scope',
                     baseRefSource: basis === 'unavailableCheckpoint' ? 'unavailable' : 'turn_start',
-                    contentConfidence: basis === 'unavailableCheckpoint' ? 'unavailable' : 'exact', attributionScope: 'unknown', receipts: [],
+                    contentConfidence: basis === 'unavailableCheckpoint' ? 'unavailable' : 'exact', attributionScope: 'shared_worktree', receipts: [],
                     ...(basis === 'unavailableCheckpoint' ? { unavailableReason: 'missing_final' } : {}) } } : {}),
             }), files: [
                 { file_path: path, source: basis === 'checkpoint' ? 'scm_checkpoint' : 'provider_native', unified_diff: '@@ -1 +1 @@\n-old\n+new\n' },
@@ -103,6 +103,7 @@ describe('transcript captured file navigation', () => {
                 serverId={fixture!.scope.serverId} {...turn!} fileOpenEnabled />, source);
         }}</WorkspaceProvider>);
         expect(fixture.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toHaveLength(0);
+        if (basis === 'checkpoint') expect(screen.findByTestId('turn-changes-card:turn-nested-checkpoint-attribution')).toBeTruthy();
         if (publishAfterMount) {
             await act(async () => fixture!.setSnapshot(fileViewSnapshot({ rootPath: '/repo' })));
             if (repositoryRelative) expect(screen.findByType(TurnChangesCard).props.frontSession.rootPath).toBe('/repo');

@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-    requiresCheckpointCodeRollbackAdvancedConfirmation,
-    resolveCheckpointCodeRollbackChoices,
-} from './checkpointCodeRollback';
+import { resolveCheckpointCodeRollbackChoices } from './checkpointCodeRollback';
 
 describe('resolveCheckpointCodeRollbackChoices', () => {
     it('enables the three primary choices when conversation rollback is supported', () => {
@@ -24,11 +21,5 @@ describe('resolveCheckpointCodeRollbackChoices', () => {
         expect(choices.find((choice) => choice.mode === 'conversation_and_code_without_stash')?.enabled).toBe(false);
         expect(choices.find((choice) => choice.mode === 'code_only_with_stash')?.enabled).toBe(true);
         expect(choices.find((choice) => choice.mode === 'code_only_without_stash')?.enabled).toBe(true);
-    });
-
-    it('requires advanced confirmation only for code-only modes', () => {
-        expect(requiresCheckpointCodeRollbackAdvancedConfirmation('code_only_with_stash')).toBe(true);
-        expect(requiresCheckpointCodeRollbackAdvancedConfirmation('code_only_without_stash')).toBe(true);
-        expect(requiresCheckpointCodeRollbackAdvancedConfirmation('conversation_and_code_without_stash')).toBe(false);
     });
 });

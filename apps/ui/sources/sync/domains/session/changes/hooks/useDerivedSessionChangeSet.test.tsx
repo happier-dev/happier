@@ -159,6 +159,15 @@ describe('useDerivedSessionChangeSet', () => {
             turns: [{ turnId: 'turn_1', status: 'completed', startedAt: 1, updatedAt: 2, transcriptAnchors: { startUserMessageSeq: 7 } }] } };
         const hook = await renderHook(() => useDerivedSessionChangeSet({ serverId: 'home-b', sessionId: 'session_1' }));
         expect(hook.getCurrent().turnRequestersById.get('turn_1')).toEqual(actor);
+
+        const captured = (await renderHook(() => useDerivedSessionChangeSet(
+            { serverId: 'home-b', sessionId: 'session_1' }, null,
+            { presentedTurnId: 'turn_1', presentedTurnOnly: true, includeDiffs: false },
+        ))).getCurrent();
+        expect(captured.latestTurnChangeSet?.turnId).toBe('turn_1');
+        expect(captured.sessionChangeSet).toBeNull();
+        expect(captured.turnRequestersById.size).toBe(0);
+
         session = { ...session, serverId: 'other-home' };
         await act(async () => { publishFixture(); });
         expect(hook.getCurrent().turnRequestersById.size).toBe(0);

@@ -618,7 +618,7 @@ function resolveChangedFilesScopeDescriptions(params: Readonly<{
     turnCheckpointMetadata: React.ComponentProps<typeof ChangedFilesList>['turnCheckpointMetadata'];
 }>): string[] {
     if (params.changedFilesViewMode === 'turn') {
-        return [t('files.latestTurnDescription')];
+        return [checkpointAttributionDescription(params.turnCheckpointMetadata) ?? t('files.latestTurnDescription')];
     }
     if (params.changedFilesViewMode === 'turn_agent_reported') {
         return [t('files.agentReportedTurnDescription')];
@@ -711,13 +711,21 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
         turnChangedFiles,
         turnCheckpointChangedFiles,
     ]);
+    const attributionByPath = React.useMemo(() => {
+        const attributed = repositoryGroups ? sessionChangedFiles : scopedChangedFiles.filter(isAttributedChangedFileItem);
+        return new Map(attributed.map(entry => [entry.file.fullPath, entry]));
+    }, [repositoryGroups, scopedChangedFiles, sessionChangedFiles]);
     const virtualizedChangedFiles = React.useMemo<CommitListItem[]>(() => {
         if (!repositoryGroups) return scopedChangedFiles;
         const items: CommitListItem[] = [];
         const pushGroup = (id: CommitGroupItem['id'], title: string, files: readonly ScmFileStatus[]) => {
             if (files.length === 0) return;
             items.push({ kind: 'group', id, title, files });
-            if (!collapsedGroups.has(id)) items.push(...files);
+            if (collapsedGroups.has(id)) return;
+            for (const file of files) {
+                const entry = id === 'session' ? attributionByPath.get(file.fullPath) : undefined;
+                items.push(entry ? { ...entry, file } : file);
+            }
         };
         pushGroup('conflicts', t('sessionGitPane.flow.conflicts.needsYou'), repositoryGroups.conflicts);
         pushGroup('session', t('sessionGitPane.groups.session'), repositoryGroups.session);
@@ -729,7 +737,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
             repositoryGroups.elsewhere,
         );
         return items;
-    }, [repositoryGroups, repositoryName, scopedChangedFiles, collapsedGroups]);
+    }, [repositoryGroups, repositoryName, scopedChangedFiles, collapsedGroups, attributionByPath]);
     const listedFiles = React.useMemo(
         () => scopedChangedFiles.map(getCommitChangedFile),
         [scopedChangedFiles],
@@ -1131,13 +1139,13 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
         virtualizedRowStateRef.current.onToggleGroupSelection?.(files, select);
     }, [currentRepositoryFileByPath]);
     const onOpenTreeFile = React.useCallback((path: string) => {
-        const found = currentRepositoryFileByPath.get(path);
+        const found = currentRepositoryFileByPath.get(path) ?? attributionByPath.get(path)?.file;
         if (found) virtualizedRowStateRef.current.onFilePress(found);
-    }, [currentRepositoryFileByPath]);
+    }, [attributionByPath, currentRepositoryFileByPath]);
     const onOpenTreeFilePinned = React.useCallback((path: string) => {
-        const found = currentRepositoryFileByPath.get(path);
+        const found = currentRepositoryFileByPath.get(path) ?? attributionByPath.get(path)?.file;
         if (found) virtualizedRowStateRef.current.onFilePressPinned(found);
-    }, [currentRepositoryFileByPath]);
+    }, [attributionByPath, currentRepositoryFileByPath]);
     const renderTreeTrailingActions = React.useCallback(
         (entry: ScmFileStatus) => virtualizedRowStateRef.current.renderFileTrailingActions(entry),
         [],
@@ -1158,6 +1166,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
                     machineId={props.machineId}
                     snapshot={props.scmSnapshot}
                     files={listedFiles}
+                    attributionByPath={attributionByPath}
                     preferredPaths={preferredTreePaths}
                     selectedPaths={selectedPathSet}
                     selectionEnabled={props.selectionActive || props.proposedGroupSelected === true}

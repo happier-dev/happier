@@ -25,6 +25,10 @@ import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import type { CapturedScmRead } from '@/sync/domains/scm/diffSummary/state';
 import { useCapturedComparisonEvidence } from './useCapturedComparisonEvidence';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { projectChangedFilesAttribution } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
+import { qualifySessionAttributedFile } from '@/scm/scmAttribution';
+import { useDerivedSessionChangeSet } from '@/sync/domains/session/changes/hooks/useDerivedSessionChangeSet';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
 type ReviewProps = React.ComponentProps<typeof ChangedFilesReview>;
 type ViewedControls = Pick<ReviewProps, 'localViewedPaths' | 'localViewedProgress' | 'localChangedSinceViewedCount' | 'viewedFilter' | 'hideViewed' | 'onShowViewed'>;
@@ -83,6 +87,31 @@ export function CapturedComparisonFilesView(props: Readonly<{
         previousProjection.current = next;
         return next;
     }, [comparison, props.page]);
+    const turnSource = comparison.source.kind === 'turnCheckpoint' ? comparison.source : null;
+    const turnAddress = props.active !== false && turnSource?.turnId ? normalizeSessionAddress(
+        props.serverId ?? props.workspaceScope?.serverId, turnSource.sessionId ?? props.comparisonSessionId ?? props.sessionId,
+    ) : null;
+    const { latestTurnChangeSet: turn } = useDerivedSessionChangeSet(turnAddress, comparison.repository.rootPath, {
+        presentedTurnId: turnSource?.turnId, presentedTurnOnly: true, includeDiffs: false,
+    });
+    const turnFileEvidence = React.useMemo(() => {
+        if (!turn || !turnSource) return null;
+        const { changeSet, evidenceByFilePath } = projectChangedFilesAttribution({
+            sessionId: turn.sessionId,
+            turns: [turn],
+            repoRootPath: comparison.repository.rootPath,
+            evidenceScope: turnSource.evidenceMode === 'checkpoint' ? 'checkpoint'
+                : turnSource.evidenceMode === 'agent_reported' ? 'agent_reported' : 'all',
+        });
+        return new Map(changeSet.files.map(file => [file.filePath, qualifySessionAttributedFile(
+            file, evidenceByFilePath.get(file.filePath) ?? [],
+        )]));
+    }, [turn, turnSource?.evidenceMode, comparison.repository.rootPath]);
+    const turnAttributedFiles = React.useMemo(() => turnFileEvidence ? projected.files.flatMap(file => {
+        const qualification = turnFileEvidence.get(file.fullPath);
+        return qualification ? [{ file, ...qualification }] : [];
+    }) : undefined, [projected.files, turnFileEvidence]);
+
     const initiallyCollapsed = React.useMemo(() => props.initialCollapsedPaths ?? props.comparison.inventory.files
         .filter((file) => file.generated || file.lockfile).map((file) => file.path), [props.initialCollapsedPaths, props.comparison]);
     const resolvingEvidence = evidence.resolution.kind === 'resolving'
@@ -126,6 +155,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
             onLoadMore={props.onLoadMore} loadingMore={props.loadingMore}
             emptyState={emptyState}
             allRepositoryChangedFiles={projected.files} sessionAttributedFiles={NO_ATTRIBUTED_FILES} repositoryOnlyFiles={NO_FILES}
+            turnAttributedFiles={turnAttributedFiles} turnCheckpointMetadata={turn?.repositoryCheckpoint}
             maxFiles={props.maxFiles} maxChangedLines={props.maxChangedLines} onFilePress={doNotOpenWorkingFile}
             evidenceOnly workspaceScope={props.workspaceScope} hunkReview={hunkReview}
             reviewCommentsEnabled={!!props.onUpsertReviewCommentDraft} reviewCommentDrafts={NO_DRAFTS}

@@ -264,7 +264,10 @@ describe('ChangedFilesList', () => {
                     changedFilesViewMode="session"
 
                     allRepositoryChangedFiles={[sessionFile as any, repositoryOnlyFile as any]}
-                    sessionAttributedFiles={[{ file: sessionFile as any, turns: ['turn-1'], content: { source: 'provider_native', confidence: 'exact' }, attribution: { confidence: 'session_exact', reason: 'provider_correlated' }, checkpointOverlap: 'unknown', evidence: [] }]}
+                    sessionAttributedFiles={[sessionFile, { ...sessionFile, fullPath: 'src/folder/', fileName: 'folder' }].map(file => ({
+                        file, turns: ['turn-1'], content: { source: 'provider_native', confidence: 'exact' },
+                        attribution: { confidence: 'session_exact', reason: 'provider_correlated' }, checkpointOverlap: 'unknown', evidence: [],
+                    }))}
                     repositoryOnlyFiles={[repositoryOnlyFile as any]}
 
                     onFilePress={vi.fn()}

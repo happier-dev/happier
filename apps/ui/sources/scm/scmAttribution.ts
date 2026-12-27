@@ -2,6 +2,7 @@ import {
     type SessionChangeAttribution,
     type CheckpointOverlapObservation,
     type FileChangeEvidence,
+    type SessionChangeSetFile,
 } from '@happier-dev/protocol/sessions/changes/types';
 
 import type { ScmFileStatus } from './scmStatusFiles';
@@ -43,6 +44,19 @@ export type SessionAttributedFile = {
     checkpointOverlap: CheckpointOverlapObservation;
     evidence: readonly FileChangeEvidence[];
 };
+
+export function qualifySessionAttributedFile(
+    change: SessionChangeSetFile,
+    evidence: readonly FileChangeEvidence[],
+): Omit<SessionAttributedFile, 'file'> {
+    return {
+        turns: change.turns,
+        content: { source: change.source, confidence: change.confidence },
+        attribution: change.attribution,
+        checkpointOverlap: change.checkpointOverlap,
+        evidence,
+    };
+}
 
 /** Shared lossless presentation adapter used by every mounted attributed-file surface. */
 export function filterPresentableSessionAttributedFiles(

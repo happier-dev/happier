@@ -9939,7 +9939,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 	        },
 	        rollback: {
             checkpointCode: {
-                conversationUnavailable: 'La reversió de la conversa no està disponible per a aquesta sessió.', codeOnlyConfirmation: 'Entenc que la conversa no canviarà.', showAdvanced: 'Mostra les opcions avançades de només codi',
+                conversationUnavailable: 'La reversió de la conversa no està disponible per a aquesta sessió.', showAdvanced: 'Mostra les opcions avançades de només codi',
                 choices: {
                     conversation_only: { title: 'Només conversa', description: 'Reverteix la transcripció sense canviar els fitxers.' },
                     conversation_and_code_with_stash: { title: 'Conversa i codi, amb Git stash', description: 'Crea un punt de control de còpia de seguretat de Happier, desa els canvis actuals amb stash i després reverteix el pedaç del punt de control.' },

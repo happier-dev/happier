@@ -3,7 +3,7 @@ import { projectChangedFilesAttribution } from '@happier-dev/protocol/sessions/c
 import type { CheckpointOverlapObservation, FileChangeEvidence, RepositoryCheckpointTurnMetadata, SessionChangeAttribution, SessionChangeSet, SessionChangeSetFile, TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
 
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
-import type { SessionAttributedFile } from '@/scm/scmAttribution';
+import { qualifySessionAttributedFile, type SessionAttributedFile } from '@/scm/scmAttribution';
 import { selectScmChangedFiles, snapshotToScmStatusFiles, type ScmFileStatus, type ScmStatusFiles } from '@/scm/scmStatusFiles';
 import { deriveSessionWorkingTreeProjection } from '@/sync/domains/session/changes/derivation/deriveSessionWorkingTreeProjection';
 import { buildScmFileStatusFromChangeEvidence } from '@/scm/scmEvidenceFileStatus';
@@ -70,13 +70,9 @@ function buildAttributedScope(params: Readonly<{
     includeUnmatchedEvidence?: boolean;
     evidenceByFilePath: ReadonlyMap<string, readonly FileChangeEvidence[]>;
 }>): ScopedProjectionResult {
-    const qualify = (change: SessionChangeSetFile): Omit<SessionAttributedFile, 'file'> => ({
-        turns: change.turns,
-        content: { source: change.source, confidence: change.confidence },
-        attribution: change.attribution,
-        checkpointOverlap: change.checkpointOverlap,
-        evidence: params.evidenceByFilePath.get(change.filePath) ?? [],
-    });
+    const qualify = (change: SessionChangeSetFile) => qualifySessionAttributedFile(
+        change, params.evidenceByFilePath.get(change.filePath) ?? [],
+    );
     const { filesByPath } = params;
     const matchedAttributedFiles = params.projection.matchedFiles
         .map((match) => {

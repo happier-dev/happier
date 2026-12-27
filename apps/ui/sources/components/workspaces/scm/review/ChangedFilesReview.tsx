@@ -1349,7 +1349,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                         reason={t('files.noChangesPurpose')} />
                 )}
 
-                {(changedFilesViewMode === 'turn' || changedFilesViewMode === 'turn_checkpoint') && turnCheckpointMetadata && (
+                {(props.evidenceOnly || changedFilesViewMode === 'turn' || changedFilesViewMode === 'turn_checkpoint') && turnCheckpointMetadata && (
                     <View
                         style={{
                             backgroundColor: theme.colors.surface.inset,
@@ -1377,6 +1377,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         coverage.fileCount,
         hasMoreFiles,
         props.emptyState,
+        props.evidenceOnly,
         headerHiddenViewedLine,
         setDiffArea,
         theme.colors.border.default,
@@ -1417,9 +1418,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         const entries = changedFilesViewMode === 'session' ? sessionAttributedFiles
             : changedFilesViewMode === 'turn_agent_reported' ? turnAgentReportedFiles
             : changedFilesViewMode === 'turn_checkpoint' ? turnCheckpointFiles
-            : changedFilesViewMode === 'turn' ? turnAttributedFiles : [];
+            : changedFilesViewMode === 'turn' || props.evidenceOnly ? turnAttributedFiles : [];
         return new Map(entries.map((entry) => [entry.file.fullPath, entry]));
-    }, [changedFilesViewMode, sessionAttributedFiles, turnAgentReportedFiles, turnCheckpointFiles, turnAttributedFiles]);
+    }, [changedFilesViewMode, sessionAttributedFiles, turnAgentReportedFiles, turnCheckpointFiles, turnAttributedFiles, props.evidenceOnly]);
 
     // The list consumes each file's facts directly. A repository update replaces only changed
     // entries rather than making a renderer close over the entire metadata/attribution inventory.
@@ -1529,7 +1530,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
         if (hasComparisonChrome) {
             // The comparison stream's file header (lab WT8): chevron, file icon, folder and name, counts,
-            // then the file's controls. How the change was attributed stays one hover or focus away.
+            // then the file's controls and evidence disclosure.
             const qualification = attributed ? sessionAttributedFileAccessibilityQualification(attributed) : undefined;
             return (
                 <ScmChangeRow
@@ -1550,11 +1551,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                     trailingElement={(
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 }}>
                             <ChangedFilesReviewFindCount model={reviewFind} path={file.fullPath} />
-                            {qualification ? (
-                                <Tooltip label={qualification} testID={`scm-review-attribution-${safePath}`}>
-                                    <Icon name="info" size={14} color={theme.colors.text.tertiary} />
-                                </Tooltip>
-                            ) : null}
+                            {attributed ? <ChangedFileEvidenceDisclosure
+                                entry={attributed} triggerTestID={`scm-review-attribution-${safePath}`}
+                                triggerIcon={<Icon name="info" size={14} color={theme.colors.text.tertiary} />}
+                            /> : null}
                             {renderFileActions ? renderFileActions(file) : null}
                             {renderFileTrailingActions ? renderFileTrailingActions(file) : null}
                             <ReviewFileActionsMenu filePath={file.fullPath} sourceLink={fileSourceLink?.(file.fullPath) ?? null}

@@ -10233,7 +10233,6 @@ export const zhHans: TranslationStructure = {
 
 	      checkpointCode: {
 	        conversationUnavailable: '此会话不支持回退对话。',
-	        codeOnlyConfirmation: '我了解对话内容将保持不变。',
 	        showAdvanced: '显示高级仅代码选项',
 	        choices: {
 	          conversation_only: {

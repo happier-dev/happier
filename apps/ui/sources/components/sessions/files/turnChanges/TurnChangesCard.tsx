@@ -7,6 +7,9 @@ import { ChangedFilesLayoutSwitch, useGitDisplaySettings } from '@/components/se
 import { resolveChangedOnlyTreeInitiallyClosedPaths } from '@/components/workspaces/files/repositoryTree/buildChangedFilesOutlineTree';
 import { ScmChangeRow, resolveScmChangeStatsColumnWidth } from '@/components/workspaces/scm/changes/ScmChangeRow';
 import { useSessionFileTabFront } from '@/components/appShell/panes/details/useFileTabFront';
+import { normalizeCheckpointAttributionScope } from '@happier-dev/protocol/sessions/changes/checkpointAttributionScope';
+import type { RepositoryCheckpointTurnMetadata } from '@happier-dev/protocol/sessions/changes/types';
+import { checkpointAttributionDescription } from '@/components/workspaces/scm/changes/ChangedFileEvidenceDisclosure';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -38,6 +41,7 @@ export type TurnChangesFrontSession = Readonly<{ sessionId: string; serverId?: s
 export type TurnChangesCardProps = Readonly<{
     /** Every file the turn changed, from the turn's own evidence (never the later working copy). */
     files: readonly ScmFileStatus[];
+    repositoryCheckpoint?: RepositoryCheckpointTurnMetadata;
     /** Where those files live: the tree's identity. The card reads no folder listing. */
     workspace?: TurnChangesCardWorkspace | null;
     onOpenFile: (fullPath: string) => void;
@@ -74,6 +78,9 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
     const isBodyBlock = (id: string) => id === 'tool-turn-changes-count' || id.startsWith('tool-turn-changes-file-');
     const revealBody = Boolean(find.blocks?.some((block) => isBodyBlock(block.id) && block.sourceRanges.length > 0)
         || (find.reveal && isBodyBlock(find.reveal.blockId)));
+    const attribution = normalizeCheckpointAttributionScope(props.repositoryCheckpoint?.attributionScope) === 'shared_worktree'
+        ? checkpointAttributionDescription(props.repositoryCheckpoint)
+        : null;
     const hasActions = Boolean(props.onBringBack || props.onWalkThrough || props.onOpenInFiles);
 
     const header = (state: Readonly<{ expanded: boolean; headerProps: Readonly<{ onPress: () => void }> }>) => (
@@ -144,6 +151,7 @@ export const TurnChangesCard = React.memo(function TurnChangesCard(props: TurnCh
                     countLabel={displayText.count}
                 />
             </ExpandableItem>
+            {attribution ? <Text testID={`${testID}-checkpoint-attribution`} style={styles.attribution}>{attribution}</Text> : null}
         </View>
     );
 });
@@ -307,6 +315,12 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.base,
         overflow: 'hidden',
         marginVertical: theme.space.s4,
+    },
+    attribution: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        paddingHorizontal: theme.space.s12,
+        paddingBottom: theme.space.s8,
     },
     header: {
         flexDirection: 'row',

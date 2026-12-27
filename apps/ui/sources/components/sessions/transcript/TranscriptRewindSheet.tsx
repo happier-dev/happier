@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
-  HappierPressable,
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
@@ -12,9 +11,7 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -69,7 +66,7 @@ function choiceCopy(
 
 /**
  * The transcript's one rewind sheet: what goes back (the conversation, the files, or both, as the Session's runtime
- * offers them; or Happier's Git checkpoint), a confirmation when only files go back, and the run with its outcome.
+ * offers them; or Happier's Git checkpoint), and the run with its outcome.
  */
 export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
   const { theme } = useUnistyles();
@@ -81,7 +78,6 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
       null,
   );
   const [showAdvanced, setShowAdvanced] = React.useState(false);
-  const [confirmed, setConfirmed] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [unsettled, setUnsettled] = React.useState<Unsettled | null>(null);
 
@@ -92,17 +88,15 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
     visibleChoices.find(
       (choice) => choice.id === selectedId && choice.enabled,
     ) ?? null;
-  const needsConfirmation = selected?.requiresAdvancedConfirmation === true;
   const hasHiddenAdvanced =
     !showAdvanced && props.choices.some((choice) => !choice.primary);
   const partial = unsettled?.kind === 'partial';
-  const primaryDisabled =
-    !partial && (!selected || (needsConfirmation && !confirmed));
+  const primaryDisabled = !partial && !selected;
 
   const { onFinish, run } = props;
   const press = useEventCallback(async () => {
     if (partial) return onFinish();
-    if (!selected || busy || (needsConfirmation && !confirmed)) return;
+    if (!selected || busy) return;
     setBusy(true);
     setUnsettled(null);
     const outcome = await run(selected.selection);
@@ -188,39 +182,6 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
         description: copy.description,
         disabled: !choice.enabled || busy || partial,
         testID: `rewind-scope-choice:${choice.id}`,
-        ...(choice.requiresAdvancedConfirmation && choice.id === selected?.id
-          ? {
-              detail: (
-                <HappierPressable
-                  testID="rewind-scope-code-only-confirmation"
-                  accessibilityRole="checkbox"
-                  checked={confirmed}
-                  onPress={() => setConfirmed((value) => !value)}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: theme.space.s8,
-                    paddingTop: theme.space.s8,
-                  }}
-                >
-                  <Icon
-                    name={confirmed ? 'check-square' : 'square'}
-                    size={16}
-                    color={theme.colors.text.primary}
-                  />
-                  <Text
-                    variant="meta"
-                    style={{
-                      color: theme.colors.text.secondary,
-                      flexShrink: 1,
-                    }}
-                  >
-                    {t('session.rollback.checkpointCode.codeOnlyConfirmation')}
-                  </Text>
-                </HappierPressable>
-              ),
-            }
-          : {}),
       };
     },
   );
@@ -238,10 +199,7 @@ export function TranscriptRewindSheet(props: TranscriptRewindSheetProps) {
             theme={pluginTheme}
             accessibilityLabel={title}
             value={selected?.id ?? null}
-            onChange={(id) => {
-              setSelectedId(id);
-              setConfirmed(false);
-            }}
+            onChange={setSelectedId}
             options={options}
           />
         )}

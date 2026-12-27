@@ -9,8 +9,10 @@ import {
     openChangedFileFromList,
     useActiveReviewFilePath,
 } from '@/components/workspaces/scm/review/activeReviewFile';
+import { ChangedFileEvidenceDisclosure } from '@/components/workspaces/scm/changes/ChangedFileEvidenceDisclosure';
+import type { SessionAttributedFile } from '@/scm/scmAttribution';
 import { selectScmFolderSelections } from '@/scm/scmFolderSelection';
-import { narrowScmSnapshotToPaths, selectScmChangedFiles, type ScmFileStatus } from '@/scm/scmStatusFiles';
+import { narrowScmSnapshotToPaths, projectChangedFilesAsScmSnapshot, selectScmChangedFiles, type ScmFileStatus } from '@/scm/scmStatusFiles';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { LazyDirectoryTreeNode } from '@/hooks/ui/filesystem/lazyDirectoryTreeTypes';
 import { t } from '@/text';
@@ -24,8 +26,9 @@ export type GitChangesTreeProps = Readonly<{
     /** The machine the working copy lives on (the tree's workspace identity). */
     machineId?: string | null;
     snapshot: ScmWorkingSnapshot;
-    /** The files of the current scope (each one of `selectScmChangedFiles(snapshot)`). */
+    /** The displayed scope can retain turn evidence for files absent from the current status. */
     files: readonly ScmFileStatus[];
+    attributionByPath?: ReadonlyMap<string, SessionAttributedFile>;
     preferredPaths?: ReadonlySet<string>;
     selectedPaths: ReadonlySet<string>;
     selectionEnabled: boolean;
@@ -66,6 +69,14 @@ export const GitChangesTree = React.memo(function GitChangesTree(props: GitChang
         () => new Map(selectScmChangedFiles(scopedSnapshot).map((file) => [file.fullPath, file])),
         [scopedSnapshot],
     );
+    const displaySnapshot = React.useMemo(() => {
+        const historicalFiles = files.filter(file => !fileByPath.has(file.fullPath));
+        if (historicalFiles.length === 0) return scopedSnapshot;
+        const historical = projectChangedFilesAsScmSnapshot(historicalFiles, {
+            projectKey: snapshot.projectKey, rootPath: snapshot.repo.rootPath,
+        });
+        return { ...scopedSnapshot, entries: [...scopedSnapshot.entries, ...historical.entries] };
+    }, [files, fileByPath, scopedSnapshot, snapshot.projectKey, snapshot.repo.rootPath]);
     const folderByPath = React.useMemo(() => {
         const selected = Array.from(selectedPaths);
         const selectableSnapshot = narrowScmSnapshotToPaths(scopedSnapshot, new Set(Array.from(fileByPath.values()).filter((file) => file.status !== 'conflicted').map((file) => file.fullPath)));
@@ -86,7 +97,7 @@ export const GitChangesTree = React.memo(function GitChangesTree(props: GitChang
             revision: selectionRevision,
             isSelectable: (node) => node.type === 'directory'
                 ? (latestRef.current.folderByPath.get(node.path)?.filePaths.length ?? 0) > 0
-                : latestRef.current.fileByPath.get(node.path)?.status !== 'conflicted',
+                : latestRef.current.fileByPath.has(node.path) && latestRef.current.fileByPath.get(node.path)?.status !== 'conflicted',
             ...(props.selectionReadOnly ? { isDisabled: () => true } : {}),
             getState: (node: LazyDirectoryTreeNode) => {
                 const current = latestRef.current;
@@ -118,6 +129,12 @@ export const GitChangesTree = React.memo(function GitChangesTree(props: GitChang
         };
     }, [renderTrailing]);
 
+    const { attributionByPath } = props;
+    const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode) => {
+        const entry = node.type === 'file' ? attributionByPath?.get(node.path) : undefined;
+        return entry ? <ChangedFileEvidenceDisclosure entry={entry} /> : null;
+    }, [attributionByPath]);
+
     // A row press brings the file into Review when Review is on screen; otherwise it opens the file.
     const activeReviewFileKey = activeReviewFileKeyForSession(props.sessionId, props.serverId);
     const activeReviewPath = useActiveReviewFilePath(activeReviewFileKey);
@@ -146,7 +163,8 @@ export const GitChangesTree = React.memo(function GitChangesTree(props: GitChang
         <WorkspaceRepositoryTreeList
             theme={props.theme}
             scope={scope}
-            scmSnapshot={scopedSnapshot}
+            scmSnapshot={displaySnapshot}
+            renderRowMetadata={renderRowMetadata}
             changedOnly
             preferredChangedPaths={props.preferredPaths}
             directoryListing={false}

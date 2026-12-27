@@ -20,7 +20,7 @@ export function useFilePageAttribution(input: Readonly<{
     content?: string | null;
 }>) {
     const address = input.active ? input.address : null;
-    const derived = useDerivedSessionChangeSet(address, input.workspaceRoot);
+    const derived = useDerivedSessionChangeSet(address, input.workspaceRoot, { includeDiffs: false });
     const authorship = useSessionMessageAuthorshipScope(address?.sessionId ?? '', address?.serverId);
     const path = normalizeRepositoryFilePath(input.filePath, input.workspaceRoot);
     const writes = useSessionLiveFileWrites(address, input.workspaceRoot);

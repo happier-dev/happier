@@ -22,8 +22,6 @@ export type RewindScopeChoice = Readonly<{
   /** Advanced choices stay one press away. */
   primary: boolean;
   enabled: boolean;
-  /** A code-only checkpoint leaves the transcript as it is; the person says so before it runs. */
-  requiresAdvancedConfirmation: boolean;
 }>;
 
 /**
@@ -79,7 +77,6 @@ export function resolveRewindScopePlan(
         selection: { kind: 'native', mode },
         primary: true,
         enabled: true,
-        requiresAdvancedConfirmation: false,
       })),
     };
   }
@@ -98,7 +95,6 @@ export function resolveRewindScopePlan(
         },
         primary: choice.primary,
         enabled: choice.enabled,
-        requiresAdvancedConfirmation: choice.requiresAdvancedConfirmation,
       })),
     };
   }

@@ -288,7 +288,7 @@ describe('TranscriptRewindSheet', () => {
     );
   });
 
-  it('holds a code-only checkpoint rewind until the person confirms the transcript stays', async () => {
+  it('rewinds files once after selecting code only and pressing Rewind', async () => {
     const { screen, run } = await renderSheet({
       choices: choicesFor({
         checkpoint: { conversationRollbackSupported: false },
@@ -305,12 +305,8 @@ describe('TranscriptRewindSheet', () => {
     await screen.pressByTestIdAsync(
       'rewind-scope-choice:code_only_without_stash',
     );
-    expect(
-      screen.findByTestId('rewind-scope-confirm')?.props.accessibilityState
-        ?.disabled,
-    ).toBe(true);
-    await screen.pressByTestIdAsync('rewind-scope-code-only-confirmation');
     await screen.pressByTestIdAsync('rewind-scope-confirm');
+    expect(run).toHaveBeenCalledTimes(1);
     expect(run).toHaveBeenCalledWith({
       kind: 'checkpoint',
       mode: 'code_only_without_stash',

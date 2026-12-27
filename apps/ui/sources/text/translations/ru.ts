@@ -11082,7 +11082,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
 
 	      checkpointCode: {
 	        conversationUnavailable: 'Откат разговора недоступен для этой сессии.',
-	        codeOnlyConfirmation: 'Я понимаю, что разговор останется без изменений.',
 	        showAdvanced: 'Показать расширенные параметры только для кода',
 	        choices: {
 	          conversation_only: {

@@ -11282,8 +11282,6 @@ const enSession = {
     checkpointCode: {
       conversationUnavailable:
         'Conversation rollback is unavailable for this session.',
-      codeOnlyConfirmation:
-        'I understand the conversation will remain unchanged.',
       showAdvanced: 'Show advanced code-only options',
       choices: {
         conversation_only: {

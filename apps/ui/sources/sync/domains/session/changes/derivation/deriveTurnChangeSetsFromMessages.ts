@@ -54,12 +54,12 @@ function reconcileTurnChangeSet(existing: TurnChangeSet, next: TurnChangeSet): T
     };
 }
 
-function buildCandidate(message: Extract<Message, { kind: 'tool-call' }>, messageIndex: number): TurnChangeSetCandidate | null {
+function buildCandidate(message: Extract<Message, { kind: 'tool-call' }>, messageIndex: number, presentedTurnId?: string | null): TurnChangeSetCandidate | null {
     const name = message.tool?.name;
     if (name !== 'Diff' && name !== 'Patch') return null;
 
     const metadata = readTurnChangeToolMetadataFromToolCall(message.tool);
-    if (!metadata) return null;
+    if (!metadata || (presentedTurnId && metadata.turnId !== presentedTurnId)) return null;
 
     const files = name === 'Diff'
         ? extractCanonicalDiffFiles(message.tool.input, metadata)
@@ -86,12 +86,12 @@ function mergePatchChangeSet(current: TurnChangeSet | null, next: TurnChangeSet)
     return current ? reconcileTurnChangeSet(current, next) : next;
 }
 
-export function deriveTurnChangeSetsFromMessages(messages: readonly Message[]): TurnChangeSet[] {
+export function deriveTurnChangeSetsFromMessages(messages: readonly Message[], presentedTurnId?: string | null): TurnChangeSet[] {
     const groups = new Map<string, TurnChangeSetGroup>();
 
     messages.forEach((message, messageIndex) => {
         if (message.kind !== 'tool-call') return;
-        const candidate = buildCandidate(message, messageIndex);
+        const candidate = buildCandidate(message, messageIndex, presentedTurnId);
         if (!candidate) return;
 
         const group = groups.get(candidate.changeSet.turnId) ?? {

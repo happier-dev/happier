@@ -18,6 +18,7 @@ installHomeGovernanceBoundaries(homes);
 const boundary = vi.hoisted(() => ({ calls: [] as Array<{ method: string; payload: unknown; accountId?: string | null }>,
     response: null as unknown, pinnedFileResponse: null as unknown, savedResponse: null as unknown, savedResponses: null as Record<string, unknown> | null, savedInventory: null as unknown,
     list: null as import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState | null }));
+vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -754,6 +755,49 @@ describe('Files reads the canonical captured comparison through authenticated RP
             .toMatchObject({ comparison: { kind: 'session', comparisonId: comparison.id }, view: 'walkthrough' });
         expect(switchView.props.view).toBe('files');
     });
+    it('reopens the captured turn with its own overlap disclosure after a newer turn', async () => {
+        const source = { kind: 'turnCheckpoint' as const, turnId: 'older' };
+        const sessionId = 'capture-turnCheckpoint';
+        const comparison = ScmComparisonSchema.parse({ id: 'a'.repeat(64), source,
+            repository: { rootPath: '/repo/exact' }, endpoints: {},
+            inventory: { state: 'complete', reasons: [], files: [changedFile] } });
+        boundary.response = { success: true, comparison, metadata: { sourceKey: comparison.id, source } };
+        const hook = await mount(source, false);
+        await hook.unmount();
+        const { createToolCallMessageFixture, createSessionMessagesFixture } = await import('@/dev/testkit');
+        const messages = ['older', 'newer'].map((turnId, index) => createToolCallMessageFixture({
+            id: turnId, seq: index + 1, tool: { name: 'Diff', state: 'completed', input: {
+                files: [{ file_path: changedFile.path, change_kind: 'modified', unified_diff: changedFile.evidence.unifiedDiff }],
+                _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'Diff', canonicalToolName: 'Diff',
+                    sessionChangeScope: 'turn', turnId, sessionId, source: 'scm_checkpoint', confidence: 'exact',
+                    turnStatus: 'completed', seqRange: { startSeqInclusive: index + 1, endSeqInclusive: index + 1 },
+                    repositoryCheckpoint: { version: 1, scopeId: 'capture:/repo/exact', baseRefSource: 'turn_start',
+                        contentConfidence: 'exact', attributionScope: index === 0 ? 'shared_worktree' : 'unknown', receipts: [] } },
+            } },
+        }));
+        const session = getStorage().getState().sessions[sessionId]!;
+        getStorage().setState({ sessions: { [sessionId]: { ...session, latestTurnId: 'newer' } },
+            sessionMessages: { [sessionId]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                isLoaded: true,
+            }) } });
+        const { t } = await import('@/text');
+        for (const comparisonId of [undefined, comparison.id]) {
+            const screen = await renderScreen(<AppPaneProvider><SessionScmReviewDetailsView sessionId={sessionId}
+                serverId={session.serverId} scopeId={`session:${sessionId}`}
+                target={{ comparison: { ...source, comparisonId }, view: 'files' }} /></AppPaneProvider>, {
+                createNodeMock: () => Object.assign(document.createElement('div'), {
+                    getBoundingClientRect: () => new DOMRect(10, 10, 24, 24),
+                }),
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('changedFileEvidence.overlap.observed')));
+            await screen.pressByTestIdAsync(`scm-review-attribution-${changedFile.path.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
+            await vi.waitFor(() => expect(screen.findByTestId('changed-file-evidence-details')).toBeTruthy());
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { kind: 'turnCheckpoint', turnId: 'deleted-file-turn' },
         { kind: 'branch', head: 'HEAD', base: 'main' },

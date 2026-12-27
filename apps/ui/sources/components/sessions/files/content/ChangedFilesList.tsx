@@ -323,7 +323,7 @@ export const ChangedFilesList = React.memo(function ChangedFilesList({
                             color: theme.colors.text.primary,
                         }}
                     >
-                        {t('files.sessionAttributedChanges', { count: sessionAttributedFiles.length })}
+                        {t('files.sessionAttributedChanges', { count: filteredEntries.length })}
                     </Text>
                 </View>
             ) : null}

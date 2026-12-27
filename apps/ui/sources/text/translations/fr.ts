@@ -10386,7 +10386,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
 	      checkpointCode: {
 	        conversationUnavailable: 'Le rollback de la conversation est indisponible pour cette session.',
-	        codeOnlyConfirmation: 'Je comprends que la conversation restera inchangée.',
 	        showAdvanced: 'Afficher les options avancées code uniquement',
 	        choices: {
 	          conversation_only: {

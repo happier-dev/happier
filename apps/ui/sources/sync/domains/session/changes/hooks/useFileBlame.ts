@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { SCM_OPERATION_ERROR_CODES, type ScmBlameFileResponse } from '@happier-dev/protocol/scm';
 import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
+import { normalizeCheckpointAttributionScope } from '@happier-dev/protocol/sessions/changes/checkpointAttributionScope';
 import { normalizeRepositoryFilePath } from '@happier-dev/protocol/sessions/changes/reconcileWithScmSnapshot';
 
 import { machineScmBlameFile } from '@/sync/ops/machineScmBlame';
@@ -108,6 +109,8 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
         return [...(derived.sessionChangeSet?.turns ?? [])].sort(compareTurnChangeSetChronology).map((turn, order) => {
             const evidence = deriveLatestTurnScopedChangeSet({
                 sessionId: session.address.sessionId, repoRootPath: rootPath, latestTurnChangeSet: turn,
+                evidenceScope: normalizeCheckpointAttributionScope(turn.repositoryCheckpoint?.attributionScope) === 'shared_worktree'
+                    ? 'agent_reported' : 'all',
             })?.files.find((file) => file.filePath === filePath) ?? null;
             const actor = derived.turnRequestersById.get(turn.turnId);
             const requester = resolveVisibleAccountActorPresentation({

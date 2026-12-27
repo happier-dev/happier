@@ -10380,7 +10380,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
 	      checkpointCode: {
 	        conversationUnavailable: 'Cofanie rozmowy nie jest dostępne dla tej sesji.',
-	        codeOnlyConfirmation: 'Rozumiem, że rozmowa pozostanie bez zmian.',
 	        showAdvanced: 'Pokaż zaawansowane opcje dotyczące tylko kodu',
 	        choices: {
 	          conversation_only: {

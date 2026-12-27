@@ -10543,7 +10543,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 
 	      checkpointCode: {
 	        conversationUnavailable: 'La reversión de conversación no está disponible para esta sesión.',
-	        codeOnlyConfirmation: 'Entiendo que la conversación no cambiará.',
 	        showAdvanced: 'Mostrar opciones avanzadas solo de código',
 	        choices: {
 	          conversation_only: {

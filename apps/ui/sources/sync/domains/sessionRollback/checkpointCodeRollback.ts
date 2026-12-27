@@ -6,12 +6,7 @@ export type CheckpointCodeRollbackChoice = Readonly<{
     primary: boolean;
     enabled: boolean;
     disabledReason?: 'conversation_rollback_unavailable';
-    requiresAdvancedConfirmation: boolean;
 }>;
-
-export function requiresCheckpointCodeRollbackAdvancedConfirmation(mode: SessionRollbackCodeMode): boolean {
-    return mode === 'code_only_with_stash' || mode === 'code_only_without_stash';
-}
 
 function choice(input: Readonly<{
     mode: SessionRollbackCodeMode;
@@ -29,7 +24,6 @@ function choice(input: Readonly<{
         primary: input.primary,
         enabled,
         ...(enabled ? {} : { disabledReason: 'conversation_rollback_unavailable' as const }),
-        requiresAdvancedConfirmation: requiresCheckpointCodeRollbackAdvancedConfirmation(input.mode),
     };
 }
 

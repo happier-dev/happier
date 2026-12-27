@@ -19,5 +19,8 @@ describe('latest attributed File-page turn', () => {
         expect(selectLatestAttributedFileTurn({ ...changeSet, files: changeSet.files.map(file => ({ ...file,
             attribution: { confidence: 'unknown', reason: 'unavailable' },
         })) }, 'src/a.ts')).toBeNull();
+        expect(selectLatestAttributedFileTurn({ ...changeSet, files: changeSet.files.map(file => ({ ...file,
+            attribution: { confidence: 'session_possible', reason: 'unavailable' },
+        })) }, 'src/a.ts')).toBeNull();
     });
 });

@@ -70,7 +70,7 @@ function IdleSessionChanges(
     () => ({ serverId: props.serverId, sessionId: props.sessionId }),
     [props.serverId, props.sessionId],
   );
-  const { sessionChangeSet } = useDerivedSessionChangeSet(address);
+  const { sessionChangeSet } = useDerivedSessionChangeSet(address, undefined, { includeDiffs: false });
   const latestTurn = useSessionSelector(props.sessionId, props.serverId, session =>
     session?.sessionTurns?.turns.find(turn => turn.turnId === session.latestTurnId));
   return sessionChangeSet && sessionChangeSet.files.length > 0 && isSessionReviewSuggestionTurn(latestTurn) ? (

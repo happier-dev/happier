@@ -79,6 +79,33 @@ describe('useFileBlame', () => {
         expect(hook.getCurrent().runs[0]).toMatchObject({ turn: { requester: null } });
     });
 
+    it('attributes the tool line but leaves the peer line Uncommitted in a shared checkpoint', async () => {
+        storage.setState(state => {
+            const recap = createToolCallMessageFixture({ id: 'checkpoint', seq: 4, tool: {
+                name: 'Diff', state: 'completed', input: {
+                    files: [{ file_path: 'a.ts', change_kind: 'modified',
+                        unified_diff: '@@ -1 +1,2 @@\n-old\n+new\n+human\n' }],
+                    _happier: { v: 2, protocol: 'codex', provider: 'codex', rawToolName: 'Diff', canonicalToolName: 'Diff',
+                        sessionChangeScope: 'turn', turnId: 't', sessionId: 's', source: 'scm_checkpoint', confidence: 'exact',
+                        turnStatus: 'completed', seqRange: { startSeqInclusive: 1, endSeqInclusive: 4 },
+                        repositoryCheckpoint: { version: 1, scopeId: 's:/repo', baseRefSource: 'turn_start',
+                            contentConfidence: 'exact', attributionScope: 'shared_worktree', receipts: [] } },
+                },
+            } });
+            const previous = state.sessionMessages[session.id]!;
+            return { sessionMessages: { ...state.sessionMessages, [session.id]: createSessionMessagesFixture({
+                messageIdsOldestFirst: ['u', 'diff', recap.id],
+                messagesById: { ...previous.messagesById, [recap.id]: recap },
+                isLoaded: true,
+            }) } };
+        });
+        const hook = await renderHook(useFileBlame, { initialProps: input });
+        expect(hook.getCurrent().runs).toMatchObject([
+            { kind: 'session', startLine: 1, lineCount: 1, turn: { turnId: 't' } },
+            { kind: 'uncommitted', startLine: 2, lineCount: 1 },
+        ]);
+    });
+
     it('ignores a prior hash response and asks again for the displayed saved bytes', async () => {
         const pending = createDeferred<ScmBlameFileResponse>();
         blame.mockReturnValueOnce(pending.promise);

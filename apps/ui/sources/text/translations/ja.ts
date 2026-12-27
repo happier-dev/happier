@@ -10852,7 +10852,6 @@ localTailscale: {
 
 	      checkpointCode: {
 	        conversationUnavailable: 'このセッションでは会話のロールバックを利用できません。',
-	        codeOnlyConfirmation: '会話は変更されないことを理解しました。',
 	        showAdvanced: 'コードのみの詳細オプションを表示',
 	        choices: {
 	          conversation_only: {

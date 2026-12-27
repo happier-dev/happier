@@ -10591,7 +10591,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
             checkpointCode: {
                 conversationUnavailable: 'Für diese Session lässt sich das Gespräch nicht zurücknehmen.',
-                codeOnlyConfirmation: 'Mir ist klar, dass das Gespräch unverändert bleibt.',
                 showAdvanced: 'Erweiterte Optionen nur für Code zeigen',
                 choices: {
                     conversation_only: {

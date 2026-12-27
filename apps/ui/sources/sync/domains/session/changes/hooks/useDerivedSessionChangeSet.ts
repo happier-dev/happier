@@ -36,6 +36,8 @@ type UseDerivedSessionChangeSetResult = Readonly<{
     turnRequestersById: ReadonlyMap<string, TranscriptAccountActor | null>;
 }>;
 
+const EMPTY_TURN_REQUESTERS: ReadonlyMap<string, TranscriptAccountActor | null> = new Map();
+
 function buildDiffByPath(changeSet: SessionChangeSet | null): ReadonlyMap<string, string | null> | null {
     if (!changeSet) return null;
     // Preserve explicit unavailable entries: review must not replace scoped evidence with SCM.
@@ -56,6 +58,8 @@ export type UseDerivedSessionChangeSetOptions = Readonly<{
      * pass `false` to skip O(4 * F) diff derivation.
      */
     includeDiffs?: boolean;
+    /** Derive evidence only for the named turn and omit the Session range and requester index. */
+    presentedTurnOnly?: boolean;
 }>;
 
 export function useDerivedSessionChangeSet(
@@ -64,9 +68,11 @@ export function useDerivedSessionChangeSet(
     options?: UseDerivedSessionChangeSetOptions,
 ): UseDerivedSessionChangeSetResult {
     const includeDiffs = options?.includeDiffs !== false;
+    const presentedTurnOnly = options?.presentedTurnOnly === true;
     const presentedTurnId = typeof options?.presentedTurnId === 'string' && options.presentedTurnId.trim().length > 0
         ? options.presentedTurnId.trim()
         : null;
+    const evidenceTurnId = presentedTurnOnly ? presentedTurnId : null;
     const requestedAddress = React.useMemo(
         () => normalizeSessionAddress(address?.serverId, address?.sessionId),
         [address?.serverId, address?.sessionId],
@@ -101,12 +107,14 @@ export function useDerivedSessionChangeSet(
     }, [requestedAddress, session, sessionId]);
 
     const turnChangeSets = React.useMemo(() => {
-        return deriveTurnChangeSetsFromMessages(messages);
-    }, [messages]);
+        if (presentedTurnOnly && !evidenceTurnId) return [];
+        return deriveTurnChangeSetsFromMessages(messages, evidenceTurnId);
+    }, [messages, evidenceTurnId, presentedTurnOnly]);
 
-    const turnRequestersById = React.useMemo(() => deriveTurnRequesters(
-        exactSession?.turns ?? [], messages,
-    ), [exactSession?.turns, messages]);
+    const turnRequestersById = React.useMemo(() => {
+        if (presentedTurnOnly) return EMPTY_TURN_REQUESTERS;
+        return deriveTurnRequesters(exactSession?.turns ?? [], messages);
+    }, [exactSession?.turns, messages, presentedTurnOnly]);
 
     const latestTurnChangeSet = React.useMemo(() => {
         if (presentedTurnId) return turnChangeSets.find((turn) => turn.turnId === presentedTurnId) ?? null;
@@ -124,6 +132,7 @@ export function useDerivedSessionChangeSet(
     }, [exactSession?.latestTurnId, presentedTurnId, turnChangeSets]);
 
     const sessionChangeSet = React.useMemo(() => {
+        if (presentedTurnOnly) return null;
         return deriveSessionChangeSet({
             sessionId,
             repoRootPath,
@@ -132,6 +141,7 @@ export function useDerivedSessionChangeSet(
         });
     }, [
         exactSession?.metadata,
+        presentedTurnOnly,
         sessionId,
         repoRootPath,
         turnChangeSets,

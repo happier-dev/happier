@@ -59,9 +59,11 @@ function truncatedEvidenceStats(evidence: SessionAttributedFile['evidence'][numb
     ];
 }
 
-export function ChangedFileEvidenceDisclosure({ entry, children }: Readonly<{
+export function ChangedFileEvidenceDisclosure({ entry, children, triggerIcon, triggerTestID = "changed-file-evidence-trigger" }: Readonly<{
     entry: SessionAttributedFile;
     children?: React.ReactNode;
+    triggerIcon?: React.ReactElement;
+    triggerTestID?: string;
 }>) {
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
@@ -71,21 +73,21 @@ export function ChangedFileEvidenceDisclosure({ entry, children }: Readonly<{
     // the row's column gap with the words beside it.
     const triggerHit = useHappierHitArea({ restingStyle: () => styles.trigger, hitReach: { left: 4, right: 4 } });
     return (
-        <View style={styles.row}>
-            <Text style={styles.secondary}>{content} · {attribution}</Text>
+        <View style={triggerIcon ? undefined : styles.row}>
+            {triggerIcon ? null : <Text style={styles.secondary}>{content} · {attribution}</Text>}
             <Pressable
                 ref={anchorRef}
-                testID="changed-file-evidence-trigger"
+                testID={triggerTestID}
                 accessibilityRole="button"
                 accessibilityLabel={t('changedFileEvidence.howDeterminedForFile', { path: entry.file.fullPath })}
                 accessibilityState={{ expanded: open }}
                 onPress={(event) => { event?.stopPropagation(); setOpen((value) => !value); }}
                 hitSlop={triggerHit.hitSlop}
                 onLayout={triggerHit.onLayout}
-                style={styles.trigger}
+                style={triggerIcon ? styles.iconTrigger : styles.trigger}
             >
                 {triggerHit.frame}
-                <Text style={styles.link}>{t('changedFileEvidence.howDetermined')}</Text>
+                {triggerIcon ?? <Text style={styles.link}>{t('changedFileEvidence.howDetermined')}</Text>}
             </Pressable>
             {open ? <Popover
                 open
@@ -134,6 +136,7 @@ const styles = StyleSheet.create((theme) => ({
     secondary: { color: theme.colors.text.secondary, flexShrink: 1 },
     link: { color: theme.colors.text.link },
     trigger: { justifyContent: 'center', alignSelf: 'flex-start' },
+    iconTrigger: { alignItems: 'center', justifyContent: 'center', minWidth: 24, minHeight: 24 },
     details: { backgroundColor: theme.colors.surface.base, borderRadius: 12 },
     evidence: { gap: theme.space.s6 },
     code: { ...Typography.mono(), color: theme.colors.text.primary },

@@ -10774,7 +10774,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
 
 	      checkpointCode: {
 	        conversationUnavailable: 'Il rollback della conversazione non è disponibile per questa sessione.',
-	        codeOnlyConfirmation: 'Capisco che la conversazione rimarrà invariata.',
 	        showAdvanced: 'Mostra opzioni avanzate solo codice',
 	        choices: {
 	          conversation_only: {

@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import type { ScmFileStatus } from '@/scm/scmStatusFiles';
+import type { SessionAttributedFile } from '@/scm/scmAttribution';
+import { projectChangedFilesAsScmSnapshot, type ScmFileStatus } from '@/scm/scmStatusFiles';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as any).requestAnimationFrame ??= vi.fn(() => 0);
@@ -792,7 +793,8 @@ describe('SessionRightPanelGitCommitTab (virtualization)', () => {
     });
 
     it('groups All changes into this session first, then the rest of the repository', async () => {
-        const { order } = await renderGroupedCommitTab();
+        const { order, screen } = await renderGroupedCommitTab();
+        expect(screen.findByTestId('changed-file-evidence-trigger')).toBeTruthy();
 
         expect(order).toEqual([
             'scm-change-group:session',
@@ -803,13 +805,36 @@ describe('SessionRightPanelGitCommitTab (virtualization)', () => {
         ]);
     });
 
+    it('keeps overlap evidence and a since-committed turn file in list and tree', async () => {
+        const dirty = groupedFile('dirty.ts');
+        const committed = groupedFile('committed.ts');
+        const turnFiles = [dirty, committed].map((file): SessionAttributedFile => ({
+            file, turns: ['t1'], content: { confidence: 'exact', source: 'scm_checkpoint' },
+            attribution: { confidence: 'session_possible', reason: 'unavailable' },
+            checkpointOverlap: 'observed', evidence: [],
+        }));
+        for (const changesLayout of ['list', 'tree'] as const) {
+            const { screen } = await renderGroupedCommitTab({
+                changedFilesViewMode: 'turn', showTurnViewToggle: true, turnAttributedFiles: turnFiles,
+                turnCheckpointMetadata: { version: 1, scopeId: 's1:/repo', baseRefSource: 'turn_start',
+                    contentConfidence: 'exact', attributionScope: 'shared_worktree', receipts: [] },
+                changesLayout, allRepositoryChangedFiles: [dirty],
+                scmSnapshot: projectChangedFilesAsScmSnapshot([dirty], { projectKey: 'p', rootPath: '/repo' }),
+            });
+            expect(screen.getTextContent()).toContain('committed.ts');
+            expect(screen.getTextContent()).toContain('changedFileEvidence.overlap.observed');
+            expect(screen.findAllByTestId('changed-file-evidence-trigger').length).toBeGreaterThanOrEqual(2);
+            await screen.unmount();
+        }
+    });
+
     it('collapses a change group without changing selection or hiding the timeline', async () => {
         const toggleSelection = vi.fn();
         const { screen } = await renderGroupedCommitTab({ onToggleGroupSelection: toggleSelection, listFooter: <ViewForTest /> });
         await screen.pressByTestIdAsync('scm-change-group-collapse:elsewhere');
         const list = screen.tree.findByType(VirtualizedList);
-        expect(list.props.data.filter((item: { fullPath?: string }) => item.fullPath).map((item: { fullPath: string }) => item.fullPath))
-            .toEqual(['apps/ui/modal.tsx']);
+        expect(screen.getTextContent()).toContain('modal.tsx');
+        expect(screen.getTextContent()).not.toContain('notes.md');
         expect(toggleSelection).not.toHaveBeenCalled();
         expect(list.props.ListFooterComponent).toBeTruthy();
         await screen.pressByTestIdAsync('scm-change-group-collapse:elsewhere');
@@ -818,7 +843,8 @@ describe('SessionRightPanelGitCommitTab (virtualization)', () => {
 
     it('starts Elsewhere folded on a phone and lets the person expand it', async () => {
         const { screen } = await renderGroupedCommitTab({ phone: true });
-        expect(screen.tree.findByType(VirtualizedList).props.data.filter((item: { fullPath?: string }) => item.fullPath)).toHaveLength(1);
+        expect(screen.getTextContent()).toContain('modal.tsx');
+        expect(screen.getTextContent()).not.toContain('notes.md');
         await screen.pressByTestIdAsync('scm-change-group-collapse:elsewhere');
         expect(screen.tree.findByType(VirtualizedList).props.data).toHaveLength(5);
     });
@@ -826,10 +852,10 @@ describe('SessionRightPanelGitCommitTab (virtualization)', () => {
     it('folds both change groups for a landed operation without removing the timeline', async () => {
         const { screen } = await renderGroupedCommitTab({ completedOperationId: 'push-landed', listFooter: <ViewForTest /> });
         const list = screen.tree.findByType(VirtualizedList);
-        expect(list.props.data.filter((item: { fullPath?: string }) => item.fullPath)).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('modal.tsx');
         expect(list.props.ListFooterComponent).toBeTruthy();
         await screen.pressByTestIdAsync('scm-change-group-collapse:session');
-        expect(screen.tree.findByType(VirtualizedList).props.data.filter((item: { fullPath?: string }) => item.fullPath)).toHaveLength(1);
+        expect(screen.getTextContent()).toContain('modal.tsx');
     });
 
     function ViewForTest() { return React.createElement('View', { testID: 'timeline-footer' }); }

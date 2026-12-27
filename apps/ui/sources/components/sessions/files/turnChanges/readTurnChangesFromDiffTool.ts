@@ -12,6 +12,7 @@ export type TurnChangesFromDiffTool = Readonly<{
     filesDestination: 'workspace' | 'turn';
     /** Checkpoint projection publishes one shared repository-relative identity, including provider evidence. */
     repositoryRelative: boolean;
+    repositoryCheckpoint?: NonNullable<ReturnType<typeof readTurnChangeToolMetadataFromToolCall>>['repositoryCheckpoint'];
     firstHunkAnchors: Readonly<Record<string, ReviewCommentAnchor>>;
 }>;
 
@@ -42,6 +43,7 @@ export function readTurnChangesFromDiffTool(tool: Readonly<{ name?: string; inpu
         turnId: metadata.turnId,
         filesDestination: metadata.repositoryCheckpoint?.unavailableReason === 'not_repo' ? 'workspace' : 'turn',
         repositoryRelative: metadata.repositoryCheckpoint !== undefined,
+        ...(metadata.repositoryCheckpoint ? { repositoryCheckpoint: metadata.repositoryCheckpoint } : {}),
         files: Array.from(byPath.values()),
         firstHunkAnchors: Object.fromEntries(anchorsByPath),
     };
