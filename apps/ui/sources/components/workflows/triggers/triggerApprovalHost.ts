@@ -10,7 +10,7 @@ type HostDefinition = Parameters<typeof workflowWritesIntoExistingSession>[0];
 export type TriggerApprovalHost = Readonly<{
     definition?: HostDefinition | null;
     /** The editor's draft, read only where a trigger's approval profile is on screen. */
-    definitionSource?: WorkflowEditorReadable<HostDefinition>;
+    definitionSource?: WorkflowEditorReadable<HostDefinition | undefined>;
     triggerSet?: Parameters<typeof resolveWorkflowApprovalProfileSelectionV1>[0]['triggerSet'];
 }>;
 

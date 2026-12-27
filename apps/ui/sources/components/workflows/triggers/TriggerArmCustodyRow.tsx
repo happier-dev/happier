@@ -281,7 +281,7 @@ export function useTriggerPresetCustody(props: Readonly<{
   off?: boolean;
   /** The steps the trigger starts: a draft source while they are being edited, else the saved ones. */
   definition?: TriggerStartDefinition;
-  definitionSource?: WorkflowEditorReadable<TriggerStartDefinition>;
+  definitionSource?: WorkflowEditorReadable<TriggerStartDefinition | undefined>;
 }>): TriggerCustody | null {
   const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
   const activeScope = useActiveServerAccountScope();

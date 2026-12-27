@@ -41,7 +41,7 @@ function readKnownValue(binding: WorkflowActionFieldBindingV1, seasonalities: ()
 export function ScheduledQueryEstimateRows(props: Readonly<{
     testIDPrefix: string;
     definition?: Pick<WorkflowDefinitionV1, 'blocks'>;
-    definitionSource?: WorkflowEditorReadable<Pick<WorkflowDefinitionV1, 'blocks'>>;
+    definitionSource?: WorkflowEditorReadable<Pick<WorkflowDefinitionV1, 'blocks'> | undefined>;
     machineId: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
