@@ -7,6 +7,7 @@ import {
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createServerFetchAtEndpoint, serverFetch } from '@/sync/http/client';
 import { readBoundedJsonResponse, type HomeResponseIncompatibleCause } from '@/sync/api/capabilities/decodeBoundedJsonResponse';
@@ -16,7 +17,7 @@ export type AuthEntryFetchResult =
     | Readonly<{ kind: 'ready'; projection: AuthEntryProjectionV1 }>
     | Readonly<{ kind: 'unsupported' }>
     | Readonly<{ kind: 'incompatible'; cause: HomeResponseIncompatibleCause }>
-    | Readonly<{ kind: 'unavailable'; retryable?: true }>;
+    | Readonly<{ kind: 'unavailable'; retryable?: true; certificateFailure?: HomeClientCertificateFailure }>;
 
 export type HomeAuthEntryFetchResult = AuthEntryFetchResult;
 
@@ -73,7 +74,9 @@ async function readAuthEntry(send: (onIssued: () => void) => Promise<AuthEntryFe
     let issued = false;
     try {
         return await send(() => { issued = true; });
-    } catch {
+    } catch (error) {
+        const certificateFailure = readHomeClientCertificateFailure(error);
+        if (certificateFailure) return { kind: 'unavailable', certificateFailure };
         return issued ? { kind: 'unavailable', retryable: true } : { kind: 'unavailable' };
     }
 }

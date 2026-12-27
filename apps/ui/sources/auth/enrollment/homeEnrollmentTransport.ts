@@ -305,7 +305,10 @@ export async function acquireHomeAuthenticationTransport(
         if (descriptor && normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) === normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
             const resolved = await resolveHomeEnrollmentTransport(descriptor, { certificateScope, certificate: { signal } });
             if (!resolved.ok) {
-                if (resolved.certificateRepair) throw new HomeClientCertificateTransportError(resolved.certificateRepair.failure.code);
+                if (resolved.certificateRepair) {
+                    const { address, failure } = resolved.certificateRepair;
+                    throw new HomeClientCertificateTransportError(failure.code, address);
+                }
                 throw new HappyError('Authentication transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
                     kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
                     code: resolved.reason,
@@ -331,7 +334,13 @@ export async function acquireHomeAuthenticationTransport(
             ? getSavedHomeConnectionSnapshot(target)?.homeConnectionDescriptor : undefined;
         if (identityBound) {
             const acquired = await acquireEligibleHomeCarrier({ descriptor: identityBound, verification: { kind: 'enrollment' } });
-            if (acquired.kind === 'fail_closed') throw acquired.error;
+            if (acquired.kind === 'fail_closed') {
+                if (acquired.certificateRepair) {
+                    const { address, failure } = acquired.certificateRepair;
+                    throw new HomeClientCertificateTransportError(failure.code, address);
+                }
+                throw acquired.error;
+            }
             if (acquired.kind !== 'https') throw new ServerScopedTransportUnavailableError();
             signal?.throwIfAborted();
             checkedOrigin = acquired.runtimeOrigin;
@@ -339,7 +348,12 @@ export async function acquireHomeAuthenticationTransport(
         address = checkedOrigin ?? getSavedHomeConnectionAddress(target);
     }
     if (!address) throw new TypeError('An exact Home address is required');
-    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope);
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope).catch((error: unknown) => {
+        if (error instanceof HomeClientCertificateTransportError) {
+            throw new HomeClientCertificateTransportError(error.code, address);
+        }
+        throw error;
+    });
     return {
         transport: {
             ...('runtimeOrigin' in target || transport?.runtimeOrigin || savedAddress || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),

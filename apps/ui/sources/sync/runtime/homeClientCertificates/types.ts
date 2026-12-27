@@ -39,7 +39,7 @@ export type HomeClientCertificateRepair = Readonly<{ address: string; failure: H
 export class HomeClientCertificateTransportError extends Error implements HomeClientCertificateFailure {
     readonly retryable = false;
 
-    constructor(readonly code: HomeClientCertificateFailureCode) {
+    constructor(readonly code: HomeClientCertificateFailureCode, readonly address?: string) {
         super(code);
         this.name = 'HomeClientCertificateTransportError';
     }
