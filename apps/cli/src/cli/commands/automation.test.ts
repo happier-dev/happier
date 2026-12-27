@@ -1,30 +1,125 @@
 import { describe, expect, it, vi } from 'vitest';
 import { captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 import { handleAutomationCommand } from './automation';
-import { createActionExecutor, createWorkflowActionExecutor, createWorkflowDefinitionActions, createWorkflowTriggerActions } from '@happier-dev/protocol/actions';
+import { createAccountWorkflowTriggerActions, createActionExecutor, createWorkflowActionExecutor, createWorkflowDefinitionActions, createWorkflowTriggerActions } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema,  isActionEnabledByActionsSettings } from '@happier-dev/protocol';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey,
   sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 // Configuration is the process/environment Home boundary; the Action owner stays real.
 vi.mock('@/configuration', () => ({ configuration: { activeServerId: 'manual-home', apiServerUrl: 'https://manual-home.example' } }));
 
+const unexpectedPersistence = async (): Promise<never> => { throw new Error('Unexpected persistence operation'); };
+
+function automationExecutor(triggers: ReturnType<typeof createWorkflowTriggerActions>, ports: Partial<ActionExecutorDeps>) {
+  const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unexpectedPersistence, list: unexpectedPersistence,
+    create: unexpectedPersistence, update: unexpectedPersistence, delete: unexpectedPersistence },
+    encodeListCursor: (row) => row.artifactId, assertDefinitionWriteAllowed: unexpectedPersistence });
+  return createActionExecutor({
+    ...createUnavailableActionTransportDeps(), ...ports,
+    workflowAction: createWorkflowActionExecutor({
+      definitions, triggers, isWorkflowFeatureEnabled: () => true, runs: { execute: unexpectedPersistence },
+    }),
+  });
+}
+
 function runExecutor(runNow: NonNullable<Parameters<typeof createWorkflowTriggerActions>[0]['automations']['runNow']>, ports: Partial<ActionExecutorDeps> = {}) {
-  const unavailable = async (): Promise<never> => { throw new Error('Unexpected persistence operation'); };
-  const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unavailable, list: unavailable,
-    create: unavailable, update: unavailable, delete: unavailable }, encodeListCursor: (row) => row.artifactId,
-    assertDefinitionWriteAllowed: unavailable });
+  const unavailable = unexpectedPersistence;
   const triggers = createWorkflowTriggerActions({ automations: { list: unavailable, listDetails: unavailable, get: async () => null, create: unavailable,
     reconcile: unavailable, delete: unavailable, runNow }, newId: () => 'unused', openContext: unavailable,
     sealContext: unavailable, resolveWorkflow: unavailable });
   const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.run_now': ['cli'] } });
-  return createActionExecutor({ ...createUnavailableActionTransportDeps(),
-    readActionsSettings: () => settings,
-    ...ports, workflowAction: createWorkflowActionExecutor({ definitions, triggers,
-    isWorkflowFeatureEnabled: () => true, runs: { execute: unavailable } }) });
+  return automationExecutor(triggers, { readActionsSettings: () => settings, ...ports });
+}
+
+async function retainSessionPrWatch() {
+  const sessionId = 'session-with-pr';
+  const pullRequest = { repository: 'happier-dev/happier', number: 42 };
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal', value: 'PR changed' } } }],
+  });
+  let row: AutomationDefinitionDetail | null = null;
+  let nextId = 0;
+  // Home persistence and Channels are transport boundaries. Workflow admission, receipts and private content stay real.
+  function storedTrigger(automationId: string, trigger: { id: string; enabled: boolean; revision: number }) {
+    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+        triggerRevision: trigger.revision, triggerKind: 'prComment' },
+      definition: { kind: 'prComment', pullRequest },
+    });
+    return AutomationTriggerDetailSchema.parse({ ...trigger, kind: 'prComment', sourceSessionId: sessionId,
+      createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: JSON.stringify(envelope) });
+  }
+  const triggers = createAccountWorkflowTriggerActions({
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    randomBytes: (length) => new Uint8Array(length).fill(1),
+    newId: () => `watch-${++nextId}`,
+    resolveWorkflow: async () => ({ definition }),
+    resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/repo' }, nativeGoalOwner: false }),
+    pullRequests: {
+      listLinks: async () => [{ provider: 'github', ...pullRequest }],
+      attach: async () => undefined,
+      removeTrigger: async () => undefined,
+    },
+    automations: {
+      list: async () => ({ automations: row ? [row] : [], nextCursor: null }),
+      listDetails: async () => ({ automations: row ? [row] : [], nextCursor: null }),
+      get: async (id) => row?.id === id ? row : null,
+      delete: unexpectedPersistence,
+      create: async (input) => {
+        row = { id: input.automationId, name: input.name, description: input.description ?? null, enabled: input.enabled,
+          targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+          scopeSessionId: input.scopeSessionId ?? null, workflowDefinitionId: input.workflowDefinitionId ?? null,
+          executionRecipe: input.executionRecipe,
+          assignments: (input.assignments ?? []).map(assignment => ({ machineId: assignment.machineId,
+            enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0, updatedAt: 1 })),
+          triggers: input.triggers.map(item => storedTrigger(input.automationId, {
+            id: item.triggerId, enabled: item.trigger.enabled, revision: 0,
+          })),
+        };
+        return row;
+      },
+      reconcile: async (id, input) => {
+        const previous = row;
+        if (!previous || previous.id !== id || previous.templateVersion !== input.expectedTemplateVersion) {
+          throw Object.assign(new Error('Revision conflict'), { code: 'currentness_conflict' });
+        }
+        row = { ...previous, templateVersion: previous.templateVersion + 1, enabled: input.enabled,
+          executionRecipe: input.executionRecipe ?? previous.executionRecipe,
+          triggers: input.triggers.map(item => {
+            if (item.kind !== 'existing') throw new Error('Expected to update the retained trigger');
+            const trigger = previous.triggers.find(candidate => candidate.id === item.triggerId);
+            if (!trigger || trigger.revision !== item.expectedRevision) {
+              throw Object.assign(new Error('Trigger revision conflict'), { code: 'currentness_conflict' });
+            }
+            return item.enabled === undefined ? trigger
+              : storedTrigger(id, { id: trigger.id, revision: trigger.revision + 1, enabled: item.enabled });
+          }),
+        };
+        return row;
+      },
+    },
+  });
+  const added = await triggers.sessionAdd({ sessionId, target: { kind: 'inline', definition },
+    trigger: { kind: 'prComment', enabled: true, pullRequest } });
+  const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.trigger.update': ['cli'] } });
+  const executor = automationExecutor(triggers, { readActionsSettings: () => settings });
+  const deps = {
+    readCredentialsFn: async () => ({ token: 'token-1' } as never),
+    listAutomationDefinitionsFn: unexpectedPersistence,
+    createExecutorFn: () => executor,
+  };
+  return { deps, triggers, sessionId, automationId: added.set.automationId, triggerId: added.triggerId!,
+    revision: added.set.revision, current: () => row };
 }
 
 describe('handleAutomationCommand', () => {
@@ -274,71 +369,44 @@ describe('handleAutomationCommand', () => {
     expect(readCredentialsFn).not.toHaveBeenCalled();
   });
 
-  it('pauses and resumes an automation through canonical workflow.trigger.update Action admission', async () => {
-    const pausedSet = {
-      automationId: 'automation-1',
-      revision: 4,
-      enabled: false,
-      health: 'available' as const,
-      triggers: [],
-    };
-    const resumedSet = { ...pausedSet, revision: 5, enabled: true };
-    const execute = vi.fn(async (actionId: string, input: unknown) => {
-      if (actionId === 'workflow.trigger.list') {
-        expect(input).toEqual({ automationId: 'automation-1' });
-        return { ok: true as const, result: { sets: [{ ...pausedSet, revision: 3, enabled: true }] } };
-      }
-      if (actionId === 'workflow.trigger.update') {
-        const record = input as { patch: { enabled: boolean } };
-        return { ok: true as const, result: { set: record.patch.enabled ? resumedSet : pausedSet } };
-      }
-      throw new Error(`Unexpected action ${actionId}`);
-    });
-    const deps = {
-      readCredentialsFn: async () => ({ token: 'token-1' } as never),
-      listAutomationDefinitionsFn: vi.fn(),
-      createExecutorFn: () => ({ execute }),
-    };
-
-    // Omitting --expected-revision reads the current revision through workflow.trigger.list first.
-    const pauseJson = captureStdout();
+  it('pauses and resumes a retained Session PR watch without specifying its revision', async () => {
+    const watch = await retainSessionPrWatch();
+    const selected = [watch.automationId, '--trigger-id', watch.triggerId];
+    const output = captureConsoleText();
     try {
-      await handleAutomationCommand(['pause', 'automation-1', '--json'], deps);
-      expect(JSON.parse(pauseJson.text())).toMatchObject({
-        ok: true,
-        kind: 'automation_pause',
-        data: { set: pausedSet },
-      });
-    } finally {
-      pauseJson.restore();
-    }
-    expect(execute).toHaveBeenNthCalledWith(
-      1,
-      'workflow.trigger.list',
-      { automationId: 'automation-1' },
-      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
-    );
-    expect(execute).toHaveBeenNthCalledWith(
-      2,
-      'workflow.trigger.update',
-      { automationId: 'automation-1', expectedRevision: 3, patch: { enabled: false } },
-      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
-    );
+      await handleAutomationCommand(['pause', ...selected], watch.deps);
+      expect(watch.current()).toMatchObject({ templateVersion: watch.revision + 1,
+        triggers: [{ id: watch.triggerId, enabled: false }] });
+      await handleAutomationCommand(['resume', ...selected], watch.deps);
+      expect(watch.current()).toMatchObject({ templateVersion: watch.revision + 2,
+        triggers: [{ id: watch.triggerId, enabled: true }] });
+    } finally { output.restore(); }
+  });
 
-    // Passing --expected-revision directly skips the list read and sends strict CAS update.
-    execute.mockClear();
-    const resumeHuman = captureConsoleText();
+  it('refuses a stale explicit revision and a requester outside the watch Session', async () => {
+    const watch = await retainSessionPrWatch();
+    const output = captureConsoleText();
     try {
-      await handleAutomationCommand(['resume', 'automation-1', '--expected-revision', '4', '--trigger-id', 'trigger-9'], deps);
-      expect(resumeHuman.text()).toContain('Resumed automation automation-1');
-    } finally {
-      resumeHuman.restore();
+      await expect(handleAutomationCommand(['pause', watch.automationId, '--trigger-id', watch.triggerId,
+        '--expected-revision', String(watch.revision - 1)], watch.deps))
+        .rejects.toMatchObject({ code: 'currentness_conflict', details: { revision: watch.revision } });
+    } finally { output.restore(); }
+    const input = { automationId: watch.automationId, triggerId: watch.triggerId, expectedRevision: watch.revision, patch: { enabled: false } };
+    const requester = { surface: 'agent' as const, actionCaller: { kind: 'session' as const, sessionId: 'different-session' } };
+    await expect(watch.triggers.update(input, requester)).rejects.toMatchObject({ code: 'target_unavailable' });
+    const { expectedRevision: _expectedRevision, ...unreviewed } = input;
+    await expect(watch.triggers.update(unreviewed, {
+      ...requester, actionCaller: { ...requester.actionCaller, sessionId: watch.sessionId },
+    })).rejects.toMatchObject({ code: 'invalid_input' });
+    for (const automationId of [watch.automationId, 'absent-watch']) {
+      await expect(watch.deps.createExecutorFn().execute('workflow.trigger.update', { ...unreviewed, automationId }, {
+        surface: 'mcp', authority: 'account_automation', interactivePresentation: 'unavailable',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_input' });
     }
-    expect(execute).toHaveBeenCalledExactlyOnceWith(
-      'workflow.trigger.update',
-      { automationId: 'automation-1', triggerId: 'trigger-9', expectedRevision: 4, patch: { enabled: true } },
-      expect.objectContaining({ surface: 'cli', authority: 'present_user', serverId: 'manual-home' }),
-    );
+    await expect(watch.deps.createExecutorFn().execute('workflow.trigger.update', {
+      ...unreviewed, patch: { ...unreviewed.patch, actionApproval: 'automatic' },
+    }, { surface: 'cli', authority: 'present_user' })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(watch.current()).toMatchObject({ templateVersion: watch.revision, triggers: [{ enabled: true }] });
   });
 
   it('rejects malformed pause/resume arguments before reading credentials', async () => {

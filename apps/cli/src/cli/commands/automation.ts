@@ -279,32 +279,10 @@ export async function handleAutomationCommand(
       ...(invocation.input.idempotencyKey ? { idempotencyKey: invocation.input.idempotencyKey } : {}),
     };
   } else {
-    let expectedRevision = invocation.input.expectedRevision;
-    if (expectedRevision === null) {
-      const listed = await executor.execute(
-        'workflow.trigger.list',
-        { automationId: invocation.input.automationId },
-        actionContext(),
-      );
-      if (!listed.ok) {
-        throw Object.assign(new Error(listed.error), {
-          code: listed.errorCode,
-          actionFailure: true,
-          ...(listed.details === undefined ? {} : { details: listed.details }),
-        });
-      }
-      const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
-      const parsedList = WorkflowActionOutputSchemasV1['workflow.trigger.list'].parse(listed.result);
-      const currentSet = parsedList.sets.find((set) => set.automationId === invocation.input.automationId);
-      if (!currentSet) {
-        throw Object.assign(new Error('automation_not_found'), { code: 'automation_not_found', actionFailure: true });
-      }
-      expectedRevision = currentSet.revision;
-    }
     actionInput = {
       automationId: invocation.input.automationId,
       ...(invocation.input.triggerId ? { triggerId: invocation.input.triggerId } : {}),
-      expectedRevision,
+      ...(invocation.input.expectedRevision === null ? {} : { expectedRevision: invocation.input.expectedRevision }),
       patch: { enabled: invocation.enabled },
     };
   }

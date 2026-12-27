@@ -96,6 +96,7 @@ import { listStepsFailingWithoutAccountKeysV1 } from '../../workflows/workflowSe
 import type { AutomationRunLifecycleSource } from '../../automations/automationRunLifecycle.js';
 import { ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { hasPresentUserActionConsentV1 } from '../decisionAuthority.js';
+import { isPresentUserHostInvocation } from '../invocationAuthority.js';
 import type { ManagedMachineV1 } from '../../machines/managed/managedMachineV1.js';
 import { readMachineRequestReachabilityFailureCodeV1, type MachineRequestReachabilityFailureCodeV1 } from '../../machines/machineReachabilityV1.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
@@ -780,6 +781,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const row = await findRetained(automationId, caller);
     if (!row) refuse('content_unavailable');
     return row;
+  };
+  const readRetainedUpdate = async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
+    const admission = caller?.workflowTriggerMutationAdmission;
+    if (admission?.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID && admission.row.id === input.automationId) return admission.row;
+    if (input.expectedRevision === undefined && (!caller || !isPresentUserHostInvocation(caller))) refuse('invalid_input');
+    return readRetained(input.automationId, caller);
   };
   const read = async (automationId: string, sessionId: string | null = null, caller?: Caller) => {
     const row = await readRetained(automationId, caller);
@@ -1790,7 +1797,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? parseWorkflowActionInput(WorkflowTriggerUpdateRequestV1Schema, args.input) : undefined;
       const input = update ?? parseWorkflowActionInput(WorkflowTriggerRemoveRequestV1Schema, args.input);
       // Move the mutation's authorized row read before routing; dispatch keeps its snapshot and normal CAS.
-      const row = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && input.triggerId === undefined
+      const row = update ? await readRetainedUpdate(update, args.context) : input.triggerId === undefined
         ? await readRemovalSet(input.automationId, args.context) : await readRetained(input.automationId, args.context);
       const incumbentProfile = row.triggers.some(trigger => (input.triggerId === undefined || trigger.id === input.triggerId)
         && 'subjectKind' in trigger && trigger.subjectKind === 'approvalProfile');
@@ -2418,12 +2425,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment);
       return writeResult(row, triggerId, false, prepared);
     },
-    update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite, retained?: AutomationDefinitionDetail) => {
-      const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
+    update: async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller, scope?: AdmittedSessionWrite, retained?: AutomationDefinitionDetail) => {
       admitArming(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller, scope);
       if ((input.patch.trigger?.kind === 'prComment' || input.patch.trigger?.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
       const row = retained ?? await read(input.automationId, scope?.sessionId, caller);
-      if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
+      if (input.expectedRevision !== undefined && row.templateVersion !== input.expectedRevision) {
+        refuse('currentness_conflict', { revision: row.templateVersion });
+      }
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
       // The form covers the whole set, so a signed schedule is its only trigger. `add` never joins one to a signed set.
       if (input.armingIssuer && row.triggers.length !== 1) refuse('automation_rearm_required');
@@ -2928,8 +2936,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     },
     update: async (raw: WorkflowTriggerUpdateRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
-      const row = await readRetained(input.automationId, caller);
-      if (!row.scopeSessionId) {
+      const row = await readRetainedUpdate(input, caller);
+      const sessionId = row.scopeSessionId;
+      if (!sessionId) {
         const renewal = deps.automaticRenewal && !row.arming ? readHeldStartRenewalV1(row) : null;
         if (renewal === 'never') return writeResult(row);
         if (renewal !== 'again') return actions.update(input, caller, undefined, row);
@@ -2941,33 +2950,33 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             revision: current.templateVersion, enabled: current.enabled }), caller, undefined, current);
         }, caller, error => {
           const code = readActionErrorCodeV1(error);
-          if (code === 'currentness_conflict' && row.templateVersion !== input.expectedRevision) return true;
+          if (code === 'currentness_conflict' && input.expectedRevision !== undefined && row.templateVersion !== input.expectedRevision) return true;
           // The CLI also maps Home's code to a Workflow failure, retaining the native cause.
           const cause = error && typeof error === 'object' && 'cause' in error ? error.cause : undefined;
           const native = code === 'currentness_conflict' ? parseActionExecuteFailure(cause)?.failureCause?.errorCode : code;
           return native === 'automation_template_version_conflict' || native === 'automation_trigger_revision_conflict';
         });
       }
-      const authorized = await session(row.scopeSessionId, caller);
+      const authorized = await session(sessionId, caller);
       const current = await opened(row, false, caller);
       const managed = readManagedMachineTriggerAction(input.patch.target ?? current.target);
       if (input.patch.project && !managed
         && createCanonicalJsonSigningInput(input.patch.project) !== createCanonicalJsonSigningInput(authorized.project)) refuseInput('session_trigger_project_mismatch');
-      await assertContinuationOwner(input.patch.target ?? current.target, row.scopeSessionId, caller);
-      if (input.patch.trigger) assertScopedTrigger(input.patch.trigger, row.scopeSessionId);
+      await assertContinuationOwner(input.patch.target ?? current.target, sessionId, caller);
+      if (input.patch.trigger) assertScopedTrigger(input.patch.trigger, sessionId);
       const trigger = input.patch.trigger === undefined ? undefined
-        : await resolveScopedTrigger(input.patch.trigger, row.scopeSessionId, caller);
+        : await resolveScopedTrigger(input.patch.trigger, sessionId, caller);
       const result = await actions.update({ ...input, patch: { ...input.patch,
         ...(trigger === undefined ? {} : { trigger }), project: managed
           ? input.patch.project ?? project(row, current.context) : authorized.project } }, caller,
-        { sessionId: row.scopeSessionId, onComplete: input.patch.onComplete, project: authorized.project, authority: authorized.authority });
+        { sessionId, onComplete: input.patch.onComplete, project: authorized.project, authority: authorized.authority }, row);
       try {
         if (input.triggerId !== undefined
           && (input.patch.enabled === false || (input.patch.trigger && input.patch.trigger.kind !== 'prComment'
             && input.patch.trigger.kind !== 'ciFailed'))) {
           await detachPullRequests(row, caller, input.triggerId);
         } else {
-          await attachPullRequest(row.scopeSessionId, result, caller);
+          await attachPullRequest(sessionId, result, caller);
         }
       } catch (cause) { return withPostWriteFailure(result, cause, PR_BINDING_FAILURE_PHASE); }
       return result;

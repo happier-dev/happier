@@ -440,7 +440,7 @@ export const WorkflowTriggerAddRequestV1Schema: z.ZodMiniUnion<readonly [
 export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: zMini.optional(AutomationTriggerIdSchema),
-  expectedRevision: Revision,
+  expectedRevision: z.optional(Revision),
   confirmLegacyConversion: z.optional(z.literal(true)),
   privateGscEnrollment: z.optional(PrivateGscOAuthEnrollmentSchema),
   ...triggerArmingFields(),
@@ -466,6 +466,11 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
 }).check(z.superRefine((value, ctx) => {
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
+  }
+  const { automationId: _automationId, triggerId: _triggerId, expectedRevision, patch, ...options } = value;
+  if (expectedRevision === undefined && (patch.enabled === undefined
+    || Object.keys(patch).length !== 1 || Object.keys(options).length > 0)) {
+    ctx.addIssue({ code: 'custom', path: ['expectedRevision'], message: 'A revision is required for edits beyond pause or resume' });
   }
   if (value.privateGscEnrollment !== undefined && (value.patch.cloudGrowth?.jobKind !== 'gsc_sync'
     || value.patch.cloudGrowth.secret.issuer !== 'private_broker' || value.triggerId === undefined)) {
