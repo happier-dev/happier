@@ -63,8 +63,8 @@ describe('shared Session selection list', () => {
         const key = async (value: string) => { await act(async () => {
             // Exercise the shared input's public event boundary; its DOM keydown adapter
             // has separate real-DOM coverage in SelectionListSearchHeader.webKeydownBridge.
-            const input = screen.findByType<typeof SelectionListSearchHeader>(SelectionListSearchHeader);
-            input.props.onKeyPress?.({ nativeEvent: { key: value }, preventDefault() {}, stopPropagation() {} });
+            const input = screen.findByType(SelectionListSearchHeader);
+            input.props.onKeyPress?.({ key: value, preventDefault() {}, stopPropagation() {} });
         }); };
         await key('ArrowDown');
         await key('Enter');

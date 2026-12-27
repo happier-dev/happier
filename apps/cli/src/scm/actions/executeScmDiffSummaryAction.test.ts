@@ -282,14 +282,14 @@ describe('executeScmDiffSummaryAction', () => {
                 const finalized = await ScmDiffSummaryProfile.finalizeStartParams!({ cwd: fixture.rootPath, sessionId,
                     request: { ...start, ...early, instructions: roleGuidance + early.instructions },
                 });
-                const prepared: typeof early = { ...early, ...finalized };
+                const prepared = { ...early, ...finalized };
                 expect(prepared.intentInput).not.toHaveProperty('scmAnalysis');
                 expect(prepared?.instructions).toContain('Prose language: fr');
                 expect(prepared?.instructions).toContain('Pull request drafting evidence:');
                 expect(prepared?.instructions).toContain('yarn test');
                 expect(prepared?.instructions).toContain('no claim that it passed');
                 expect(prepared?.instructions).not.toContain('User instructions:\nPull request drafting evidence:');
-                const preparedModel = ProviderBoundModelRefSchema.safeParse(prepared.modelSelection);
+                const preparedModel = ProviderBoundModelRefSchema.safeParse(early.modelSelection);
                 const run: ExecutionRunProfileStartParams = { ...start, ...prepared, sessionId, runId: 'pr-draft-run', callId: 'call', sidechainId: 'sidechain',
                     modelSelection: (preparedModel.success ? preparedModel.data : undefined) ?? start.modelSelection ?? undefined,
                     backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },

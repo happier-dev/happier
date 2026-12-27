@@ -588,7 +588,10 @@ describe('registerHappierMcpBuiltInTools', () => {
         happierToolsEnabled: true, toolCallOnly: true,
         toolInventory: prepareHappierMcpToolInventory({ sessionId: 'sess-1',
           inventory: createHappierToolInventory({ surface: 'agent' }) }),
-        toolExecutor: { executeTool: async () => ({ ok: true, result: { media } }) },
+        toolExecutor: {
+          executeTool: async () => ({ ok: true, result: { media } }),
+          callWatch: async () => { throw new Error('Watch is not exercised by this test'); },
+        },
       });
       const client = new Client({ name: 'cached-path', version: '1' });
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

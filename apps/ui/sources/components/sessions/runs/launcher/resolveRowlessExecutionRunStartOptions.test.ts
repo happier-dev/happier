@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildComposerExpressionAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
 import { resolveRowlessExecutionRunStartOptions } from './resolveRowlessExecutionRunStartOptions';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
@@ -201,15 +202,9 @@ describe('resolveRowlessExecutionRunStartOptions', () => {
     it('projects the prepared structured input only onto the detached Run that owns the initial turn', () => {
         const structuredInput = {
             v: 1 as const,
-            composerAttachments: [{
-                v: 1 as const,
-                kind: 'expression' as const,
-                expression: {
-                    v: 1 as const,
-                    source: { kind: 'pack_asset' as const, packId: 'launch-crew', assetId: 'ship-it', version: '2' },
-                    label: 'Ship it', presentation: 'Sticker' as const,
-                },
-            }],
+            composerAttachments: [buildComposerExpressionAttachmentV1({
+                kind: 'pack_asset', packId: 'launch-crew', assetId: 'ship-it', version: '2', label: 'Ship it',
+            }, 'ship-it-attachment', 'Sticker')],
         };
         const detached = resolveRowlessExecutionRunStartOptions({
             conversation: { sessionId: null, text: 'Use this reaction as context', localInputId: 'prepared-input', structuredInput },

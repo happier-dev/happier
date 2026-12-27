@@ -124,13 +124,13 @@ describe('ReviewCommentsSessionSurface', () => {
         const surface = () => <ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1" execute={execute} testID="comments" />;
         const screen = await renderScreen(surface());
         await flushHookEffects();
-        const inputs = () => screen.findByType<typeof ReviewCommentsList>(ReviewCommentsList).props;
+        const inputs = () => screen.findByType(ReviewCommentsList).props;
         const active = inputs();
         await screen.update(surface());
         expect(inputs().comments).toBe(active.comments);
         expect(inputs().cardActions).toBe(active.cardActions);
 
-        const panel = () => screen.findByType<typeof ReviewCommentsPanel>(ReviewCommentsPanel).props;
+        const panel = () => screen.findByType(ReviewCommentsPanel).props;
         const { onReply, onBulkTransition } = panel();
         expect(onReply).toBeTypeOf('function');
         expect(onBulkTransition).toBeTypeOf('function');

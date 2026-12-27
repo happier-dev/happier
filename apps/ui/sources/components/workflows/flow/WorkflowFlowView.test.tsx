@@ -310,7 +310,15 @@ describe('WorkflowFlowView map grammar (07 S14)', () => {
 
     it('keeps every defined branch step on an editable Canvas, whatever path the inspected Run took', async () => {
         const projection = projectWorkflowFlow(definition);
-        const canvasEdit = { holdsList: () => true, renderSlot: () => null, header: null, footer: null };
+        const canvasEdit = {
+            holdsList: () => true,
+            blockForNode: () => undefined,
+            renderSlot: () => null,
+            renderLabel: () => undefined,
+            onNodeKeyDown: () => false,
+            header: null,
+            footer: null,
+        };
         const screen = await renderScreen(<WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow"
             onSelectNode={vi.fn()} onEditStep={vi.fn()} canvasEdit={canvasEdit}
             runStates={new Map([

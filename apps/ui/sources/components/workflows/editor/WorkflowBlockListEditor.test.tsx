@@ -365,9 +365,9 @@ async function chooseAdd(screen: Awaited<ReturnType<typeof renderScreen>>, addTe
     }
 }
 
-async function renderList(harness: Harness, options: Readonly<{
+function buildListElement(harness: Harness, options: Readonly<{
     draft: ReturnType<typeof buildDraft>;
-    onChange?: (next: unknown) => void;
+    onChange?: React.ComponentProps<Harness['WorkflowBlockListEditor']>['onChange'];
     onSelect?: (id: string | null) => void;
     selectedBlockId?: string | null;
     composerScope?: React.ComponentProps<Harness['WorkflowBlockListEditor']>['composerScope'];
@@ -378,7 +378,7 @@ async function renderList(harness: Harness, options: Readonly<{
     /** The one prompt being edited: every other written prompt is its resting summary. */
     editingBlockId?: string | null;
 }>) {
-    const element = React.createElement(harness.WorkflowBlockListEditor, {
+    return React.createElement(harness.WorkflowBlockListEditor, {
         ...(options.presentation === undefined ? {} : { presentation: options.presentation as never }),
         ...(options.editingBlockId === undefined ? {} : { editingBlockId: options.editingBlockId, onRequestEditBlock: () => {} }),
         ...(options.resolveActionFieldOptions === undefined ? {} : { resolveActionFieldOptions: options.resolveActionFieldOptions }),
@@ -395,7 +395,10 @@ async function renderList(harness: Harness, options: Readonly<{
         onSelect: options.onSelect ?? (() => {}),
         onCustomize: () => {},
     });
-    return renderScreen(element, { createNodeMock: options.createNodeMock });
+}
+
+async function renderList(harness: Harness, options: Parameters<typeof buildListElement>[1]) {
+    return renderScreen(buildListElement(harness, options), { createNodeMock: options.createNodeMock });
 }
 
 it.each([8, 500])('keeps unaffected prompt content quiet for one keystroke in a %s-item editor', async count => {
@@ -825,7 +828,8 @@ it('uses a binding-only Team model for the editable step prompt', async () => {
             teamCredentialBindings: [binding],
         },
     }]);
-    const screen = await renderList(harness, { draft, editingBlockId: 'analyze' });
+    const editor = buildListElement(harness, { draft, editingBlockId: 'analyze' });
+    const screen = await renderScreen(editor);
 
     expect(screen.getTextContent()).toContain(modelId);
     expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(modelId);
@@ -834,9 +838,11 @@ it('uses a binding-only Team model for the editable step prompt', async () => {
     const next = harness.setWorkflowStepExecutionField(draft, 'analyze', 'teamCredentialBindings', [{
         ...binding, providerModelSelection: { ...binding.providerModelSelection, modelId: nextModelId },
     }]);
-    const editorProps = screen.findByType<typeof harness.WorkflowBlockListEditor>(harness.WorkflowBlockListEditor).props;
-    await screen.update(<harness.WorkflowBlockListEditor {...editorProps} draft={next} blocks={next.blocks}
-        validation={harness.validateWorkflowEditorDraft(next)} />);
+    await screen.update(React.cloneElement(editor, {
+        draft: next,
+        blocks: next.blocks,
+        validation: harness.validateWorkflowEditorDraft(next),
+    }));
 
     expect(screen.getTextContent()).toContain(nextModelId);
     expect(findComposer(screen, harness, 'analyze').props.modelMode).toBe(nextModelId);
@@ -1298,7 +1304,7 @@ describe('workflow block list editor', () => {
             { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: {} },
         ]);
         const changes: Array<ReturnType<typeof buildDraft>> = [];
-        const onChange = (next: ReturnType<typeof buildDraft>) => changes.push(next);
+        const onChange = (next: ReturnType<typeof buildDraft>) => { changes.push(next); };
         const screen = await renderList(harness, { draft, selectedBlockId: 'spawn', onChange });
         const fieldId = 'workflow-editor-action-spawn-field-executionTarget';
         await screen.pressByTestIdAsync(`${fieldId}-set`);
