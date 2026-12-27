@@ -415,6 +415,40 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(hidden.hosts).toBe((await renderListed('agents-none', {}, calm)).hosts);
     });
 
+    it('clears the working indicator when the row’s only scheduled wake expires', async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(NOW_MS);
+        const { createSessionListRuntimeClock, useSessionListRuntimeDeadlineNowMs } =
+            await import('@/hooks/session/sessionListRuntimeClock');
+        const { readSessionListRowRefreshAtMs } = await import('./sessionListRowViewModels');
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const wakeDelayMs = 5_000;
+        const session = buildSessionListRenderableFromSession(createRowSession({
+            latestTurnStatus: 'completed',
+            runtimeActivityState: 'idle',
+            runtimeActivityActiveCount: 0,
+            runtimeActivityObservedAt: NOW_MS,
+            runtimeActivityRevision: 1,
+            runtimeActivityScheduledWake: { pendingUntil: NOW_MS + wakeDelayMs },
+        }, 'wake-only'));
+        const clock = createSessionListRuntimeClock();
+        const readDeadline = (nowMs: number) => readSessionListRowRefreshAtMs({ session, reminderAtMs: null }, nowMs);
+        function WakeRow() {
+            const nowMs = useSessionListRuntimeDeadlineNowMs(readDeadline, true, clock);
+            const rowViewModel = createSessionItemRowViewModel({ session, overrides: { sessionStatus: getSessionStatus(session, nowMs) } });
+            return <SessionItem session={session} rowViewModel={rowViewModel} />;
+        }
+
+        const screen = await renderScreen(<WakeRow />);
+        const indicatorId = 'session-row-attention-indicator-spinner-wake-only-trailing';
+        expect(screen.findByTestId(indicatorId)).toBeTruthy();
+
+        await act(async () => { vi.advanceTimersByTime(wakeDelayMs); });
+        expect(screen.findByTestId(indicatorId)).toBeNull();
+        expect(readOuterRow(screen, session.id).props.accessibilityState.busy).not.toBe(true);
+    });
+
     it('retires the working Agents of a disconnected row without another Session update', async () => {
         vi.useRealTimers();
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

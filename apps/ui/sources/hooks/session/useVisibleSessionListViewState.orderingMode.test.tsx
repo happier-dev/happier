@@ -1836,6 +1836,43 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         ]);
     });
 
+    it('moves a wake-only session out of Working at its deadline while reported work stays', async () => {
+        const now = 1_000_000;
+        const wakeDelayMs = 5_000;
+        vi.useFakeTimers();
+        vi.setSystemTime(now);
+        viewState.placement = 'top';
+        viewState.source = makeSourceIndex(['wake-only', 'still-working'], 'active');
+        const wake = {
+            active: true,
+            activeAt: now,
+            presence: 'online',
+            latestTurnStatus: 'completed',
+            runtimeActivityState: 'idle',
+            runtimeActivityActiveCount: 0,
+            runtimeActivityObservedAt: now,
+            runtimeActivityRevision: 1,
+            runtimeActivityScheduledWake: { pendingUntil: now + wakeDelayMs },
+        } as const;
+        viewState.rowsByServerId = {
+            s1: {
+                'wake-only': makeSessionRow('wake-only', wake),
+                'still-working': makeSessionRow('still-working', {
+                    ...wake, runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                }),
+            },
+        };
+
+        const hook = await renderHook(() => useVisibleSessionListViewState('all'));
+        const groups = () => Object.fromEntries((hook.getCurrent()?.visibleSessionListIndex ?? [])
+            .flatMap(item => item.type === 'session' ? [[item.sessionId, item.groupKind]] : []));
+        await flushHookEffects({ advanceTimersMs: wakeDelayMs - 1, cycles: 1, turns: 2 });
+        expect(groups()).toEqual({ 'wake-only': 'working', 'still-working': 'working' });
+
+        await flushHookEffects({ advanceTimersMs: 1, cycles: 1, turns: 2 });
+        expect(groups()).toEqual({ 'wake-only': 'date', 'still-working': 'working' });
+    });
+
     it('recomputes working placement from the shared runtime clock when freshness expires without a store update', async () => {
         const now = 1_000_000;
         vi.useFakeTimers();
