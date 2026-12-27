@@ -236,7 +236,7 @@ describe('SessionHandoffPickerModal recency subscription locality', () => {
         }
     });
 
-    it('keeps the addressed Home folder when the active Home has a hydrated Session with the same ID', async () => {
+    it.each([0, 1] as const)('suggests the addressed Home folder from a layout %s row when another Home has the hydrated Session', async metadataLayoutVersion => {
         const { renderHook } = await import('@/dev/testkit');
         const { useScopedSessionHandoffRecency } = await import('@/sync/domains/state/storage');
         const previous = storage.getState();
@@ -253,7 +253,16 @@ describe('SessionHandoffPickerModal recency subscription locality', () => {
         const activeSession = createSessionFixture({ serverId: activeHome });
         const targetSession = createSessionListRenderableSessionFixture({
             id: activeSession.id,
+            metadataLayoutVersion,
             metadata: { machineId: machine.id, host: 'target.test', path: '/repo/target' },
+        });
+        const inaccessible = createSessionListRenderableSessionFixture({
+            id: 'target-recipient', metadataLayoutVersion: 1, accessLevel: 'view',
+            metadata: { machineId: machine.id, host: 'target.test', path: '/repo/recipient' },
+        });
+        const managed = createSessionListRenderableSessionFixture({
+            id: 'target-managed', metadataLayoutVersion: 1,
+            metadata: { machineId: machine.id, host: 'target.test', path: '/repo/managed', sessionDirectoryV1: { v: 1, kind: 'managed' } },
         });
         storage.setState({
             isDataReady: true,
@@ -261,7 +270,7 @@ describe('SessionHandoffPickerModal recency subscription locality', () => {
             machineListByServerId: { [targetHome]: [machine] },
             machineListStatusByServerId: { [targetHome]: 'idle' },
             sessions: { [activeSession.id]: activeSession },
-            sessionListRowsByServerId: { [targetHome]: { [targetSession.id]: targetSession } },
+            sessionListRowsByServerId: { [targetHome]: { [targetSession.id]: targetSession, [inaccessible.id]: inaccessible, [managed.id]: managed } },
         });
 
         const hook = await renderHook(() => useScopedSessionHandoffRecency(targetHome, machine.id));
