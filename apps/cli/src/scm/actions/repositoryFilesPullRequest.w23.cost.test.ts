@@ -143,7 +143,7 @@ describe('openRepositoryFilesPullRequest W23-5 bounded parallel file writes cost
 
     let inFlight = 0;
     let peakInFlight = 0;
-    const callOrder: Array<{ path: string; expectedHash: string | null }> = [];
+    const callOrder: Array<{ path: string; expectedHash?: string | null | undefined }> = [];
 
     const host: RepositoryFilesPullRequestHost = {
       executeScm: createBaseExecuteScm(),

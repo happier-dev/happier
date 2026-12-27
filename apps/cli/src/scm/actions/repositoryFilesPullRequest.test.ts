@@ -17,6 +17,66 @@ import { createLocalGitForgeHostConfig, createLocalGitForgeTransport } from '@/t
 import { createBareGitRemoteFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { logger } from '@/ui/logger';
 
+it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized files from an owned worktree (%s)', async mode => {
+  const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-crlf-' });
+  const remote = createBareGitRemoteFixture('definition-pr-crlf-remote-');
+  const url = 'https://github.com/octocat/Hello-World.git';
+  const forge = createGithubForgeHttpFixture({ nameWithOwner: 'octocat/Hello-World', cloneUrl: url });
+  const hostConfig = await createLocalGitForgeHostConfig({ url, remotePath: remote.remotePath });
+  vi.stubEnv('GIT_CONFIG_GLOBAL', hostConfig.path);
+  const registry = createDeploymentGitRegistry({ resolveScmHostingProviderRegistry: async () => forge.hosting },
+    createLocalGitForgeTransport({ url, remotePath: remote.remotePath }));
+  let ownedWorktree: string | undefined;
+  try {
+    await writeFile(join(git.rootPath, '.gitattributes'), 'tracked.txt text eol=crlf\n');
+    await writeFile(join(git.rootPath, git.trackedPath), 'old\n');
+    runScmExecutable(git.rootPath, 'git', ['add', '.gitattributes', git.trackedPath]);
+    runScmExecutable(git.rootPath, 'git', ['commit', '-m', 'Normalize checkout line endings']);
+    const baseCommit = runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD']);
+    runScmExecutable(git.rootPath, 'git', ['remote', 'add', 'origin', url]);
+    runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
+    runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
+    const host = createAdmittedCheckoutRepositoryFiles({ root: git.rootPath, context: {}, registry });
+    const review = await prepareRepositoryFilesPullRequest({ cwd: git.rootPath, baseCommit,
+      baseBranch: git.branchName, branchName: 'happier/export-crlf', title: 'Export definition',
+      files: [{ path: git.trackedPath, content: 'updated\n' }, { path: 'added.conf', content: 'new\n' }] }, host);
+    expect(review.files[0]?.before).toBe('old\n');
+    let result;
+    if (mode === 'fresh') {
+      result = await openRepositoryFilesPullRequest(review, host);
+    } else {
+      const partial = await openRepositoryFilesPullRequest(review, {
+        ...host,
+        writeFile: input => input.path === git.trackedPath
+          ? Promise.resolve({ success: false, errorCode: 'file_replace_failed', error: 'Injected filesystem refusal' })
+          : host.writeFile(input),
+      });
+      if (partial.kind !== 'partial') throw new Error('Expected the injected write refusal');
+      ownedWorktree = partial.worktree?.path;
+      expect(partial).toMatchObject({ stage: 'write', errorCode: 'file_replace_failed', writtenPaths: ['added.conf'] });
+      expect(await readFile(join(ownedWorktree!, git.trackedPath), 'utf8')).toBe('old\r\n');
+      if (mode === 'edited') await writeFile(join(ownedWorktree!, git.trackedPath), 'personal edit\r\n');
+      result = await openRepositoryFilesPullRequest(review, host, partial);
+    }
+    if (result.kind === 'partial') ownedWorktree ??= result.worktree?.path;
+    if (mode === 'edited') {
+      expect(result).toMatchObject({ kind: 'partial', stage: 'write', errorCode: 'FILE_CHANGED', worktree: { path: ownedWorktree } });
+      expect(await readFile(join(ownedWorktree!, git.trackedPath), 'utf8')).toBe('personal edit\r\n');
+      return;
+    }
+    if (result.kind !== 'pullRequest') throw new Error(`Expected the published pull request, got ${result.stage}: ${result.errorCode}`);
+    expect(result).toMatchObject({ pullRequest: { number: 4, title: review.title } });
+    expect(runScmExecutable(remote.remotePath, 'git', ['rev-parse', `refs/heads/${result.branchName}`])).toBe(result.headCommit);
+    expect(runScmExecutable(remote.remotePath, 'git', ['show', `${result.headCommit}:${git.trackedPath}`])).toBe('updated');
+  } finally {
+    vi.unstubAllEnvs();
+    await hostConfig.cleanup();
+    if (ownedWorktree) await rm(ownedWorktree, { recursive: true, force: true });
+    await rm(git.rootPath, { recursive: true, force: true });
+    await rm(remote.remotePath, { recursive: true, force: true });
+  }
+});
+
 it('retains a typed HTTPS push refusal after committing the reviewed files', async () => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-denied-' });
   const remote = createBareGitRemoteFixture('definition-pr-denied-remote-');
@@ -78,7 +138,7 @@ describe('repository definition pull request composition', () => {
     const host = {
       executeScm: (actionId: Parameters<typeof executeScmActionOperation>[0]['actionId'], input: unknown) =>
         executeScmActionOperation({ actionId, input, registry, workingDirectory: fixture.rootPath }),
-      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash: string | null }) =>
+      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash?: string | null | undefined }) =>
         commitGuardedFileReplace({ destPath: join(input.rootPath, input.path), expectation: input.expectedHash,
           source: { kind: 'bytes', bytes: Buffer.from(input.content, 'base64') } }),
       deleteFile: async (input: { rootPath: string; path: string; recursive: false }) => {

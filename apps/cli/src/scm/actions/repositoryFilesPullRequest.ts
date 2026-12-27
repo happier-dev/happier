@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { posix, sep } from 'node:path';
 import type { ScmActionId } from '@happier-dev/protocol';
 import { ScmFileAtRevisionRequestSchema, ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileAtRevision';
 import { ScmWorktreeCreateResponseSchema, ScmWorktreeRemoveResponseSchema,
@@ -13,7 +14,7 @@ import { logger } from '@/ui/logger';
 
 export type RepositoryFilesPullRequestHost = Readonly<{
   executeScm(actionId: ScmActionId, input: unknown): Promise<unknown>;
-  writeFile(input: Readonly<{ rootPath: string; path: string; content: string; expectedHash: string | null }>): Promise<unknown>;
+  writeFile(input: Readonly<{ rootPath: string; path: string; content: string; expectedHash?: string | null }>): Promise<unknown>;
   deleteFile(input: Readonly<{ rootPath: string; path: string; recursive: false }>): Promise<unknown>;
 }>;
 export type RepositoryFilesPullRequestInput<TContent extends string | null = string | null> = Readonly<{
@@ -114,12 +115,14 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
   const partial = (errorCode: string): RepositoryFilesPullRequestPartial => ({ kind: 'partial', stage, errorCode,
     ...(worktree ? { worktree } : {}), ...(headCommit ? { headCommit } : {}), ...(pullRequest ? { pullRequest } : {}), writtenPaths: [...writtenPaths] });
   try {
+    let reused: boolean;
     {
       const created = ScmWorktreeCreateResponseSchema.parse(await host.executeScm('scm.worktree.create', {
         cwd: review.cwd, displayName: review.branchName, baseRef: review.baseCommit, branchMode: 'new',
       }));
       if (!created.success) return partial(created.errorCode ?? 'COMMAND_FAILED');
       worktree = { path: created.worktreePath, branchName: created.branchName };
+      reused = created.reused;
       // A public continuation cannot grant an arbitrary filesystem destination.
       if (continuation?.worktree && (continuation.worktree.path !== worktree.path
         || continuation.worktree.branchName !== worktree.branchName)) return partial('CONFLICTING_WORKTREE');
@@ -134,6 +137,14 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       stage = 'write';
       if (review.files.length > 0) {
         const worktreePath = worktree.path;
+        if (reused) {
+          const status = ScmStatusSnapshotResponseSchema.parse(await host.executeScm('scm.status.snapshot', { cwd: worktreePath }));
+          if (!status.success || status.snapshot?.branch.headOid !== review.baseCommit) return partial('COMMIT_HEAD_CHANGED');
+          const changedPaths = new Set(status.snapshot.entries.flatMap(entry =>
+            entry.previousPath ? [entry.path.toLowerCase(), entry.previousPath.toLowerCase()] : [entry.path.toLowerCase()]));
+          if (review.files.some(file => file.expectedHash !== null && !writtenPaths.has(file.path)
+            && changedPaths.has(posix.normalize(file.path.split(sep).join('/')).toLowerCase()))) return partial('FILE_CHANGED');
+        }
         const workerCount = hasConcurrentSafePaths(review.files)
           ? Math.min(OPEN_WORKTREE_FILE_WRITE_CONCURRENCY, review.files.length)
           : 1;
@@ -165,9 +176,13 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
                   }
                 }
               } else {
+                // Git can materialize bytes different from the reviewed blob (such as CRLF).
+                // The owned checkout supplies the base; retries of our own writes use exact bytes.
+                const expectation = writtenPaths.has(file.path)
+                  ? { expectedHash: createHash('sha256').update(file.content, 'utf8').digest('hex') }
+                  : file.expectedHash === null ? { expectedHash: null } : {};
                 const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: worktreePath,
-                  path: file.path, content: Buffer.from(file.content, 'utf8').toString('base64'), expectedHash: writtenPaths.has(file.path)
-                    ? createHash('sha256').update(file.content, 'utf8').digest('hex') : file.expectedHash }));
+                  path: file.path, content: Buffer.from(file.content, 'utf8').toString('base64'), ...expectation }));
                 if (!written.success) {
                   recordFailure(index, written.errorCode ?? 'file_replace_failed');
                   return;

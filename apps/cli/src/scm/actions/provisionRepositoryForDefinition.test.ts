@@ -86,7 +86,7 @@ describe('new repository for a stored definition', () => {
     const host = {
       executeScm: (actionId: Parameters<typeof executeScmActionOperation>[0]['actionId'], input: unknown) =>
         executeScmActionOperation({ actionId, input, registry, workingDirectory: root }),
-      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash: string | null }) =>
+      writeFile: (input: { rootPath: string; path: string; content: string; expectedHash?: string | null | undefined }) =>
         commitGuardedFileReplace({ destPath: join(input.rootPath, input.path), expectation: input.expectedHash,
           source: { kind: 'bytes', bytes: Buffer.from(input.content, 'base64') } }),
       deleteFile: async (input: { rootPath: string; path: string; recursive: false }) => {
