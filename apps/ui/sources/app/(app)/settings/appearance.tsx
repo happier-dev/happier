@@ -8,9 +8,7 @@ import { usePaneArrangement } from '@/components/appShell/panes/arrangement/useP
 import { PageSectionSurfacePreview } from '@/components/settings/appearance/PageSectionSurfacePreview';
 import { PaneArrangementPreview } from '@/components/settings/appearance/PaneArrangementPreview';
 import { useRightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
-import { NavigationPresentationPreview } from '@/components/settings/appearance/NavigationPresentationPreview';
-import { useNavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
-import { NAVIGATION_PRESENTATIONS, type NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
+import { NavigationPresentationRow } from '@/components/settings/appearance/NavigationPresentationPreview';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -76,12 +74,6 @@ type UiFontScalePresetId = keyof typeof UI_FONT_SCALE_PRESETS;
 type UiItemDensity = LocalSettings['uiItemDensity'];
 type DetailsPaneTabsBehavior = LocalSettings['detailsPaneTabsBehavior'];
 
-const NAVIGATION_PRESENTATION_COPY = {
-    rail: ['settingsAppearance.navigationPresentationRail', 'settingsAppearance.navigationPresentationRailCaption'],
-    sidebarTop: ['settingsAppearance.navigationPresentationSidebarTop', 'settingsAppearance.navigationPresentationSidebarTopCaption'],
-    sidebarBottom: ['settingsAppearance.navigationPresentationSidebarBottom', 'settingsAppearance.navigationPresentationSidebarBottomCaption'],
-} as const satisfies Record<NavigationPresentation, readonly [string, string]>;
-
 const isUiItemDensity = (value: string): value is UiItemDensity => (
     value === 'comfortable' || value === 'cozy' || value === 'compact'
 );
@@ -110,7 +102,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const panelsSupported = Platform.OS === 'web' || deviceType === 'tablet';
     const { arrangement: paneArrangement, setArrangement: setPaneArrangement } = usePaneArrangement();
     const { placement: rightPanelPlacement, setPlacement: setRightPanelPlacement } = useRightPanelPlacement();
-    const { presentation: navigationPresentation, setPresentation: setNavigationPresentation } = useNavigationPresentation();
     const [avatarStyle, setAvatarStyle] = useSettingMutable('avatarStyle');
     const botFacesLayout = useSetting('botFacesLayout');
     const { setSetting } = useSettingActionFeedback();
@@ -518,27 +509,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                 {/* Where the app's destinations stand (owner 2026-12-10): the desktop shell's choice; a phone keeps its tab bar. */}
                 {deviceType !== 'phone' ? (
                     <SettingAnchor setting={APPEARANCE_SETTINGS.settings.navigationPresentation}>
-                        <Item
-                            title={t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey)}
-                            subtitle={t('settingsAppearance.navigationPresentationDescription')}
-                            subtitleLines={0}
-                            accessoryLayout="stacked"
-                            showChevron={false}
-                            rightElement={
-                                <SelectionTiles
-                                    variant="visual"
-                                    tileSizing="fill"
-                                    accessibilityLabel={t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey)}
-                                    testIdPrefix="settings-appearance-navigationPresentation"
-                                    value={navigationPresentation}
-                                    onChange={(next) => { if (next !== null) setNavigationPresentation(next); }}
-                                    options={NAVIGATION_PRESENTATIONS.map((id) => {
-                                        const [title, subtitle] = NAVIGATION_PRESENTATION_COPY[id];
-                                        return { id, title: t(title), subtitle: t(subtitle), preview: <NavigationPresentationPreview presentation={id} /> };
-                                    })}
-                                />
-                            }
-                        />
+                        <NavigationPresentationRow />
                     </SettingAnchor>
                 ) : null}
                 {/* An arrangement only exists where panes sit side by side; a phone never shows it. */}

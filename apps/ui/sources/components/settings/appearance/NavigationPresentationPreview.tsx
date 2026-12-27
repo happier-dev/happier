@@ -2,7 +2,47 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import type { NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
+import { useNavigationPresentation } from '@/components/navigation/shell/appRail/navigationPresentation';
+import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { Item } from '@/components/ui/lists/Item';
+import { NAVIGATION_PRESENTATIONS, type NavigationPresentation } from '@/sync/domains/settings/registry/local/localSettingDefinitions.layout';
+import { t } from '@/text';
+import { APPEARANCE_SETTINGS } from './appearanceSettings';
+
+const NAVIGATION_PRESENTATION_COPY = {
+  rail: ['settingsAppearance.navigationPresentationRail', 'settingsAppearance.navigationPresentationRailCaption'],
+  sidebarTop: ['settingsAppearance.navigationPresentationSidebarTop', 'settingsAppearance.navigationPresentationSidebarTopCaption'],
+  sidebarBottom: ['settingsAppearance.navigationPresentationSidebarBottom', 'settingsAppearance.navigationPresentationSidebarBottomCaption'],
+} as const satisfies Record<NavigationPresentation, readonly [string, string]>;
+
+/** Settings and the toolbar offer the same device-local choice. Only Settings adds explanations. */
+export function NavigationPresentationRow({ compact = false }: { compact?: boolean }) {
+  const { presentation, setPresentation } = useNavigationPresentation();
+  const title = t(APPEARANCE_SETTINGS.settings.navigationPresentation.titleKey);
+  return (
+    <Item
+      title={title}
+      subtitle={compact ? undefined : t('settingsAppearance.navigationPresentationDescription')}
+      subtitleLines={0}
+      accessoryLayout="stacked"
+      showChevron={false}
+      rightElement={
+        <SelectionTiles
+          variant="visual"
+          tileSizing="fill"
+          accessibilityLabel={title}
+          testIdPrefix="settings-appearance-navigationPresentation"
+          value={presentation}
+          onChange={next => { if (next !== null) setPresentation(next); }}
+          options={NAVIGATION_PRESENTATIONS.map(id => {
+            const [label, caption] = NAVIGATION_PRESENTATION_COPY[id];
+            return { id, title: t(label), subtitle: compact ? undefined : t(caption), preview: <NavigationPresentationPreview presentation={id} /> };
+          })}
+        />
+      }
+    />
+  );
+}
 
 const LIST_WIDTHS = [0.8, 0.65, 0.75, 0.55, 0.7] as const;
 const DESTINATION_WIDTHS = [0.6, 0.5, 0.55] as const;

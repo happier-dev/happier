@@ -6,10 +6,13 @@ import { resolveThemeMode, useApplyThemeSelection, useToggleThemeMode } from '@/
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Popover } from '@/components/ui/popover';
+import { CONTENT_SIZED_POPOVER_WIDTH, Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { NavigationPresentationRow } from '@/components/settings/appearance/NavigationPresentationPreview';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { GlassAppearanceControls } from '@/components/settings/appearance/GlassAppearanceControls';
 import { Text } from '@/components/ui/text/Text';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -91,7 +94,7 @@ function ThemeToggleButton(props: Readonly<{
             anchorRef={anchorRef}
             onRequestClose={() => setMenuOpen(false)}
             autoFocusOnOpen
-            maxWidthCap={320}
+            maxWidthCap={CONTENT_SIZED_POPOVER_WIDTH.maxPx}
             placement={placement}
             portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'start' }}
         >
@@ -108,6 +111,7 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
     const { theme } = useUnistyles();
     const router = useRouter();
     const applyThemeSelection = useApplyThemeSelection();
+    const deviceType = useDeviceType();
     const [themePreference] = useLocalSettingMutable('themePreference');
     const openAppearance = () => {
         props.onClose();
@@ -117,7 +121,7 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
     const modifier = pointerPlatform === 'macos' || pointerPlatform === 'ios' ? '⌘' : 'Ctrl';
     // The key as the person has it bound here (Safari's default differs), from the one label owner.
     const shortcut = useKeyboardShortcutLabel('appearance.theme.toggle');
-    return <View style={{ width: 320, maxWidth: '100%' }}>
+    return <ItemGroup>
         <SegmentedChoiceItem
             title={t('settingsAppearance.theme')}
             testIDPrefix="app-shell-theme-menu"
@@ -130,10 +134,11 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
             onChange={mode => applyThemeSelection(mode)}
         />
         <GlassAppearanceControls presentation="compact" />
+        {deviceType !== 'phone' ? <NavigationPresentationRow compact /> : null}
         <Item testID="appearance-more-settings" title={t('settingsAppearance.glassControls.moreSettings')} onPress={openAppearance} />
         <Item testID="app-shell-theme-menu-hide" title={t('settingsAppearance.themeToggle.hideFromToolbar')} onPress={() => { props.onClose(); props.onHide(); }} showChevron={false} />
         <SectionContentRow showDivider={false}><Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAppearance.glassControls.shortcutHint', { modifier, shortcut: shortcut ? formatKeybindingInline(shortcut) : null })}</Text></SectionContentRow>
-    </View>;
+    </ItemGroup>;
 }
 
 /** The half-filled circle turns half a turn between the modes; it starts settled (nothing animates on arrival). */

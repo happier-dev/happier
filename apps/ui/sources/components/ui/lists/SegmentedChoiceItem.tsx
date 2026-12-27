@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { HappierField, HappierPageRowFieldLayoutContext, resolveHappierSegmentedChoiceRow } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
+import { Platform } from 'react-native';
+import { isHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navigation/SegmentedTabBar';
@@ -8,6 +10,7 @@ import { SegmentedTabBar, type SegmentedTabBarProps } from '@/components/ui/navi
 import { t, usePreferredLanguage } from '@/text';
 
 import { Item, type ItemProps } from './Item';
+import { MenuSectionRowsContext } from './listPresentation';
 
 export type SegmentedChoiceOption<T extends string> = Readonly<{
     id: T;
@@ -69,6 +72,7 @@ export function isSegmentedChoiceOptionCount(optionCount: number): boolean {
 export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItemProps<T>) {
     const { options, value, onChange, testIDPrefix, disabled, accessoryLayout = 'adaptive', labelSize, compact, valueSource, presentation = 'item', readOnly, ...itemProps } = props;
     const { theme } = useUnistyles();
+    const menuRow = React.useContext(MenuSectionRowsContext);
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     // The shared row rule (plugin-ui): which segments are unavailable and what the row says about them.
     // Core keeps its own hosts (the page/menu `Item` and the sliding-thumb bar) over that one rule.
@@ -96,7 +100,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             activeTabId={value}
             onSelectTab={onChange}
             labelSize={labelSize}
-            compact={compact}
+            compact={compact ?? (menuRow && !isHappierTouchPrimaryPointer(Platform.OS))}
             // In a flow field pair (deploy-flow-final f-d1 "Build with"), fill the column with equal halves.
             // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5).
             segmentSizing={presentation === 'flow' ? 'equal' : 'content'}

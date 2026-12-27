@@ -51,7 +51,7 @@ vi.doUnmock('@/components/appShell/panes/AppPaneProvider');
 vi.mock('expo-status-bar', () => ({ setStatusBarStyle: vi.fn() }));
 vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn(async () => {}) }));
 // The popover's portal/measurement boundary renders the open menu inline; the menu itself is real.
-vi.mock('@/components/ui/popover', async (importOriginal) => {
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => {
     const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
     return createInlinePopoverModuleMock(importOriginal);
 });
@@ -106,6 +106,21 @@ async function renderStrip() {
 }
 
 describe('AppShellThemeToggle', () => {
+    it('changes the sidebar from Appearance and follows the same device preference when reopened', async () => {
+        const screen = await renderStrip();
+        await screen.pressByTestIdAsync('app-shell-theme-toggle');
+        await screen.pressByTestIdAsync('settings-appearance-navigationPresentation:sidebarBottom');
+        await vi.waitFor(() => expect(storage.getState().localSettings.navigationPresentation).toBe('sidebarBottom'));
+        await screen.pressByTestIdAsync('app-shell-theme-toggle');
+        act(() => storage.getState().applyLocalSettings({ navigationPresentation: 'rail' }));
+        await screen.pressByTestIdAsync('app-shell-theme-toggle');
+        expect(screen.findAllByTestId('settings-appearance-navigationPresentation:rail').some(
+            row => row.props.accessibilityState?.checked || row.props['aria-checked'],
+        )).toBe(true);
+        await screen.pressByTestIdAsync('settings-appearance-navigationPresentation:sidebarTop');
+        await vi.waitFor(() => expect(storage.getState().localSettings.navigationPresentation).toBe('sidebarTop'));
+    });
+
     it('offers one Appearance settings path and an honest browser state in the popover', async () => {
         const screen = await renderStrip();
         await screen.pressByTestIdAsync('app-shell-theme-toggle');
