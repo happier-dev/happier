@@ -1,9 +1,10 @@
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import type { AgentIsolationEffectPlanV1, MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import type { MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { MACHINE_MEMBER_WORKSPACES_ROOT_V1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { buildAgentIsolationProvisioningSteps, type AgentIsolationMemberRequester } from './provisioning';
 import { readAgentIsolationMemberBindings } from './memberBindings';
 import { buildAgentIsolationBootstrapRetirementObservations, buildUnobservedAgentIsolationBootstrapRetirement } from './bootstrapRetirement';
@@ -120,6 +121,17 @@ async function readWorkspaceAccess(effects: AgentIsolationEffectDependencies,
           workspaceId: root.rootId, path: root.path, code: 'workspace_path_protected' });
       if (!(await lstat(path)).isDirectory()) throw new WorkspaceAccessError({
         workspaceId: root.rootId, path: root.path, code: 'workspace_not_directory' });
+      const gitMetadata = await lstat(join(path, '.git')).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (gitMetadata?.isFile()) {
+        const location = await inspectWorkspaceLocationWithScmWorkspace({ candidatePath: path, registry: effects.scmRegistry });
+        const commonDir = location?.checkoutDiscovery.find(entry => entry.kind === 'git_worktree')?.repositoryIdentityPath;
+        if (!commonDir || !await realpath(commonDir).catch(() => null)) {
+          throw new WorkspaceAccessError({ workspaceId: root.rootId, path, code: 'workspace_git_metadata_unavailable' });
+        }
+      }
       return { rootId: root.rootId, path };
     } catch (error) {
       // One deleted folder doesn't stop Agents in the others. A launch in it is still refused.

@@ -10,6 +10,7 @@ import { resolveSeparateUserToolsLayout } from '@happier-dev/cli-common/firstPar
 import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend,
   createCaddyContainerSetupSteps } from '@happier-dev/cli-common/machineSetup';
+import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import type { HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
 import { buildAgentIsolationProvisioningSteps } from './provisioning';
@@ -24,6 +25,36 @@ import { buildAgentIsolationBootstrapRetirementObservations, projectAgentIsolati
 afterEach(() => vi.unstubAllEnvs());
 
 describe('agent isolation provisioning', () => {
+  it.skipIf(process.platform !== 'linux')('names the linked Workspace whose main checkout is unavailable before native setup', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-linked-workspace-'));
+    try {
+      const main = join(root, 'main');
+      const worktree = join(root, 'linked');
+      const plain = join(root, 'plain');
+      const git = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe' });
+      await mkdir(plain);
+      git('init', main);
+      git('-C', main, '-c', 'user.name=Owner', '-c', 'user.email=owner@example.invalid',
+        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'Initial');
+      git('-C', main, 'worktree', 'add', '--detach', worktree);
+      const file = join(worktree, 'selected');
+      await writeFile(file, 'selected', { mode: 0o600 });
+      const { mode, uid, gid } = await lstat(file);
+      const boundary = createAgentIsolationEffectsBoundary({ installationId: 'installation',
+        installedCli: '/opt/happier/cli/current/happier', readSessionsToReplace: () => 0, publishStatus: async () => {},
+        readRoots: () => [{ rootId: 'linked', path: worktree }, { rootId: 'main', path: main }, { rootId: 'plain', path: plain }] });
+      const effects = { ...boundary.effects, scmRegistry: createTestGitScmBackendRegistry() };
+      expect(await resolveAgentIsolationEffectIntentResult(true, effects)).toMatchObject({ kind: 'ready',
+        intent: { roots: [{ rootId: 'linked', path: worktree }, { rootId: 'main', path: main }, { rootId: 'plain', path: plain }] } });
+
+      await rename(main, join(root, 'offline'));
+      expect(await resolveAgentIsolationEffectIntentResult(true, effects)).toMatchObject({ kind: 'unavailable',
+        workspaceFailure: { workspaceId: 'linked', path: worktree, code: 'workspace_git_metadata_unavailable' } });
+      expect(boundary.mutations).toEqual([]);
+      expect(await lstat(file)).toMatchObject({ mode, uid, gid });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.skipIf(process.platform !== 'linux')('replaces and retires only recognized shared RunAs rules', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-shared-runas-'));
     const path = join(root, '91-happier-agent');
