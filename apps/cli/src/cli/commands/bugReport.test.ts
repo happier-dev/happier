@@ -26,11 +26,9 @@ async function withStackContextEnv<T>(
 
 function createDeps(overrides: Partial<BugReportCommandDependencies> = {}): BugReportCommandDependencies {
   return {
-    getActiveServerProfile: async () => ({
+    getActiveHome: async () => ({
       id: 'cloud',
-      name: 'Happier Cloud',
       serverUrl: 'https://api.happier.dev',
-      webappUrl: 'https://app.happier.dev',
     }),
     fetchBugReportsFeature: async () => ({
       enabled: true,

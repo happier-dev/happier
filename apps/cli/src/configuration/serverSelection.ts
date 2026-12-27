@@ -133,6 +133,7 @@ export function resolveServerSelection(params: Readonly<{
   activeServerId: string;
   webappUrl: string;
   recoveryHomeAddressOverride?: RecoveryHomeAddress;
+  unboundHomeAddress?: true;
 }> {
   const policyHome = params.organizationPolicy?.status === 'loaded' ? params.organizationPolicy.policy.home : undefined;
   const buildDefaultProfile = params.buildDefaultProfile ?? resolveBuildDefaultProfile();
@@ -262,7 +263,15 @@ export function resolveServerSelection(params: Readonly<{
       params.envActiveServerId ?? persistedMatch?.id ?? deriveServerIdFromUrl(envCanonicalServerUrl),
       'cloud',
     );
-    return { activeServerId, serverUrl: envCanonicalServerUrl, apiServerUrl: envApiServerUrl, webappUrl };
+    const selectedProfile = explicitActivePersisted ? null : params.persisted?.servers[activeServerId];
+    return {
+      activeServerId,
+      serverUrl: envCanonicalServerUrl,
+      apiServerUrl: envApiServerUrl,
+      webappUrl,
+      // Without a saved explicit choice, the derived ID can belong to a different address.
+      ...(selectedProfile && !matchesUrl(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
+    };
   }
 
   if (params.persisted && !params.persisted.noActiveHome) {

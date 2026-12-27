@@ -9,13 +9,13 @@ import { searchBugReportSimilarIssues } from '@happier-dev/protocol/bugs/reports
 import type { BugReportSimilarIssue, BugReportDeploymentType, BugReportEnvironmentPayload, BugReportFormPayload } from '@happier-dev/protocol';
 
 import packageJson from '../../package.json' with { type: 'json' };
+import { configuration } from '@/configuration';
 import {
   collectBugReportDiagnosticsArtifacts,
   type CollectBugReportDiagnosticsArtifactsInput as CollectDiagnosticsInput,
   type CollectBugReportDiagnosticsArtifactsResult as CollectDiagnosticsResult,
 } from '@/diagnostics/bugReportArtifacts';
-import type { ServerProfile } from '@/server/serverProfiles';
-import { getActiveServerProfile } from '@/server/serverProfiles';
+import { describeNoActiveHome } from '@/server/serverProfiles';
 import { isInteractiveTerminal, promptInput } from '@/cli/commands/server/commandUtilities';
 import {
   bugReportUsage,
@@ -56,8 +56,14 @@ type BugReportFallbackResult = {
 
 export type BugReportCommandResult = BugReportSubmittedResult | BugReportExportedResult | BugReportFallbackResult;
 
+type BugReportHome = Readonly<{
+  id: string;
+  serverUrl: string;
+  unboundHomeAddress?: boolean;
+}>;
+
 export type BugReportCommandDependencies = {
-  getActiveServerProfile: () => Promise<Pick<ServerProfile, 'id' | 'name' | 'serverUrl' | 'webappUrl'>>;
+  getActiveHome: () => Promise<BugReportHome>;
   fetchBugReportsFeature: (serverUrl: string) => Promise<BugReportsFeature>;
   collectDiagnosticsArtifacts: (input: CollectDiagnosticsInput) => Promise<CollectDiagnosticsResult>;
   submitBugReport: (input: SubmitBugReportInput) => Promise<{ reportId: string; issueNumber: number; issueUrl: string }>;
@@ -74,7 +80,11 @@ export type BugReportCommandDependencies = {
 };
 
 const DEFAULT_DEPS: BugReportCommandDependencies = {
-  getActiveServerProfile: async () => await getActiveServerProfile(),
+  getActiveHome: async () => {
+    const { activeServerId, serverUrl, unboundHomeAddress } = configuration;
+    if (!serverUrl) throw new Error(await describeNoActiveHome());
+    return { id: activeServerId, serverUrl, unboundHomeAddress };
+  },
   fetchBugReportsFeature: fetchBugReportsFeatureFromServer,
   collectDiagnosticsArtifacts: collectBugReportDiagnosticsArtifacts,
   submitBugReport: submitBugReportToService,
@@ -176,7 +186,7 @@ export async function runBugReportCommand(
     : [];
 
   const interactive = deps.isInteractiveTerminal();
-  const activeServer = await deps.getActiveServerProfile();
+  const activeServer = await deps.getActiveHome();
   let feature: BugReportsFeature;
   try {
     feature = await deps.fetchBugReportsFeature(activeServer.serverUrl);
@@ -303,6 +313,7 @@ export async function runBugReportCommand(
         contextWindowMs: feature.contextWindowMs,
         serverUrl: activeServer.serverUrl,
         activeServerId: activeServer.id,
+        ...(activeServer.unboundHomeAddress ? { unboundHomeAddress: true } : {}),
         rawArgs: args,
         sessionId: parsed.sessionId || undefined,
         logSelection: parsed.logSelection,

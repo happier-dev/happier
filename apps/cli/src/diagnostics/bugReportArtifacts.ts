@@ -24,6 +24,7 @@ export type CollectBugReportDiagnosticsArtifactsInput = {
   contextWindowMs?: number;
   serverUrl: string;
   activeServerId: string;
+  unboundHomeAddress?: true;
   rawArgs: string[];
   sessionId?: string;
   logSelection?: Partial<BugReportLogSelection>;
@@ -139,7 +140,7 @@ export async function collectBugReportDiagnosticsArtifacts(
   }> = [];
 
   const [credentialsOutcome, settingsBundleOutcome] = await Promise.all([
-    readStoredCredentials().catch(() => null),
+    readStoredCredentials({ serverId: input.unboundHomeAddress ? null : input.activeServerId }).catch(() => null),
     Promise.all([
       readSettings(),
       readServerProfileObservations(),
@@ -205,7 +206,7 @@ export async function collectBugReportDiagnosticsArtifacts(
             session: logSelection.session && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.session),
             provider: logSelection.provider && hasAcceptedBugReportArtifactKind(input.acceptedKinds, BUG_REPORT_LOG_SOURCE_KINDS.provider),
           },
-        }, { maxArtifactBytes: input.maxArtifactBytes });
+        }, { credentials: credentialsOutcome, maxArtifactBytes: input.maxArtifactBytes });
         return { ok: true as const, snapshot };
       } catch (error) {
         return { ok: false as const, error };

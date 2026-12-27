@@ -75,6 +75,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly apiServerUrl: string
   public readonly homeClientCertificate: unknown;
   public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
+  public readonly unboundHomeAddress: boolean;
   /**
    * Deprecated alias: historically used as “public URL for QR/deep links”.
    * In schema v6+ the canonical/share URL is `serverUrl`, so this is always equal to `serverUrl`.
@@ -177,6 +178,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.serverUrl = resolved.serverUrl
     this.apiServerUrl = resolved.apiServerUrl
     this.recoveryHomeAddressOverride = resolved.recoveryHomeAddressOverride;
+    this.unboundHomeAddress = resolved.unboundHomeAddress === true;
     this.publicServerUrl = resolved.serverUrl
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')

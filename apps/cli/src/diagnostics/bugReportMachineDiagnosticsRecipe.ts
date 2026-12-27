@@ -29,7 +29,7 @@ export const BUG_REPORT_MACHINE_DIAGNOSTICS_RECIPE = {
 } as const;
 
 type CollectionScope = Readonly<{
-  credentials?: StoredCredentials;
+  credentials?: StoredCredentials | null;
   machineId?: string;
   maxArtifactBytes?: number;
   signal?: AbortSignal;
@@ -58,7 +58,9 @@ export async function collectBugReportMachineDiagnosticsSnapshotForBugReport(
   let metadata: Record<string, unknown> | null = null;
   let fromLocalMarker = false;
   if (requestedSessionId) {
-    const credentials = scope.credentials ?? await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+    const credentials = scope.credentials === undefined
+      ? await readStoredCredentials().catch(returnNullOnCliReloginRequired)
+      : scope.credentials;
     if (credentials) {
       try {
         const transport = await resolveSessionTransportContext({

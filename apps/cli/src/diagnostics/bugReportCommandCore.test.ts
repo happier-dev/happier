@@ -11,8 +11,8 @@ describe('runBugReportCommand similar issue choice', () => {
     const submitted: Array<number | undefined> = [];
     const pending = [...answers];
     await runBugReportCommand(['--title', 'Broken list', '--summary', 'The list is empty', '--no-include-diagnostics'], {
-      getActiveServerProfile: async () => ({ id: 'server-1', name: 'Test server',
-        serverUrl: 'https://server.example', webappUrl: 'https://server.example' }),
+      getActiveHome: async () => ({ id: 'server-1',
+        serverUrl: 'https://server.example' }),
       fetchBugReportsFeature: async () => ({ enabled: true, providerUrl: 'https://reports.example',
         defaultIncludeDiagnostics: false, acceptedArtifactKinds: [], maxArtifactBytes: 10_000,
         contextWindowMs: 60_000, uploadTimeoutMs: 1_000 }),
@@ -65,8 +65,8 @@ describe('runBugReportCommand export mode', () => {
         ...exportFlags,
         outputPath,
       ], {
-        getActiveServerProfile: async () => ({
-          id: 'test', name: 'Test', serverUrl: providerUrl, webappUrl: providerUrl,
+        getActiveHome: async () => ({
+          id: 'test', serverUrl: providerUrl,
         }),
         fetchBugReportsFeature: async () => ({
           enabled: true,
@@ -104,11 +104,9 @@ describe('runBugReportCommand export mode', () => {
       '--dry-run',
       '--output', '/tmp/diagnostics.json',
     ], {
-      getActiveServerProfile: async () => ({
+      getActiveHome: async () => ({
         id: 'server-1',
-        name: 'Test server',
         serverUrl: 'https://server.example',
-        webappUrl: 'https://server.example',
       }),
       fetchBugReportsFeature: async () => ({
         enabled: false,
@@ -168,11 +166,9 @@ describe('runBugReportCommand export mode', () => {
       '--no-include-diagnostics',
       '--output', '/tmp/diagnostics.json',
     ], {
-      getActiveServerProfile: async () => ({
+      getActiveHome: async () => ({
         id: 'server-1',
-        name: 'Test server',
         serverUrl: 'https://server.example',
-        webappUrl: 'https://server.example',
       }),
       fetchBugReportsFeature: async () => ({
         enabled: false,

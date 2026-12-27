@@ -1176,14 +1176,15 @@ export async function readCredentials(): Promise<Credentials | null> {
 }
 
 export async function readStoredCredentials(
-  options: Readonly<{ serverId?: string }> = {},
+  options: Readonly<{ serverId?: string | null }> = {},
 ): Promise<StoredCredentials | null> {
-  const serverId = options.serverId ?? configuration.activeServerId;
-  if (options.serverId !== undefined && !isServerIdFilesystemSafe(serverId)) return null;
+  const serverId = options.serverId === undefined ? configuration.activeServerId : options.serverId;
+  if (serverId !== null && options.serverId !== undefined && !isServerIdFilesystemSafe(serverId)) return null;
   // Explicit Session custody is authoritative for this child. A missing,
   // unsafe, or mismatched file must never become a custodian/global sign-in.
   const requesterCredentialFile = sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE;
   if (requesterCredentialFile !== undefined) {
+    if (serverId === null) return null;
     const { readRequesterSessionCredentialsForChild } = await import('./daemon/sessionEncryption/requesterSessionCustody');
     const credentials = await readRequesterSessionCredentialsForChild(requesterCredentialFile);
     if (options.serverId !== undefined && credentials?.requesterSessionCredentialScope?.serverId !== serverId) return null;
@@ -1201,6 +1202,7 @@ export async function readStoredCredentials(
       credentialProvenance: 'api_token',
     };
   }
+  if (serverId === null) return null;
 
   const primaryPath = options.serverId === undefined
     ? configuration.privateKeyFile
