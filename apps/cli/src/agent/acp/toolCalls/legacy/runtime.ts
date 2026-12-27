@@ -91,8 +91,8 @@ export class LegacyAcpToolRuntime {
         const needsRawInput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawInput')
             && extractedInput !== undefined
             && !(known?.rawInput !== undefined && parsedInput.input === undefined);
-        const needsRawOutput = !Object.prototype.hasOwnProperty.call(parsedInput, 'rawOutput')
-            && extractedOutput !== undefined;
+        const needsRawOutput = extractedOutput !== undefined
+            && !Object.is(parsedInput.rawOutput, extractedOutput);
         const needsPendingStatus = waiting && parsedInput.status === 'in_progress';
 
         let update = (needsRawInput || needsRawOutput || needsPendingStatus)

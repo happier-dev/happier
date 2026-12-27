@@ -597,6 +597,32 @@ it('keeps the output a tool sends after it was reported as done', async () => {
   });
 });
 
+
+it('projects ACP output aliases with the selected content fallback and preserves literal output', async () => {
+  await withPublicContinuation(async ({ host, events }) => {
+    const sink = host.beginContinuation({ id: 'task', turnId: '1' });
+    if (!sink) throw new Error('Missing provider continuation');
+    const content = [{ type: 'content', content: { type: 'text', text: 'tool response' } }];
+    const cases = [
+      { fields: { content }, expected: content },
+      { fields: { output: '', content }, expected: content },
+      { fields: { rawOutput: '', content }, expected: content },
+      { fields: { rawOutput: '  ', content }, expected: content },
+      { fields: { rawOutput: 'actual result', content }, expected: 'actual result' },
+      { fields: { rawOutput: '' }, expected: '' },
+    ];
+    for (const [index, { fields }] of cases.entries()) {
+      const toolCallId = `1:result-${index}`;
+      await sink.update({ sessionUpdate: 'tool_call', toolCallId, title: 'Read', kind: 'read', status: 'pending', rawInput: {} });
+      await sink.update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', ...fields });
+    }
+    await sink.finish({ kind: 'completed' });
+    await expect.poll(() => events.some(event => event.kind === 'turn-complete')).toBe(true);
+    expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId.startsWith('1:result-'))).toEqual(cases.map(({ expected }, index) =>
+      expect.objectContaining({ toolCallId: `1:result-${index}`, output: expect.objectContaining({ output: expected }) })));
+  });
+});
+
 it('uses the awaitable plugin invocation for a native permission request', async () => {
   await withPublicContinuation(async ({ runtime, host, events, requestInteraction }) => {
     const sink = host.beginContinuation({ id: 'task', turnId: '1' });
