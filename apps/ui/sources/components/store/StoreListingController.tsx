@@ -259,7 +259,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
-    const storedCopy = useHeldStoreCopy(read.item, recipient !== null);
+    const { copy: storedCopy, resolving: copyResolving } = useHeldStoreCopy(read.item, recipient !== null);
     // What Use just made here, for the kinds whose copies don't say which listing they came from.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
@@ -306,7 +306,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                         : 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
             ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
                 likes={item.summary.adoption?.likes ?? null} /> } : {}),
-            primary: { label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : holdsThisVersion ? 'common.open' : 'common.update'), onPress: async () => {
+            primary: { ...(copyResolving && !heldCopy ? { disabledReason: t('common.loading') } : {}),
+                label: content?.actionLabel ?? t(!heldCopy ? 'common.use' : holdsThisVersion ? 'common.open' : 'common.update'), onPress: async () => {
                 const { payload } = item;
                 if (!content && heldCopy && holdsThisVersion) {
                     openRoute(artifactViewRoute(heldCopy.artifactId));
@@ -349,7 +350,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 return null;
             } },
         }) } : {}),
-    }), [content, engagement, heldCopy, holdsThisVersion, kind, likeInFooter, listingKey, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [content, copyResolving, engagement, heldCopy, holdsThisVersion, kind, likeInFooter, listingKey, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

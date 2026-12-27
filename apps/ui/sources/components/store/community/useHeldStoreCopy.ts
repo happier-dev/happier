@@ -27,10 +27,10 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
 
 /**
  * The Account's own copy of the open listing: at this version its button opens it, at an earlier one it updates it, so
- * nobody adds a second one by accident. With several copies it is the one Updates opened the listing for, otherwise the
- * one at this version.
+ * nobody adds a second one by accident. When Updates opened the listing for one copy it is that one or none, and
+ * `resolving` until it is read; otherwise, with several copies, the one at this version.
  */
-export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): HeldStoreCopy | null {
+export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean): Readonly<{ copy: HeldStoreCopy | null; resolving: boolean }> {
     const payload = item?.payload;
     const updatable = enabled && payload && isWave2CommunityPayloadV1(payload)
         && STORE_COPY_UPDATE_ARTIFACT_KINDS_V1.includes(payload.artifactKind) ? payload : null;
@@ -50,10 +50,11 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
             if (source.version === updatable.version) current ??= copy;
             else earlier ??= copy;
         }
-        const copy = current ?? earlier;
+        const copy = reviewed ? null : current ?? earlier;
         return { loaded, artifactId: copy?.artifactId ?? null, version: copy?.version ?? null };
     }), updatable ? heldCopyScope : noSubscription);
-    useArtifactInventoryRead(updatable !== null && !held.loaded, kinds);
+    const { failed } = useArtifactInventoryRead(updatable !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    return React.useMemo(() => artifactId && version ? { artifactId, version } : null, [artifactId, version]);
+    const resolving = updatable !== null && reviewed !== null && artifactId === null && !held.loaded && !failed;
+    return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving }), [artifactId, version, resolving]);
 }

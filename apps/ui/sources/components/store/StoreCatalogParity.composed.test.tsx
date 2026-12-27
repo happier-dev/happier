@@ -736,6 +736,26 @@ it('updates the copy a person already has from its listing, and asks before losi
         await vi.waitFor(async () => expect(await readBack()).toEqual(both('Review everything.')));
         await press('3');
         expect(router.push).toHaveBeenLastCalledWith(`/artifacts/${earlier}`);
+
+        // Review named one copy: while that one isn't read yet nothing can be pressed, and another copy never stands in.
+        vi.mocked(router.push).mockClear();
+        router.setParams({ storeCopy: 'a-copy-that-is-gone' });
+        const known = storage.getState();
+        storage.setState({ artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+        const unread = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '3' }}
+            presentation="pane" onClose={() => {}} />);
+        await waitForHomeGovernance(() => expect(unread.findByTestId('store.prompt:primary')?.props)
+            .toMatchObject({ disabled: true, accessibilityHint: copy('common.loading') }));
+        expect(unread.getTextContent()).not.toContain(copy('capabilities.store.added'));
+        await unread.unmount();
+        expect(fixture.boundary.list()).toHaveLength(2);
+        storage.setState({ artifactsLoaded: known.artifactsLoaded, artifactInventoryKindsLoaded: known.artifactInventoryKindsLoaded,
+            artifactInventoryKindsPartial: known.artifactInventoryKindsPartial });
+        const gone = await press('3');
+        expect(gone).not.toContain(copy('capabilities.store.added'));
+        expect(gone).toContain(copy('capabilities.store.community.listing.useCopies'));
+        expect(router.push).not.toHaveBeenCalled();
+        expect(fixture.boundary.list()).toHaveLength(3);
     } finally { router.setParams({ storeCopy: undefined }); }
 });
 
