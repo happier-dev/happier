@@ -7,7 +7,7 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { buildWidgetSurfaceArtifactIdV1 } from '@happier-dev/protocol/widgets';
 import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -55,6 +55,8 @@ describe('CLI Board Actions through the Artifact owner', () => {
         let withholdCreatedAreaOnce = initiallyUnavailable;
         let homeCreates = 0;
         let areaCreates = 0;
+        let unavailableBoardId: string | undefined;
+        let batchUnavailable = false;
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(url).pathname;
             expect(new URL(url).origin).toBe('https://board-home.test');
@@ -69,6 +71,7 @@ describe('CLI Board Actions through the Artifact owner', () => {
             }
             const artifactId = decodeURIComponent(path.split('/')[3] ?? '');
             const row = rows.get(artifactId);
+            if (path === `/v1/artifacts/${unavailableBoardId}`) return { status: 404 };
             // A create receipt is not readable content. Only the exact Home read is temporarily unavailable.
             if (withholdCreatedHome && row && path === `/v1/artifacts/${homeArtifactId}`) return { status: 404 };
             if (withholdCreatedAreaOnce && row && path === `/v1/artifacts/${areaArtifactId}`) {
@@ -86,7 +89,16 @@ describe('CLI Board Actions through the Artifact owner', () => {
             } };
             return row ? { status: 200, data: { ...row, publicAudience: 'none' } } : { status: 404 };
         });
-        vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+            if (new URL(url).pathname === '/v1/artifacts/read') {
+                if (batchUnavailable) return { status: 503, data: {} };
+                return artifactReadResponse(input, id => {
+                    const row = rows.get(id);
+                    if (!row || id === unavailableBoardId) return null;
+                    const { kind: _storedKind, updateOperationId: _operation, expectedOwnerContentPublicKeyFingerprint: _fingerprint, ...detail } = row;
+                    return detail;
+                });
+            }
             if (new URL(url).pathname === '/v1/artifacts') {
                 const parsed = createSchema.parse(input);
                 if (parsed.id === homeArtifactId) homeCreates++;
@@ -164,7 +176,26 @@ describe('CLI Board Actions through the Artifact owner', () => {
         const updated = await executor.execute('boards.apply', { intent: { kind: 'update', boardId: '22222222-2222-4222-8222-222222222228', patch: { pinnedInSessions: true, mode: 'by_status' } } }, context);
         expect(updated, JSON.stringify(updated))
             .toMatchObject({ ok: true, result: { board: { pinnedInSessions: true, mode: 'by_status' } } });
-        expect(await executor.execute('boards.list', {}, context)).toMatchObject({ ok: true, result: { boards: [{ id: '22222222-2222-4222-8222-222222222228', name: 'Board title', pinnedInSessions: true }] } });
+        const unavailable = '22222222-2222-4222-8222-222222222229';
+        const sibling = '22222222-2222-4222-8222-222222222230';
+        for (const id of [unavailable, sibling]) {
+            expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id, name: id } } }, context))
+                .toMatchObject({ ok: true });
+        }
+        unavailableBoardId = unavailable;
+        get.mockClear();
+        post.mockClear();
+        const listed = await executor.execute('boards.list', {}, context);
+        expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { boards: [
+            { id: sibling }, { id: '22222222-2222-4222-8222-222222222228', name: 'Board title', pinnedInSessions: true },
+        ] } });
+        expect({
+            batches: post.mock.calls.filter(([url]) => new URL(url).pathname === '/v1/artifacts/read').map(([, input]) => input),
+            exactReads: get.mock.calls.filter(([url]) => /^\/v1\/artifacts\/[^/]+$/.test(new URL(url).pathname)).length,
+        }).toEqual({ batches: [{ artifactIds: [sibling, unavailable, '22222222-2222-4222-8222-222222222228'] }], exactReads: 0 });
+        batchUnavailable = true;
+        expect(await executor.execute('boards.list', {}, context)).toMatchObject({ ok: false, errorCode: 'artifact_read_unavailable' });
+        batchUnavailable = false;
         const surface = { serverId: 'board-home', accountId: 'owner', owner: { kind: 'workBoard', boardId: '22222222-2222-4222-8222-222222222228' } } as const;
         const typedDefinition = { name: 'Directory count',
             sizeDeclaration: { sizes: ['small'], defaultSize: 'small' },
@@ -317,6 +348,7 @@ describe('CLI Board Actions through the Artifact owner', () => {
             throw new Error(`unexpected_get:${url}`);
         });
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => row(id));
             expect(url).toBe('https://board-home.test/v1/artifacts/b1');
             const write = z.object({ body: z.string(), expectedBodyVersion: z.number() }).parse(body);
             expect(write.expectedBodyVersion).toBe(version);
@@ -339,7 +371,8 @@ describe('CLI Board Actions through the Artifact owner', () => {
         expect(positioned, JSON.stringify(positioned)).toMatchObject({ ok: true });
         expect(board.positionsByItemRef).toEqual({ [key]: { x: 48, y: 96 }, [otherKey]: { x: 3, y: 4 } });
         expect(await executor.execute('boards.list', {}, context)).toMatchObject({ ok: true, result: { boards: [{ id: 'other' }, { id: 'b1' }] } }); // equal updatedAt: the Artifact list order is id-descending
-        expect(post.mock.calls.every(call => call[0] === 'https://board-home.test/v1/artifacts/b1')).toBe(true);
+        expect(post.mock.calls.filter(([url]) => new URL(url).pathname !== '/v1/artifacts/read').map(([url]) => url))
+            .toEqual(['https://board-home.test/v1/artifacts/b1', 'https://board-home.test/v1/artifacts/b1']);
         expect(get.mock.calls.some(call => call[0].includes('/v1/kv/'))).toBe(false);
     });
 });
