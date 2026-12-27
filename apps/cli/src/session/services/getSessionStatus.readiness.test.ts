@@ -1,3 +1,7 @@
+import { createServer } from 'node:http';
+import { connect, type Socket } from 'node:net';
+import { Server as SocketIoServer } from 'socket.io';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import axios from 'axios';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -228,6 +232,77 @@ it.each(['in_progress', 'completed'] as const)('reports the same connected conve
   expect(inventory).not.toHaveBeenCalled();
 });
 
+it('uses the Home CONNECT route for live status and falls back when it refuses the socket', async () => {
+  const sessionId = 'c123456789012345678901234';
+  const now = Date.now();
+  const question = { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [] }, createdAt: now };
+  const row = createSessionRecordFixture({ id: sessionId, share: null, active: true, activeAt: now,
+    encryptionMode: 'plain', agentState: JSON.stringify({ requests: { snapshot: question } }) });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
+    throw new Error(`Unexpected HTTP read ${path}`);
+  });
+  const home = createServer();
+  const proxy = createServer();
+  const listen = async (server: typeof home) => {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing listener');
+    return address.port;
+  };
+  const io = new SocketIoServer(home, { path: '/v1/updates/' });
+  io.on('connection', socket => {
+    socket.emit('update', { id: 'live-update', seq: 1, createdAt: now + 1, body: {
+      t: 'update-session', id: sessionId, agentState: { version: 1,
+        value: JSON.stringify({ requests: { live: { ...question, createdAt: now + 1 } } }) },
+    } });
+  });
+  const [homePort, proxyPort] = await Promise.all([listen(home), listen(proxy)]);
+  const authority = `fixture-home.invalid:${homePort}`;
+  const refusedAuthority = `refused-home.invalid:${homePort}`;
+  const requestedAuthorities: string[] = [];
+  const upstreams = new Set<Socket>();
+  proxy.on('connect', (request, downstream, head) => {
+    requestedAuthorities.push(request.url ?? '');
+    if (request.url !== authority) {
+      downstream.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+      return;
+    }
+    const upstream = connect(homePort, '127.0.0.1', () => {
+      downstream.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      downstream.pipe(upstream).pipe(downstream);
+    });
+    upstreams.add(upstream);
+    upstream.on('error', () => downstream.destroy());
+    upstream.on('close', () => { upstreams.delete(upstream); downstream.destroy(); });
+    downstream.on('error', () => upstream.destroy());
+    downstream.on('close', () => upstream.destroy());
+  });
+  vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv('NO_PROXY', '');
+  vi.stubEnv('no_proxy', '');
+  vi.stubEnv('HAPPIER_SESSION_STATUS_LIVE_WAIT_MS', '2000');
+  const status = (homeAuthority: string) => runWithServerHttpBaseUrl(`http://${homeAuthority}`, () => getSessionStatus({
+    credentials: { token: 'fixture', encryption: null }, idOrPrefix: sessionId, live: true,
+  }));
+  try {
+    await expect(status(authority)).resolves.toMatchObject({ ok: true, pendingRequests: [{ requestId: 'live' }] });
+    await vi.waitFor(() => expect(io.sockets.sockets.size).toBe(0));
+    expect(requestedAuthorities).toContain(authority);
+    await expect(status(refusedAuthority)).resolves.toMatchObject({ ok: true, pendingRequests: [{ requestId: 'snapshot' }] });
+    expect(requestedAuthorities).toContain(refusedAuthority);
+    expect(io.sockets.sockets.size).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const upstream of upstreams) upstream.destroy();
+    await io.close();
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
+  }
+});
+
 it('never widens a protected status read to a live socket using the host token', async () => {
   const sessionId = 'c123456789012345678901234';
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
@@ -244,7 +319,7 @@ it('never widens a protected status read to a live socket using the host token',
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
     throw new Error(`Unexpected HTTP read ${path}`);
   });
-  const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocket').mockImplementation(() => {
+  const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocketConnection').mockImplementation(() => {
     throw new Error('An unscoped live socket must not be opened');
   });
   expect(await getSessionStatus({ credentials: { token: 'host-token', encryption: null },

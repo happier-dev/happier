@@ -894,7 +894,7 @@ describe('CLI Session target composition', () => {
 
   it('keeps externally authorized live status on its admitted HTTP snapshot', async () => {
     const { deps, get } = setup();
-    const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocket').mockImplementation(() => {
+    const socket = vi.spyOn(sessionSockets, 'createSessionScopedSocketConnection').mockImplementation(() => {
       throw new Error('Own Account socket must not replace external authority');
     });
     const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted', binding: {
