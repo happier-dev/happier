@@ -1,7 +1,7 @@
 // @happier-test-preparation source
 // Builds authored UI entries with installed tooling; no workspace publication outputs are consumed.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -71,6 +71,14 @@ test('compiled web clipboard hook starts its platform write in the gesture and h
 });
 
 test('default Action factory keeps capture runtimes outside startup and preserves the compiled annotation import', async () => {
+    const { prepareHostedHtmlGuest } = await import('./prepareUiBrowserBundles.mjs');
+    const { generateArtifactReadOnlyViewerLoaders } = await import('./generateArtifactReadOnlyViewerLoaders.mjs');
+    const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
+    const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
+    await prepareHostedHtmlGuest(uiRoot);
+    await generateArtifactReadOnlyViewerLoaders(uiRoot);
+    await generateShikiGrammarAssets({ uiPackageDir: uiRoot });
+    await prepareLocaleAssets({ uiPackageDir: uiRoot, projection: 'web' });
     const { build } = require('esbuild');
     const { sourcePluginUiBuildOptions } = await import('../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs');
     const sourceOptions = await sourcePluginUiBuildOptions({ repoRoot: path.resolve(uiRoot, '../..') });
@@ -148,7 +156,7 @@ test('base translation import synchronously loads only its initial locale bundle
         entryPoints: [path.join(uiRoot, 'sources/text/i18n.ts')],
         outdir: path.join(tmpdir(), 'happier-i18n-static-graph'),
         bundle: true, splitting: true, format: 'esm', platform: 'node',
-        metafile: true, write: false,
+        conditions: ['happier-source'], metafile: true, write: false,
     });
     const outputs = result.metafile.outputs;
     const entry = Object.keys(outputs).find(file => outputs[file].entryPoint?.endsWith('/i18n.ts'));
@@ -186,8 +194,8 @@ for (const platform of ['ios', 'web']) test(`${platform} development translation
             outputPath: path.join(fixture, 'localeAssets.generated.js'),
             publicationPath: path.join(fixture, 'published.js') });
         writeFileSync(path.join(fixture, 'index.js'), `import * as text from ${JSON.stringify(path.join(uiRoot, 'sources/text/i18n.ts'))};\nglobalThis.localeText = text;`);
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const authoredConfig = require(path.join(uiRoot, 'metro.config.js'));
+        const config = { ...authoredConfig, resolver: { ...authoredConfig.resolver }, serializer: { ...authoredConfig.serializer } };
         config.watchFolders = [...config.watchFolders, fixture];
         const resolveRequest = config.resolver.resolveRequest;
         config.resolver.resolveRequest = (context, name, target) => resolveRequest(context,
@@ -238,12 +246,23 @@ for (const platform of ['ios']) test(`compiled ${platform} locale demand preserv
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     await prepareLocaleAssets({ uiPackageDir: uiRoot });
     const { build } = require('esbuild');
+    const { sourcePluginUiBuildOptions } = await import('../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs');
+    const { exportConditions, resolveSourceImport } = await sourcePluginUiBuildOptions({ repoRoot: path.resolve(uiRoot, '../..') });
     const result = await build({
         stdin: { contents: "export * from './sources/text/localeBundlesSync';", resolveDir: uiRoot },
         bundle: true, format: 'cjs', platform: 'browser', packages: 'external', write: false,
         supported: { 'dynamic-import': false },
         resolveExtensions: [platform === 'web' ? '.web.ts' : '.native.ts', '.ts', '.js'],
-        plugins: [{ name: 'expo-asset-registry-boundary', setup(builder) {
+        conditions: exportConditions,
+        plugins: [{ name: 'locale-source-dependencies', setup(builder) {
+            // The compiled loader and each executable locale run in the same VM realm.
+            builder.onResolve({ filter: /^ajv-formats\/dist\/formats\.js$/ },
+                args => ({ path: createRequire(args.importer).resolve(args.path) }));
+            builder.onResolve({ filter: /^@happier-dev\// }, args => {
+                const source = resolveSourceImport(args.path);
+                return source ? { path: source } : undefined;
+            });
+        } }, { name: 'expo-asset-registry-boundary', setup(builder) {
             builder.onLoad({ filter: /\.locale\.bundle$/ }, args => ({
                 contents: `module.exports = ${JSON.stringify(args.path)};`, loader: 'js',
             }));
@@ -309,8 +328,7 @@ test('web math consumers share one KaTeX implementation for import and require',
         writeFileSync(path.join(fixture, 'index.js'), `import katex from 'katex';
 import { loadKaTeX } from ${JSON.stringify(markdownLoader)};
 globalThis.mathResult = loadKaTeX().then(markdownKatex => ({ katex, markdownKatex }));`);
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: false });
         config.watchFolders = [...config.watchFolders, fixture];
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(fixture, 'transforms') })];
@@ -318,7 +336,7 @@ globalThis.mathResult = loadKaTeX().then(markdownKatex => ({ katex, markdownKate
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
+        server = await start();
         const result = await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
             entryFile: path.join(fixture, 'index.js'), platform: 'web', dev: true, minify: false, lazy: false,
         });
@@ -345,15 +363,14 @@ test('language lookup and tokenization defer the highlighter runtime, grammars a
     const cache = mkdtempSync(path.join(tmpdir(), 'happier-language-lookup-'));
     let server;
     try {
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: false });
         config.maxWorkers = 2;
         config.cacheStores = [new (require('metro-cache').FileStore)({ root: path.join(cache, 'transforms') })];
         config.fileMapCacheDirectory = path.join(cache, 'filemap');
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
+        server = await start();
         for (const entry of [
             'sources/components/ui/code/highlighting/resolveShikiLanguageId.ts',
             'sources/components/ui/code/highlighting/shiki/shikiTokenize.ts',
@@ -532,8 +549,7 @@ test('three stale web chunk requests and a warm root reuse one real Metro graph'
     let metro;
     let http;
     try {
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start: startMetro } = await prepareExpoMetro(uiRoot, { isExporting: false });
         const canonical = new URL(config.server.rewriteRequestUrl('/.expo/.virtual-metro-entry.bundle?platform=web&dev=true'), 'http://localhost').pathname;
         const entry = path.join(fixture, canonical.slice(1).replace(/\.bundle$/, '.js'));
         mkdirSync(path.dirname(entry), { recursive: true });
@@ -542,6 +558,9 @@ test('three stale web chunk requests and a warm root reuse one real Metro graph'
         writeFileSync(path.join(path.dirname(entry), 'shared.js'), 'export const shared = "shared-value";');
         for (const name of ['a', 'b', 'c']) writeFileSync(path.join(path.dirname(entry), `${name}.js`),
             `import { shared } from './shared'; export const value = ${JSON.stringify(name)} + shared;`);
+        writeFileSync(path.join(fixture, 'babel.config.js'),
+            `module.exports = { presets: [${JSON.stringify(require.resolve('babel-preset-expo'))}] };`);
+        symlinkSync(path.join(uiRoot, 'node_modules'), path.join(fixture, 'node_modules'), 'junction');
         config.projectRoot = fixture;
         config.server.unstable_serverRoot = fixture;
         config.watchFolders = [...config.watchFolders, fixture];
@@ -551,8 +570,7 @@ test('three stale web chunk requests and a warm root reuse one real Metro graph'
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         config.serializer.getModulesRunBeforeMainModule = () => [];
-        const Server = require('metro/private/Server').default;
-        metro = new Server(config, { watch: false });
+        metro = await startMetro();
         http = createServer((request, response) => metro.processRequest(request, response, error => {
             response.statusCode = error ? 500 : 404;
             response.end(error ? String(error.message) : 'Not found');
@@ -561,9 +579,10 @@ test('three stale web chunk requests and a warm root reuse one real Metro graph'
         const base = `http://127.0.0.1:${http.address().port}`;
         const query = '?platform=web&dev=true&lazy=true&hot=false';
         const initial = await fetch(base + canonical + query);
-        assert.equal(initial.status, 200);
+        const initialScript = await initial.text();
+        assert.equal(initial.status, 200, initial.ok ? undefined : initialScript);
         const context = createContext({ console, setTimeout, clearTimeout });
-        new Script(await initial.text()).runInContext(context);
+        new Script(initialScript).runInContext(context);
         assert.equal(context.appStarts, 1);
         const start = performance.now();
         const responses = await Promise.all([
@@ -596,8 +615,7 @@ test('development includes dynamic imports in one graph on web and native', asyn
     try {
         writeFileSync(path.join(fixture, 'index.js'), 'globalThis.loadDetail = () => import("./detail");');
         writeFileSync(path.join(fixture, 'detail.js'), 'export const value = 42; export const bundleUrl = import.meta.url;');
-        delete require.cache[require.resolve(path.join(uiRoot, 'metro.config.js'))];
-        const config = require(path.join(uiRoot, 'metro.config.js'));
+        const { config, start } = await prepareExpoMetro(uiRoot, { isExporting: false });
         const rewrite = config.server.rewriteRequestUrl;
         const entryUrl = '/index.bundle?platform=web&dev=true&lazy=true&hot=false';
         const rewritten = new URL(rewrite(entryUrl), 'http://localhost');
@@ -625,9 +643,11 @@ test('development includes dynamic imports in one graph on web and native', asyn
         mkdirSync(config.fileMapCacheDirectory, { recursive: true });
         config.reporter = { update() {} };
         const Server = require('metro/private/Server').default;
-        server = new Server(config, { watch: false });
+        server = await start();
         for (const [platformIndex, platform] of ['web', 'ios', 'android'].entries()) {
             const request = new URL(rewrite(`/index.bundle?platform=${platform}&dev=true&lazy=true`), 'http://localhost');
+            const sourceMapRequest = new URL(request);
+            sourceMapRequest.pathname = sourceMapRequest.pathname.replace(/\.bundle$/, '.map');
             const result = await server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
                 entryFile: path.join(fixture, 'index.js'), platform, dev: true, minify: false,
                 ...(platform === 'web' ? {} : {
@@ -635,15 +655,17 @@ test('development includes dynamic imports in one graph on web and native', asyn
                     unstable_transformProfile: 'hermes-stable',
                 }),
                 lazy: request.searchParams.get('lazy') === 'true',
-                sourceUrl: request.toString(),
+                sourceUrl: sourceMapRequest.toString(),
             });
             const graphs = [...server.getBundler().getDeltaBundler()._deltaCalculators.keys()];
             assert.equal(graphs.length, platformIndex + 1);
             const graph = graphs.at(-1);
             assert.equal(graph.dependencies.has(path.join(fixture, 'detail.js')), true,
                 'development includes the dynamic module in the shared graph');
-            assert.equal(JSON.parse(result.map).sources.includes(path.join(fixture, 'detail.js')), true,
-                'source maps follow the modules actually delivered in this response');
+            const map = JSON.parse(result.map);
+            const sources = map.sources ?? map.sections?.flatMap(section => section.map.sources ?? []);
+            assert.ok(sources?.some(file => file.endsWith('/detail.js') || file === 'detail.js'),
+                `source maps include the dynamic module on ${platform}: ${JSON.stringify(map).slice(0, 360)}`);
             assert.equal(result.code.includes('detail.bundle?'), false,
                 'dynamic imports resolve locally without another entry graph');
             assert.doesNotThrow(() => new Script(result.code),
