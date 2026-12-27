@@ -837,7 +837,7 @@ export const bundledContentPt = {
             listCapturedEndpoints: "Listar endpoints capturados",
             clearCapture: "Limpar captura",
             clearCaptureQuestion: "Limpar a captura?",
-            removesRecordedRequestsTracesAndLogsFor: "Remove as requisições, traces e logs registrados deste checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Remove as requisições, os traces e os logs registrados da origem selecionada.",
             changeCapture: "Alterar captura",
             turnOnCaptureQuestion: "Ativar a captura?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Registra nesta máquina a rota, o horário, as consultas ao banco de dados e os logs de cada requisição. Reinicia uma vez os servidores de desenvolvimento deste checkout.",

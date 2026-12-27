@@ -837,7 +837,7 @@ export const bundledContentEs = {
             listCapturedEndpoints: "Listar puntos de acceso capturados",
             clearCapture: "Borrar captura",
             clearCaptureQuestion: "¿Borrar la captura?",
-            removesRecordedRequestsTracesAndLogsFor: "Elimina las solicitudes, trazas y registros guardados de este checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Elimina las solicitudes, las trazas y los registros guardados de la fuente seleccionada.",
             changeCapture: "Cambiar captura",
             turnOnCaptureQuestion: "¿Activar la captura?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Guarda en esta máquina la ruta, la hora, las consultas a la base de datos y los registros de cada solicitud. Reinicia una vez los servidores de desarrollo de este checkout.",

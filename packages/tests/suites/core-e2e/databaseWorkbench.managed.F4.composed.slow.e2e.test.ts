@@ -466,7 +466,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         expect(described).toMatchObject({ ok: true, operation: 'describe', descriptor: {
           automationSubject,
           capabilities: expect.arrayContaining([expect.objectContaining(provider === 'supabase'
-            ? { operation: 'edits.apply', available: false, code: 'database_operation_unavailable' }
+            ? { operation: 'edits.apply', available: false, code: 'read_role_setup_required' }
             : { operation: 'edits.apply', available: true })]) } });
         // TS.P3.F5e-managed-write: the supported selected managed read above is
         // P3-F5e-known-good-managed-read. Bind the existing direct connection

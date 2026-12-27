@@ -837,7 +837,7 @@ export const bundledContentIt = {
             listCapturedEndpoints: "Elenca gli endpoint acquisiti",
             clearCapture: "Cancella acquisizione",
             clearCaptureQuestion: "Cancellare i dati acquisiti?",
-            removesRecordedRequestsTracesAndLogsFor: "Rimuove le richieste, le tracce e i log registrati per questo checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Rimuove le richieste, le tracce e i log registrati dall’origine selezionata.",
             changeCapture: "Modifica acquisizione",
             turnOnCaptureQuestion: "Attivare l’acquisizione?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Registra su questa macchina il percorso, la durata, le query al database e i log di ogni richiesta. Riavvia una volta i server di sviluppo di questo checkout.",

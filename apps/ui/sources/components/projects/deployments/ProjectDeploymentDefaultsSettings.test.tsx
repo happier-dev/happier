@@ -367,6 +367,7 @@ describe('Project deployment defaults', () => {
             const teamRetention = () => teamScreen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention');
             await vi.waitFor(() => expect(teamRetention()?.props.placeholder).toBe('1'));
             expect(teamScreen.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error')).toBe(false);
+            expect(teamScreen.findAllByType(SessionMachineField).some(row => row.props.testID === 'deployment-defaults.telemetryCollector')).toBe(false);
         } finally {
             subscribeSpy.mockRestore();
             standardCleanup();

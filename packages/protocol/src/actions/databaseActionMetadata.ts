@@ -254,7 +254,7 @@ const databaseActionDeclarations = {
         // One wording for the act everywhere it is offered (menu "Clear capture…"); the body says its consequence once.
         confirmation: {
             title: { key: 'bundledPlugins.shared.clearCaptureQuestion', fallback: 'Clear capture?' },
-            body: { key: 'bundledPlugins.shared.removesRecordedRequestsTracesAndLogsFor', fallback: 'Removes recorded requests, traces and logs for this checkout.' },
+            body: { key: 'bundledPlugins.shared.removesRecordedRequestsTracesAndLogsFor', fallback: 'Removes recorded requests, traces and logs from the selected source.' },
             confirmLabel: { key: 'bundledPlugins.shared.clearCapture', fallback: 'Clear capture' },
         },
     },

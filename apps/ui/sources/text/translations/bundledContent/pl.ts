@@ -837,7 +837,7 @@ export const bundledContentPl = {
             listCapturedEndpoints: "Wyświetl przechwycone punkty końcowe",
             clearCapture: "Wyczyść zapis",
             clearCaptureQuestion: "Wyczyścić przechwycone dane?",
-            removesRecordedRequestsTracesAndLogsFor: "Usuwa zapisane żądania, ślady i logi dla tego checkoutu.",
+            removesRecordedRequestsTracesAndLogsFor: "Usuwa zapisane żądania, ślady i logi z wybranego źródła.",
             changeCapture: "Zmień przechwytywanie",
             turnOnCaptureQuestion: "Włączyć przechwytywanie?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Zapisuje trasę, czas, zapytania do bazy danych i logi każdego żądania na tej Maszynie. Jednorazowo uruchamia ponownie serwery deweloperskie tego checkoutu.",

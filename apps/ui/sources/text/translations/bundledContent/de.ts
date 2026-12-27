@@ -837,7 +837,7 @@ export const bundledContentDe = {
             listCapturedEndpoints: "Erfasste Endpunkte auflisten",
             clearCapture: "Erfassung leeren",
             clearCaptureQuestion: "Erfasste Daten löschen?",
-            removesRecordedRequestsTracesAndLogsFor: "Entfernt die aufgezeichneten Anfragen, Traces und Logs für diesen Checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Entfernt die aufgezeichneten Anfragen, Traces und Logs aus der ausgewählten Quelle.",
             changeCapture: "Erfassung ändern",
             turnOnCaptureQuestion: "Erfassung einschalten?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Zeichnet auf diesem Rechner für jede Anfrage Route, Dauer, Datenbankabfragen und Logs auf. Startet die Entwicklungsserver dieses Checkouts einmal neu.",

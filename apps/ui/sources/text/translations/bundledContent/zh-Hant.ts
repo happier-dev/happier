@@ -837,7 +837,7 @@ export const bundledContentZhHant = {
             listCapturedEndpoints: "列出擷取的端點",
             clearCapture: "清除擷取記錄",
             clearCaptureQuestion: "清除擷取內容？",
-            removesRecordedRequestsTracesAndLogsFor: "移除此簽出所記錄的要求、追蹤和記錄。",
+            removesRecordedRequestsTracesAndLogsFor: "移除所選來源中記錄的請求、追蹤和日誌。",
             changeCapture: "變更擷取設定",
             turnOnCaptureQuestion: "開啟擷取？",
             recordsEachRequestsRouteTimeDatabaseQueries: "在這台機器上記錄每個要求的路由、時間、資料庫查詢和記錄。會將此簽出的開發伺服器重新啟動一次。",

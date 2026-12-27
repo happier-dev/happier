@@ -837,7 +837,7 @@ export const bundledContentRu = {
             listCapturedEndpoints: "Показать записанные конечные точки",
             clearCapture: "Очистить запись",
             clearCaptureQuestion: "Очистить записанные данные?",
-            removesRecordedRequestsTracesAndLogsFor: "Удаляет записанные запросы, трассировки и журналы для этого checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Удаляет записанные запросы, трассировки и журналы из выбранного источника.",
             changeCapture: "Изменить запись",
             turnOnCaptureQuestion: "Включить запись?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Записывает маршрут, время, запросы к базе данных и журналы каждого запроса на этой машине. Один раз перезапускает dev-серверы этого checkout.",

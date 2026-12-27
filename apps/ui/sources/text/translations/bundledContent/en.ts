@@ -841,7 +841,7 @@ export const bundledContentEn = {
             listCapturedEndpoints: "List captured endpoints",
             clearCapture: "Clear capture",
             clearCaptureQuestion: "Clear capture?",
-            removesRecordedRequestsTracesAndLogsFor: "Removes recorded requests, traces and logs for this checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Removes recorded requests, traces and logs from the selected source.",
             changeCapture: "Change capture",
             turnOnCaptureQuestion: "Turn on capture?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Records each request’s route, time, database queries and logs on this Machine. Restarts this checkout’s dev servers once.",

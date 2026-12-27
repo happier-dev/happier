@@ -837,7 +837,7 @@ export const bundledContentCa = {
             listCapturedEndpoints: "Llista els punts d’accés capturats",
             clearCapture: "Esborra la captura",
             clearCaptureQuestion: "Vols esborrar la captura?",
-            removesRecordedRequestsTracesAndLogsFor: "Elimina les sol·licituds, els traços i els registres desats d’aquest checkout.",
+            removesRecordedRequestsTracesAndLogsFor: "Elimina les sol·licituds, les traces i els registres desats de la font seleccionada.",
             changeCapture: "Canvia la captura",
             turnOnCaptureQuestion: "Vols activar la captura?",
             recordsEachRequestsRouteTimeDatabaseQueries: "Registra en aquesta màquina la ruta, l’hora, les consultes a la base de dades i els registres de cada sol·licitud. Reinicia una vegada els servidors de desenvolupament d’aquest checkout.",

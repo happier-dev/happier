@@ -837,7 +837,7 @@ export const bundledContentJa = {
             listCapturedEndpoints: "キャプチャしたエンドポイントを一覧表示",
             clearCapture: "キャプチャを消去",
             clearCaptureQuestion: "キャプチャを消去しますか？",
-            removesRecordedRequestsTracesAndLogsFor: "このチェックアウトについて記録されたリクエスト、トレース、ログを削除します。",
+            removesRecordedRequestsTracesAndLogsFor: "選択したソースに記録されたリクエスト、トレース、ログを削除します。",
             changeCapture: "キャプチャを変更",
             turnOnCaptureQuestion: "キャプチャをオンにしますか？",
             recordsEachRequestsRouteTimeDatabaseQueries: "このマシン上で、各リクエストのルート、時間、データベースクエリ、ログを記録します。このチェックアウトの開発サーバーを1回再起動します。",

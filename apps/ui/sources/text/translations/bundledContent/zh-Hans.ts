@@ -837,7 +837,7 @@ export const bundledContentZhHans = {
             listCapturedEndpoints: "列出捕获的端点",
             clearCapture: "清除捕获记录",
             clearCaptureQuestion: "清除捕获内容？",
-            removesRecordedRequestsTracesAndLogsFor: "移除此检出所记录的请求、追踪和日志。",
+            removesRecordedRequestsTracesAndLogsFor: "移除所选来源中记录的请求、追踪和日志。",
             changeCapture: "更改捕获设置",
             turnOnCaptureQuestion: "开启捕获？",
             recordsEachRequestsRouteTimeDatabaseQueries: "在这台机器上记录每个请求的路由、时间、数据库查询和日志。会将此检出的开发服务器重启一次。",
