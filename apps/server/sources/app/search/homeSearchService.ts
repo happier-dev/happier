@@ -14,6 +14,18 @@ export function markHomeSearchQueryValidated(query: MemorySearchQueryV1): void {
     validatedRouteQueries.add(query);
 }
 
+/** The Sessions this query can return, out of those its reader may see. */
+export function selectSearchableSessions(
+    query: Pick<MemorySearchQueryV1, 'scope' | 'eligibleSessionIds'>,
+    sessions: readonly SessionTranscriptPublicationConstraint[],
+): readonly SessionTranscriptPublicationConstraint[] {
+    const scopedId = query.scope.type === 'session' ? query.scope.sessionId : undefined;
+    const eligibleIds = query.eligibleSessionIds && new Set(query.eligibleSessionIds);
+    if (scopedId === undefined && !eligibleIds) return sessions;
+    return sessions.filter(({ sessionId }) => (scopedId === undefined || sessionId === scopedId)
+        && (!eligibleIds || eligibleIds.has(sessionId)));
+}
+
 export type HomeSearchService = Readonly<{
     capability(): ReturnType<typeof resolveHomeSearchCapability>;
     search(query: MemorySearchQueryV1, context?: HomeSearchRequestContext): MemorySearchResultV1;
@@ -77,48 +89,17 @@ export function createHomeSearchService(params: Readonly<{
             const db = params.db;
             const scope = data.scope;
             try {
-                let searchableConstraints: readonly SessionTranscriptPublicationConstraint[] | undefined;
-                if (scope.type === 'session') {
-                    if (data.eligibleSessionIds !== undefined && !data.eligibleSessionIds.includes(scope.sessionId)) {
-                        return { v: 1, ok: true, hits: [] };
-                    }
-                    if (context?.visibleSessions) {
-                        const matched: SessionTranscriptPublicationConstraint[] = [];
-                        for (let i = 0; i < context.visibleSessions.length; i += 1) {
-                            const constraint = context.visibleSessions[i]!;
-                            if (constraint.sessionId === scope.sessionId) matched.push(constraint);
-                        }
-                        if (matched.length === 0) {
-                            return { v: 1, ok: true, hits: [] };
-                        }
-                        searchableConstraints = matched;
-                    }
-                } else if (context?.visibleSessions) {
-                    if (data.eligibleSessionIds === undefined) {
-                        searchableConstraints = context.visibleSessions;
-                    } else {
-                        const eligibleSessionIdSet = new Set(data.eligibleSessionIds);
-                        const filtered: SessionTranscriptPublicationConstraint[] = [];
-                        for (let i = 0; i < context.visibleSessions.length; i += 1) {
-                            const constraint = context.visibleSessions[i]!;
-                            if (eligibleSessionIdSet.has(constraint.sessionId)) filtered.push(constraint);
-                        }
-                        searchableConstraints = filtered;
-                    }
-                } else if (data.eligibleSessionIds !== undefined) {
-                    const eligibleSessionIdSet = new Set(data.eligibleSessionIds);
-                    const constraints: SessionTranscriptPublicationConstraint[] = [];
-                    for (const sessionId of eligibleSessionIdSet) {
-                        constraints.push({ sessionId, maximumSeq: null });
-                    }
-                    searchableConstraints = constraints;
-                }
+                const candidates = context?.visibleSessions
+                    ?? data.eligibleSessionIds?.map(sessionId => ({ sessionId, maximumSeq: null }));
+                const searchableConstraints = candidates && selectSearchableSessions(data, candidates);
                 const hits = db.search({
                     query: data.query,
                     sessionId: searchableConstraints === undefined && scope.type === 'session'
                         ? scope.sessionId
                         : undefined,
                     sessionConstraints: searchableConstraints,
+                    createdAfterMs: data.createdAfterMs,
+                    createdBeforeMs: data.createdBeforeMs,
                     maxResults: data.maxResults,
                 });
                 const minScore = data.minScore ?? 0;

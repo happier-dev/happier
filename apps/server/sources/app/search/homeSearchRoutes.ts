@@ -5,7 +5,7 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
 import type { HomeSearchCapability } from './homeSearchCapability';
-import { markHomeSearchQueryValidated, type HomeSearchRequestContext } from './homeSearchService';
+import { markHomeSearchQueryValidated, selectSearchableSessions, type HomeSearchRequestContext } from './homeSearchService';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 
@@ -40,11 +40,11 @@ export function registerHomeSearchRoutes(app: Fastify, params: Readonly<{
         if (!capability.enabled && capability.reason !== 'indexing') {
             return reply.send(params.service.search(request.body));
         }
-        const visibleSessions = await params.resolveVisibleSessions(
+        const visibleSessions = selectSearchableSessions(request.body, await params.resolveVisibleSessions(
             request.userId,
             readSessionAccessAuthenticationFromRequest(request),
             request.body.scope,
-        );
+        ));
         await params.service.prepare(visibleSessions.map(session => session.sessionId));
         return reply.send(params.service.search(request.body, { visibleSessions }));
     });
