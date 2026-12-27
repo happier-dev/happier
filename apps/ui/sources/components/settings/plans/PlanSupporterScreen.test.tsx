@@ -1661,11 +1661,11 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it('opens on how the person pays, and changes the period of their plan through the billed change, without a thank-you', async () => {
+    it.each([{ renews: true }, { renews: false }])('opens on how the person pays, and changes the period of their plan (renews: $renews) through the billed change, without a thank-you', async ({ renews }) => {
         const changeRequests: unknown[] = [];
         const cleanup = await bindPlanCheckout(() => ({
             ...freeOnCloud([yearlyPlus]),
-            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12), renews: true, graceEndsAt: null, overdue: false, interval: 'month' },
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 11, 12), renews, graceEndsAt: null, overdue: false, interval: 'month' },
         }), changeRequests);
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
@@ -1674,7 +1674,7 @@ describe('PlanSupporterScreen', () => {
             const before = modal.show!.mock.calls.length;
             await screen.pressByTestIdAsync('plan-ladder-switch-interval');
             const sheet = sheetSince(before);
-            expect(sheet).toMatchObject({ interval: 'year', billedInterval: 'month' });
+            expect(sheet).toMatchObject({ interval: 'year', billedInterval: 'month', ending: !renews });
             const opened = modal.show!.mock.calls.length;
             let result: unknown;
             await act(async () => { result = await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });

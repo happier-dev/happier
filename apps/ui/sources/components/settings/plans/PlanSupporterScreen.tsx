@@ -705,7 +705,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         busyPlanId={busyPlanId}
                         interval={interval}
                         billing={planBilling}
-                        onSwitchInterval={changeSubscription && data.plan?.renews ? switchInterval : null}
+                        onSwitchInterval={changeSubscription ? switchInterval : null}
                         onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
                         onMovePlan={managesEffectivePlan ? () => void manage() : null}
                         resubscribe={endedColumn ? {
