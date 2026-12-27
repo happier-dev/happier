@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readVoiceHostText, type VoiceHostTextNow } from '@/voice/session/types';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1095,6 +1095,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         { seen: 'an ordinary new page that did not take it', words: 'Something is not right, try later', posts: 1, respond() {
             draft.site.respond = () => {
                 Reflect.deleteProperty(globalThis, 'happierReviewedForm'); // Another document starts without it.
+                // The browser knows how the site answered with the new page; jsdom loads no page.
+                const read = vi.spyOn(performance, 'getEntriesByType').mockReturnValue([{ responseStatus: 200 } as PerformanceNavigationTiming]);
+                onTestFinished(() => read.mockRestore());
                 document.body.innerHTML = '<h1>Something is not right, try later</h1>';
             };
         } },
