@@ -16,6 +16,7 @@ export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActio
   requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => SOCIAL_SCHEDULED_POST_ACTION_IDS_V1.map(id => {
   const read = id === SOCIAL_SCHEDULED_POST_ACTION_V1.get || id === SOCIAL_SCHEDULED_POST_ACTION_V1.list;
+  const mountedHostedUiDirect = id === SOCIAL_SCHEDULED_POST_ACTION_V1.put || id === SOCIAL_SCHEDULED_POST_ACTION_V1.delete;
   return {
     id,
     title: copy[id][0],
@@ -26,7 +27,7 @@ export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActio
     requiredAuthority: 'account_automation' as const,
     executionPlacement: 'account' as const,
     approval: { result: 'required' as const },
-    approvalPolicy: { uiConfirmation: 'direct' as const },
+    approvalPolicy: { uiConfirmation: 'direct' as const, ...(mountedHostedUiDirect ? { mountedHostedUiDirect } : {}) },
     placements: [],
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
     ...(read ? { serverTransport: SOCIAL_SCHEDULED_POST_METADATA_TRANSPORT_V1[id] } : {}),

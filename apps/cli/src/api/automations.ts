@@ -1,5 +1,7 @@
 
 import axios from '@/api/client/credentialAxios';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
   type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
@@ -153,6 +155,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
+  mountedHostedUiEffect?: true;
   /** Not the person themselves: the Home must not take this for their press. A signed request says so on its own. */
   authorityCeiling?: 'account_automation';
   signal?: AbortSignal;
@@ -165,15 +168,19 @@ export async function runAutomationNowReceipt(params: Readonly<{
   };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;
-  if ((params.requiresRequesterCustody && !root) || root && (root.actionId !== 'workflow.trigger.run_now'
-    || (root.automationId !== undefined && root.automationId !== params.automationId)
-    || root.idempotencyKey !== (params.idempotencyKey ?? undefined)
-    || root.scheduledSocialPostId !== params.scheduledSocialPostId
-    || !requester || requester.accountId !== root.accountId)) {
+  // The host stamp admits this child. Home checks the saved Social target under the requester's Account.
+  const mountedCloudSocialChild = params.mountedHostedUiEffect === true && root?.actionId === ACTION_INVOKE_ACTION_ID_V1
+    && scheduledSocialPostId !== undefined && privateProvisionPress === undefined;
+  if ((params.requiresRequesterCustody && !root) || root && (
+    !requester || requester.accountId !== root.accountId || !mountedCloudSocialChild && (
+      root.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+      || (root.automationId !== undefined && root.automationId !== params.automationId)
+      || root.idempotencyKey !== (params.idempotencyKey ?? undefined)
+      || root.scheduledSocialPostId !== scheduledSocialPostId))) {
     throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
   }
   const headers = root && requester ? await requester.createRequestHeaders({
-    effectActionId: root.actionId, method: 'POST', path, ...(body ? { body } : {}), ...(params.signal ? { signal: params.signal } : {}),
+    effectActionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, method: 'POST', path, ...(body ? { body } : {}), ...(params.signal ? { signal: params.signal } : {}),
   }) : { Authorization: `Bearer ${params.token}`,
     ...(params.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: params.authorityCeiling } : {}),
     ...(params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}) };
@@ -183,7 +190,11 @@ export async function runAutomationNowReceipt(params: Readonly<{
     body,
     {
       // Axios POST otherwise invents a form content type for a bodyless request.
-      headers: { ...headers, 'Content-Type': body ? 'application/json' : false },
+      headers: {
+        ...headers,
+        ...(mountedCloudSocialChild && params.idempotencyKey ? { 'Idempotency-Key': params.idempotencyKey } : {}),
+        'Content-Type': body ? 'application/json' : false,
+      },
       ...(params.signal ? { signal: params.signal } : {}),
       timeout: AUTOMATION_HTTP_TIMEOUT_MS,
       validateStatus: () => true,

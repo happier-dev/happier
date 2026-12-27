@@ -262,6 +262,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
       runNow: (automationId, options, caller) => onServer(() => runAutomationNowReceipt({ token, automationId, ...options,
         ...(caller?.externalActionExecutionAuthorization ? { authorization: caller.externalActionExecutionAuthorization } : {}),
         ...(caller?.externalActionCredential ? { requiresRequesterCustody: true } : {}),
+        ...(caller?.mountedHostedUiEffect ? { mountedHostedUiEffect: true } : {}),
         ...(resolveHostStampedAuthority(caller ?? {}) === 'present_user' ? {} : { authorityCeiling: 'account_automation' as const }),
         ...(caller?.signal ? { signal: caller.signal } : {}),
       })),
