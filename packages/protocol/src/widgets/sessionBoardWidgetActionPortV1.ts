@@ -167,15 +167,17 @@ export function createSessionBoardWidgetActionPortV1(
       if (item.source.kind !== 'widget') return fail('widget_instance_not_found');
       const instance = item.source.instance;
       if (intent.kind === 'remove') {
-        if (!board.layout) return fail('widget_placement_required');
+        if (!board.layout && (item.destination !== 'transcript' || intent.boardRevisions)) return fail('widget_placement_required');
         if (intent.expectedInstance && !sameStrictJsonValue(instance, intent.expectedInstance)) return fail('widget_instance_changed');
         if (intent.expectedPresentation && !intent.boardRevisions) {
           const current = capture(board, instanceId);
           if ('ok' in current) return current;
           if (!sameStrictJsonValue(current.expectedPresentation, intent.expectedPresentation)) return fail('widget_placement_changed');
         }
+        const expectedLayoutRevision = intent.boardRevisions?.layoutRevision ?? board.layout?.revision;
         return await call('session.board.item.remove', { sessionId, itemId: existing!.itemId,
-          expectedItemRevision: intent.boardRevisions?.itemRevision ?? existing!.revision, expectedLayoutRevision: intent.boardRevisions?.layoutRevision ?? board.layout.revision }, null);
+          expectedItemRevision: intent.boardRevisions?.itemRevision ?? existing!.revision,
+          ...(expectedLayoutRevision === undefined ? {} : { expectedLayoutRevision }) }, null);
       }
       if (intent.kind === 'rename' || intent.kind === 'inputs' || intent.kind === 'inputs_reset' || intent.kind === 'network') {
         const updated = editSessionBoardWidgetItemV1(item, intent.kind === 'inputs' || intent.kind === 'inputs_reset'

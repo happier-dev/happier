@@ -31,6 +31,34 @@ describe('configured widget Session Board transport', () => {
       { surface: 'ui_button' })).toMatchObject({ ok: true, result: { instance: { ...instance, networkOverride: { network: 'none' } } } });
     expect(saved.source).toEqual({ kind: 'widget', instance: { ...instance, networkOverride: { network: 'none' } } });
   });
+  it.each(['transcript', 'placed'] as const)('lists, removes and rereads a %s widget through the generic Actions', async (destination) => {
+    const placed = destination === 'placed';
+    let saved: SessionSurfaceItemV1 | null = placed ? item : { ...item, destination: 'transcript' };
+    let layout: typeof inventory.layout | { revision: string; document: SessionBoardLayoutV1 } = placed
+      ? { revision, document: { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'compact' }] }] } }
+      : null;
+    const action: NonNullable<ActionExecutorDeps['sessionBoardAction']> = async ({ actionId, input }) => {
+      if (actionId === 'session.board.get') return { ...inventory, layout, items: saved ? [{ itemId: 'copy', revision,
+        title: 'Copy', sourceKind: 'widget', ...(input && typeof input === 'object' && 'itemIds' in input ? { item: saved } : {}) }] : [] };
+      expect(actionId).toBe('session.board.item.remove');
+      const request = SessionBoardItemRemoveInputV1Schema.parse(input);
+      expect(request).toEqual({ sessionId: 'shared', itemId: 'copy', expectedItemRevision: revision,
+        ...(placed ? { expectedLayoutRevision: revision } : {}) });
+      saved = null;
+      if (layout) layout = { ...layout, document: { ...layout.document, tabs: layout.document.tabs.map(tab => ({ ...tab, items: [] })) } };
+      return { v: 1, serverId: 'home', sessionId: 'shared', destination: null, result: {
+        operation: 'remove_item', itemId: 'copy', outcome: 'removed', ...(placed ? { layoutRevision: revision } : {}),
+      } };
+    };
+    const executor = createActionExecutor({ sessionBoardAction: action,
+      widgetAccountScope: () => ({ serverId: surface.serverId, accountId: surface.accountId }) });
+    const context = { surface: 'mcp', bypassApprovals: true } as const;
+    const list = () => executor.execute('widgets.item.list', { surface }, context);
+    expect(await list()).toMatchObject({ ok: true, result: { instances: [{ instance }] } });
+    expect(await executor.execute('widgets.item.remove', { ref: { surface, instanceId: instance.id } }, context))
+      .toMatchObject({ ok: true, result: { instance: null } });
+    expect(await list()).toMatchObject({ ok: true, result: { instances: [] } });
+  });
   it.each([
     { width: 'compact' as const, height: { mode: 'fixed' as const, size: 'tall' as const } },
     { width: 'wide' as const, height: { mode: 'auto' as const, fallback: 'regular' as const } },
