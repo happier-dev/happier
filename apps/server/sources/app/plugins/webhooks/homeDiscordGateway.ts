@@ -108,7 +108,8 @@ export function startHomeDiscordGateway(params: Readonly<{
                 },
             });
             if (signal.aborted || outcome.kind === 'stopped') return;
-            const reason = outcome.kind === 'notReady' ? outcome.failure.reason : outcome.kind;
+            const reason = outcome.kind === 'notReady' ? outcome.failure.reason
+                : outcome.kind === 'terminal' ? outcome.reason : outcome.kind;
             log({ module: 'webhooks', reason }, 'Home Discord Gateway unavailable');
             if (outcome.kind === 'terminal' || outcome.kind === 'messageContentIntentRecoveryRequired'
                 || (outcome.kind === 'notReady' && outcome.failure.reason !== 'network' && outcome.failure.reason !== 'rateLimited')) return;
