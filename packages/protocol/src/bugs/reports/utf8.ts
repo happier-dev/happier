@@ -116,11 +116,13 @@ export function trimUtf8TextHeadToMaxBytes(input: string, maxBytes: number): str
       : utf8ByteLength,
   );
 
-  // A prefix must never end on the lead half of a surrogate pair: that half is
-  // not a character on its own and encodes to the same replacement sequence a
-  // mid-codepoint byte cut produces.
-  const safeEnd = end > 0 && isLeadSurrogate(normalized.charCodeAt(end - 1)) ? end - 1 : end;
-  return safeEnd >= normalized.length ? normalized : normalized.slice(0, safeEnd);
+  return sliceUtf16Prefix(normalized, end);
+}
+
+/** Slice at a UTF-16 index without retaining half of a surrogate pair. */
+export function sliceUtf16Prefix(input: string, end: number): string {
+  const safeEnd = end > 0 && isLeadSurrogate(input.charCodeAt(end - 1)) ? end - 1 : end;
+  return safeEnd >= input.length ? input : input.slice(0, safeEnd);
 }
 
 function resolveLongestPrefixLengthWithinByteBudget(

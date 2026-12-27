@@ -8,6 +8,7 @@ import {
   type BugReportSeverity,
 } from './types.js';
 import { resolveBugReportIssueTargetWithDefaults } from './issueTarget.js';
+import { sliceUtf16Prefix } from './utf8.js';
 
 export function normalizeBugReportReproductionSteps(raw: string | string[]): string[] {
   const inputLines = Array.isArray(raw)
@@ -102,7 +103,7 @@ export function buildBugReportFallbackIssueUrl(input: {
   });
   const issuePath = `https://github.com/${issueTarget.owner}/${issueTarget.repo}/issues/new`;
   const encode = (value: string) => encodeURIComponent(value).replace(/%20/g, '%20');
-  const normalizedTitle = (input.title.trim() || 'Bug report').slice(0, 200);
+  const normalizedTitle = sliceUtf16Prefix(input.title.trim() || 'Bug report', 200);
 
   const buildUrlWithBody = (body: string): string => {
     const query = [
@@ -123,7 +124,7 @@ export function buildBugReportFallbackIssueUrl(input: {
 
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const nextBody = `${body.slice(0, mid)}${suffix}`;
+    const nextBody = `${sliceUtf16Prefix(body, mid)}${suffix}`;
     const nextUrl = buildUrlWithBody(nextBody);
     if (nextUrl.length <= BUG_REPORT_FALLBACK_ISSUE_URL_MAX_LENGTH) {
       bestBody = nextBody;
