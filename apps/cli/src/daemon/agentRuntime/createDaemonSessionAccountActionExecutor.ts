@@ -70,6 +70,7 @@ import { prepareDocEditProposalInputV1 } from '@happier-dev/protocol/actions/exe
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { HttpStatusError } from '@/api/client/httpStatusError';
 import { bindScmActionToSessionWorkspace } from '@/scm/actions/placement';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
@@ -315,7 +316,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           }
           return !authority.signal?.aborted && await authority.isCurrent() ? null : 'runtime_authority_unavailable';
         }, authority.signal);
-      } catch {
+      } catch (error) {
+        if (error instanceof HttpStatusError && 'code' in error && typeof error.code === 'string') throw error;
         return 'session_owner_read_failed';
       }
     });
