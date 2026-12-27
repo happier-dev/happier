@@ -824,7 +824,10 @@ Store Updates binds that Action and its installed inventory to the Store's selec
 Machine through the shared Store Machine owner. Browser extension observations
 keep their Machine, profile and extension identity. Current browser extensions
 remain visible with their installed version and do not contribute to the update
-badge; source failures remain typed, per-item unchecked results.
+badge; source failures remain typed, per-item unchecked results. When the
+Machine refuses a check, the host keeps completed Account theme observations
+in the Action failure’s `details.partialUpdateCheck` and reports the Machine’s
+original error code.
 The Store's passive column/phone count projects the same held Updates review
 entries only after a complete check and complete inventory coverage. Before a
 check or after an unchecked/failed result, the count is unknown. Its transient

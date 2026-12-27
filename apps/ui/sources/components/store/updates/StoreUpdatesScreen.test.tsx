@@ -38,7 +38,7 @@ afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); }
 
 it.each([false, true])('keeps theme updates visible when the computer refuses: %s', async (refused) => {
     const themeCount = refused ? 1 : 200;
-    const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_theme_updates',
+    const home = await account.restore({ currentAccount: true, serverIdentityId: refused ? 'srv_store_theme_partial_updates' : 'srv_store_theme_updates',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
         } })] });
@@ -106,7 +106,9 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
     console.info('[theme-window-cost] Store updates', { source: rows.length, mounted: mounted.length });
     if (refused) {
         expect(mounted).toHaveLength(1);
-        expect(screen.findByTestId('store.updates.checkFailed')?.props.diagnosticCode).toBe('machine_unavailable');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        expect(screen.tree.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.updates.checkFailed')
+            ?.props.diagnosticCode).toBe('machine_unavailable');
     } else {
         expect(mounted.length).toBeLessThan(themeCount);
     }

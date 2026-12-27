@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { checkRegistryUpstreamV1, compareRegistryContentRefV1, registryUpstreamEqualV1, RegistryUpdateCheckResultV1Schema } from './registryUpdatesV1.js';
@@ -680,6 +681,19 @@ describe.each([false, true])('two kinds published under one id (reversed=%s)', r
       readThemeUpdateItems: async () => [{ key: 'theme', provenance: provenance('2') }] });
     expect(await host.execute('registries.updates.check', { kind: 'theme' })).toMatchObject({ results: [
       { kind: 'theme', key: 'theme', upstream: { state: 'current', latest: { version: '2' } } }] });
+  });
+  it('returns completed theme observations with the original computer refusal', async () => {
+    const host = createRegistryHostV1({ host: 'web', http, readSources: async () => [catalogSource],
+      updates: async () => { throw createActionExecuteFailureError({
+        ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check',
+      }); },
+      readThemeUpdateItems: async () => [{ key: 'theme', provenance: provenance('1') }] });
+    await expect(host.execute('registries.updates.check', {})).rejects.toMatchObject({
+      errorCode: 'machine_unavailable',
+      details: { partialUpdateCheck: { results: [
+        { kind: 'theme', key: 'theme', upstream: { state: 'update_available', latest: { version: '2' } } },
+      ] } },
+    });
   });
   it('compares a Skill and an Agent of one check each with its own kind', async () => {
     const tracker = (kind: 'skill' | 'agent', version: string): RegistryUpdateTrackerV1 => ({ kind,

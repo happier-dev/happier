@@ -1,3 +1,5 @@
+import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import type { RegistryThemeAcquisitionV1 } from './registryThemeV1.js';
 import { checkRegistryCopyUpdateV1, checkRegistryUpstreamV1 } from './registryUpdatesV1.js';
@@ -791,9 +793,20 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           if (args.kind === 'theme') output = await checkThemes();
           else {
             if (!deps.updates) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
-            const [other, themes] = await Promise.all([deps.updates(args), checkThemes()]);
-            output = { checkedAt: Math.min(other.checkedAt, themes.checkedAt),
-              results: [...other.results.filter(item => item.kind !== 'theme'), ...themes.results] };
+            const [other, themes] = await Promise.allSettled([deps.updates(args), checkThemes()]);
+            if (other.status === 'rejected') {
+              deps.signal?.throwIfAborted();
+              if (themes.status === 'fulfilled' && themes.value.results.length > 0) {
+                const failure = normalizeActionExecutorThrownError(other.reason);
+                throw createActionExecuteFailureError({ ...failure, ok: false,
+                  details: { ...readRecord(failure.details), partialUpdateCheck: themes.value },
+                });
+              }
+              throw other.reason;
+            }
+            if (themes.status === 'rejected') throw themes.reason;
+            output = { checkedAt: Math.min(other.value.checkedAt, themes.value.checkedAt),
+              results: [...other.value.results.filter(item => item.kind !== 'theme'), ...themes.value.results] };
           }
           break;
         }

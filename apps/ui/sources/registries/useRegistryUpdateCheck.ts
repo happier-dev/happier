@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistryUpdateCheckResultV1, type RegistryKindV1, type RegistryAppUpdateDemandV1 } from '@happier-dev/protocol/registries';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -53,16 +54,18 @@ export function useRegistryUpdateCheck(input: Readonly<{
             const result = await execute('registries.updates.check', kind === 'app' ? { kind, environments }
                 : { ...(kind ? { kind } : {}), ...(keys ? { keys } : {}) });
             if (!current()) return;
-            const parsed = result.ok ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(result.result) : null;
+            const output = result.ok ? result.result : readRecord(result.details).partialUpdateCheck;
+            const parsed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(output);
             setState(previous => {
                 const before = previous.key === requestKey ? previous.check : EMPTY_CHECK;
-                if (!parsed?.success) return { key: requestKey, check: { ...before, checking: false, failed: true,
+                if (!parsed.success) return { key: requestKey, check: { ...before, checking: false, failed: true,
                     code: result.ok ? 'invalid_action_output' : result.errorCode ?? result.error } };
                 const failures = parsed.data.results.flatMap(item => item.upstream.state === 'unchecked' ? [item.upstream.reason.state] : []);
+                const failed = !result.ok || failures.length > 0;
                 return { key: requestKey, check: { checking: false,
                     attemptedAt: parsed.data.checkedAt,
-                    checkedAt: failures.length ? before.checkedAt : parsed.data.checkedAt,
-                    failed: failures.length > 0, code: failures.length ? [...new Set(failures)].join(',') : null,
+                    checkedAt: failed ? before.checkedAt : parsed.data.checkedAt,
+                    failed, code: !result.ok ? result.errorCode ?? result.error : failures.length ? [...new Set(failures)].join(',') : null,
                     results: parsed.data.results, ...(basis ? { basis } : {}) } };
             });
             retry();
