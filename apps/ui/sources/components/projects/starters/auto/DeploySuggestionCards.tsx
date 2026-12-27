@@ -15,10 +15,11 @@ import { DeploymentTargetPlans, declaredPlanLine } from '@/components/projects/d
 import { useDeploymentPlatformTargets } from '@/components/projects/deployments/DeploymentPlatformTargetSheet';
 import type { DeploymentPlatformTarget } from '@/components/projects/deployments/platformTargetLink';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 
-/** One labelled fact on a suggestion card (lab autoRecs): what it starts from, where it runs, its data. */
+/** One labelled fact on a suggestion card (lab autoRecs): what it starts from, where it runs, its data, where its code lives. */
 export type NewAppAutoFact = Readonly<{
-  key: 'startsFrom' | 'runsOn' | 'data';
+  key: 'startsFrom' | 'runsOn' | 'data' | 'codeLivesOn';
   value: string;
   /** The identity drawn before the value (a starter's glyph, a platform's mark). */
   mark?: React.ReactNode;
@@ -96,6 +97,11 @@ export function presentDeploySuggestionCard(
       : data.kind === 'catalogApp'
         ? catalog.apps.find((item) => item.id === data.appId)?.title
         : undefined;
+  // A new app's code needs a repository; a ready-made app has none. This is the host the next step starts with.
+  const forge = source.kind === 'catalogApp' ? undefined
+    : catalog.forges.find((item) => item.providerKind === recommendation.repositoryProviderKind)
+      ?? catalog.forges.find((item) => item.providerKind === DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1)
+      ?? catalog.forges[0];
   const facts: NewAppAutoFact[] = [
     ...(sourceTitle
       ? [
@@ -108,6 +114,7 @@ export function presentDeploySuggestionCard(
       : []),
     ...(target ? [{ key: 'runsOn' as const, value: target, ...(ownMachine && machineMark ? { mark: machineMark } : {}) }] : []),
     ...(dataTitle ? [{ key: 'data' as const, value: dataTitle }] : []),
+    ...(forge ? [{ key: 'codeLivesOn' as const, value: forge.title }] : []),
   ];
   return {
     id: deploySuggestionCardId(index),
@@ -216,13 +223,16 @@ const FACT_LABEL_KEY = {
   startsFrom: 'newApp.auto.factStartsFrom',
   runsOn: 'newApp.auto.factRunsOn',
   data: 'newApp.auto.factData',
+  codeLivesOn: 'newApp.codeLivesOn',
 } as const;
 
-/** The card's target and the plans its floor shows, in the words drawn there, for the card's accessible name (U11 QA). */
+/** The card's target, code host and the plans its floor shows, in the words drawn there, for the card's accessible name (U11 QA). */
 function cardFactsLabel(card: NewAppAutoCard): string {
   const target = card.facts.find((fact) => fact.key === 'runsOn');
+  const code = card.facts.find((fact) => fact.key === 'codeLivesOn');
   return [
     target ? `${t(FACT_LABEL_KEY.runsOn)} ${target.value}` : null,
+    code ? `${t(FACT_LABEL_KEY.codeLivesOn)} ${code.value}` : null,
     card.connect ? t('projects.deployments.platformLink.connectTitle', { platform: card.connect }) : null,
     ...(card.plans?.plans.map(declaredPlanLine) ?? []),
   ].filter(Boolean).join(', ');

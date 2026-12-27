@@ -130,6 +130,27 @@ describe('a suggestion card’s data (PLAN Facts: stores are managed database ta
   });
 });
 
+describe('a suggestion card’s code host', () => {
+  const codeOn = (source: DeploySuggestionRecommendationV1['source']) => presentDeploySuggestionCard(
+    { ...site, source, targetId: 'own' }, DeploySuggestionCatalogV1Schema.parse({ ...catalog,
+      apps: [{ id: 'linkding', title: 'Linkding' }] }), 0, null, () => null).facts.find((fact) => fact.key === 'codeLivesOn');
+  it('says where the code of a new app will live, also on the own server', async () => {
+    expect(codeOn({ kind: 'scratch' })).toEqual({ key: 'codeLivesOn', value: 'GitHub' });
+    expect(codeOn({ kind: 'starter', starterId: 'static' })).toEqual({ key: 'codeLivesOn', value: 'GitHub' });
+    const screen = await renderScreen(
+      <DeploySuggestionCardTiles cards={[presentDeploySuggestionCard({ ...site, targetId: 'own' }, catalog, 0, null, () => null)]}
+        value="suggestion-0" onChange={() => {}} phone={false} testIdPrefix="card" />,
+    );
+    try {
+      expect(screen.getTextContent()).toContain('Code lives on');
+      expect(screen.findByTestId('card:suggestion-0')?.props.accessibilityLabel).toContain('Code lives on GitHub');
+    } finally { await screen.unmount(); }
+  });
+  it('says nothing of it for a ready-made app', () => {
+    expect(codeOn({ kind: 'catalogApp', appId: 'linkding' })).toBeUndefined();
+  });
+});
+
 describe('a suggestion card on your own server (DESIGN-ACCEPT-4 K3)', () => {
   const machine = (machineId: string, label: string | undefined, online = true) =>
     ({ machineId, label, online, homeDir: '/home/me', readiness: 'ready' as const });
