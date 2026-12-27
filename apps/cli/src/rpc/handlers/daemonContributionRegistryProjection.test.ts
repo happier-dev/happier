@@ -3862,10 +3862,10 @@ describe('daemon contribution registry projection rpc handler', () => {
         let configured = false;
         let revision = 'secret-r1:missing';
         const daemonSecretPort = Object.freeze({
-            status: vi.fn(async () => Object.freeze({
-                state: configured ? 'configured' as const : 'missing' as const,
-                revision,
-            })),
+            status: vi.fn(async () => {
+                if (revision !== 'secret-r1:missing') throw new Error('Status unavailable after mutation');
+                return Object.freeze({ state: 'missing' as const, revision });
+            }),
             set: vi.fn(async () => {
                 configured = true;
                 revision = 'secret-r1:configured';
@@ -3935,12 +3935,15 @@ describe('daemon contribution registry projection rpc handler', () => {
             canonicalOrigin: 'https://api.example.test',
         })).resolves.toMatchObject({ state: 'missing', revision: 'secret-r1:missing' });
 
-        const setResult = await setHandler?.({
+        const target = {
             serverIdentityId: 'srv_settings_fixture',
             machineId: 'machine-1',
             pluginId: 'acme.attached-service',
             secretId: 'password',
             canonicalOrigin: 'https://api.example.test',
+        };
+        const setResult = await setHandler?.({
+            ...target,
             value: 'must-not-return-over-the-secret-rpc',
             expectedRevision: 'secret-r1:missing',
         });
@@ -3951,6 +3954,12 @@ describe('daemon contribution registry projection rpc handler', () => {
             canonicalOrigin: 'https://api.example.test',
             expectedRevision: 'secret-r1:missing',
         }));
+        const deleteHandler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_SECRET_DELETE);
+        expect(deleteHandler).toEqual(expect.any(Function));
+        await expect(deleteHandler?.({ ...target, expectedRevision: 'secret-r1:configured' }))
+            .resolves.toMatchObject({ state: 'missing', revision: 'secret-r1:missing-after-delete' });
+        expect(configured).toBe(false);
+        expect(daemonSecretPort.status).toHaveBeenCalledTimes(1);
         expect(createPluginSettingsService).not.toHaveBeenCalled();
         expect(createPluginSecretsService).not.toHaveBeenCalled();
     });

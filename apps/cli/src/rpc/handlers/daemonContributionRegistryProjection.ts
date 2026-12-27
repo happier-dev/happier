@@ -1426,13 +1426,15 @@ async function readDaemonPluginSecretStatus(params: Readonly<{
     });
 }
 
-async function mutateDaemonPluginSecret(params: Parameters<typeof readDaemonPluginSecretStatus>[0] & Readonly<{
+async function mutateDaemonPluginSecret(params: Omit<Parameters<typeof readDaemonPluginSecretStatus>[0], 'port' | 'signal'> & Readonly<{
     serverIdentityId: string;
     machineId: string;
-    mutate(): Promise<unknown>;
+    state: 'configured' | 'missing';
+    mutate(): Promise<Readonly<{ revision: string }>>;
 }>) {
+    let revision: string;
     try {
-        await params.mutate();
+        ({ revision } = await params.mutate());
     } catch (error) {
         if (!isPluginError(error) || !error.details || typeof error.details !== 'object') throw error;
         const details = readDaemonPluginSecretConflictDetailsV1(error.code, {
@@ -1445,7 +1447,13 @@ async function mutateDaemonPluginSecret(params: Parameters<typeof readDaemonPlug
         // The socket codec restores this acknowledged refusal as a PluginError.
         return { name: 'PluginError' as const, code: error.code, message: error.message, details };
     }
-    return await readDaemonPluginSecretStatus(params);
+    return DaemonPluginSecretStatusResponseSchema.parse({
+        protocolVersion: 1,
+        pluginId: params.pluginId,
+        secretId: params.secretId,
+        state: params.state,
+        revision,
+    });
 }
 
 async function readPluginSettingsSnapshot(params: Readonly<{
@@ -2977,7 +2985,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             request.pluginId,
             context?.signal,
             ({ port, signal }) => mutateDaemonPluginSecret({
-                ...request, port, signal, mutate: () => port.set({ ...request, signal }),
+                ...request, state: 'configured', mutate: () => port.set({ ...request, signal }),
             }),
         );
     });
@@ -2992,7 +3000,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             request.pluginId,
             context?.signal,
             ({ port, signal }) => mutateDaemonPluginSecret({
-                ...request, port, signal, mutate: () => port.delete({ ...request, signal }),
+                ...request, state: 'missing', mutate: () => port.delete({ ...request, signal }),
             }),
         );
     });
