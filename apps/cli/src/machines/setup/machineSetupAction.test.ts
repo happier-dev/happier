@@ -446,6 +446,54 @@ describe('admitted Machine setup snapshot lifetime', () => {
         .toEqual(['printf FIRST', 'printf FIXED', 'printf THIRD']);
     }
   });
+  it('reviews a corrected Setup without replaying its completed recipe or script', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });
+    const target = { homeId: 'srv_home', machineId: fixture.machine.id };
+    const combined = createCombinedMachineSetupActionDeps({ readDeps: createUnavailableActionTransportDeps,
+      targetPlan: fixture.machineSetupPlan, readHostFacts: async () => ({ machines: [{ machineId: target.machineId, online: true }] }),
+      orchestrationDirectory: '/review', startCombined: async () => { throw new Error('Review cannot start work'); },
+      waitForRun: async () => { throw new Error('Review cannot wait for work'); },
+      readInvocations: async () => { throw new Error('Review cannot read child results'); },
+    });
+    const script = (body: string) => ({ body, affects: 'none' as const });
+    const sources = (middle: string) => [{ kind: 'direct' as const, setup: {
+      items: fixture.directSource.setup.items, scripts: [script('printf FIRST'), script(middle), script('printf LAST')],
+    } }];
+    const plan = async (middle: string) => MachineSetupPlanResultV1Schema.parse(await combined.machineSetupPlan!({
+      input: { ...target, mode: 'effects', sources: sources(middle) }, context: fixture.context('machines.setup.plan'),
+    }));
+    const apply = async (reviewed: MachineSetupPlanResultV1, requestId: string) => {
+      const input = { ...target, targets: [machineSetupApplyTargetFromPlanV1(target, reviewed)] };
+      const context = fixture.context('machines.setup.apply', requestId);
+      const prepared = await combined.prepareMachineSetupApply!({ input, context });
+      if ('errorCode' in prepared) return prepared;
+      return fixture.machineSetupApply({ input: prepared.input, context });
+    };
+    nativeTerminal.onLaunch = () => queueMicrotask(() =>
+      nativeTerminal.exit?.(nativeTerminal.launches.at(-1)?.args.at(-1) === 'exit 23' ? 23 : 0));
+    const first = await plan('exit 23');
+    expect(first.recipePlans).toHaveLength(1);
+    expect(await apply({ ...first, recipePlans: [] }, 'omitted-recipe'))
+      .toMatchObject({ ok: false, errorCode: 'plan_changed' });
+    expect((await fixture.readInstalled()).installed).toBe(false);
+    expect(nativeTerminal.launches).toHaveLength(0);
+
+    expect(await apply(first, 'first-failure')).toMatchObject({ ok: false, errorCode: 'machine_setup_setup_failed',
+      details: { kind: 'finiteCommand', phase: 'setup', step: 1, exitCode: 23 } });
+    const installed = await fixture.readInstalled();
+    expect(installed.installed).toBe(true);
+    const recipeLaunches = fixture.rootLaunches.length;
+    expect(recipeLaunches).toBeGreaterThan(0);
+
+    const recovery = await plan('printf FIXED');
+    expect(recovery.recipePlans ?? []).toEqual([]);
+    expect(await apply(recovery, 'corrected-recovery')).toMatchObject({ operationId: expect.any(String) });
+    expect(nativeTerminal.launches.map(launch => launch.args.at(-1)))
+      .toEqual(['printf FIRST', 'exit 23', 'printf FIXED', 'printf LAST']);
+    expect(fixture.rootLaunches).toHaveLength(recipeLaunches);
+    expect((await fixture.readInstalled()).effects).toEqual(installed.effects);
+  });
+
   it('lets the person who ran a failed Setup step read its retained output and refuses everyone else', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', accountEncryptionMode: 'plain' });
     // The live defect needs the portable Home id to differ from the routing profile.

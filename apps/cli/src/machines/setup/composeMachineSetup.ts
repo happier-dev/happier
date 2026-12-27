@@ -230,18 +230,15 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
         // target Plan without recreating private recipes in the composer.
         if (!nativeLeaf && !sameStrictJsonValue(observedPlan?.recipePlans ?? [], target.recipePlans)) return failure('plan_changed');
       } else {
-      const allRecipes = selectMachineSetupRecipeItemsV1(target.sources.filter(source => source.kind !== 'accountPresetOpaque').map(source => source.setup), exclusions)
-        .map(({ sourceIndex, itemIndex, item }) => ({ sourceIndex, itemIndex, selection: item.selection }));
-      // Update uses the exact freshly rechecked subset at original coordinates.
-      const recipes = target.removeItemKeys === undefined ? allRecipes : target.recipePlans.map(plan =>
-        allRecipes.find(recipe => recipe.sourceIndex === plan.sourceIndex && recipe.itemIndex === plan.itemIndex));
-      if (recipes.length !== target.recipePlans.length || recipes.some((recipe, index) => {
-        const reviewed = target.recipePlans[index];
-        return !recipe || !reviewed || recipe.sourceIndex !== reviewed.sourceIndex || recipe.itemIndex !== reviewed.itemIndex
-          || reviewed.plan.basis.kind !== 'setup' || reviewed.plan.basis.machineId !== target.machineId
-          || reviewed.plan.basis.desiredRevision !== target.desiredRevision
-          || !sameStrictJsonValue(reviewed.plan.basis.selection, recipe.selection);
-      })) return failure('machine_setup_plan_required');
+        const recipes = selectMachineSetupRecipeItemsV1(target.sources.filter(source => source.kind !== 'accountPresetOpaque')
+          .map(source => source.setup), exclusions);
+        // Only the target has the retained progress needed to check completeness.
+        if (target.recipePlans.some(reviewed => {
+          const recipe = recipes.find(entry => entry.sourceIndex === reviewed.sourceIndex && entry.itemIndex === reviewed.itemIndex);
+          return !recipe || reviewed.plan.basis.kind !== 'setup' || reviewed.plan.basis.machineId !== target.machineId
+            || reviewed.plan.basis.desiredRevision !== target.desiredRevision
+            || !sameStrictJsonValue(reviewed.plan.basis.selection, recipe.item.selection);
+        })) return failure('machine_setup_plan_required');
       }
       // This exact accepted native leaf retains desired app intent, but does
       // not prepare or execute it. Separate app leaves keep their own fresh
