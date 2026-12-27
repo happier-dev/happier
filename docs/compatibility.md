@@ -7075,8 +7075,9 @@ Presentation changes that preserve the period and selected membership reuse the
 same evidence demand. The development server uses portable SQL chunks and the
 existing Session admission/publication owners; only allowed ids reach fact reads.
 Plain Usage evidence reads typed permission/message leaves without fetching
-ordinary transcript bodies or permission arguments. Encrypted messages retain
-their existing first-page lookahead/cursor and client opening contract. A clear
+ordinary transcript bodies or permission arguments. Permission transcript records
+contribute no tool activity. Agent state supplies permission waits. Encrypted messages
+retain their existing first-page lookahead/cursor and client opening contract. A clear
 message timestamp can admit an opaque Session. New normal writers additionally
 publish timing-only `usageTimingV1` beside the encrypted metadata/state tuple
 and each message. The owner-approved privacy boundary and unknown-coverage

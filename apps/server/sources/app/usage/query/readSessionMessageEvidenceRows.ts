@@ -42,6 +42,7 @@ export async function readSessionMessageEvidenceRowsInTx(tx: Tx,
     const tools = `(SELECT ${s.collect('tool.value')} FROM (
         SELECT ${call(s.text(data, 'callId'), s.text(data, 'name'), s.json(data, 'input'))} AS value
         WHERE ${recordType} IN ('codex','acp') AND ${nativeType}='tool-call'
+            AND COALESCE(${s.type(s.json(data, 'permission'))}, '') <> 'object'
         UNION ALL SELECT ${result(s.text(data, 'callId'), s.json(data, 'output'))}
         WHERE ${recordType} IN ('codex','acp') AND ${nativeType} IN ('tool-result','tool-call-result')
         UNION ALL SELECT CASE WHEN ${blockType} IN ('tool_use','tool-call')
