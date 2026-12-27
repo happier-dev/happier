@@ -13,6 +13,7 @@ import type {
     TeamIdentityConnectionTestStartResultV1,
     TeamIdentityErrorCodeV1,
 } from "@happier-dev/protocol/teams";
+import { TeamIdentityConnectionExternalReferenceV1Schema } from "@happier-dev/protocol/teams";
 import type { HomeIdentityConnectionListResultV1, HomeIdentityConnectionRemovalPreflightV1, HomeIdentityConnectionTestConsumeResultV1 } from "@happier-dev/protocol/home";
 import { isDeepStrictEqual } from "node:util";
 
@@ -103,6 +104,25 @@ export async function preflightTeamIdentityConnectionRemovalForActor(
     return await inReadSnapshot(async (tx) => await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, input));
 }
 
+/**
+ * Removing a WorkOS connection also deletes its provider and the connection at WorkOS, so nothing else may use either.
+ * Any other kind loses only this Team's or Home's own binding.
+ */
+async function isWorkosConnectionUsedElsewhereInTx(tx: Tx, connection: TeamIdentityConnectionView): Promise<boolean> {
+    const reference = connection.externalReference;
+    if (reference.kind !== "workos_sso") return false;
+    const others = await tx.teamIdentityConnection.findMany({
+        where: { id: { not: connection.id }, providerInstance: { kind: "workos_sso" } },
+        select: { providerInstanceId: true, externalReference: true },
+    });
+    return others.some((other) => {
+        if (other.providerInstanceId === connection.providerInstanceId) return true;
+        const parsed = TeamIdentityConnectionExternalReferenceV1Schema.safeParse(other.externalReference);
+        return parsed.success && parsed.data.kind === "workos_sso" && reference.organizationId !== null && reference.connectionId !== null
+            && parsed.data.organizationId === reference.organizationId && parsed.data.connectionId === reference.connectionId;
+    });
+}
+
 async function resolveTeamIdentityConnectionRemovalPreflightInTx(
     tx: Tx,
     input: ScopedInput<TeamIdentityConnectionRefInputV1> & Partial<TeamOperationAuthenticationContext> & Readonly<{
@@ -139,11 +159,7 @@ async function resolveTeamIdentityConnectionRemovalPreflightInTx(
         policy: team.authenticationPolicy,
     }) : null;
     const blockers: TeamIdentityConnectionRemovalBlockerV1[] = [];
-    const siblingBindings = await tx.teamIdentityConnection.count({ where: {
-        providerInstanceId: resolved.connection.providerInstanceId,
-        id: { not: input.connectionId },
-    } });
-    if (siblingBindings > 0) blockers.push("identity_connection_in_use");
+    if (await isWorkosConnectionUsedElsewhereInTx(tx, resolved.connection)) blockers.push("identity_connection_in_use");
     if (input.teamId === null) {
         const providerId = normalizeAuthMethodId(resolved.connection.providerInstanceId);
         const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, [providerId]);

@@ -482,6 +482,57 @@ describe("Team WorkOS administration", () => {
         }));
     });
 
+    it("removes a replaced WorkOS connection only when nothing else signs in through it", async () => {
+        const old = await createFixture({ organizationId: "org_replaced", connectionId: "conn_same" });
+        const replacementProvider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: old.team.id, kind: "workos_sso", displayName: "New SSO", enabled: true, config: { v: 1, kind: "workos_sso" } } });
+        const reference = { v: 1, kind: "workos_sso", organizationId: "org_replaced" };
+        const replacement = await db.teamIdentityConnection.create({ data: {
+            teamId: old.team.id, providerInstanceId: replacementProvider.id, enabled: true, firstEnabledAt: new Date("2026-11-01T00:00:00.000Z"),
+            externalReference: { ...reference, connectionId: "conn_same" }, settings: { v: 1, kind: "workos_sso" },
+        } });
+        await db.teamIdentityConnection.update({ where: { id: old.connection.id }, data: { enabled: true, firstEnabledAt: new Date("2026-10-01T00:00:00.000Z") } });
+        const deleteConnection = vi.fn(async () => undefined);
+        const dependencies = platform({ sso: { deleteConnection, getConnection: vi.fn(async (id: string) => ({
+            id, organizationId: "org_replaced", name: "Acme SSO", type: "SAML", state: "active" })) } } as unknown as WorkOS);
+        const input = { ...interactiveAuthentication, v: 1 as const, actorAccountId: old.actor.id, teamId: old.team.id,
+            connectionId: old.connection.id, expectedRevision: old.connection.revision, env: {} };
+
+        expect(await preflightTeamIdentityConnectionRemovalForActor(input))
+            .toMatchObject({ ok: true, value: { canRemove: false, blockers: ["identity_connection_in_use"] } });
+        expect(await removeTeamIdentityConnectionForActor(input, dependencies)).toEqual({ ok: false, error: "identity_provider_in_use" });
+        expect(deleteConnection).not.toHaveBeenCalled();
+        expect(await db.teamIdentityConnection.findUnique({ where: { id: old.connection.id } })).toMatchObject({ enabled: true });
+
+        // With its own connection at WorkOS, the replacement keeps signing people in while the old one goes.
+        const separate = await db.teamIdentityConnection.update({ where: { id: replacement.id }, data: {
+            externalReference: { ...reference, connectionId: "conn_new" } } });
+        expect(await removeTeamIdentityConnectionForActor(input, dependencies)).toEqual({ ok: true, value: { outcome: "removed" } });
+        expect(deleteConnection.mock.calls).toEqual([["conn_same"]]);
+        expect(await db.teamIdentityConnection.findUnique({ where: { id: replacement.id } })).toEqual(separate);
+    });
+
+    it("removes a Team's own use of a company sign-in that another Team uses too", async () => {
+        const provider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: null, kind: "oidc", displayName: "Company OIDC", enabled: true, config: { v: 1, kind: "oidc",
+                issuer: "https://id.example.test", clientId: "happier", clientAuthenticationMethod: "client_secret_post",
+                scopes: "openid profile email", httpTimeoutSeconds: 30, allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+                claims: { login: "preferred_username", email: "email", groups: "groups" }, fetchUserInfo: false, storeRefreshToken: false,
+                ui: { buttonColor: null, iconHint: "oidc" } },
+        } });
+        const actor = await db.account.create({ data: {} });
+        const [team, otherTeam] = await Promise.all(["One", "Two"].map(name => db.team.create({ data: { name } })));
+        await db.teamMembership.create({ data: { teamId: team!.id, accountId: actor.id, role: TeamRole.owner, status: TeamMembershipStatus.active } });
+        const [connection, other] = await Promise.all([team!, otherTeam!].map(({ id }) => db.teamIdentityConnection.create({ data: {
+            teamId: id, providerInstanceId: provider.id, externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        } })));
+        expect(await removeTeamIdentityConnectionForActor({ ...interactiveAuthentication, v: 1, actorAccountId: actor.id, teamId: team!.id,
+            connectionId: connection!.id, expectedRevision: connection!.revision, env: {} })).toEqual({ ok: true, value: { outcome: "removed" } });
+        expect(await db.teamIdentityConnection.findUnique({ where: { id: other!.id } })).toEqual(other);
+        expect(await db.identityProviderInstance.findUnique({ where: { id: provider.id } })).toMatchObject({ enabled: true });
+    });
+
     it("does not create a provider or draft when the Home WorkOS platform is unavailable", async () => {
         const actor = await db.account.create({ data: {} });
         const team = await db.team.create({ data: { name: "Unavailable WorkOS" } });
