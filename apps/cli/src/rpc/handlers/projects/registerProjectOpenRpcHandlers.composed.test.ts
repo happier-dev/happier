@@ -477,7 +477,7 @@ describe('Project Open RPC', () => {
       expect(await handler({ serverId: 'srv_test_home', machineId: 'machine', source: { kind: 'folder', path: source },
         ref: 'main', materialization: { kind: 'worktree', targetPath: uncertainTarget,
           checkout: { kind: 'git_worktree', displayName: 'main', baseRef: 'main', branchMode: 'new' } } }, context))
-        .toEqual({ kind: 'outcomeUnknown' });
+        .toEqual({ kind: 'outcomeUnknown', failureCause: expect.objectContaining({ phase: 'projects.open', errorCode: null }) });
       await access(join(root, 'uncertain'));
       expect(writes).toEqual([]);
       expect((await git('git', ['branch', '--show-current'], { cwd: source })).stdout.trim()).toBe('main');
@@ -1595,7 +1595,8 @@ describe('Project Open RPC', () => {
       }
       if (fault === 'engine_refusal_cleanup' || fault === 'engine_refusal_cancelled') {
         expect(nativeEngineRefused).toBe(true);
-        expect(opened).toEqual({ kind: 'outcomeUnknown' });
+        expect(opened).toEqual({ kind: 'outcomeUnknown', failureCause: expect.objectContaining({ phase: 'projects.open',
+          errorCode: fault === 'engine_refusal_cancelled' ? 'indeterminate' : 'workspace_sync_unavailable' }) });
         await expect(access(relationshipCredentialPath)).resolves.toBeUndefined();
         return;
       }
@@ -1635,7 +1636,7 @@ describe('Project Open RPC', () => {
       }
       if (fault === 'enabled_graph_ack') {
         expect(graphAcknowledgementLost, JSON.stringify(admissionDiagnostics?.mock.calls)).toBe(true);
-        expect(opened).toEqual({ kind: 'outcomeUnknown' });
+        expect(opened).toEqual({ kind: 'outcomeUnknown', failureCause: expect.objectContaining({ phase: 'projects.open', errorCode: 'indeterminate' }) });
       }
       else expect(opened, JSON.stringify({
         outcome: opened,
@@ -2024,7 +2025,8 @@ describe('Project Open RPC', () => {
         source: { kind: 'folder', path: root }, materialization: { kind: 'attach' } }, context);
       if (outcome === 'accepted') expect(result).toMatchObject({ kind: 'opened', directory: root, setup: 'approvalRequired',
         workspace: { serverId: 'srv_test_home', machineId: 'machine', rootPath: root } });
-      else expect(result).toEqual({ kind: 'outcomeUnknown' });
+      else expect(result).toEqual({ kind: 'outcomeUnknown', ...(outcome === 'cancelled_ack'
+        ? { failureCause: expect.objectContaining({ phase: 'projects.open', errorClass: 'AbortError' }) } : {}) });
       expect(rows.some(row => row.key.kind === 'workspace-ref')).toBe(true);
       await expect(access(join(root, 'should-not-exist'))).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(access(join(root, '.happier/project.json'))).resolves.toBeUndefined();
