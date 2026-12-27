@@ -21057,6 +21057,7 @@ settingsSession: {
         filesKept: "Checkout zostaje. Popraw konfigurację lub otwórz Skrypty, by spróbować ponownie.",
         openScripts: "Otwórz Skrypty",
         canceled: "Anulowano otwieranie",
+        copyCleanupFailed: "Pliki zostały skopiowane, ale komputer docelowy nie zdołał dokończyć porządkowania.",
         checkingOutcome: "Maszyna nie potwierdziła, co się stało.",
         inspectUnknown: ({ addProject }: { addProject: string }) => `Poszukaj projektu na liście projektów lub w folderze na maszynie. Jeśli go tam nie ma, zamknij to okno i zacznij od nowa od „${addProject}”. Nic nie zostanie ponowione ani usunięte.`,
         check: "Sprawdź",

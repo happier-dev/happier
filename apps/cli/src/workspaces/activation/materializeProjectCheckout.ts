@@ -28,6 +28,7 @@ export type MaterializedProjectCheckout = Readonly<{
   repositoryIdentity?: ScmHostingRepositoryIdentityV1;
   copyOnceBaseline?: WorkspaceManifest;
   copyOnceExcludedPaths?: readonly string[];
+  copyCleanupFailure?: Extract<OpenProjectResultV1, { kind: 'opened' }>['copyCleanupFailure'];
 }>;
 
 export type MaterializeProjectCheckoutInput = Readonly<{

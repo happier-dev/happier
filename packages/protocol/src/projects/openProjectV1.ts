@@ -131,6 +131,7 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
     noRepository: z.optional(z.literal(true)),
     copyOnceBaseline: z.optional(WorkspaceManifestSchema),
     copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
+    copyCleanupFailure: z.optional(ActionFailureCauseV1Schema),
     /** What this Open changed in the Projects of an encrypted guest, for their own device to save. */
     accountRows: z.optional(z.array(ProjectAccountWorkspaceRefV1Schema)),
   }),
@@ -191,7 +192,8 @@ export function projectOpenProjectRefusalV1(result: z.infer<typeof OpenProjectRe
 /** Private source-host acknowledgement; target Open still validates and accepts its local directory. */
 export const ProjectOpenSyncMaterializationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('materialized'), copyOnceBaseline: z.optional(WorkspaceManifestSchema),
-    copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))) }),
+    copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
+    copyCleanupFailure: z.optional(ActionFailureCauseV1Schema) }),
   // The SOURCE owner's typed cause travels to the opening Machine unchanged.
   z.strictObject({ kind: z.literal('refused'), code: IdSchema, failureCause: z.optional(ActionFailureCauseV1Schema) }),
   z.strictObject({ kind: z.literal('outcomeUnknown') }),

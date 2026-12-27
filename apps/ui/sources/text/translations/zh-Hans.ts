@@ -20868,6 +20868,7 @@ settingsSession: {
         filesKept: "检出已保留。修复设置或打开“脚本”后重试。",
         openScripts: "打开脚本",
         canceled: "已取消打开",
+        copyCleanupFailed: "文件已复制，但接收文件的电脑未能完成清理。",
         checkingOutcome: "机器尚未确认发生了什么。",
         inspectUnknown: ({ addProject }: { addProject: string }) => `请在“项目”页面或机器上的文件夹中查找项目。如果找不到，请关闭此窗口，然后从“${addProject}”重新开始。不会重试或删除任何内容。`,
         check: "检查",

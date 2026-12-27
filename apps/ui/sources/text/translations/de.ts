@@ -21350,6 +21350,7 @@ settingsSession: {
             filesKept: "Der Checkout bleibt erhalten. Behebe das Setup oder öffne Skripte, um es erneut zu versuchen.",
             openScripts: "Skripte öffnen",
             canceled: "Öffnen abgebrochen",
+            copyCleanupFailed: "Die Dateien wurden kopiert, aber der Zielcomputer konnte die Bereinigung nicht abschließen.",
             checkingOutcome: "Der Rechner hat nicht bestätigt, was passiert ist.",
             inspectUnknown: ({ addProject }: { addProject: string }) => `Suche in „Projekte“ oder im Ordner auf dem Rechner nach dem Projekt. Wenn du es dort nicht findest, schließe dieses Fenster und beginne neu mit „${addProject}“. Nichts wird wiederholt oder gelöscht.`,
             check: "Prüfen",

@@ -3766,7 +3766,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       managedId: workspace.managedId, controller: workspace.controller, rootPath: checkout.rootPath,
     }, directory: checkout.directory, setup: 'notRequired',
     ...(result.copyOnceBaseline ? { copyOnceBaseline: result.copyOnceBaseline } : {}),
-    ...(result.copyOnceExcludedPaths ? { copyOnceExcludedPaths: result.copyOnceExcludedPaths } : {}) });
+    ...(result.copyOnceExcludedPaths ? { copyOnceExcludedPaths: result.copyOnceExcludedPaths } : {}),
+    ...(result.copyCleanupFailure ? { copyCleanupFailure: result.copyCleanupFailure } : {}) });
   };
   const captureSessionWorkspaceReturn: NonNullable<MachineWorkspaceSyncRpcService['captureSessionWorkspaceReturn']> = async (request, context) => {
     if (!resolveSessionTargetWorkspaceTransfer(request.sessionId)) {

@@ -35,7 +35,7 @@ const relationshipStatus: WorkspaceSyncStatusV1 = {
 };
 
 describe('WorkspaceSyncHandoffAdapter', () => {
-  it.each(['ready', 'busy'] as const)('settles the Git-selected Return stage through its owner (%s)', async state => {
+  it.each(['ready', 'busy', 'release refused'] as const)('settles the Git-selected Return stage through its owner (%s)', async state => {
     const dir = await mkdtemp(join(tmpdir(), 'workspace-return-seed-'));
     const source = { id: 'copy', serverId: 'home', machineId: 'controller', rootPath: join(dir, 'copy'), createdAtMs: 1 };
     const target = { ...source, id: 'review', rootPath: join(dir, 'review') };
@@ -88,6 +88,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
           if (reason === 'commit') await boot.materializationCustody?.commit();
           else await boot.materializationCustody?.abort();
           await boot.release();
+          if (reason === 'commit' && state === 'release refused') throw Object.assign(new Error('Release refused'), { code: 'RPC_FORBIDDEN' });
         } };
     } });
     try {
@@ -110,6 +111,7 @@ describe('WorkspaceSyncHandoffAdapter', () => {
       }
       await expect(materializeWorkspaceSyncForOpen(adapter, request)).resolves.toMatchObject({
         copyOnceBaseline: { entries: expect.arrayContaining([expect.objectContaining({ relativePath: 'kept.txt' })]) },
+        ...(state === 'release refused' ? { copyCleanupFailure: { phase: 'workspace_sync.target.release', errorCode: 'RPC_FORBIDDEN' } } : {}),
       });
       await expect(readFile(join(target.rootPath, 'kept.txt'), 'utf8')).resolves.toBe('returned edit\n');
       await expect(lstat(join(target.rootPath, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });

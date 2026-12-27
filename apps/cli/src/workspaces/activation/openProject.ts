@@ -252,6 +252,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
   let effectsIssued = false;
   let copyOnceBaseline: Opened['copyOnceBaseline'];
   let copyOnceExcludedPaths: Opened['copyOnceExcludedPaths'];
+  let copyCleanupFailure: Opened['copyCleanupFailure'];
   const refused = (code: string, error?: unknown): Extract<OpenProjectResultV1, { kind: 'refused' }> =>
     ({ ...projectRefusal(code, error), effectAttempted: effectsIssued,
       ...(code === 'workspace_private_checkout_required' ? { remediation: {
@@ -773,6 +774,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         }
         copyOnceBaseline = materialized.data.copyOnceBaseline;
         copyOnceExcludedPaths = materialized.data.copyOnceExcludedPaths;
+        copyCleanupFailure = materialized.data.copyCleanupFailure;
       }
       if (privateSync && sync && !remoteSyncSource && !sameSyncEndpoint && input.materialization.kind === 'sync') {
         const copyFacts = await materializeWorkspaceSyncForOpen(sync.adapter, { ...sync.request, action: input.materialization.workspaceAction,
@@ -780,6 +782,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           onEffectsIssued: () => { effectsIssued = true; } }, context);
         copyOnceBaseline = copyFacts.copyOnceBaseline;
         copyOnceExcludedPaths = copyFacts.copyOnceExcludedPaths;
+        copyCleanupFailure = copyFacts.copyCleanupFailure;
       }
       const materialize = () => materializeProjectCheckout((remoteSyncSource || sameSyncEndpoint) && input.materialization.kind === 'sync' ? {
         materialization: { kind: 'attach' }, sourceDirectory: input.materialization.targetPath,
@@ -900,6 +903,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         ...(noRepository && input.materialization.kind === 'attach' ? { noRepository: true as const } : {}),
         ...((copyOnceBaseline ?? checkout.copyOnceBaseline) ? { copyOnceBaseline: copyOnceBaseline ?? checkout.copyOnceBaseline } : {}),
         ...((copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths) ? { copyOnceExcludedPaths: copyOnceExcludedPaths ?? checkout.copyOnceExcludedPaths } : {}),
+        ...((copyCleanupFailure ?? checkout.copyCleanupFailure) ? { copyCleanupFailure: copyCleanupFailure ?? checkout.copyCleanupFailure } : {}),
         facts: { projectKey: acceptedRef.projectKey ?? acceptedRef.id,
           ...(acceptedRef.repositoryIdentity ? { repositoryIdentity: acceptedRef.repositoryIdentity } : {}),
           ...(acceptedRef.source ? { source: acceptedRef.source } : {}) } };

@@ -16755,6 +16755,7 @@ settingsSession: {
             filesKept: "簽出已保留。修正設定或開啟「指令碼」後重試。",
             openScripts: "開啟指令碼",
             canceled: "已取消開啟",
+            copyCleanupFailed: "檔案已複製，但接收檔案的電腦未能完成清理。",
             checkingOutcome: "機器尚未確認發生了什麼。",
             inspectUnknown: ({ addProject }: { addProject: string }) => `請在「專案」頁面或機器上的資料夾中尋找專案。如果找不到，請關閉此視窗，然後從「${addProject}」重新開始。不會重試或刪除任何內容。`,
             check: "檢查",

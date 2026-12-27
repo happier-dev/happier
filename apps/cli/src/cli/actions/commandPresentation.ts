@@ -93,6 +93,15 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
     await import('@happier-dev/protocol/projects/openProjectV1');
   const { normalizeActionExecuteResult } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
   return {
+    presentSuccess: (payload, context) => {
+      if (!context.json) {
+        const { data } = OpenProjectResultV1Schema.safeParse(payload);
+        if (data?.kind === 'opened' && data.copyCleanupFailure) {
+          console.error('The files were copied, but the receiving computer couldn’t finish cleaning up.');
+        }
+      }
+      return false;
+    },
     classifyResult: (payload) => {
       const { data } = OpenProjectResultV1Schema.safeParse(payload);
       if (data?.kind !== 'refused' || !readProjectOpenRefusalGuidanceV1(data.code)) return null;

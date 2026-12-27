@@ -235,7 +235,8 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     attachedDashboard: readProjectAttachedDashboardSelection(params), sharedSetupSourceId: readProjectOpenSharedSetupSourceId(params), onOpened: opened,
     ...(props.onSelected ? { onSelected: (result: Extract<OpenProjectResultV1, { kind: 'opened' }>) => {
       props.onSelected?.(result);
-      props.onClose?.();
+      if (result.copyCleanupFailure) opened(result);
+      else props.onClose?.();
     } } : {}) });
   const draftRef = React.useRef(open.draft);
   draftRef.current = open.draft;
@@ -321,14 +322,15 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
       const machineName = sentenceMachineName('controller' in workspace ? workspace.controller.machineId : workspace.machineId);
       const projectName = resolveWorkspacePathBasenameV1(result.directory) ?? result.directory;
       // One notice says what is true where the person lands: no agent runs, and setup's own state.
+      const message = result.setup === 'failed'
+        ? `${t('projects.open.setupFailed', { project: projectName })} ${t('projects.open.filesKept')}`
+        : result.setup === 'approvalRequired'
+          ? t('projects.open.setupPending')
+          : t('projects.open.opened', { machine: machineName });
       publishPresentationNotice({
         key: `project-opened:${result.workspace.workspaceId}`,
-        message: result.setup === 'failed'
-          ? `${t('projects.open.setupFailed', { project: projectName })} ${t('projects.open.filesKept')}`
-          : result.setup === 'approvalRequired'
-            ? t('projects.open.setupPending')
-            : t('projects.open.opened', { machine: machineName }),
-        severity: result.setup === 'failed' ? 'warning' : 'info',
+        message: result.copyCleanupFailure ? `${message} ${t('projects.open.copyCleanupFailed')}` : message,
+        severity: result.setup === 'failed' || result.copyCleanupFailure ? 'warning' : 'info',
       });
       props.onClose?.();
   }
@@ -1003,7 +1005,8 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
             return props.open.focusUnavailable ? <AttentionBanner testID="projects.open.acceptedUnfocused" tone="neutral"
               title={t('projects.open.opened', { machine: props.sentenceMachineName('controller' in result.workspace
                   ? result.workspace.controller.machineId : result.workspace.machineId) })}
-              description={result.directory} details={[result.setup]}
+              description={result.copyCleanupFailure ? `${result.directory} — ${t('projects.open.copyCleanupFailed')}` : result.directory}
+              details={[result.setup]}
               action={{ label: t('projects.open.focus'), onPress: () => props.open.submit() }} /> : null;
         case 'ambiguous':
             return <ItemGroup title={t('projects.open.ambiguous')} description={t('projects.open.chooseExact')}>

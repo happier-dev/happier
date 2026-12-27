@@ -21239,6 +21239,7 @@ settingsSession: {
         filesKept: "El checkout se conserva. Corrige la configuración o abre Scripts para volver a intentarlo.",
         openScripts: "Abrir Scripts",
         canceled: "Apertura cancelada",
+        copyCleanupFailed: "Se copiaron los archivos, pero el ordenador de destino no pudo terminar la limpieza.",
         checkingOutcome: "La máquina no ha confirmado qué pasó.",
         inspectUnknown: ({ addProject }: { addProject: string }) => `Busca el proyecto en Proyectos o en la carpeta de la máquina. Si no está ahí, cierra esta ventana y empieza de nuevo desde «${addProject}». No se volverá a intentar ni se eliminará nada.`,
         check: "Comprobar",

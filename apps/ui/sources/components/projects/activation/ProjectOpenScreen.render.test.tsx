@@ -298,7 +298,11 @@ describe('Project Open rendered choices', () => {
         else expect(url.searchParams.has('dashboardArtifactId')).toBe(false);
     });
 
-    it.each(['focus', 'select'] as const)('accepts a folder with %s completion, leaving the Projects-list write to the host Open', async completion => {
+    it.each([
+        { completion: 'focus', cleanupRefused: false },
+        { completion: 'select', cleanupRefused: false },
+        { completion: 'focus', cleanupRefused: true },
+    ] as const)('shows a completed Open ($completion, cleanup refused $cleanupRefused)', async ({ completion, cleanupRefused }) => {
         const draftId = completion === 'focus' ? '00000000-0000-4000-8000-000000000085' : '00000000-0000-4000-8000-000000000086';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const home = createHomeGovernanceHarness();
@@ -331,7 +335,12 @@ describe('Project Open rendered choices', () => {
         projectOpenAccountActionBoundary.capture = true;
         projectOpenAccountActionBoundary.opened = { kind: 'opened', setup: 'notRequired', directory: checkout.rootPath,
             workspace: { serverId, machineId: 'machine', workspaceId: checkout.id, rootPath: checkout.rootPath },
-            facts: { projectKey: checkout.projectKey } };
+            facts: { projectKey: checkout.projectKey },
+            ...(cleanupRefused ? { copyCleanupFailure: { phase: 'workspace_sync.target.release', errorClass: 'Error',
+                errorCode: 'RPC_FORBIDDEN', httpStatus: 403 } } : {}) };
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const noticeKey = 'project-opened:fixture-ref';
+        onTestFinished(() => { retirePresentationNotice(noticeKey); });
         const selected = vi.fn();
         const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }}
             onSelected={completion === 'select' ? selected : undefined} />);
@@ -345,6 +354,11 @@ describe('Project Open rendered choices', () => {
             return;
         }
         await vi.waitFor(() => expect(routerSpies.navigation).not.toEqual([]));
+        if (cleanupRefused) {
+            const notice = readPresentationNotices().find(value => value.key === noticeKey);
+            expect(notice).toMatchObject({ severity: 'warning',
+                message: expect.stringContaining('The files were copied, but the receiving computer couldn’t finish cleaning up.') });
+        }
         // The accepting host Open records the listing for every caller; this client adds no second writer.
         expect(written).toEqual([]);
     });

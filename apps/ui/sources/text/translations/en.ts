@@ -23664,6 +23664,7 @@ const enProjects = {
       filesKept: "The checkout is kept. Fix setup or open Scripts to try again.",
       openScripts: "Open Scripts",
       canceled: "Opening canceled",
+      copyCleanupFailed: "The files were copied, but the receiving computer couldn’t finish cleaning up.",
       checkingOutcome: "The machine hasn’t confirmed what happened.",
       inspectUnknown: ({ addProject }: { addProject: string }) => `Look for it in Projects or in the folder on the machine. If it isn’t there, close this and start again from ${addProject}. Nothing will be retried or deleted.`,
       check: "Check",

@@ -17,7 +17,7 @@ import {
   type WorkspaceSyncHandoffPreparedV1,
   type WorkspaceSyncHandoffSettledV1, type HandoffTargetReplacementPreflightResultV1,
 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
@@ -114,7 +114,12 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
 }>;
 
 export type WorkspaceSyncHandoffPrepared = Readonly<WorkspaceSyncHandoffPreparedV1>;
-export type CommitWorkspaceSyncHandoffInput = Readonly<{ operationId: string; prepared: WorkspaceSyncHandoffPrepared; signal?: AbortSignal }>;
+export type CommitWorkspaceSyncHandoffInput = Readonly<{
+  operationId: string;
+  prepared: WorkspaceSyncHandoffPrepared;
+  signal?: AbortSignal;
+  onCopyCleanupFailure?: (cause: ActionFailureCauseV1) => void;
+}>;
 export type WorkspaceSyncHandoffCommitted = Readonly<WorkspaceSyncHandoffSettledV1>;
 export type FinalizeWorkspaceSyncHandoffInput = CommitWorkspaceSyncHandoffInput;
 export type WorkspaceSyncHandoffFinalized = WorkspaceSyncHandoffCommitted;
@@ -204,7 +209,8 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
 
 /** One containing agent-free Open; the same adapter owns clean bytes, READY and commit custody. */
 export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHandoffAdapter, request: PrepareWorkspaceSyncHandoffInput,
-  context?: RpcHandlerContext, authority?: WorkspaceSyncSourceContextV1): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>> {
+  context?: RpcHandlerContext, authority?: WorkspaceSyncSourceContextV1): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>
+    & { copyCleanupFailure?: ActionFailureCauseV1 }> {
   const correlation = { operationId: request.operationId, managedId: request.targetManaged?.managedId };
   const prepared = await measureSessionLaunchPhase('workspace_sync_prepare', correlation, () =>
     adapter.prepare(request, authority, context, { checkGitSource: true })).catch((error: unknown) => {
@@ -214,9 +220,13 @@ export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHand
   await measureSessionLaunchPhase('workspace_sync_finalize', correlation, () =>
     adapter.finalize({ operationId: request.operationId, prepared, signal: request.signal }));
   request.onEffectsIssued?.('commit');
+  let copyCleanupFailure: ActionFailureCauseV1 | undefined;
   await measureSessionLaunchPhase('workspace_sync_commit', correlation, () =>
-    adapter.commit({ operationId: request.operationId, prepared, signal: request.signal }));
+    adapter.commit({ operationId: request.operationId, prepared, signal: request.signal,
+      onCopyCleanupFailure: cause => { copyCleanupFailure = cause; },
+    }));
   return {
+    ...(copyCleanupFailure ? { copyCleanupFailure } : {}),
     ...(prepared.copyOnceBaseline ? { copyOnceBaseline: prepared.copyOnceBaseline } : {}),
     ...(prepared.copyOnceExcludedPaths ? { copyOnceExcludedPaths: prepared.copyOnceExcludedPaths } : {}),
   };
@@ -548,8 +558,13 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       }
       let setAside = operation?.setAside;
       await operation?.fence?.release('commit').catch((error: unknown) => {
-        if (!isPreviousFilesSetAside(error)) throw error;
-        setAside = error;
+        if (isPreviousFilesSetAside(error)) {
+          setAside = error;
+        } else if (prepared.action.kind === 'copy_once' && input.onCopyCleanupFailure) {
+          input.onCopyCleanupFailure(projectActionFailureCauseV1(error, 'workspace_sync.target.release', { allowUnknownErrorCode: true }));
+        } else {
+          throw error;
+        }
       });
       if (prepared.relationshipId) await registry.bindRelationship(input.operationId, prepared.relationshipId, 'relationship');
       else if (!operation?.hadPrivateExecution
