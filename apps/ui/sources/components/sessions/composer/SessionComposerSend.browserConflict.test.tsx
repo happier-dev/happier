@@ -142,7 +142,7 @@ describe('mounted composer Send with a browser draft conflict', () => {
             surfaceFocusedOverride={visible} surfaceVisibleOverride={visible} />;
         const screen = await renderScreen(view(), { wrapper: runtime.Wrapper });
         const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
-        const frame = () => new Promise(resolve => setTimeout(resolve, 30));
+        const frame = () => new Promise<void>(resolve => setTimeout(resolve, 30));
         const edit = async (value: string, manual = true) => {
             await act(async () => {
                 input().props.onChangeText(value);
