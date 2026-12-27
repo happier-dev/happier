@@ -87,8 +87,6 @@ it('asks for a certificate on a device that has none for the address, then goes 
         await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
         expect(checks).toEqual([]);
         await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
-        await screen.pressByTestIdAsync('home-address-decision.use-certificate');
 
         await expect(outcome).resolves.toMatchObject({ kind: 'confirm', displayName: 'Maya' });
         expect(checks).toHaveLength(1);
@@ -109,8 +107,6 @@ it('keeps nothing when the Home refuses the chosen certificate, or when the pers
         await act(async () => { outcome = connect(); });
         await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
         await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
-        await screen.pressByTestIdAsync('home-address-decision.use-certificate');
         await expect(outcome).resolves.toEqual({ kind: 'failed', reason: 'identity_unavailable' });
         expect(device.saved.size + device.staged.size).toBe(0);
 

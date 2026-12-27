@@ -328,8 +328,6 @@ it('reports a refused saved Home repair and releases the detached choice', async
     await screen.pressByTestIdAsync('home-unreachable-certificate');
     await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.choose-certificate')).not.toBeNull());
     await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
-    await vi.waitFor(() => expect(screen.findHostByTestId('home-address-decision.use-certificate')).not.toBeNull());
-    await screen.pressByTestIdAsync('home-address-decision.use-certificate');
     await act(async () => { await choose.mock.calls[0]?.[0]; });
 
     expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable'));
