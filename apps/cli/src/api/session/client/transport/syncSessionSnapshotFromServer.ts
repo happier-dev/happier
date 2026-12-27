@@ -78,7 +78,7 @@ export async function syncSessionSnapshotFromServer(
         })
         : await request();
 
-    if (params.isClosed()) return false;
+    if (!update || params.isClosed()) return false;
     if (update.organization) params.setOrganizationSnapshot?.(update.organization);
     if ('projectKey' in update) params.setProjectKeySnapshot?.(update.projectKey);
 

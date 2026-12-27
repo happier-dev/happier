@@ -42,6 +42,7 @@ export async function fetchOpenedSessionStateFromServer(
     opts: Parameters<typeof fetchSessionSnapshotUpdateFromServer>[0],
 ): Promise<OpenedSessionStateSnapshot> {
     const update = await fetchSessionSnapshotUpdateFromServer(opts);
+    if (!update) return { agentState: null, sharedMetadata: null };
     const state = opts.metadataAuthority === 'shared_editor' ? null : update.metadataTuple
         ? { version: update.metadataTuple.agentStateVersion, value: update.metadataTuple.value.agentState }
         : update.agentState
@@ -179,9 +180,9 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
     pendingExecutionRunIds?: readonly string[];
     latestTurnStatus?: LatestTurnStatusSnapshot;
     latestTurnStatusObservedAt?: number;
-}> {
+} | null> {
     const raw = await fetchRawSessionSnapshotOnce({ token: opts.token, sessionId: opts.sessionId, reason: opts.reason, sessionDetailProof: opts.sessionDetailProof });
-    if (!raw) return {};
+    if (!raw) return null;
 
     const sessionEncryptionMode: 'e2ee' | 'plain' =
         (raw as any)?.encryptionMode === 'plain' ? 'plain' : 'e2ee';

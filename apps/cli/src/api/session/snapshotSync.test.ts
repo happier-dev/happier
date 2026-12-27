@@ -11,6 +11,7 @@ import {
     fetchSessionSnapshotUpdateFromServer as fetchSessionSnapshotUpdateFromServerOwner,
 } from './snapshotSync';
 import { encodeBase64, encrypt } from '../encryption';
+import { syncSessionSnapshotFromServer } from './client/transport/syncSessionSnapshotFromServer';
 
 const ownerSecret = new Uint8Array(32).fill(7);
 const ownerCredentials: Credentials = {
@@ -602,7 +603,7 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
       currentAgentStateVersion: 999,
     });
 
-    expect(res).toEqual({});
+    expect(res).toBeNull();
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(String(getSpy.mock.calls[0]?.[0])).toContain('/v2/sessions/s1');
   });
@@ -624,9 +625,23 @@ describe('snapshotSync.fetchSessionSnapshotUpdateFromServer', () => {
             currentAgentStateVersion: 999,
         });
 
-    expect(res).toEqual({});
+    expect(res).toBeNull();
     expect(getSpy).toHaveBeenCalledTimes(1);
     expect(String(getSpy.mock.calls[0]?.[0])).toContain('/v2/sessions/s1');
+  });
+
+  it('refuses to refresh the baseline when the Session detail read returns 404', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 404, data: { error: 'Session not found' } });
+    const applyPendingQueueState = vi.fn();
+    await expect(syncSessionSnapshotFromServer({
+      token: 't', sessionId: 'previously-idle', mode: 'plain', ctx: null,
+      currentMetadataLayoutVersion: 0, currentMetadataVersion: 1, currentAgentStateVersion: 0,
+      currentMetadata: null, currentAgentState: null, sessionConnectionSupervisor: null,
+      accountEncryptionCurrentness: plainCurrentness, isClosed: () => false,
+      setMetadataSnapshot: vi.fn(), setAgentStateSnapshot: vi.fn(), setMetadataEnvelopeTupleSnapshot: vi.fn(),
+      applyPendingQueueState, applyLatestTurnStatus: vi.fn(), reason: 'session-query',
+    })).resolves.toBe(false);
+    expect(applyPendingQueueState).not.toHaveBeenCalled();
   });
 
   it('repairs same-version metadata divergence from the authoritative server snapshot', async () => {
