@@ -29,7 +29,7 @@ import { WorkflowDefinitionV1Schema } from '../workflows/workflowV1.js';
 import { createPluginInstallationReviewFixture } from '../testing/pluginInstallationReviewFixture.js';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '../automations/automationWorkflowRecipeV2.js';
 import { resolveWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionResolverV1.js';
-import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { decideApprovalRequestTransition, resolveApprovalRequestExecutionInput } from '../approvals/approvalRequestTransition.js';
 import { assertApprovalRequestCreationBinding, deriveManagedStartApprovalRequestIdV1 } from '../approvals/creation.js';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
 import { readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
@@ -47,6 +47,7 @@ import { mapApprovalCreatedBySurface } from './executor/approvalPreparation.js';
 
 import { createActionAutomationHttpPortV1, createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { createApprovalAutomaticChecksV1 } from './executor/automaticApprovalContinuation.js';
 import { revokeMachineWithProviderCleanup } from '../machines/account/revokeWithProviderCleanup.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connections/connectionRowsV1.js';
 
