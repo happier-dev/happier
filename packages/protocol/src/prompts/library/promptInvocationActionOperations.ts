@@ -16,7 +16,7 @@ export type PromptInvocationArtifactReader = (ref: PromptDocArtifactRefV1, optio
 
 async function readInvocationCatalog(params: Readonly<{ port: PromptLibraryStackActionPortV1; signal?: AbortSignal }>) {
   params.signal?.throwIfAborted(); params.port.assertCurrent();
-  const projection = await params.port.readCatalog(params.signal);
+  const projection = await params.port.readCatalog(params.signal, 'invocations');
   params.signal?.throwIfAborted(); params.port.assertCurrent();
   const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'invocations' });
   if (read.status !== 'ready') return read;

@@ -73,6 +73,11 @@ describe('CLI Action prompt catalog admission', () => {
     const credentials = { token, encryption: null };
     let rawSettings: Readonly<Record<string, unknown>>;
     let entries: PromptInvocationEntryV1[];
+    let invocationRevision: number;
+    let voiceStack: PromptStackRecordV1 | null;
+    let voiceRevision: number;
+    const absentRows = new Set<string>();
+    const invocationWrites: PromptLibraryRowMutationV1[] = [];
     let externalLinks: PromptExternalLinkEntryV1[] | null;
     let externalLinkRevision: number;
     let codingStack: PromptStackRecordV1 | null;
@@ -106,6 +111,7 @@ describe('CLI Action prompt catalog admission', () => {
         };
         boundary.setHandler(async (request, response) => {
             const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+            const rowKey = path.slice(PROMPT_LIBRARY_ROWS_ROUTE_V1.length + 1);
             requests.push(path);
             let data: unknown;
             let status = 200;
@@ -119,14 +125,16 @@ describe('CLI Action prompt catalog admission', () => {
             else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 0 };
             else if (path === '/v1/account/encryption/currentness') data = { mode: 'plain', version: 0, settingsVersion,
                 signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 };
-            else if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) data = { status: 'listed', rows: [{ key: 'invocations', revision: 7,
+            else if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) data = { status: 'listed', rows: [{ key: 'invocations', revision: invocationRevision,
                 content: { t: 'plain', v: { key: 'invocations', value: { v: 1, entries } } } },
                 ...PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== 'invocations').map(key => ({ key,
-                    revision: key === 'external-links' ? externalLinkRevision : key === 'coding' ? codingRevision : key === 'folders' ? foldersRevision : 1,
+                    revision: key === 'external-links' ? externalLinkRevision : key === 'coding' ? codingRevision : key === 'folders' ? foldersRevision : key === 'voice' ? voiceRevision : 1,
                     content: key === 'folders' ? { t: 'plain', v: { key, value: folders } } : key === 'external-links' && externalLinks !== null
                         ? { t: 'plain', v: { key, value: { v: 1, links: externalLinks } } }
                         : key === 'coding' && codingStack !== null ? { t: 'plain', v: { key, value: codingStack } }
-                        : key === 'registry-sources' && registrySources !== null ? { t: 'plain', v: { key, value: registrySources } } : null }))] };
+                        : key === 'voice' && voiceStack !== null ? { t: 'plain', v: { key, value: voiceStack } }
+                        : key === 'registry-sources' && registrySources !== null ? { t: 'plain', v: { key, value: registrySources } } : null }))]
+                .filter(row => !absentRows.has(row.key)) };
             else if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/folders` && request.method === 'POST') {
                 const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(body));
                 if (mutation.expectedRevision !== foldersRevision) { status = 409; data = { status: 'conflict', revision: foldersRevision }; }
@@ -134,13 +142,27 @@ describe('CLI Action prompt catalog admission', () => {
                     status = 400; data = { status: 'invalid-stored-content' };
                 } else { folders = mutation.content.v.value; data = { status: 'updated', revision: ++foldersRevision, cursor: foldersRevision }; }
             }
-            else if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/coding` && request.method === 'POST') {
+            else if (path.startsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/`) && request.method === 'POST'
+                && (rowKey === 'invocations' || rowKey === 'coding' || rowKey === 'voice')) {
+                const key = rowKey;
                 const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(body));
-                stackWrites.push(mutation);
-                if (mutation.expectedRevision !== codingRevision) { status = 409; data = { status: 'conflict', revision: codingRevision }; }
-                else if (mutation.content?.t !== 'plain' || mutation.content.v.key !== 'coding') {
+                const revision = key === 'invocations' ? invocationRevision : key === 'coding' ? codingRevision : voiceRevision;
+                const absent = absentRows.has(key);
+                (key === 'invocations' ? invocationWrites : stackWrites).push(mutation);
+                if (mutation.expectedRevision !== (absent ? 'absent' : revision)
+                    || (absent && mutation.sourceSettingsVersion !== settingsVersion)) {
+                    status = 409; data = { status: 'conflict', revision: absent ? -1 : revision };
+                } else if (mutation.content?.t !== 'plain' || mutation.content.v.key !== key) {
                     status = 400; data = { status: 'invalid-stored-content' };
-                } else { codingStack = mutation.content.v.value; data = { status: 'updated', revision: ++codingRevision, cursor: codingRevision }; }
+                } else {
+                    const record = mutation.content.v;
+                    const nextRevision = absent ? 1 : revision + 1;
+                    if (record.key === 'invocations') { entries = record.value.entries; invocationRevision = nextRevision; }
+                    if (record.key === 'coding') { codingStack = record.value; codingRevision = nextRevision; }
+                    if (record.key === 'voice') { voiceStack = record.value; voiceRevision = nextRevision; }
+                    absentRows.delete(key);
+                    data = { status: 'updated', revision: nextRevision, cursor: nextRevision };
+                }
             }
             else if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/external-links` && request.method === 'POST') {
                 const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(body));
@@ -204,6 +226,11 @@ describe('CLI Action prompt catalog admission', () => {
     beforeEach(() => {
         rawSettings = {};
         entries = [];
+        invocationRevision = 7;
+        invocationWrites.length = 0;
+        voiceStack = null;
+        voiceRevision = 1;
+        absentRows.clear();
         externalLinks = null;
         externalLinkRevision = 7;
         codingStack = null;
@@ -278,6 +305,35 @@ describe('CLI Action prompt catalog admission', () => {
             .rejects.toMatchObject({ code: 'invalid_source' });
         expect(requests).toContain(PROMPT_LIBRARY_ROWS_ROUTE_V1);
         expect(createdArtifacts.size).toBe(0);
+    });
+
+    it('lists and creates the first shortcut when only the folders row exists', async () => {
+        for (const key of PromptLibraryCatalogKeyV1Schema.options) if (key !== 'folders') absentRows.add(key);
+        publish();
+        const executor = createActionExecutor(createDeps());
+        const context = { serverId: 'alpha', surface: 'cli' as const, bypassApprovals: true };
+        expect(await executor.execute('prompts.invocations.list', {}, context))
+            .toMatchObject({ ok: true, result: { coverage: 'complete', revision: 'absent', items: [] } });
+        expect(await executor.execute('prompts.invocation.create', {
+            token: '/review-notes', title: 'Review notes', target: { kind: 'doc', artifactId: 'body' },
+        }, context)).toMatchObject({ ok: true, result: { status: 'updated', token: '/review-notes', revision: 1 } });
+        expect(invocationWrites).toMatchObject([{ expectedRevision: 'absent', sourceSettingsVersion: 3 }]);
+        expect(await executor.execute('prompts.invocations.list', {}, context))
+            .toMatchObject({ ok: true, result: { coverage: 'complete', revision: 1, items: [{ token: '/review-notes' }] } });
+    });
+
+    it.each(['coding', 'voice'] as const)('attaches the first %s instruction when only the folders row exists', async surface => {
+        for (const key of PromptLibraryCatalogKeyV1Schema.options) if (key !== 'folders') absentRows.add(key);
+        publish();
+        const executor = createActionExecutor(createDeps());
+        const context = { serverId: 'alpha', surface: 'cli' as const, bypassApprovals: true };
+        expect(await executor.execute('prompts.stack.update', { surface, expectedRevision: 'absent',
+            intent: { kind: 'attach', entry: { id: 'instructions', ref: { kind: 'doc', artifactId: 'body' } } },
+        }, context)).toMatchObject({ ok: true, result: { status: 'updated', revision: 1 } });
+        expect(stackWrites).toMatchObject([{ expectedRevision: 'absent', sourceSettingsVersion: 3 }]);
+        expect(surface === 'coding' ? codingStack : voiceStack).toMatchObject({
+            scope: { kind: surface }, entries: [{ id: 'instructions', ref: { artifactId: 'body' }, enabled: true }],
+        });
     });
 
     it('F8 routes Account stack Actions through the real captured keyless catalog transport and refuses stale edits', async () => {

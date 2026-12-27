@@ -465,7 +465,7 @@ export async function updatePromptLibraryStackV1(port: PromptLibraryStackActionP
 ): Promise<z.infer<typeof PromptLibraryStackUpdateResultV1Schema>> {
   const assertCurrent = () => { signal?.throwIfAborted(); port.assertCurrent(); };
   assertCurrent();
-  const projection = await port.readCatalog(signal);
+  const projection = await port.readCatalog(signal, input.surface);
   assertCurrent();
   const read = readPromptLibraryCatalogRecordV1({ ...projection, key: input.surface });
   if (read.status !== 'ready') return read;
