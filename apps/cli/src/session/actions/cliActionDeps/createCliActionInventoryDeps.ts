@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -12,7 +13,7 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAgentModelInventoryLimit } from '@happier-dev/protocol/actions/actionSpecs';
-import { MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -554,12 +555,33 @@ export function createCliActionInventoryDeps(params: Readonly<{
       return runWithServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), async () => {
         const { ApiClient } = await import('@/api/api');
         const { MachineContentKeyUnavailableError } = await import('@/api/machine/machineDataEncryptionKey');
-        const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
+        const { MachineDetailResultSchema, projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
         const authorization = context.externalActionExecutionAuthorization;
         const credentials = params.credentials;
         if (!authorization && !params.readOwnedMachine && !credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         const options = { signal: context.signal };
+        const tokenWorkflow = authorization && !('authentication' in authorization.binding) && readAcceptedWorkflowRunId(authorization)
+          ? { binding: authorization.binding, http: authorization.requesterHttpProjection } : undefined;
         try {
+          if (tokenWorkflow) {
+            const { binding, http } = tokenWorkflow;
+            if (binding.accountEncryptionMode !== 'plain' || !http) throw new MachineContentKeyUnavailableError(machineId);
+            const path = `/v1/machines/${encodeURIComponent(machineId)}`;
+            const headers = await http.createRequestHeaders({ effectActionId: MACHINE_DETAIL_ACTION_ID_V1, method: 'GET', path,
+              ...(context.signal ? { signal: context.signal } : {}) });
+            if (!headers) throw new MachineContentKeyUnavailableError(machineId);
+            const [{ default: axios }, { buildCurrentAccountStoredContentCompatibilityHttpHeaders }] = await Promise.all([
+              import('@/api/client/credentialAxios'), import('@/api/clientCompatibility/cliClientCompatibility'),
+            ]);
+            const response = await axios.get(`${http.serverHttpBaseUrl}${path}`, {
+              ...options, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...headers },
+              validateStatus: status => status === 200 || status === 404 || status === 409,
+            });
+            context.signal?.throwIfAborted();
+            if (response.status === 409) throw new MachineContentKeyUnavailableError(machineId);
+            if (response.status === 404) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
+            return MachineDetailResultSchema.parse(response.data.result);
+          }
           const machine = authorization
             ? await ApiClient.getRequesterMachine(machineId, { ...options, authorization })
             : params.readOwnedMachine
@@ -569,6 +591,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
           if (!machine) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
           return projectMachineDetail(machine);
         } catch (error) {
+          if (tokenWorkflow && error instanceof SignedHomeAuthorizationHttpError) return error.failure;
           if (!(error instanceof MachineContentKeyUnavailableError)) throw error;
           return { ok: false, errorCode: error.code, error: error.code };
         }

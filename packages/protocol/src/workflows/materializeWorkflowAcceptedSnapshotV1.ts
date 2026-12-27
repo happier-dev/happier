@@ -11,7 +11,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
-import { REVIEW_PREPARE_ROUND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
@@ -1524,6 +1524,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (boundParticipants) sidecar.participantBindings = boundParticipants;
       if (boundEngines) sidecar.engineBindings = boundEngines;
       if (leaf.kind === 'action') {
+        if (purpose === 'run' && leaf.actionId === WORKSPACE_FILES_EXEC_ACTION_ID_V1) {
+          return unavailable(leaf.id, { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode: 'workspace_target_unavailable' });
+        }
         // Today's code prepares another round, so it returns today's round, not what the first round's version returned.
         const preparesAnotherRound = replay?.anotherRound === true && leaf.actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1;
         const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen && !preparesAnotherRound

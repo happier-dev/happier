@@ -66,7 +66,10 @@ import {
 } from "@/app/machines/machineSerialization";
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { FastifyRequest } from "fastify";
-import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MACHINE_DETAIL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectMachineDetail } from '@happier-dev/protocol/actions/specs/machine/discovery';
+import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { decodePlainMachineStoredContent, isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import {
@@ -1507,6 +1510,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     sessionRuntimePrincipal?: { sessionId?: string; machineId?: string };
                     externalActionExecutionAuthorized?: boolean;
                     externalActionExecutionAuthorizationBinding?: { actionId?: string };
+                    externalActionEffectActionId?: string;
                 };
                 if (!authRequest.userId) return null;
                 return JSON.stringify([
@@ -1529,6 +1533,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                         : null,
                     authRequest.externalActionExecutionAuthorized === true,
                     authRequest.externalActionExecutionAuthorizationBinding?.actionId ?? null,
+                    authRequest.externalActionEffectActionId ?? null,
                 ]);
             },
         }),
@@ -1542,6 +1547,28 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         }
     }, async (request, reply) => {
         const { id } = request.params;
+        const binding = request.externalActionExecutionAuthorizationBinding;
+        if (request.externalActionExecutionAuthorized === true && binding?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+            && 'grant' in binding && request.externalActionEffectActionId === MACHINE_DETAIL_ACTION_ID_V1) {
+            const opening = await inReadSnapshot(async tx => (await readAccessibleMachineOpeningsInTx(tx, {
+                actorAccountId: request.userId, machineIds: [id], includePresenceTransitions: false, includeManagedWakeAvailability: false,
+            })).get(id));
+            if (!opening) return reply.code(404).send({ error: 'machine_not_found' });
+            const { access, machine } = opening;
+            if (access.accessState !== 'ready' || access.resourceMode !== 'plain'
+                || !machineStoredContentMatchesAccountMode({ mode: 'plain', metadata: machine.metadata,
+                    dataEncryptionKey: machine.dataEncryptionKey, storedRead: true })) {
+                return reply.code(409).send({ error: 'machine_content_key_unavailable' });
+            }
+            if (!readAccountStoredContentCompatibilityForHttpRequest(request).supportsCurrentProtocol) {
+                await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(request, reply);
+                return;
+            }
+            const metadata = StoredMachinePublishedMetadataV1Schema.safeParse(decodePlainMachineStoredContent(machine.metadata));
+            if (!metadata.success) return reply.code(409).send({ error: 'machine_content_key_unavailable' });
+            return { result: projectMachineDetail({ id: machine.id, activeAt: machine.lastActiveAt.getTime(),
+                metadataVersion: machine.metadataVersion, metadata: metadata.data }) };
+        }
         const projection = readMachineProjection(request)
             ?? (request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
         const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);

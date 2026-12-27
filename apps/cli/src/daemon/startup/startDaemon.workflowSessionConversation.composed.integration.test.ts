@@ -18,11 +18,15 @@ import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuth
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MachineDetailResultSchema } from '@happier-dev/protocol/actions/specs/machine/discovery';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { WorkflowTriggerAddRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { auth } from '../../../../server/sources/app/auth/auth';
+import { db } from '../../../../server/sources/storage/db';
 import { plainPrivateLabel } from '../../../../server/sources/testkit/privateLabelFixture';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -52,15 +56,16 @@ function machineWorkflowContext() {
   return { surface: 'cli' as const, authority: 'present_user' as const, externalActionTarget: target };
 }
 
-async function workflowToken(accountId: string, ids: NonNullable<ApiTokenGrantV1['actions']>['ids'], actionPolicy?: ApiTokenGrantV1['actionPolicy']) {
+async function workflowToken(accountId: string, ids: NonNullable<ApiTokenGrantV1['actions']>['ids'],
+  actionPolicy?: ApiTokenGrantV1['actionPolicy'], machineId?: string, grantedMachines = [f.machineId]) {
   const tokenId = randomUUID();
   const issued = await auth.createApiToken({ accountId, tokenId, label: plainPrivateLabel('Workflow Machine Actions'),
     grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids },
-      targets: { sessions: [], machines: [f.machineId] }, ...(actionPolicy ? { actionPolicy } : {}) },
+      targets: { sessions: [], machines: grantedMachines }, ...(actionPolicy ? { actionPolicy } : {}) },
   });
   const executor = createCliActionExecutorFromCredentials({
     credentials: { token: issued.token, encryption: null, credentialProvenance: 'api_token' },
-    externalActionClient: true, serverId: f.serverId, serverIdentityId: f.home.homeId, serverApiUrl: f.home.baseUrl,
+    externalActionClient: true, machineId, serverId: f.serverId, serverIdentityId: f.home.homeId, serverApiUrl: f.home.baseUrl,
   });
   return { executor, tokenId, token: issued.token };
 }
@@ -113,11 +118,19 @@ it('runs the named Machine Actions of a scoped API token on its admitted Workflo
     if (!listed.ok) throw new Error('Workflow invocation read refused');
     const entries = WorkflowInvocationListResultV1Schema.parse(listed.result).invocationDetails;
     const detail = entries?.find(entry => entry.progress.invocationPath.blockId === 'detail');
-    expect(detail).toMatchObject({ index: { lifecycle: 'failed' }, progress: { reason: { code: 'machine_content_key_unavailable' } } });
+    expect(['completed', 'failed']).toContain(detail?.index.lifecycle);
     return entries;
   }, { timeout: 30_000 });
+  const detail = details?.find(entry => entry.progress.invocationPath.blockId === 'detail');
+  const ownerDetail = await owner.execute('machines.detail', machineInput, context);
+  expect(ownerDetail).toMatchObject({ ok: true, result: { status: 'ready', machineId: f.machineId, host: expect.any(String) } });
+  if (!ownerDetail.ok) throw new Error('Owner Machine detail refused');
+  // Presence can advance between the step and the owner's comparison read.
+  expect(detail).toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: {
+    ...MachineDetailResultSchema.parse(ownerDetail.result), lastSeenAt: expect.any(Number),
+  } } });
   expect(details?.filter(detail => detail.progress.execution?.kind === 'action').map(detail => detail.index.lifecycle))
-    .toEqual(['completed', 'completed', 'completed', 'completed', 'completed', 'failed']);
+    .toEqual(['completed', 'completed', 'completed', 'completed', 'completed', 'completed']);
   expect(JSON.stringify(details?.find(detail => detail.progress.invocationPath.blockId === 'child-search')?.progress.result)).toContain('workflow-fixture.txt');
   expect(JSON.stringify(details?.find(detail => detail.progress.invocationPath.blockId === 'search')?.progress.result)).toContain('workflow-fixture.txt');
   expect(JSON.stringify(details?.find(detail => detail.progress.invocationPath.blockId === 'command')?.progress.result)).toContain('workflow-fixture');
@@ -132,6 +145,75 @@ it('runs the named Machine Actions of a scoped API token on its admitted Workflo
   const directDetail = await token.execute('machines.detail', machineInput, context);
   expect(directDetail, JSON.stringify(directDetail)).toMatchObject({ ok: false });
   expect(await readFile(join(f.directory, 'workflow-result.txt'), 'utf8')).toBe('workflow-fixture');
+}, 120_000);
+
+it.each([
+  { scope: 'granted', grantsOtherMachine: true },
+  { scope: 'outside the grant', grantsOtherMachine: false },
+])('checks the Machine Detail operand on another Machine when it is $scope', async ({ grantsOtherMachine }) => {
+  const otherMachineId = randomUUID();
+  const published = { host: 'second-computer', username: 'second-user', platform: 'linux',
+    arch: 'arm64', homeDir: join(f.directory, 'second-home') };
+  await db.machine.create({ data: {
+    id: otherMachineId, accountId: f.home.accountId,
+    metadata: encodePlainMachineStoredContent({ ...published, happyCliVersion: 'test', happyHomeDir: f.homeDirectory }),
+    dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+  } });
+  onTestFinished(async () => { await db.machine.delete({ where: { id: otherMachineId } }); });
+  const ownerRead = await axios.get(`${f.home.baseUrl}/v1/machines/${otherMachineId}`, {
+    headers: { Authorization: `Bearer ${f.home.token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+  });
+  expect(ownerRead.data).toMatchObject({ machine: { id: otherMachineId } });
+
+  const context = machineWorkflowContext();
+  const grantedMachines = grantsOtherMachine ? [f.machineId, otherMachineId] : [f.machineId];
+  const { executor } = await workflowToken(f.home.accountId, ['workflow.run.start', 'machines.detail'], undefined, f.machineId, grantedMachines);
+  const runId = randomUUID();
+  const start = await executor.execute('workflow.run.start', {
+    runId, executionTarget: { kind: 'detached_run' }, source: { kind: 'inline', definition: { version: 1, blocks: [
+      { kind: 'action', id: 'detail', actionId: 'machines.detail',
+        input: { machineId: { kind: 'literal', value: otherMachineId } } },
+    ] } },
+  }, context);
+  expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { run: { id: runId } } });
+  const owner = f.createActionExecutor();
+  const step = await vi.waitFor(async () => {
+    const listed = await owner.execute('workflow.run.invocations.list', { runId, includeContent: true }, context);
+    if (!listed.ok) throw new Error('Workflow invocation read refused');
+    const entry = WorkflowInvocationListResultV1Schema.parse(listed.result).invocationDetails
+      ?.find(item => item.progress.invocationPath.blockId === 'detail');
+    expect(['completed', 'failed']).toContain(entry?.index.lifecycle);
+    return entry;
+  }, { timeout: 30_000 });
+
+  if (grantsOtherMachine) {
+    expect(step).toMatchObject({ index: { lifecycle: 'completed' }, progress: {
+      result: { status: 'ready', machineId: otherMachineId, ...published, lastSeenAt: expect.any(Number), metadataVersion: expect.any(Number) },
+    } });
+  } else {
+    expect(step).toMatchObject({ index: { lifecycle: 'failed' }, progress: {
+      reason: { code: 'action_forbidden', failureCause: { phase: 'home.authorization.effect_family' } },
+    } });
+    expect(step?.progress.result).toBeUndefined();
+  }
+}, 120_000);
+
+it('explains why a saved detached Workflow cannot run a Session workspace command', async () => {
+  const context = machineWorkflowContext();
+  const owner = f.createActionExecutor();
+  const definitionId = randomUUID();
+  const definition = { version: 1, blocks: [{ kind: 'action', id: 'command', actionId: 'workspace.files.exec',
+    input: { machineId: { kind: 'literal', value: f.machineId }, rootPath: { kind: 'literal', value: f.directory },
+      command: { kind: 'literal', value: 'printf workflow-fixture' } },
+  }] };
+  const saved = await owner.execute('workflow.definition.create', { definitionId, metadata: { title: 'Workspace command' }, definition }, context);
+  expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { definitionId } });
+  const result = await owner.execute('workflow.run.start', {
+    runId: randomUUID(), executionTarget: { kind: 'detached_run' }, source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } },
+  }, context);
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'target_unavailable',
+    details: { reason: 'workspace_unavailable', errorCode: 'workspace_target_unavailable', blockId: 'command' },
+  });
 }, 120_000);
 
 it('explains an omitted token Action in the terminal and on the Workflow step', async () => {

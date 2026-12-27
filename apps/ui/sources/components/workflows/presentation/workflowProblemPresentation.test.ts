@@ -376,6 +376,7 @@ describe('workflowProblemPresentation', () => {
     it.each([
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
         ['workspace_conflict', 'workflows.problem.workspaceConflict'],
+        ['workspace_target_unavailable', 'workflows.problem.preExecution.sessionWorkspaceRequired'],
         ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
     ])('explains the precise workspace preparation refusal %s without retry', (errorCode, message) => {

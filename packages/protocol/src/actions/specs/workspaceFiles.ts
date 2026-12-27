@@ -6,6 +6,7 @@ import { DaemonWorkspaceFileExecRequestSchema, DaemonWorkspaceFileExecResultSche
 import { DaemonWorkspaceFileReplacePreviewRequestSchema, DaemonWorkspaceFileReplacePreviewResponseSchema, DaemonWorkspaceFileReplaceApplyRequestSchema, DaemonWorkspaceFileReplaceApplyResponseSchema, WorkspaceFileReplaceOperationSchema, WorkspaceFileRestoreOperationSchema } from '../../machines/workspaceFiles.js';
 import { ActionOperationGetV1RequestSchema } from '../operations/v1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 
@@ -32,7 +33,7 @@ export const WorkspaceFilesSearchActionInputSchema = lazyZodSchema(() => (<T ext
 function createWorkspaceFileActionSpecs() {
   return Object.freeze([
   {
-    id: 'workspace.files.exec', executionPlacement: 'machine', approval: { result: 'required' },
+    id: WORKSPACE_FILES_EXEC_ACTION_ID_V1, executionPlacement: 'machine', approval: { result: 'required' },
     title: 'Run a shell command in the Session workspace',
     description: 'Run a shell command in the calling Session’s managed workspace. The exit code and bounded output tails are returned. The optional cwd is relative to that workspace.',
     inputHints: { description: 'Run a shell command in the Session’s managed workspace. See its exit status and the end of its output.', fields: [], },

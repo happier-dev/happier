@@ -301,6 +301,7 @@ export function isPluginRetainedInputActionIdV1(actionId: string): boolean {
 
 export const MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 = 'machines.add.local.cancel' as const;
 export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
+export const WORKSPACE_FILES_EXEC_ACTION_ID_V1 = 'workspace.files.exec' as const;
 export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
 export const SUBAGENTS_DELEGATE_START_ACTION_ID_V1 = 'subagents.delegate.start';
 /** A verified new-Session invocation is accepted input before the Session exists. */
@@ -831,7 +832,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   list_reorder: ['session.pending.reorder', 'tasks.internal.reorder'],
   todo_session_link: ['tasks.internal.session.link'],
   internal_tasks: INTERNAL_TASK_ACTION_IDS,
-  workspace_file_search: ['workspace.files.exec', 'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace'],
+  workspace_file_search: [WORKSPACE_FILES_EXEC_ACTION_ID_V1, 'workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace'],
   code_intelligence: CODE_INTELLIGENCE_ACTION_IDS,
   workflow_event_catalog: ['workflow.events.list'],
   filesystem: FILESYSTEM_ACTION_IDS,

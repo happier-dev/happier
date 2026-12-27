@@ -594,6 +594,7 @@ export function nameMissingAgentProblem<T extends WorkflowProblemPresentation | 
 const WORKFLOW_WORKSPACE_PROBLEM_KEYS = {
     workspace_unavailable: 'workflows.problem.workspaceUnavailable',
     workspace_conflict: 'workflows.problem.workspaceConflict',
+    workspace_target_unavailable: 'workflows.problem.preExecution.sessionWorkspaceRequired',
     committed_revision_unavailable: 'workflows.problem.committedRevisionUnavailable',
 } as const;
 

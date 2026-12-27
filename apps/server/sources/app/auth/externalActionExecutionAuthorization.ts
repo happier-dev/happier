@@ -13,7 +13,7 @@ import { findActionSpec, isWorkflowStepActionSpecV1 } from '@happier-dev/protoco
 import { requestsNotificationChannelOptionsV1 } from '@happier-dev/protocol/actions/notificationChannelOptions';
 import { isWidgetSessionBoardRootActionIdV1, WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionInputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
-import { COMMUNITY_INDEX_ACTION_IDS_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { COMMUNITY_INDEX_ACTION_IDS_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, MACHINE_DETAIL_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, isLiveAgentInventoryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
@@ -2626,8 +2626,13 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         || teardownDomainContinuation || membershipDomainContinuation || prepareSession !== null || deploymentWorkspaceRead || reviewedManagedAcquirePurpose
         || sibling.projectPrepareReview || sibling.projectExecutionPoolRead || sibling.projectExecutionPoolRead || sibling.sourceSetupRead || sibling.projectSetupSet || sibling.machineSetupPlanRead || sibling.reviewWorkflowAction || sibling.reviewScmPreparation || sibling.reviewTeamVisibility || machineGrantSetRead;
     // A child the Run start already names keeps its own rule.
-    const workflowStep = !crossesEffectFamily && !Object.values(sibling).some(Boolean)
-        && await isWorkflowStepEffect(binding, effectActionId, target, proof.workflowRunId);
+    // Detail's signed URL names the read operand. The signed target still names the Run's computer.
+    const workflowStepTarget = binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        && effectActionId === MACHINE_DETAIL_ACTION_ID_V1 && 'grant' in binding
+        ? binding.accountEncryptionMode === 'plain' && target.kind === 'machine' ? readExactMachineLookupTarget(proof) : null
+        : target;
+    const workflowStep = workflowStepTarget !== null && !crossesEffectFamily && !Object.values(sibling).some(Boolean)
+        && await isWorkflowStepEffect(binding, effectActionId, workflowStepTarget, proof.workflowRunId);
     const effectFamilyAdmitted = workflowStep || (hasMatchingExecutionEffectFamily(binding.actionId, effectActionId) || crossesEffectFamily)
         && (binding.actionId === effectActionId || !binding.handoffContinuation && !binding.handoffPreflight
             && (isContributedActionRoot(binding.actionId)
@@ -2699,6 +2704,17 @@ function readActionBrokerHttpPurpose(proof: ExternalActionExecutionRequestProof)
 function isExactExecutionMachineLookup(machineId: string, proof: ExternalActionExecutionRequestProof): boolean {
     return proof.method.toUpperCase() === 'GET' && proof.body === undefined
         && proof.path === `/v1/machines/${encodeURIComponent(machineId)}`;
+}
+
+function readExactMachineLookupTarget(proof: ExternalActionExecutionRequestProof): ExternalActionTargetV1 | null {
+    const encodedId = /^\/v1\/machines\/([^/?#]+)$/u.exec(proof.path)?.[1];
+    if (!encodedId) return null;
+    try {
+        const machineId = decodeURIComponent(encodedId);
+        return isExactExecutionMachineLookup(machineId, proof) ? { kind: 'machine', machineId } : null;
+    } catch {
+        return null;
+    }
 }
 
 /** Consume the source-signed child and the exact installed receiver on the existing child HTTP carrier. */
@@ -6527,6 +6543,10 @@ function isRequesterMachineActionHttpRead(verified: VerifiedSignedChildRequest,
 function isWorkflowStepActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
     if (!verified.signedChildPurpose.workflowStep || !verified.boundMachineSigned) return false;
+    if (verified.effectActionId === MACHINE_DETAIL_ACTION_ID_V1 && 'grant' in verified.binding) {
+        // The signed step admission already checked the exact Detail read and its grant.
+        return isRequesterOwnMachineRequest(verified);
+    }
     const route = proof.sessionRouteTarget;
     if (!route) return isAccountEncryptionCurrentnessHttpRead(proof)
         || isRequesterMachineActionHttpRead(verified, proof)
