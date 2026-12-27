@@ -1250,8 +1250,8 @@ describe('daemon Account Action Session caller context', () => {
       fixture.cleanup();
     }
   });
-  it.each(['bound', 'bound-external', 'global-source', 'live-birth'] as const)('queries active and archived reports concurrently before copying the complete ordered snapshot (%s)', async route => {
-    const bound = route === 'bound' || route === 'bound-external';
+  it.each(['bound', 'bound-unselected', 'bound-external', 'global-source', 'live-birth'] as const)('queries active and archived reports concurrently before copying the complete ordered snapshot (%s)', async route => {
+    const bound = route === 'bound' || route === 'bound-unselected' || route === 'bound-external';
     resetActiveAccountSettingsSnapshotForTests();
     const accountId = 'report-query-owner';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
@@ -1276,11 +1276,12 @@ describe('daemon Account Action Session caller context', () => {
       // The external Agent is physically admitted through the same runtime catalog as built-ins.
       backendTarget = { kind: 'agent', identity: { pluginId: manifest.id, localId: 'novel-native-agent' } };
     }
-    const metadata = createTestMetadata({ machineId: 'report-machine',
+    let metadata = createTestMetadata({ machineId: 'report-machine',
       flavor: 'codex',
       modelSelectionIntentV1: { v: 1, selection: { agentTargetKey: buildBackendTargetKeyV2(backendTarget),
         providerConnectionId: null, modelId: 'lead-model' }, updatedAt: 1 },
-      work: { sessionRolesV1: { roleId: 'builder', overrides: {}, sessionRoles: {}, notes: 'Release checklist' } } });
+      work: { sessionRolesV1: { ...(route === 'bound-unselected' ? {} : { roleId: 'builder' }),
+        overrides: {}, sessionRoles: {}, notes: 'Release checklist' } } });
     const childMetadata = new Map(children.map(id => [id, createTestMetadata({ flavor: 'claude' })]));
     const rawSettings = { workDepthLimit: 7, actionsSettingsV1: { v: 1, actions: {},
       approvalWaivedSurfaces: { 'session.roles.apply_to_reports': ['agent'] } } };
@@ -1359,6 +1360,7 @@ describe('daemon Account Action Session caller context', () => {
     });
     const managers = new Map(children.map(id => [id, new RpcHandlerManager({ scopePrefix: id, encryptionMode: 'plain', logger: () => {} })]));
     let misbindRecipient = false;
+    let replayReportCopy: (() => Promise<unknown>) | undefined;
     const liveRoles = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
       readRoleSources: sources, readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
       readAppliedChildSelection: () => ({ status: 'applied', backendTarget, modelId: 'lead-applied-model', connectedServices: null }),
@@ -1372,8 +1374,10 @@ describe('daemon Account Action Session caller context', () => {
       sessionActionRpcTransport: async request => {
         const manager = managers.get(request.sessionId);
         if (!manager) throw new Error('Unexpected report recipient');
-        return await manager.handleRequest({ method: `${misbindRecipient ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
+        const deliver = () => manager.handleRequest({ method: `${misbindRecipient ? 'wrong-session' : request.sessionId}:${request.method}`, params: request.input,
           callerAuthority: 'account_automation', sessionActionOrigin: request.origin });
+        replayReportCopy ??= deliver;
+        return await deliver();
       } });
     const deps = baseDeps;
     const unexpectedTranscriptWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
@@ -1434,6 +1438,17 @@ describe('daemon Account Action Session caller context', () => {
           ...context, agentStartContext: { ...agentStartContext, caller: { ...agentStartContext.caller, sessionId: 'another-lead' } },
         })).toMatchObject({ ok: false });
         expect(writes).toEqual(beforeRefusal);
+      }
+      if (route === 'bound-unselected') {
+        if (!replayReportCopy) throw new Error('Missing report copy');
+        const unselected = metadata;
+        metadata = { ...unselected, workspaceWrites: 'deny' };
+        expect(await replayReportCopy()).toMatchObject({ errorCode: 'role_policy_denied' });
+        metadata = { ...unselected, work: { sessionRolesV1: {
+          roleId: 'missing-role', overrides: {}, sessionRoles: {}, notes: 'Release checklist',
+        } } };
+        expect(await replayReportCopy()).toMatchObject({ errorCode: 'target_unavailable' });
+        metadata = unselected;
       }
       misbindRecipient = true;
       expect(await createActionExecutor(deps).execute('session.roles.apply_to_reports', { sessionId: lead }, context))

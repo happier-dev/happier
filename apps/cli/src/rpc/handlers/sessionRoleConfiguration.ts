@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { SessionRolesConfigurationSetRpcV1Schema, readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { readSessionWorkspaceWritesV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWritesV1, readSessionWorkspaceWritesPolicyV1, resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -29,7 +29,7 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
   sessionRead?: ActionExecutorDeps['sessionRead'];
   /** Current Home relation, not the copied configuration's descriptive inheritedFrom field. */
   readCurrentReportLead?: (signal: AbortSignal) => Promise<string | null>;
-  readCallerWorkspaceWrites?: (context: ActionExecutorContext) => Promise<'allow' | 'deny' | null>;
+  readCallerWorkspaceWrites?: (context: ActionExecutorContext) => Promise<ReturnType<typeof readSessionWorkspaceWritesPolicyV1>>;
 }>): void {
   params.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET, async (input: unknown, context) => {
     const request = SessionRolesConfigurationSetRpcV1Schema.parse(input);
@@ -63,8 +63,8 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
       if (!await isCopyTargetCurrent()) {
         return { ok: false, errorCode: 'session_target_not_led', error: 'session_target_not_led' };
       }
-      const currentWrites = await params.readCallerWorkspaceWrites?.(callerContext);
-      if (!currentWrites) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      const currentWrites = await (params.readCallerWorkspaceWrites?.(callerContext) ?? null);
+      if (currentWrites === null) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       callerWrites = currentWrites === 'deny' || context.sessionActionOrigin?.workspaceWrites === 'deny' ? 'deny' : currentWrites;
     }
     const overridesRead = await params.readSettingsOverrides?.(context?.signal)

@@ -12,7 +12,7 @@ import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execu
 
 import { resolveAgentIdFromSessionMetadata, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWritesPolicyV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { AccountSettings, ActionExecutorDeps, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
@@ -1308,10 +1308,10 @@ export function registerSessionClientRuntimeHandlers(
                 async () => await roleParams.readRoleSources(context.signal));
             const overridesRead = actionsSettingsProvider.getAccountRoleOverrides?.();
             if (overridesRead?.status !== 'ready') return null;
-            return readSessionWorkspaceWritesV1(metadata, {
+            return readSessionWorkspaceWritesPolicyV1(metadata, {
                 roleSourceInventory,
                 settingsOverrides: overridesRead.overrides,
-            }) ?? null;
+            });
         },
         ...(params.enqueueRegisteredSessionStateFieldMutation ? {
             stageSessionStateMutation: async (mutation) => { await params.enqueueRegisteredSessionStateFieldMutation!(mutation); },

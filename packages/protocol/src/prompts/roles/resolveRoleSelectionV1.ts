@@ -43,17 +43,26 @@ export function readSessionWorkspaceWritesV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
 ): 'allow' | 'deny' | undefined {
+  const policy = readSessionWorkspaceWritesPolicyV1(metadata, layers);
+  return policy === null ? 'deny' : policy;
+}
+
+/** An unselected Role contributes no policy. An unreadable selection returns null. */
+export function readSessionWorkspaceWritesPolicyV1(
+  metadata: unknown,
+  layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
+): 'allow' | 'deny' | undefined | null {
   const authored = metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'workspaceWrites') : undefined;
-  if (authored !== undefined && authored !== 'allow') return 'deny';
   const sessionRoles = readSessionRolesV1(metadata);
-  if (!sessionRoles) {
-    if (metadata && typeof metadata === 'object' && 'work' in metadata
-      && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return 'deny';
-    return undefined;
+  if (!sessionRoles && metadata && typeof metadata === 'object' && 'work' in metadata
+    && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return null;
+  let workspaceWrites: 'allow' | 'deny' | undefined;
+  if (sessionRoles?.roleId) {
+    const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
+    if (!role.ok) return null;
+    workspaceWrites = role.selection.workspaceWrites;
   }
-  if (!sessionRoles.roleId) return undefined;
-  const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
-  return role.ok ? role.selection.workspaceWrites : 'deny';
+  return authored !== undefined && authored !== 'allow' ? 'deny' : workspaceWrites;
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */
