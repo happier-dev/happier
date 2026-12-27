@@ -866,7 +866,7 @@ describe('voice tool handlers', () => {
       },
     });
     sessionDetailReplies.set('s_other', createSessionFixture({ id: 's_other', serverId: homeB, active: true,
-      metadata: { ...createSessionFixture().metadata!, machineId: target.machineId },
+      metadata: { ...createSessionFixture().metadata!, machineId: target.machineId, summary: { text: 'Other summary', updatedAt: 1 } },
     }));
     const describe = await createExternalActionAccountHttpBoundary({ ...target, actionId: 'action.spec.get',
       execute: () => ({ actionSpec: actionSpecToActionDefinitionV1(getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1), {
