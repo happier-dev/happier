@@ -30,6 +30,18 @@ first message and choose **Start discussion**. In the current development UI,
 create the conversation first, then use **Invite** to add people, existing
 Sessions or models. The new-page participant picker is not yet implemented.
 
+If a connection drops during a text send, Happier checks for the message when
+the Home reconnects, even if you have left the Discussion. Reopening on a connected
+Home also checks for the message. Happier sends it again if the Home has no copy.
+This also applies to the opening message of a new Discussion. In an existing Discussion, the
+submitted text waits in the thread while you write your next reply. Each
+composer can hold one waiting send. If the Home refuses it, you can select the
+text in the refused reply. **Dismiss** returns it to an empty composer or
+keeps the next reply you have already written. Reopening the Discussion restores
+the waiting text and your separate draft on the device where you wrote them.
+An inline reply on a Doc or Task passage keeps the submitted text in its box
+while it waits.
+
 Open **Participants** to check who can read and how each agent answers.
 An invitation is not a question and does not grant access to a linked Session,
 native tools or permission approvals. A model uses an ordinary Session with

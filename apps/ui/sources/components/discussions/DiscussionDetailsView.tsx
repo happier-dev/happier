@@ -1156,13 +1156,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return items;
     }, [clearReplyTarget, draftPassage, openQuotedMessage, postable, replyMessageId, resolveAccountLabel, resolveSessionLabel,
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
-    const { mutation, composerBlocked, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
+    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
-        canPost: discussion?.capabilities.postMessages === true, recipientSelection,
+        canPost: discussion?.capabilities.postMessages === true, threadStatus: thread?.status, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
         ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
-    const guestComment = useDiscussionGuestComposer({ guestName, disabled: composerBlocked || mutationsDisabled, send });
+    const guestComment = useDiscussionGuestComposer({ guestName, disabled: sendDisabled, send });
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         enabled: !drafting && props.active && !accessRevoked,
@@ -2015,7 +2015,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
                 </>}
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
-            roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
+            roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
+            disabled: composerDisabled,
+            isSendDisabled: sendDisabled,
             onSend: (content, attachments) => void send(content, attachments), draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientChoices, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;

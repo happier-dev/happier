@@ -17,6 +17,11 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     captureSessionDraftCurrentness,
     clearSessionDraftCurrentnessLocal,
+    clearObservedDiscussionDraft,
+    DISCUSSION_DRAFT_COMPOSER_FIELDS as COMPOSER_FIELD_IDS,
+    DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS as COMPOSER_TEXT_FIELD_IDS,
+    discussionSubmittedDraftFields,
+    releaseDiscussionDraftSubmission,
     flushSessionDraft,
     saveSessionDraftsForSend,
     getSessionComposerDraftSnapshot,
@@ -87,18 +92,13 @@ export type DiscussionDraft = DiscussionComposerValue & Readonly<{
             retainedCurrentness?: DiscussionDraftSubmission['currentness'] }>): DiscussionDraftSubmission;
     clearAfterObservedSuccess(submission: DiscussionDraftSubmission, createdDiscussionId?: string): Promise<boolean>;
     /**
-     * Forgets a refused retry identity without touching the drafted fields, so
-     * a remount adopts nothing and the retained text is sent as a fresh attempt.
+     * Dismisses a refused submission and restores the held reply to an empty composer.
      */
     releaseSubmittedAttempt(): void;
     purgePresentation(): Promise<void>;
     purgeSourcePresentation(): Promise<void>;
 }>;
 
-const COMPOSER_TEXT_FIELD_IDS = ['composer.text', 'composer.mentions'] as const;
-const COMPOSER_FIELD_IDS = [...COMPOSER_TEXT_FIELD_IDS, 'composer.attachments'] as const;
-const SUBMITTED_FIELD_IDS = [...COMPOSER_FIELD_IDS, 'passage', 'submission', 'replyTarget'] as const;
-const NEW_DISCUSSION_FIELD_IDS = [...SUBMITTED_FIELD_IDS, 'title', 'participants'] as const;
 const NO_RECIPIENTS: readonly DiscussionParticipantRefV1[] = Object.freeze([]);
 const NO_DISCUSSION_COMPOSER_VALUE: DiscussionComposerValue = Object.freeze({ text: '', mentions: Object.freeze([]) });
 const parsedDocumentCache = new WeakMap<object, DiscussionDraftDocumentV2 | null>();
@@ -502,19 +502,14 @@ export function useDiscussionDraft(params: Readonly<{
                 content, ...(title === undefined ? {} : { title }),
             } } });
         }
-        const captured = captureSessionDraftCurrentness({
-            scope,
-            address,
-            fieldIds: address.kind === 'newDiscussion'
-                ? [...NEW_DISCUSSION_FIELD_IDS]
-                : [...SUBMITTED_FIELD_IDS],
-        });
+        const fieldIds = discussionSubmittedDraftFields(address);
+        const captured = captureSessionDraftCurrentness({ scope, address, fieldIds });
         // A mounted review can submit its earlier question while the thread
         // already holds the next one. Clear only the drafted fields it took;
         // the submission just written above belongs to this fresh attempt.
         const mutationIds = { ...captured.mutationIds };
         if (submitted?.retainedCurrentness) {
-            for (const field of address.kind === 'newDiscussion' ? NEW_DISCUSSION_FIELD_IDS : SUBMITTED_FIELD_IDS) {
+            for (const field of fieldIds) {
                 if (field === 'submission') continue;
                 delete mutationIds[field];
                 const retained = submitted.retainedCurrentness.mutationIds[field];
@@ -551,27 +546,7 @@ export function useDiscussionDraft(params: Readonly<{
         createdDiscussionId?: string,
     ): Promise<boolean> => {
         if (!sameScope(submission.scope, scope) || !sameAddress(submission.address, address)) return false;
-        const current = captureSessionDraftCurrentness({ scope, address, fieldIds: COMPOSER_FIELD_IDS });
-        const composerIsCurrent = COMPOSER_TEXT_FIELD_IDS.every(field => submission.currentness.mutationIds[field] !== undefined
-            && submission.currentness.mutationIds[field] === current.mutationIds[field]);
-        // The repository checks each field against the submitted document. Passage,
-        // Reply and invitees clear independently of edits to the next question;
-        // newer values remain, just as Session attachments do after acceptance.
-        const fieldIds = (address.kind === 'newDiscussion' ? NEW_DISCUSSION_FIELD_IDS : SUBMITTED_FIELD_IDS)
-            .filter(field => composerIsCurrent || !COMPOSER_TEXT_FIELD_IDS.some(composerField => composerField === field));
-        // Field currentness decides which drafted fields are cleared, never
-        // whether the attempt is retired. The attempt identifies a submission
-        // the server already accepted, so once every captured field has moved
-        // on there is nothing to clear and the identity must still go — keeping
-        // it would let a remount adopt an accepted create/post and repeat it.
-        // Local persistence and remote draft acknowledgement cannot hold an
-        // already committed Discussion open.
-        const cleared = clearSessionDraftCurrentnessLocal({
-            scope,
-            address,
-            currentness: submission.currentness,
-            fieldIds,
-        });
+        const cleared = clearObservedDiscussionDraft(submission);
         // What the sent fields leave behind is the next question, typed in the same editor. Move it to
         // its confirmed address before the surface starts reading the thread draft.
         if (address.kind === 'newDiscussion' && createdDiscussionId) {
@@ -583,7 +558,6 @@ export function useDiscussionDraft(params: Readonly<{
                     currentness: captureSessionDraftCurrentness({ scope, address, fieldIds: COMPOSER_FIELD_IDS }) });
             }
         }
-        writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: null } });
         await saveSessionDraftsForSend({ scope });
         // The canonical draft synchronizer retains the pending clear on failure.
         // It is independent of opening the committed resource.
@@ -592,8 +566,7 @@ export function useDiscussionDraft(params: Readonly<{
     }, [address, scope]);
 
     const releaseSubmittedAttempt = React.useCallback((): void => {
-        writeDiscussionSessionDraft({ scope, address, patch: { submission: null } });
-        writeSessionDraftLocalSupplement({ scope, address, patch: { discussionMutationAttempt: null } });
+        releaseDiscussionDraftSubmission({ scope, address });
     }, [address, scope]);
 
     const purgePresentation = React.useCallback(async (): Promise<void> => {

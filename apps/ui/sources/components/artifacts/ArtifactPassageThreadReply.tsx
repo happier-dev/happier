@@ -72,9 +72,9 @@ function Reply(props: Readonly<{
     const recipients = useDiscussionRecipientSelection({ draft, roster, label });
     const viewerProfile = useShareViewerProfile(binding.scope);
     const postable = summary?.archivedAt === null && summary.capabilities.postMessages;
-    const { mutation, composerBlocked, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
+    const { mutation, composerDisabled, sendDisabled, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
         mutations: snapshot.mutations, messages: snapshot.thread?.messages ?? [], draft, draftAddress,
-        canPost: postable, recipientSelection: recipients,
+        canPost: postable, threadStatus: snapshot.thread?.status, recipientSelection: recipients, keepComposerOnReconnect: true,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner') });
     const [mentionFailure, setMentionFailure] = React.useState<Extract<DiscussionParticipantMentionPreparation, { kind: 'refused' }>['outcome'] | null>(null);
     const prepareParticipantMentions = React.useCallback(async (document: DiscussionComposerValue, isCurrent: () => boolean) => {
@@ -105,9 +105,7 @@ function Reply(props: Readonly<{
             onOpen: props.onOpen, onRemove: () => draft.setPassage(null) }));
         return items;
     }, [draft.passage, draft.replyTarget, draft.setPassage, draft.setReplyTarget, guestMessageId, props.onOpen, props.resolveAccountLabel, props.resolveSessionLabel, snapshot.thread?.messages]);
-    const unavailable = draft.status === 'offline' || draft.status === 'error' || draft.status === 'conflict'
-        || snapshot.thread?.status === 'offline' || snapshot.thread?.status === 'locked' || snapshot.thread?.status === 'error';
-    const externalComment = useDiscussionGuestComposer({ guestName: guest?.name ?? null, disabled: composerBlocked || unavailable, send });
+    const externalComment = useDiscussionGuestComposer({ guestName: guest?.name ?? null, disabled: sendDisabled, send });
     const guestNotice = guest ? <SurfaceStateCard testID="artifact:passage-thread.guest-reply" size="line" kind="empty" iconName="arrow-square-out"
         accessibilitySemantics="status" title={describeDiscussionGuestReply(guest.link, guest.name)} /> : null;
     if (guest && !guest.link) return guestNotice;
@@ -126,7 +124,7 @@ function Reply(props: Readonly<{
         {guestNotice}
         <DiscussionComposer scope={binding.scope} accountLifetime={binding} address={address} discussionId={discussionId}
             roster={roster} onRefreshParticipants={participants.refresh} availability="available"
-            disabled={composerBlocked || unavailable} value={value} onChange={draft.setComposer} externalComment={externalComment}
+            disabled={composerDisabled} isSendDisabled={sendDisabled} value={value} onChange={draft.setComposer} externalComment={externalComment}
             onSend={(content, attachments) => { void send(content, attachments); }} draftAddress={draftAddress}
             prepareParticipantMentions={prepareParticipantMentions} recipients={recipients} contextItems={contextItems} focusOnOpen
             placeholder={t('artifacts.browser.passage.replyPlaceholder')} panelPresentation="embedded" />

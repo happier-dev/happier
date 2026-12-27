@@ -13,8 +13,12 @@ import type {
 import type {
     DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import {
+    clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
+    setDiscussionDraftReconnect, type SessionDraftCurrentness,
+} from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import { DISCUSSION_HOME_REQUEST_INTERRUPTED } from '@/sync/api/discussions/discussionHttp';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -61,6 +65,7 @@ export type DiscussionDraftSubmission = Readonly<{
     scope: ServerAccountScope;
     address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
     currentness: SessionDraftCurrentness;
+    keepComposerOnReconnect?: true;
 }>;
 
 type CreateIntent = Readonly<{
@@ -94,6 +99,20 @@ type PostIntent = Readonly<{
 
 type MutationIntent = CreateIntent | PostIntent;
 
+function mutationLocalId(intent: MutationIntent): string {
+    return intent.kind === 'create' ? intent.creationLocalId : intent.localId;
+}
+
+function isInterruptedDiscussionRequest(cause: ActionFailureCauseV1 | undefined): boolean {
+    return cause?.phase === DISCUSSION_HOME_REQUEST_INTERRUPTED.phase;
+}
+
+function waitsForDiscussionReconnect(mutation: DiscussionRepositoryMutation | undefined): boolean {
+    return mutation?.status === 'outcome_unknown' && isInterruptedDiscussionRequest(mutation.failureCause);
+}
+
+type DiscussionIntentObservation = 'observed' | 'unsettled' | 'unavailable';
+
 export type DiscussionRepositoryMutation = Readonly<{
     kind: MutationIntent['kind'];
     localId: string;
@@ -105,6 +124,8 @@ export type DiscussionRepositoryMutation = Readonly<{
     errorCode?: string;
     failureCause?: ActionFailureCauseV1;
     recovery?: DiscussionMutationRecovery;
+    /** A dismissed waiting reply may return to the box, so only explicit dismissal can replace this row. */
+    heldComposer?: true;
     /** The people this refused message names who are not in the Discussion. */
     missingAccountIds?: readonly string[];
     content: DiscussionMessageContentV1;
@@ -115,7 +136,7 @@ export type DiscussionRepositoryMutation = Readonly<{
 
 /** A dismissable refusal keeps its reason visible but no longer holds the composer. */
 export function discussionMutationBlocksComposer(mutation: DiscussionRepositoryMutation | null): boolean {
-    return mutation !== null && !(mutation.status === 'failed' && mutation.recovery === 'dismiss');
+    return mutation !== null && !(mutation.status === 'failed' && mutation.recovery === 'dismiss' && !mutation.heldComposer);
 }
 
 type ListPage = Readonly<{
@@ -514,6 +535,7 @@ export function createDiscussionRepository(options: Readonly<{
             homeCollection = { lists: next.lists, archivedExistence: next.archivedExistence };
         }
         snapshot = next;
+        if (mountReferences === 0 && previous.mutations !== next.mutations) syncChangeWatch();
         if (previous.lists !== next.lists && !change && observedDocs.size) {
             const fallback = (lists: typeof previous.lists) => lists.active.status === 'revoked' && lists.archived.status === 'revoked'
                 ? lists.active : EMPTY_LIST;
@@ -622,8 +644,16 @@ export function createDiscussionRepository(options: Readonly<{
     };
     const markMutationObservedSuccess = (localId: string) => {
         const current = snapshot.mutations[localId];
-        if (!current) return;
-        const { artifactId: _artifactId, errorCode: _errorCode, failureCause: _failureCause, recovery: _recovery, missingAccountIds: _missingAccountIds, ...retained } = current;
+        if (!current || current.status === 'observed_success') return;
+        const { artifactId: _artifactId, errorCode: _errorCode, failureCause: _failureCause, recovery: _recovery,
+            missingAccountIds: _missingAccountIds, heldComposer: _heldComposer, ...retained } = current;
+        const submission = current.draftSubmission;
+        if (submission) void (async () => {
+            if (!clearObservedDiscussionDraft({ ...submission, localId })) return;
+            const { scope, address } = submission;
+            await saveSessionDraftsForSend({ scope });
+            await flushSessionDraft({ scope, address });
+        })().catch(() => undefined);
         updateMutation(localId, { ...retained, status: 'observed_success' });
     };
     const updateArchivedExistence = (value: DiscussionArchivedExistence, anchorSessionId?: ListAnchor) => {
@@ -1285,8 +1315,11 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {
-        const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
+        const localId = mutationLocalId(intent);
         intents.set(localId, intent);
+        const submission = intent.draftSubmission;
+        const attempt = detail?.recovery === 'dismiss' && intent.kind === 'post' && submission
+            ? getSessionDraftSnapshot(submission.scope, submission.address)?.localSupplement.discussionMutationAttempt : undefined;
         updateMutation(localId, {
             kind: intent.kind, localId,
             ...(intent.kind === 'create' ? { messageLocalId: intent.messageLocalId,
@@ -1297,6 +1330,7 @@ export function createDiscussionRepository(options: Readonly<{
             ...(intent.mentionedAccountIds ? { mentionedAccountIds: intent.mentionedAccountIds } : {}),
             ...(intent.mentionedSessionIds ? { mentionedSessionIds: intent.mentionedSessionIds } : {}),
             draftSubmission: intent.draftSubmission,
+            ...(attempt?.kind === 'post' && attempt.localId === localId && attempt.heldComposer ? { heldComposer: true } : {}),
             ...detail,
         });
     };
@@ -1370,7 +1404,7 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const reconcileCreate = async (intent: CreateIntent, signal?: AbortSignal): Promise<boolean> => {
+    const reconcileCreate = async (intent: CreateIntent, signal?: AbortSignal): Promise<DiscussionIntentObservation> => {
         const operationEpoch = accessLossEpoch;
         // A create can commit and then be archived — by this Account elsewhere
         // or by another collaborator — before the one-shot reconciler runs.
@@ -1381,40 +1415,40 @@ export function createDiscussionRepository(options: Readonly<{
         let found: DiscussionOpenedSummaryV1 | null = null;
         for (const state of ['active', 'archived'] as const) {
             const outcome = await findCreatedDiscussionInList(intent, state, operationEpoch, signal);
-            if (outcome.kind === 'unavailable') return false;
+            if (outcome.kind === 'unavailable') return 'unavailable';
             if (outcome.kind === 'found') {
                 found = outcome.row;
                 break;
             }
         }
-        if (!found) return false;
+        if (!found) return 'unsettled';
         // Resource/message existence cannot prove the post-create key-delivery
         // step completed. An explicit retry reuses this intent and the original
         // authorized envelope through the same create Action and shared runner.
-        if (found.encryptionMode === 'e2ee' && intent.participants?.some(participant => participant.kind === 'account')) return false;
+        if (found.encryptionMode === 'e2ee' && intent.participants?.some(participant => participant.kind === 'account')) return 'unsettled';
         const resourceOperation = captureOperation(found.id);
         const messages = await client.read(found.id, { localId: intent.messageLocalId }, signal);
-        if (operationEpoch !== accessLossEpoch || !isCurrentOperation(resourceOperation)) return false;
+        if (operationEpoch !== accessLossEpoch || !isCurrentOperation(resourceOperation)) return 'unavailable';
         if (messages.kind !== 'succeeded') {
             if (messages.kind === 'failed' && isExplicitAccessLoss(messages.errorCode)) {
                 purgeDiscussion(found.id, messages.errorCode);
                 intents.delete(intent.creationLocalId);
                 updateMutation(intent.creationLocalId, null);
             }
-            return false;
+            return 'unavailable';
         }
         const firstMessage = findOwnMessage(messages.value.messages, intent.messageLocalId);
-        if (!firstMessage || firstMessage.seq !== 1) return false;
+        if (!firstMessage || firstMessage.seq !== 1) return 'unavailable';
         completeCreate(intent, {
             v: 1,
             serverId: options.address.serverId,
             discussion: found,
             firstMessage,
         });
-        return true;
+        return 'observed';
     };
 
-    const reconcilePost = async (intent: PostIntent, signal?: AbortSignal): Promise<boolean> => {
+    const reconcilePost = async (intent: PostIntent, signal?: AbortSignal): Promise<DiscussionIntentObservation> => {
         const operationEpoch = captureOperation(intent.discussionId);
         const retained = snapshot.threads[intent.discussionId] ?? emptyThread();
         const alreadyPublished = findOwnMessage(retained.messages, intent.localId);
@@ -1425,41 +1459,60 @@ export function createDiscussionRepository(options: Readonly<{
                 message: alreadyPublished,
                 messageSeq: retained.messageSeq,
             });
-            return true;
+            return 'observed';
         }
         const outcome = await client.read(intent.discussionId, { localId: intent.localId }, signal);
-        if (!isCurrentOperation(operationEpoch)) return false;
+        if (!isCurrentOperation(operationEpoch)) return 'unavailable';
         if (outcome.kind !== 'succeeded') {
             if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
-            return false;
+            return 'unavailable';
         }
         const found = findOwnMessage(outcome.value.messages, intent.localId);
-        if (!found) return false;
+        if (!found) return 'unsettled';
         completePost(intent, { v: 1, serverId: options.address.serverId, message: found, messageSeq: outcome.value.messageSeq });
-        return true;
+        return 'observed';
     };
 
-    const reconcileIntent = async (intent: MutationIntent, signal?: AbortSignal): Promise<boolean> => (
-        intent.kind === 'create'
-            ? await reconcileCreate(intent, signal)
-            : await reconcilePost(intent, signal)
-    );
-
-    const reconcileRecordedIntent = async (intent: MutationIntent, signal?: AbortSignal): Promise<boolean> => {
-        const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
-        let observed = false;
+    const reconcileRecordedIntent = async (intent: MutationIntent, signal?: AbortSignal, reconnected = false): Promise<void> => {
+        const localId = mutationLocalId(intent);
+        const previous = snapshot.mutations[localId];
+        let observation: DiscussionIntentObservation;
         try {
-            observed = await reconcileIntent(intent, signal);
+            observation = intent.kind === 'create' ? await reconcileCreate(intent, signal) : await reconcilePost(intent, signal);
         } catch {
-            observed = false;
+            observation = 'unavailable';
         }
-        if (observed) return true;
-
         const retained = snapshot.mutations[localId];
-        if (retained?.status === 'checking' || retained?.status === 'outcome_unknown') {
+        if (retained !== previous || observation === 'observed') return;
+        if (reconnected && !signal?.aborted && observation === 'unsettled' && waitsForDiscussionReconnect(retained)) {
+            await retry(localId, signal);
+        } else if (retained?.status === 'checking') {
             recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: retained.failureCause });
         }
-        return false;
+    };
+
+    const retainReconnectAttempt = (intent: MutationIntent, retryOnReconnect: boolean) => {
+        // Upload sources belong to the live attempt. A reopened draft can still
+        // observe its message, but cannot replay bytes it no longer has.
+        if (setDiscussionDraftReconnect({ scope: intent.draftSubmission.scope, address: intent.draftSubmission.address,
+            localId: mutationLocalId(intent), retryOnReconnect: retryOnReconnect && !intent.attachmentSources?.length,
+            keepComposerOnReconnect: intent.draftSubmission.keepComposerOnReconnect,
+            ...(intent.kind === 'create' && intent.participants ? { participants: intent.participants } : {}) })) {
+            void saveSessionDraftsForSend({ scope: intent.draftSubmission.scope }).catch(() => undefined);
+        }
+    };
+
+    const recordUnknownOutcome = (intent: MutationIntent, failureCause: ActionFailureCauseV1 | undefined, signal?: AbortSignal) => {
+        if (isInterruptedDiscussionRequest(failureCause) && !signal?.aborted) {
+            retainReconnectAttempt(intent, true);
+            recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause });
+        } else {
+            retainReconnectAttempt(intent, false);
+            recordMutation(intent, 'checking', { failureCause: isInterruptedDiscussionRequest(failureCause) ? undefined : failureCause });
+        }
+        // A lost response can leave the Home readable and the message committed.
+        // Look for it now; only the reconnect path can resend it.
+        void reconcileRecordedIntent(intent, signal);
     };
 
     const executeCreate = async (initialIntent: CreateIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> => {
@@ -1479,14 +1532,15 @@ export function createDiscussionRepository(options: Readonly<{
             return outcome;
         }
         if (outcome.kind === 'approval_request_created') {
+            retainReconnectAttempt(intent, false);
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown') {
-            recordMutation(intent, 'checking', { failureCause: outcome.failureCause });
-            void reconcileRecordedIntent(intent, signal);
+            recordUnknownOutcome(intent, outcome.failureCause, signal);
             return { kind: 'checking' };
         }
+        retainReconnectAttempt(intent, false);
         // This proposed resource/participant set can be refused without losing
         // Account-wide access. Home retirement belongs to the lifetime owner.
         recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
@@ -1528,14 +1582,15 @@ export function createDiscussionRepository(options: Readonly<{
             return outcome;
         }
         if (outcome.kind === 'approval_request_created') {
+            retainReconnectAttempt(intent, false);
             recordMutation(intent, 'approval_pending', { artifactId: outcome.artifactId });
             return { kind: 'approval_request_created', artifactId: outcome.artifactId };
         }
         if (outcome.errorCode === 'outcome_unknown') {
-            recordMutation(intent, 'checking', { failureCause: outcome.failureCause });
-            void reconcileRecordedIntent(intent, signal);
+            recordUnknownOutcome(intent, outcome.stage === 'participant_invitation' ? undefined : outcome.failureCause, signal);
             return { kind: 'checking' };
         }
+        retainReconnectAttempt(intent, false);
         // An invitation refusal denies the proposed participant, not the loaded
         // thread. Retain the submitted draft and its definite failed attempt.
         if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
@@ -1550,6 +1605,11 @@ export function createDiscussionRepository(options: Readonly<{
     const retry = async (localId: string, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1 | DiscussionPostResultV1>> => {
         const intent = intents.get(localId);
         if (!intent) return { kind: 'failed', errorCode: 'discussion_retry_not_found' };
+        const mutation = snapshot.mutations[localId];
+        if (mutation?.status === 'sending') return { kind: 'checking' };
+        if (mutation?.status === 'approval_pending' && mutation.artifactId) {
+            return { kind: 'approval_request_created', artifactId: mutation.artifactId };
+        }
         return intent.kind === 'create' ? executeCreate(intent, signal) : executePost(intent, signal);
     };
 
@@ -1566,11 +1626,15 @@ export function createDiscussionRepository(options: Readonly<{
         return executePost(intent);
     };
 
-    const adoptPendingIntent = (intent: MutationIntent, signal?: AbortSignal): void => {
-        const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
+    const adoptPendingIntent = (intent: MutationIntent, retryOnReconnect?: true): void => {
+        const localId = mutationLocalId(intent);
         if (intents.has(localId)) return;
-        recordMutation(intent, 'checking');
-        void reconcileRecordedIntent(intent, signal);
+        if (retryOnReconnect) {
+            recordMutation(intent, 'outcome_unknown', { errorCode: 'outcome_unknown', failureCause: DISCUSSION_HOME_REQUEST_INTERRUPTED });
+        } else {
+            recordMutation(intent, 'checking');
+        }
+        void reconcileRecordedIntent(intent, undefined, retryOnReconnect);
     };
 
     const applyLifecycleOutcome = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionDetailsResultV1>, operationEpoch: ReturnType<typeof captureOperation>) => {
@@ -1601,11 +1665,23 @@ export function createDiscussionRepository(options: Readonly<{
         return outcome;
     };
 
+    const reconcilePendingIntents = async (
+        reconnected: boolean | undefined,
+        shouldReconcile: (mutation: DiscussionRepositoryMutation | undefined) => boolean,
+    ): Promise<void> => {
+        await Promise.all([...intents.values()].map(async intent => {
+            if (shouldReconcile(snapshot.mutations[mutationLocalId(intent)])) {
+                await reconcileRecordedIntent(intent, undefined, reconnected);
+            }
+        }));
+    };
+
     const refreshLoaded = async (discussionIds: readonly string[], revisions: ReadonlyMap<string, number>, refresh?: Readonly<{
         readStateOnlyIds?: ReadonlySet<string>;
         docArtifactIds?: ReadonlySet<string>;
         attentionAlreadyRefreshed?: boolean;
         myWorkAlreadyRefreshed?: boolean;
+        reconnected?: boolean;
         messageChanges?: ReadonlyMap<string, DiscussionMessageChanges>;
     }>): Promise<void> => {
         const { readStateOnlyIds, docArtifactIds, messageChanges } = refresh ?? {};
@@ -1730,13 +1806,10 @@ export function createDiscussionRepository(options: Readonly<{
             })());
         }
         await Promise.all(work);
-        await Promise.all([...intents.values()].map(async (intent) => {
-            const localId = intent.kind === 'create' ? intent.creationLocalId : intent.localId;
-            const status = snapshot.mutations[localId]?.status;
-            if (status === 'checking' || status === 'outcome_unknown' || status === 'approval_pending') {
-                await reconcileRecordedIntent(intent);
-            }
-        }));
+        await reconcilePendingIntents(refresh?.reconnected, mutation => {
+            const status = mutation?.status;
+            return status === 'checking' || status === 'outcome_unknown' || status === 'approval_pending';
+        });
     };
 
     const publishAttention = (incoming: DiscussionRepositoryAttentionSnapshot): void => {
@@ -1880,7 +1953,7 @@ export function createDiscussionRepository(options: Readonly<{
         return pending;
     };
 
-    const refreshMountedSnapshot = async (): Promise<void> => {
+    const refreshMountedSnapshot = async (reconnected: boolean): Promise<void> => {
         const epoch = accessLossEpoch;
         const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
         await Promise.all([
@@ -1891,7 +1964,38 @@ export function createDiscussionRepository(options: Readonly<{
         ]);
         if (epoch !== accessLossEpoch) return;
         await refreshLoaded([...new Set([...mountedThreads.keys(), ...mountedSummaries.keys()])], new Map(),
-            { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true });
+            { attentionAlreadyRefreshed: true, myWorkAlreadyRefreshed: true, reconnected });
+    };
+
+    const hasWaitingReconnect = () => Object.values(snapshot.mutations).some(waitsForDiscussionReconnect);
+    const syncChangeWatch = (): void => {
+        // An offline send owns the same Home subscription after the last surface closes.
+        if (mountReferences === 0 && !hasWaitingReconnect()) {
+            mountedWatch?.dispose();
+            mountedWatch = null;
+            return;
+        }
+        if (mountedWatch) return;
+        mountedWatch = watchMountedDiscussions({ scope: options.scope, address: options.address,
+            includeDocSourceChanges: artifactId => artifactId === undefined
+                ? attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor))
+                : mountedAnchors.has(listAnchorKey({ anchorDocArtifactId: artifactId })),
+            onSnapshotInvalidated: reconnected => { void refreshMountedSnapshot(reconnected); },
+            readNotCurrent: () => {
+                if (hasWaitingReconnect()) return true;
+                const failed = (status: DiscussionRepositoryStatus | undefined) => status === 'offline' || status === 'error';
+                if (attentionMountReferences > 0 && failed(snapshot.attention.status)) return true;
+                const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
+                if (anchors.some(anchor => failed(getListSnapshot(anchor).lists.active.status)
+                    || failed(getListSnapshot(anchor).lists.archived.status))) return true;
+                return [...mountedThreads.keys(), ...mountedSummaries.keys()].some(id => failed(snapshot.threads[id]?.status));
+            },
+            onSettingsInvalidated: discussionId => {
+                for (const listener of settingsObservers.get(discussionId) ?? []) listener();
+            },
+            onInvalidated: (discussionIds, revisions, readStateOnlyIds, docArtifactIds, messageChanges) => {
+                void refreshLoaded(discussionIds, revisions, { readStateOnlyIds, docArtifactIds, messageChanges });
+            } });
     };
 
     const repository = {
@@ -2138,6 +2242,7 @@ export function createDiscussionRepository(options: Readonly<{
                 : { kind: 'retryable', errorCode: outcome.errorCode };
         },
         mount(input?: Readonly<{ anchorSessionId?: string; anchorDocArtifactId?: string; publicReviewArtifactId?: string; commentsOnItems?: true; scope?: 'myWork'; discussionId?: string; projection?: 'summary'; attention?: boolean }>) {
+            const reopenedWithWaitingIntent = mountReferences === 0 && mountedWatch !== null;
             mountReferences += 1;
             const anchor: ListAnchor | undefined = input?.anchorDocArtifactId !== undefined ? { anchorDocArtifactId: input.anchorDocArtifactId }
                 : input?.publicReviewArtifactId !== undefined ? { publicReviewArtifactId: input.publicReviewArtifactId }
@@ -2149,27 +2254,8 @@ export function createDiscussionRepository(options: Readonly<{
             else if (threadId !== undefined) threadMounts.set(threadId, (threadMounts.get(threadId) ?? 0) + 1);
             else if (anchor === undefined) homeMountReferences += 1;
             else { const key = listAnchorKey(anchor); mountedAnchors.set(key, { anchor, count: (mountedAnchors.get(key)?.count ?? 0) + 1 }); }
-            if (!mountedWatch) {
-                mountedWatch = watchMountedDiscussions({ scope: options.scope, address: options.address,
-                    includeDocSourceChanges: artifactId => artifactId === undefined
-                        ? attentionMountReferences > 0 || [...mountedAnchors.values()].some(entry => isDocListAnchor(entry.anchor))
-                        : mountedAnchors.has(listAnchorKey({ anchorDocArtifactId: artifactId })),
-                    onSnapshotInvalidated: () => { void refreshMountedSnapshot(); },
-                    readNotCurrent: () => {
-                        const failed = (status: DiscussionRepositoryStatus | undefined) => status === 'offline' || status === 'error';
-                        if (attentionMountReferences > 0 && failed(snapshot.attention.status)) return true;
-                        const anchors = [...(homeMountReferences > 0 ? [undefined] : []), ...[...mountedAnchors.values()].map(entry => entry.anchor)];
-                        if (anchors.some(anchor => failed(getListSnapshot(anchor).lists.active.status)
-                            || failed(getListSnapshot(anchor).lists.archived.status))) return true;
-                        return [...mountedThreads.keys(), ...mountedSummaries.keys()].some(id => failed(snapshot.threads[id]?.status));
-                    },
-                    onSettingsInvalidated: discussionId => {
-                        for (const listener of settingsObservers.get(discussionId) ?? []) listener();
-                    },
-                    onInvalidated: (discussionIds, revisions, readStateOnlyIds, docArtifactIds, messageChanges) => {
-                        void refreshLoaded(discussionIds, revisions, { readStateOnlyIds, docArtifactIds, messageChanges });
-                    } });
-            }
+            syncChangeWatch();
+            if (reopenedWithWaitingIntent) void reconcilePendingIntents(true, waitsForDiscussionReconnect);
             const watch = mountedWatch;
             let released = false;
             return () => {
@@ -2189,10 +2275,7 @@ export function createDiscussionRepository(options: Readonly<{
                     if (remaining > 0) mountedAnchors.set(key, { anchor, count: remaining });
                     else mountedAnchors.delete(key);
                 }
-                if (mountReferences === 0) {
-                    mountedWatch?.dispose();
-                    mountedWatch = null;
-                }
+                if (mountReferences === 0) syncChangeWatch();
             };
         },
         isMounted: () => mountReferences > 0,

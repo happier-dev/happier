@@ -1318,11 +1318,27 @@ explicit choice independently of route focus. The server still resolves and admi
 the parent inside the addressed Discussion, including a parent outside the loaded
 client page.
 
-After observing a committed create, `NewDiscussion.finish` clears only the still-current
-submitted fields, retires the attempt and persists local draft custody before `onCreated`
-replaces the New route with the captured-Home Discussion route. Remote draft synchronization
-continues through the existing synchronizer in the background; its acknowledgement does not
-hold navigation. This describes current source, not completed live navigation validation.
+The Discussion repository distinguishes a Home transport interruption from
+other unknown outcomes. The repository retains its Home watch while a send is
+waiting for reconnect, even after the last surface closes. Reconnect and reopening
+both look up the original message or the exact opening message of the new
+Discussion. If the read succeeds and the message is absent, the repository repeats
+the original send once using its existing local IDs.
+Definite refusals and approval-pending attempts keep their own recovery paths.
+The existing device-local Discussion attempt retains replayable text across an
+app restart. A waiting reply keeps its submitted content separately from the
+editable composer. The inline Doc and Task passage reply keeps the text in
+its composer while it waits. One attempt fits each draft address. A definite
+refusal of a reply that left the composer stays visible until Dismiss. The draft
+repository then restores its text, mentions, recipients and reply target if the
+composer is empty, or preserves the next draft if the person has started one.
+
+When the Discussion repository observes a committed create or reply, the draft
+repository retires the accepted attempt and synchronizes a clear of the captured
+fields that are still current. This also runs without an open Discussion. It keeps a
+new Discussion's attempt when the person has already typed the next question. The New
+Discussion surface can move any newer composer edits to the created Discussion
+and route there without waiting for the remote draft acknowledgement.
 
 The canonical `discussion.create`, `discussion.invite`, `discussion.access.grants.set`,
 `discussion.participant.policy.set` and `discussion.participant.remove` specs use direct-user

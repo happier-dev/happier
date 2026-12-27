@@ -1,5 +1,11 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DiscussionErrorResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+
+export const DISCUSSION_HOME_REQUEST_INTERRUPTED = {
+    phase: 'discussion.home_request', errorClass: 'TypeError', errorCode: null, httpStatus: null,
+} as const satisfies ActionFailureCauseV1;
 
 export type DiscussionHttpTransport = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -22,6 +28,7 @@ export async function requestDiscussionHttp(options: DiscussionHttpTransport, pa
         if (isDemoUnavailable(error)) throw error;
         // Once request owns the operation, cancellation cannot prove Home did not commit.
         const code = 'outcome_unknown';
-        throw Object.assign(new Error(code), { code });
+        const disconnected = !init.signal?.aborted && readServerUnreachableFetchCode(error) !== null;
+        throw Object.assign(new Error(code), { code, ...(disconnected ? { failureCause: DISCUSSION_HOME_REQUEST_INTERRUPTED } : {}) });
     }
 }

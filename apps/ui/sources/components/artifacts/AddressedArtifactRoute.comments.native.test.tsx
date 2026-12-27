@@ -147,6 +147,15 @@ it('sends a comment to the Home its document link names, where the next open rea
   expect(other.thread.messages).toHaveLength(1);
   await act(async () => refusal()!.props.action.onPress());
   expect(replyComposer()!.props.value.text).toBe(reply);
+  discussions.answer(other.serverId, `POST ${replyRoute}`, {
+    select: () => { throw new TypeError('Network request failed'); },
+  });
+  const queued = 'Keep the offline passage reply visible.';
+  await act(async () => replyComposer()!.props.onChange({ text: queued, mentions: [] }));
+  await act(async () => replyComposer()!.props.onSend({ v: 1, parts: [{ t: 'text', text: queued }] }));
+  await vi.waitFor(() => expect(refusal()).toBeDefined(), WAIT);
+  expect(replyComposer()!.props.value.text).toBe(queued);
+  expect(other.thread.messages).toHaveLength(1);
   await margin.unmount();
   await reopened.unmount();
 });

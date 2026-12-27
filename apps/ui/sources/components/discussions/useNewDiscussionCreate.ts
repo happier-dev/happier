@@ -286,7 +286,7 @@ export function useNewDiscussionCreate(
         address: draftAddress,
         currentness: restoredAttempt.currentness,
       },
-    });
+    }, restoredAttempt.retryOnReconnect);
   }, [
     draft.submitted,
     draftAddress,

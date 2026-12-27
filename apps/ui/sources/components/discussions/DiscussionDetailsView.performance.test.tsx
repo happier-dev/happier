@@ -2388,9 +2388,12 @@ it('replaces a dismissable refused Discussion post with the reviewed Workflow qu
         await body.prepareOrigin!({ runId: 'fresh-workflow-question', inputs: undefined, retainedDraft: 'Retained question', submittedDraft: 'Reviewed workflow question' });
     });
     expect(repository.getSnapshot().mutations['refused-question']).toBeUndefined();
-    expect(repository.getSnapshot().mutations['workflow-run:fresh-workflow-question']).toMatchObject({ status: 'observed_success' });
-    expect(draft.getCurrent().pendingMutationAttempt).toMatchObject({ localId: 'workflow-run:fresh-workflow-question' });
-    expect(draft.getCurrent().submitted?.content).toEqual({ v: 1, parts: [{ t: 'text', text: 'Reviewed workflow question' }] });
+    expect(repository.getSnapshot().mutations['workflow-run:fresh-workflow-question']).toMatchObject({
+        status: 'observed_success',
+        content: { v: 1, parts: [{ t: 'text', text: 'Reviewed workflow question' }] },
+    });
+    expect(draft.getCurrent().pendingMutationAttempt).toBeNull();
+    expect(draft.getCurrent().submitted).toBeNull();
     await draft.unmount();
     await screen.unmount();
 });

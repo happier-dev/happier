@@ -21,8 +21,9 @@ import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredCo
 import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { DiscussionCreateRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionCreateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
@@ -40,7 +41,7 @@ import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/disc
 import { fetchChanges } from '@/sync/api/session/apiChanges';
 import { runSocketReconnectCatchUpViaChanges } from '@/sync/runtime/orchestration/socketReconnectViaChanges';
 import { applyPlannedChangeActions } from '@/sync/runtime/orchestration/changesApplier';
-import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getHomeAccountChangeDemandedServerIds, publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
     clearDiscussionRepositoryRegistryForTests,
     getDiscussionRepository,
@@ -1204,7 +1205,7 @@ function httpClient(request: (path: string, init?: RequestInit) => Promise<Respo
     const execute = createDiscussionActionAdapter(adapter);
     function opened<T>(schema: { parse(value: unknown): T }, value: unknown): DiscussionClientOutcome<T> {
         if (value && typeof value === 'object' && 'errorCode' in value && typeof value.errorCode === 'string') {
-            return { kind: 'failed', errorCode: value.errorCode };
+            return { kind: 'failed', errorCode: value.errorCode, failureCause: parseActionExecuteFailure(value)?.failureCause };
         }
         return { kind: 'succeeded', value: schema.parse(value) };
     }
@@ -1233,6 +1234,10 @@ function httpClient(request: (path: string, init?: RequestInit) => Promise<Respo
                 mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
                 mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget },
         }, context, signal })),
+        post: async (input, signal, mutationKeyContext) => opened(DiscussionPostResultV1Schema,
+            await createDiscussionActionAdapter({ ...adapter, mutationKeyContext })({ actionId: 'discussion.post', input: {
+                discussionId: input.discussionId, localId: input.localId, content: input.content,
+            }, context, signal })),
         getSettings: async (discussionId, signal) => opened(DiscussionSettingsResponseV1Schema,
             await execute({ actionId: 'discussion.settings.get', input: { discussionId }, context, signal })),
         participants: async (discussionId, signal) => opened(DiscussionParticipantsListResponseV1Schema, await execute({ actionId: 'discussion.participants.list', input: { discussionId }, context, signal })),
@@ -2353,6 +2358,132 @@ describe('Discussion repository', () => {
         expect(read.mock.calls[1]?.[1]).toEqual({ beforeSeq: 3 });
     });
 
+    it.each((['plain', 'e2ee'] as const).flatMap(accountMode =>
+        (['mounted reconnect', 'unmounted reconnect', 'connected reopen', 'reopen with reconnect'] as const)
+            .map(recovery => ({ accountMode, recovery })),
+    ))('delivers an offline opening and post in $accountMode mode via $recovery', async ({ accountMode, recovery }) => {
+        const creationLocalId = 'offline-create';
+        const messageLocalId = 'offline-first';
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: scope.accountId, creationLocalId })!;
+        const fixture = new Uint8Array(32).fill(17);
+        const encryption = accountMode === 'e2ee' ? await Encryption.create(fixture) : null;
+        const serverIdentityId = 'srv_discussion_repository_reconnect';
+        const currentness = encryption ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: fixture, homeId: serverIdentityId, accountId: scope.accountId,
+        }) : null;
+        let online = false;
+        let loseResponseAfterCommit = false;
+        let created: DiscussionCreateResponseV1 | undefined;
+        const rows: DiscussionMessagesResponseV1['messages'] = [];
+        const writes: string[] = [];
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+            const url = new URL(path, 'https://home.invalid');
+            if (path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) return response(currentness);
+            if (url.pathname === '/v1/discussions' && init?.method === 'POST') {
+                const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
+                writes.push(body.creationLocalId!);
+                if (!online) throw new TypeError('Network request failed');
+                if (!created) {
+                    const firstMessage = { ...storedMessage(discussionId, 1), content: body.firstMessage.content, localId: body.firstMessage.localId };
+                    rows.push(firstMessage);
+                    created = { discussion: { ...storedSummary(discussionId), creationLocalId, encryptionMode: accountMode,
+                        ...(body.dataEncryptionKey ? { dataEncryptionKey: body.dataEncryptionKey, keyReadiness: true } : {}),
+                        titleContent: body.titleContent }, firstMessage };
+                }
+                return response(created);
+            }
+            if (url.pathname.endsWith('/messages') && init?.method === 'POST') {
+                const body = DiscussionPostRequestV1Schema.parse(JSON.parse(String(init.body)));
+                writes.push(body.localId!);
+                if (!online) throw new TypeError('Network request failed');
+                const message = { ...storedMessage(discussionId, rows.length + 1), content: body.content, localId: body.localId };
+                rows.push(message);
+                if (loseResponseAfterCommit) {
+                    online = false;
+                    throw new TypeError('Network request failed');
+                }
+                return response({ message, messageSeq: rows.length });
+            }
+            if (!online) throw new TypeError('Network request failed');
+            if (url.pathname === '/v1/discussions') return response({
+                discussions: created && url.searchParams.get('state') !== 'archived' ? [created.discussion] : [], nextCursor: null });
+            if (url.pathname.endsWith('/messages')) {
+                const localId = url.searchParams.get('localId');
+                return response({ messages: localId ? rows.filter(row => row.localId === localId) : rows, messageSeq: rows.length, hasMoreOlder: false });
+            }
+            return response({ discussion: created?.discussion });
+        }, { encryption, accountMode, serverIdentityId }) });
+        // Leave the Home list unmounted, as in an inline create. A pending send
+        // alone must warrant recovery even if no mounted read has failed.
+        let leave = repository.mount({ discussionId });
+        const reconnect = () => {
+            online = true;
+            publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+        };
+        try {
+            expect(await repository.create({ creationLocalId, messageLocalId, title: 'Offline',
+                content: { v: 1, parts: [{ t: 'text', text: 'Opening' }] }, draftSubmission: draftSubmission() })).toMatchObject({ kind: 'checking' });
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations[creationLocalId]?.status).toBe('outcome_unknown'));
+            reconnect();
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations[creationLocalId]?.status).toBe('observed_success'));
+            online = false;
+            expect(await repository.post({ discussionId, localId: 'offline-post',
+                content: { v: 1, parts: [{ t: 'text', text: 'Follow-up' }] }, draftSubmission: draftSubmission('discussion') })).toMatchObject({ kind: 'checking' });
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations['offline-post']?.status).toBe('outcome_unknown'));
+            let demandedWhileClosed = false;
+            if (recovery !== 'mounted reconnect') {
+                leave();
+                expect(repository.isMounted()).toBe(false);
+                demandedWhileClosed = getHomeAccountChangeDemandedServerIds().includes(scope.serverId);
+            }
+            switch (recovery) {
+                case 'mounted reconnect':
+                case 'unmounted reconnect':
+                    reconnect();
+                    break;
+                case 'connected reopen':
+                    online = true;
+                    leave = repository.mount({ discussionId });
+                    break;
+                case 'reopen with reconnect':
+                    online = true;
+                    leave = repository.mount({ discussionId });
+                    reconnect();
+                    break;
+            }
+            await vi.waitFor(() => expect(rows.filter(row => row.localId === 'offline-post')).toHaveLength(1));
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations['offline-post']?.status).toBe('observed_success'));
+            expect(writes.filter(localId => localId === 'offline-post')).toHaveLength(2);
+            if (recovery !== 'mounted reconnect') {
+                expect(demandedWhileClosed).toBe(true);
+                leave();
+                expect(getHomeAccountChangeDemandedServerIds()).not.toContain(scope.serverId);
+                if (recovery === 'unmounted reconnect') {
+                    online = false;
+                    expect(await repository.post({ discussionId, localId: 'offline-then-clear',
+                        content: { v: 1, parts: [{ t: 'text', text: 'Close this Home' }] },
+                        draftSubmission: draftSubmission('discussion') })).toMatchObject({ kind: 'checking' });
+                    expect(getHomeAccountChangeDemandedServerIds()).toContain(scope.serverId);
+                    repository.clear();
+                    expect(getHomeAccountChangeDemandedServerIds()).not.toContain(scope.serverId);
+                    expect(repository.getSnapshot().mutations).toEqual({});
+                }
+                return;
+            }
+            loseResponseAfterCommit = true;
+            expect(await repository.post({ discussionId, localId: 'offline-committed',
+                content: { v: 1, parts: [{ t: 'text', text: 'Already saved' }] }, draftSubmission: draftSubmission('discussion') })).toMatchObject({ kind: 'checking' });
+            reconnect();
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations['offline-committed']?.status).toBe('observed_success'));
+            // The encrypted create first checks for an existing Discussion, so
+            // this fixture interrupts it before the first write.
+            const createWrites = accountMode === 'e2ee' ? [creationLocalId] : [creationLocalId, creationLocalId];
+            expect(writes).toEqual([...createWrites, 'offline-post', 'offline-post', 'offline-committed']);
+            expect(repository.getSnapshot().threads[discussionId]?.messages.map(row => row.localId))
+                .toEqual([messageLocalId, 'offline-post', 'offline-committed']);
+        } finally { leave(); repository.clear(); }
+    });
+
     it('retains one create identity through outcome-unknown reconciliation and explicit retry', async () => {
         const canonicalSummary = summary('discussion-created', 'create-local-a', 1);
         const created: DiscussionCreateResultV1 = {
@@ -2580,16 +2711,34 @@ describe('Discussion repository', () => {
         expect(repository.getSnapshot().mutations['create-refused']).toMatchObject({ status: 'failed', recovery: 'dismiss' });
     });
 
-    it('keeps an approval-pending post visible without claiming success', async () => {
-        const post = vi.fn<DiscussionRepositoryClient['post']>().mockResolvedValue({
-            kind: 'approval_request_created', artifactId: 'approval-a', actionId: 'discussion.post',
+    it('keeps approvals, refusals and unclassified outcomes out of reconnect replay', async () => {
+        const post = vi.fn<DiscussionRepositoryClient['post']>()
+            .mockResolvedValueOnce({ kind: 'approval_request_created', artifactId: 'approval-a', actionId: 'discussion.post' })
+            .mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_invalid_mention' })
+            .mockResolvedValueOnce({ kind: 'failed', errorCode: 'outcome_unknown' });
+        const read = vi.fn<DiscussionRepositoryClient['read']>().mockResolvedValue({
+            kind: 'succeeded', value: readResult([], false, 0),
         });
-        const repository = createDiscussionRepository({ scope, address, client: client({ post }) });
+        const repository = createDiscussionRepository({ scope, address, client: client({ post, read }) });
+        const leave = repository.mount({ discussionId: 'discussion-a' });
+        const send = (localId: string) => repository.post({ discussionId: 'discussion-a', localId,
+            content: { v: 1, parts: [{ t: 'text', text: 'Needs approval' }] }, draftSubmission: draftSubmission('discussion') });
+        try {
+            expect(await send('post-approval')).toEqual({ kind: 'approval_request_created', artifactId: 'approval-a' });
+            await send('post-refused');
+            await send('post-unknown');
+            await vi.waitFor(() => expect(repository.getSnapshot().mutations['post-unknown']?.status).toBe('outcome_unknown'));
 
-        const outcome = await repository.post({ discussionId: 'discussion-a', localId: 'post-local-a', content: { v: 1, parts: [{ t: 'text', text: 'Needs approval' }] }, draftSubmission: draftSubmission('discussion') });
-
-        expect(outcome).toEqual({ kind: 'approval_request_created', artifactId: 'approval-a' });
-        expect(repository.getSnapshot().mutations['post-local-a']).toMatchObject({ status: 'approval_pending', artifactId: 'approval-a' });
+            publishHomeAccountChange(scope.serverId, undefined, { source: 'connected' });
+            await vi.waitFor(() => expect(read).toHaveBeenCalledWith('discussion-a', { localId: 'post-approval' }, undefined));
+            await flushHookEffects();
+            expect(repository.getSnapshot().mutations).toMatchObject({
+                'post-approval': { status: 'approval_pending', artifactId: 'approval-a' },
+                'post-refused': { status: 'failed', errorCode: 'discussion_invalid_mention' },
+                'post-unknown': { status: 'outcome_unknown' },
+            });
+            expect(post.mock.calls.map(([intent]) => intent.localId)).toEqual(['post-approval', 'post-refused', 'post-unknown']);
+        } finally { leave(); repository.clear(); }
     });
 
     it('retains remount-adoptable draft currentness until later canonical success is acknowledged', async () => {

@@ -25,7 +25,7 @@ type ActiveWatch = Readonly<{
         docArtifactIds?: ReadonlySet<string>, messageChanges?: ReadonlyMap<string, DiscussionMessageChanges>): void;
     onSettingsInvalidated?: (discussionId: string) => void;
     includeDocSourceChanges?: (artifactId?: string) => boolean;
-    onSnapshotInvalidated?: () => void;
+    onSnapshotInvalidated?: (reconnected: boolean) => void;
     readNotCurrent?: () => boolean;
 }>;
 
@@ -53,7 +53,7 @@ export function watchMountedDiscussions(input: Readonly<{
     onInvalidated: ActiveWatch['onInvalidated'];
     onSettingsInvalidated?: (discussionId: string) => void;
     includeDocSourceChanges?: (artifactId?: string) => boolean;
-    onSnapshotInvalidated?: () => void;
+    onSnapshotInvalidated?: (reconnected: boolean) => void;
     /**
      * Whether a mounted read did not succeed. Discussion and doc rows arrive through the changes
      * catch-up (`publishMountedDiscussionChanges`), so a primary-Home reconnect re-reads only then.
@@ -88,7 +88,7 @@ export function watchMountedDiscussions(input: Readonly<{
                 (mayAffectDiscussionSource(event.artifactKinds) && watch.includeDocSourceChanges?.())
                 || event.entityIds?.some(id => watch.includeDocSourceChanges?.(id))
             ))) return;
-        watch.onSnapshotInvalidated?.();
+        watch.onSnapshotInvalidated?.(event.source === 'connected');
     }, { includeCatchUpPending: 'recovery', serverIds: [watch.address.serverId], reconnect: { readNotCurrent: () => watch.readNotCurrent?.() === true } }) : undefined;
     let disposed = false;
     return Object.freeze({
