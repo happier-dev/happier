@@ -14452,6 +14452,7 @@ const machineDetailPageTranslations = { fr: translated({
             title: "Activité",
             description: "Ce que les personnes, agents et workflows ont fait sur vos machines et services. Ce qui vous attend reste dans la boîte de réception.",
             partial: "Certaines machines ou certains environnements n’ont pas pu être lus ; leur historique manque ici.",
+            partialMachines: ({ machines }) => `L’historique sur ${machines} n’a pas pu être lu ; il manque donc ici.`,
             partialEmptyTitle: "Une partie de l’historique n’a pas pu être lue",
             emptyTitle: "Rien ne s’est encore passé",
             emptyBody: "Les déploiements et les actions sur les machines apparaissent ici dès qu’ils s’exécutent.",

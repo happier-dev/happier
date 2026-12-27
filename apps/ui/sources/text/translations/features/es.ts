@@ -14314,6 +14314,7 @@ const machineDetailPageTranslations = { es: translated({
             title: "Actividad",
             description: "Lo que hicieron personas, agentes y flujos de trabajo en tus máquinas y servicios. Lo que te necesita sigue en la bandeja de entrada.",
             partial: "No se pudieron leer algunas máquinas o entornos; aquí falta su historial.",
+            partialMachines: ({ machines }) => `No se pudo leer el historial de ${machines}, así que falta aquí.`,
             partialEmptyTitle: "Parte del historial no se pudo leer",
             emptyTitle: "Todavía no ha pasado nada",
             emptyBody: "Los despliegues y las acciones de las máquinas aparecen aquí cuando se ejecutan.",

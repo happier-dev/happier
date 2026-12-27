@@ -59,6 +59,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
+import { joinList } from '@/utils/text/joinList';
 import { activityActorView, activityHeadingWithoutActor, activityItemActor, type ActivityActorView } from './machineFleetActivityRows';
 import { FLEET_ACTIVITY_WHEN, fleetActivityWhenRange, type FleetActivityWhen } from './fleetActivityFilters';
 import { useFleetActivityPage } from './useFleetActivityPage';
@@ -115,15 +116,7 @@ export function MachineFleetActivityView() {
   const [machineId, setMachineId] = React.useState<string | null>(null);
   const [machineChooserOpen, setMachineChooserOpen] = React.useState(false);
   const selectedMachineLabel = useServerScopedMachineLabel(serverId, machineId);
-  const machines = useMachineListForServer(serverId, Boolean(serverId) && machineChooserOpen, presented, 'name');
   const allMachinesLabel = t(`${s}.filterAll`);
-  const machineChoices = React.useMemo(() => [
-    { id: ALL_MACHINES, label: allMachinesLabel },
-    ...(machines?.map((machine) => ({
-      id: machine.id,
-      label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
-    })) ?? []),
-  ], [allMachinesLabel, machines, language]);
   const [actorAccountId, setActorAccountId] = React.useState<string | null>(null);
   const [kind, setKind] = React.useState<'receipt' | 'operation' | null>(null);
   const [when, setWhen] = React.useState<Readonly<{ choice: FleetActivityWhen; range: ReturnType<typeof fleetActivityWhenRange> }>>(ANY_TIME);
@@ -141,6 +134,22 @@ export function MachineFleetActivityView() {
     presented,
     filter,
   );
+  const unreadMachineIds = state.unavailableSources.length > 0 && state.unavailableSources.every(source => source.kind === 'machine')
+    ? [...new Set(state.unavailableSources.map(source => source.id))] : null;
+  const machines = useMachineListForServer(serverId,
+    Boolean(serverId) && (machineChooserOpen || unreadMachineIds !== null), presented, 'name');
+  const machineChoices = React.useMemo(() => [
+    { id: ALL_MACHINES, label: allMachinesLabel },
+    ...(machines?.map((machine) => ({
+      id: machine.id,
+      label: getSettledMachineDisplayName(machine, machines) ?? machine.id,
+    })) ?? []),
+  ], [allMachinesLabel, machines, language]);
+  const unreadMachineNames = unreadMachineIds?.map(id =>
+    getSettledMachineDisplayName(machines?.find(machine => machine.id === id), machines ?? undefined));
+  // Name the computers when they are all that is missing; an environment or a name not known yet keeps the general line.
+  const partialText = unreadMachineNames?.every(name => name !== null)
+    ? t(`${s}.partialMachines`, { machines: joinList(unreadMachineNames) }) : t(`${s}.partial`);
   const days = React.useMemo(
     () =>
       buildSessionListDateGroups({
@@ -301,7 +310,7 @@ export function MachineFleetActivityView() {
             layout="page"
             scene="homeOffline"
             title={t(`${s}.partialEmptyTitle`)}
-            subtitle={t(`${s}.partial`)}
+            subtitle={partialText}
             primaryAction={{ label: t('common.retry'), onPress: retry, busy: state.pagePending, testID: 'machines.activity.partialEmpty.retry' }}
           />
         ) : (
@@ -331,7 +340,7 @@ export function MachineFleetActivityView() {
               testID="machines.activity.partial"
               kind="warning"
               size="line"
-              title={t(`${s}.partial`)}
+              title={partialText}
               action={{ label: t('common.retry'), onPress: retry, busy: state.pagePending }}
             />
           ) : null}

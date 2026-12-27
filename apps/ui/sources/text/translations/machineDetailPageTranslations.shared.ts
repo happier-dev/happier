@@ -2682,6 +2682,7 @@ export const english = {
         title: "Activity",
         description: "What people, agents and workflows did on your machines and services. What needs you stays in Inbox.",
         partial: "Some machines or environments couldn’t be read; their history is missing here.",
+        partialMachines: ({ machines }: { machines: string }) => `The history on ${machines} couldn’t be read, so it is missing here.`,
         partialEmptyTitle: "Some history couldn’t be read",
         emptyTitle: "Nothing has happened yet",
         emptyBody: "Deploys and machine actions show here once they run.",

@@ -14413,6 +14413,7 @@ const machineDetailPageTranslations = { pt: translated({
             title: "Atividade",
             description: "O que pessoas, agentes e fluxos de trabalho fizeram nas suas máquinas e serviços. O que precisa de você continua na caixa de entrada.",
             partial: "Algumas máquinas ou ambientes não puderam ser lidos; o histórico deles falta aqui.",
+            partialMachines: ({ machines }) => `Não foi possível ler o histórico em ${machines}, por isso ele falta aqui.`,
             partialEmptyTitle: "Parte do histórico não pôde ser lida",
             emptyTitle: "Nada aconteceu ainda",
             emptyBody: "Implantações e ações nas máquinas aparecem aqui quando rodam.",

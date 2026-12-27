@@ -14419,6 +14419,7 @@ const machineDetailPageTranslations = { ca: translated({
             title: "Activitat",
             description: "El que han fet persones, agents i fluxos de treball a les teves màquines i serveis. El que et necessita continua a la safata d’entrada.",
             partial: "No s’han pogut llegir algunes màquines o entorns; aquí en falta l’historial.",
+            partialMachines: ({ machines }) => `No s’ha pogut llegir l’historial de ${machines}, així que aquí falta.`,
             partialEmptyTitle: "Part de l’historial no s’ha pogut llegir",
             emptyTitle: "Encara no ha passat res",
             emptyBody: "Els desplegaments i les accions de les màquines apareixen aquí quan s’executen.",

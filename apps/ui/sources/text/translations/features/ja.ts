@@ -14374,6 +14374,7 @@ const machineDetailPageTranslations = { ja: translated({
             title: "アクティビティ",
             description: "ユーザー、エージェント、ワークフローがマシンとサービスで行ったことです。対応が必要なものは受信トレイに残ります。",
             partial: "一部のマシンまたは環境を読み取れませんでした。その履歴はここにありません。",
+            partialMachines: ({ machines }) => `${machines} の履歴を読み取れなかったため、ここには表示されません。`,
             partialEmptyTitle: "履歴の一部を読み取れませんでした",
             emptyTitle: "まだ何も起きていません",
             emptyBody: "デプロイやマシンのアクションは、実行されるとここに表示されます。",

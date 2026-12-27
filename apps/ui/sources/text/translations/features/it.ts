@@ -14427,6 +14427,7 @@ const machineDetailPageTranslations = { it: translated({
             title: "Attività",
             description: "Cosa hanno fatto persone, agenti e workflow sulle tue macchine e servizi. Ciò che richiede la tua attenzione resta nella posta in arrivo.",
             partial: "Alcune macchine o ambienti non sono stati letti; qui manca la loro cronologia.",
+            partialMachines: ({ machines }) => `Non è stato possibile leggere la cronologia su ${machines}, quindi qui manca.`,
             partialEmptyTitle: "Parte della cronologia non è stata letta",
             emptyTitle: "Non è ancora successo niente",
             emptyBody: "Distribuzioni e azioni sulle macchine compaiono qui quando vengono eseguite.",

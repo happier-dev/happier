@@ -14334,6 +14334,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             title: "活動",
             description: "人員、代理和工作流程在你的機器和服務上做了什麼。需要你處理的內容仍在收件匣中。",
             partial: "部分機器或環境無法讀取；這裡缺少它們的歷史。",
+            partialMachines: ({ machines }) => `無法讀取 ${machines} 上的歷史，因此這裡缺少這些內容。`,
             partialEmptyTitle: "部分歷史無法讀取",
             emptyTitle: "還沒有任何活動",
             emptyBody: "部署和機器操作執行後會顯示在這裡。",

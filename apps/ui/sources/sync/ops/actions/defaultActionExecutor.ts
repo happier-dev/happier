@@ -5193,6 +5193,7 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext.assertCurrent();
       const { readDeploymentActivityPage } = await import('@/components/projects/deployments/deploymentActivityRead');
       const { resolveServerScopedMachines } = await import('@/sync/domains/machines/resolveServerScopedMachines');
+      const { isMachineVisibleForLaunchSelection } = await import('@/sync/domains/machines/identity/filterVisibleMachines');
       const state = storage.getState();
       const { scope } = accountContext.accountLifetime;
       const machines = resolveServerScopedMachines({ serverId: scope.serverId, activeServerId: getActiveServerSnapshot().serverId,
@@ -5201,7 +5202,9 @@ function deferActionPort<T>(create: () => T): () => T {
       if (query.kind !== 'receipt' && !query.machineId && !machines) {
         return { ok: false, errorCode: 'machine_inventory_unavailable', error: 'machine_inventory_unavailable' };
       }
-      return readDeploymentActivityPage(accountContext.accountLifetime, query, machines?.map(row => row.id) ?? [],
+      // Removed computers keep their row for old Sessions, but nothing can answer for their operations any more.
+      return readDeploymentActivityPage(accountContext.accountLifetime, query,
+        machines?.filter(isMachineVisibleForLaunchSelection).map(row => row.id) ?? [],
         { signal: context.signal });
     } } satisfies Pick<ActionExecutorDeps, 'machineActivityList'> : {}),
     ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner,

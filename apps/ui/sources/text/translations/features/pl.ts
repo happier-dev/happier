@@ -14454,6 +14454,7 @@ const machineDetailPageTranslations = { pl: translated({
             title: "Aktywność",
             description: "Co osoby, agenci i workflowy zrobili na Twoich maszynach i usługach. To, co wymaga Twojej uwagi, zostaje w skrzynce odbiorczej.",
             partial: "Nie udało się odczytać niektórych maszyn lub środowisk; brakuje tu ich historii.",
+            partialMachines: ({ machines }) => `Nie udało się odczytać historii na ${machines}, dlatego jej tu brakuje.`,
             partialEmptyTitle: "Części historii nie udało się odczytać",
             emptyTitle: "Jeszcze nic się nie wydarzyło",
             emptyBody: "Wdrożenia i akcje na maszynach pojawią się tutaj, gdy się uruchomią.",

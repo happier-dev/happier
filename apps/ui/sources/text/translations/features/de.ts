@@ -14428,6 +14428,7 @@ const machineDetailPageTranslations = { de: translated({
             title: "Aktivität",
             description: "Was Personen, Agenten und Workflows auf deinen Rechnern und Diensten getan haben. Was dich braucht, bleibt im Posteingang.",
             partial: "Einige Rechner oder Umgebungen konnten nicht gelesen werden; ihr Verlauf fehlt hier.",
+            partialMachines: ({ machines }) => `Der Verlauf auf ${machines} konnte nicht gelesen werden und fehlt deshalb hier.`,
             partialEmptyTitle: "Ein Teil des Verlaufs konnte nicht gelesen werden",
             emptyTitle: "Noch nichts passiert",
             emptyBody: "Deployments und Rechneraktionen erscheinen hier, sobald sie laufen.",

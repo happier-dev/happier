@@ -14314,6 +14314,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             title: "活动",
             description: "人员、智能体和工作流在你的机器和服务上做了什么。需要你处理的内容仍在收件箱中。",
             partial: "部分机器或环境无法读取；这里缺少它们的历史。",
+            partialMachines: ({ machines }) => `无法读取 ${machines} 上的历史，因此这里缺少这些内容。`,
             partialEmptyTitle: "部分历史无法读取",
             emptyTitle: "还没有任何活动",
             emptyBody: "部署和机器操作运行后会显示在这里。",
