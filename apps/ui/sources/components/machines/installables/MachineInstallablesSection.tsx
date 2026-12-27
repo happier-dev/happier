@@ -154,7 +154,7 @@ export function MachineInstallablesSection(props: Readonly<{ machineId: string; 
     const checking = isOnline && detectedCapabilities.status === 'loading';
     // Like the machine's Agents: what is here, then what can be added. Only a finished answer makes a tool one
     // "to install"; a tool still being checked stays with the machine's tools and says so.
-    const isAvailable = (d: (typeof visible)[number]) => d.status ? !d.status.installed : capabilitiesStatus === 'loaded';
+    const isAvailable = (d: (typeof visible)[number]) => d.entry.canInstall && (d.status ? !d.status.installed : capabilitiesStatus === 'loaded');
     const here = visible.filter((d) => !isAvailable(d));
     const available = visible.filter(isAvailable);
     const row = (d: (typeof visible)[number], index: number, list: readonly unknown[]) => (

@@ -30,6 +30,7 @@ const account = createProviderSettingsAccountHarness();
 const entry = {
     key: 'tool',
     capabilityId: 'dep.tool',
+    canInstall: true,
     title: 'Tool',
     subtitle: null,
     experimental: false,
@@ -85,6 +86,26 @@ describe('MachineToolRow', () => {
         await act(async () => { screen.pressRowByTitle('machineDetailPage.toolsPage.autoInstallTitle'); });
         expect(onPolicyChange).toHaveBeenCalledWith('tool', { autoInstallWhenNeeded: true });
         await screen.unmount();
+    });
+
+    it.each([
+        { installed: false, installedVersion: null },
+        { installed: true, latestVersionCheck: { ok: true, latestVersion: '1.0.0', label: 'latest' } as const },
+        { installed: true, latestVersionCheck: { ok: true, latestVersion: '2.0.0', label: 'latest' } as const },
+    ])('offers Azure setup without managed install controls (%j)', async fields => {
+        const { getInstallablesRegistryEntries } = await import('@/capabilities/installablesRegistry');
+        const azure = getInstallablesRegistryEntries().find(entry => entry.key === 'az')!;
+        const { screen } = await renderRow({ entry: azure, status: dep(fields) });
+        try {
+            await act(async () => { screen.pressRow('machine-tool-az'); });
+            expect(screen.findRow('machine-tool-az.setupGuide')).not.toBeNull();
+            expect(screen.findRow('machine-tool-az.action')).toBeNull();
+            expect(screen.findRow('machine-tool-az.autoInstall')).toBeNull();
+            expect(screen.findRow('machine-tool-az.reinstall')).toBeNull();
+            expect(screen.findRowByTitle('machineDetailPage.toolsPage.autoUpdateTitle')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('offers Update only when a newer version is out, and Reinstall only from the open row', async () => {

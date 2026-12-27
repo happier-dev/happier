@@ -17,7 +17,7 @@ export function planInstallablesBackgroundActions(params: {
     const actions: InstallablesBackgroundAction[] = [];
 
     for (const item of params.installables) {
-        if (item.entry.kind !== 'dep') continue;
+        if (!item.entry.canInstall) continue;
         if (!item.status) continue;
 
         if (item.status.installed !== true) {

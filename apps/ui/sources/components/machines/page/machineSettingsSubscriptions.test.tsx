@@ -103,7 +103,7 @@ describe('Machine settings subscriptions', () => {
         { intent: 'check again', actionId: 'machines.capabilities.detect' },
     ] as const)('explains a refused Tools $intent', async ({ intent, actionId }) => {
         const machine = createMachineFixture({ id: 'tools', isShared: false, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
-        const tool = getInstallablesRegistryEntries().find(entry => entry.enabledWhen())!;
+        const tool = getInstallablesRegistryEntries().find(entry => entry.canInstall && entry.enabledWhen())!;
         const scope = await account.restore({ currentAccount: true, machines: [machine], settings: {
             actionsSettingsV1: { v: 1, actions: { [actionId]: { enabled: false } } },
             installablesPolicyByMachineId: { [machine.id]: { [tool.key]: { autoInstallWhenNeeded: false } } },
@@ -152,7 +152,7 @@ describe('Machine settings subscriptions', () => {
 
     it.each(['summary', 'terminal', 'computer', 'installables'] as const)('%s ignores sibling Machine overrides and presents selected changes', async kind => {
         const machine = createMachineFixture({ active: false });
-        const tool = getInstallablesRegistryEntries().find(entry => entry.enabledWhen())!;
+        const tool = getInstallablesRegistryEntries().find(entry => entry.canInstall && entry.enabledWhen())!;
         await account.restore({ machines: [machine], settings: {
             sessionTerminalHost: 'none', sessionUseTmux: false,
             sessionTerminalHostByMachineId: { [machine.id]: 'zellij' },

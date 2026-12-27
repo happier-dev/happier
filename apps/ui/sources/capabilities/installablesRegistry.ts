@@ -33,6 +33,7 @@ export type InstallableDepDataLike = {
 export type InstallableRegistryEntry = Readonly<{
     key: string;
     kind: 'dep';
+    canInstall: boolean;
     experimental: boolean;
     enabledWhen: () => boolean;
     capabilityId: Extract<CapabilityId, `dep.${string}`>;
@@ -132,7 +133,7 @@ function buildLatestVersionDetectRequest(
 
 function buildGenericInstallableUi(
     projected: InstallableProjectionEntry,
-): Omit<InstallableRegistryEntry, 'key' | 'kind' | 'experimental' | 'capabilityId' | 'defaultPolicy'> {
+): Omit<InstallableRegistryEntry, 'key' | 'kind' | 'canInstall' | 'experimental' | 'capabilityId' | 'defaultPolicy'> {
     const capabilityId = projected.capabilityId as Extract<CapabilityId, `dep.${string}`>;
     const isPinnedFirstPartyRuntime = projected.sourceKind === 'first_party_runtime';
     return {
@@ -263,7 +264,7 @@ function buildPinnedRuntimeUiEntry(params: {
     titleKey: TranslationKey;
     descriptionKey: TranslationKey;
     iconName: string;
-}): Omit<InstallableRegistryEntry, 'key' | 'kind' | 'experimental' | 'capabilityId' | 'defaultPolicy'> {
+}): Omit<InstallableRegistryEntry, 'key' | 'kind' | 'canInstall' | 'experimental' | 'capabilityId' | 'defaultPolicy'> {
     const title = t(params.titleKey);
     return {
         enabledWhen: () => true,
@@ -295,7 +296,7 @@ function buildPinnedRuntimeUiEntry(params: {
 export function getInstallablesRegistryEntries(
     params?: InstallablesRegistryProjectionInput,
 ): readonly InstallableRegistryEntry[] {
-    const uiByKey: Readonly<Record<InstallableKey, Omit<InstallableRegistryEntry, 'key' | 'kind' | 'experimental' | 'capabilityId' | 'defaultPolicy'>>> = {
+    const uiByKey: Readonly<Record<InstallableKey, Omit<InstallableRegistryEntry, 'key' | 'kind' | 'canInstall' | 'experimental' | 'capabilityId' | 'defaultPolicy'>>> = {
         [INSTALLABLE_KEYS.LOCAL_EMBEDDINGS]: buildPinnedRuntimeUiEntry({
             capabilityId: 'dep.local-embeddings',
             titleKey: 'deps.installable.localEmbeddings.title',
@@ -372,6 +373,7 @@ export function getInstallablesRegistryEntries(
         entries.push({
             key: projected.key,
             kind: 'dep',
+            canInstall: projected.sourceKind !== 'manual_only',
             experimental: projected.experimental,
             capabilityId: projected.capabilityId as Extract<CapabilityId, `dep.${string}`>,
             defaultPolicy: projected.defaultPolicy as InstallableDefaultPolicy,
