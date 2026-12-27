@@ -92,7 +92,11 @@ function projectAdmittedSnapshot(snapshot: PublicProfileSnapshotV1, policy: Publ
   const { lenses: _lenses, ...rest } = snapshot;
   return { ...rest, facts: projectFacts(snapshot.facts, policy),
     fieldCoverage: Object.fromEntries(Object.entries(snapshot.fieldCoverage).filter(([field]) => enabled(policy, field as PublicProfileField))),
-    ...(enabled(policy, 'sourceSplit') && snapshot.lenses ? { lenses: snapshot.lenses.map(lens => ({ ...lens, facts: projectFacts(lens.facts, policy) })) } : {}),
+    ...(enabled(policy, 'sourceSplit') && snapshot.lenses ? { lenses: snapshot.lenses.map(({ facts, ...lens }) => {
+      // Hourly activity is recorded for all sources together, so it says nothing about one of them.
+      const { dayNightActivity: _dayNightActivity, ...sourceFacts } = facts;
+      return { ...lens, facts: projectFacts(sourceFacts, policy) };
+    }) } : {}),
   };
 }
 export function projectPublicProfileMetadata(input: PublicProfileMetadataV1, policy: PublicProfilePolicyV1): PublicProfileMetadataV1 {

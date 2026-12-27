@@ -23,9 +23,12 @@ const MILLIS_PER_DAY = 86_400_000;
 
 export type ReferralCreditRecipient = Readonly<{ id: string; source: 'polar' | 'play' }>;
 
+function isPaidOrder(order: PolarOrder): boolean {
+    return (order.status === 'paid' || order.status === 'partially_refunded') && order.paid !== false;
+}
+
 function isSettledUsdOrder(order: PolarOrder): boolean {
-    return (order.status === 'paid' || order.status === 'partially_refunded')
-        && order.paid !== false && (order.net_amount ?? 0) > (order.refunded_amount ?? 0);
+    return isPaidOrder(order) && (order.net_amount ?? 0) > (order.refunded_amount ?? 0);
 }
 
 export function isReversedPolarReferralOrder(order: PolarOrder): boolean {
@@ -377,7 +380,7 @@ export async function settlePolarCustomerReferralCreditsInTx(
     tx: Tx, accountId: string, orders: readonly PolarOrder[], now: Date, customer = provePolarCustomer(accountId),
 ): Promise<void> {
     const ids = [...new Set(orders.flatMap(order => {
-        if (!isPolarOrderOfCustomer(customer, order) || !order.discount_id || order.status !== 'paid' || order.paid === false) return [];
+        if (!isPolarOrderOfCustomer(customer, order) || !order.discount_id || !isPaidOrder(order)) return [];
         if (order.billing_reason !== 'subscription_create' && order.billing_reason !== 'subscription_cycle') return [];
         return [order.discount_id];
     }))];

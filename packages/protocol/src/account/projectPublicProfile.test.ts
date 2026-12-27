@@ -85,8 +85,10 @@ describe('public-profile disclosure projection', () => {
       expect(facts.sourceSplit?.map(row => row.share)).toEqual([.244, .756]);
       expect(facts.weeklyAgentMix?.[0]?.mix.map(row => row.share)).toEqual([.244, .756]);
       expect(facts.machineKinds?.[0]?.agentTimeShare).toBe(.244);
-      expect(facts.dayNightActivity).toMatchObject({ dayShare: .244, nightShare: .756 });
     }
+    expect(projected.facts.dayNightActivity).toMatchObject({ dayShare: .244, nightShare: .756 });
+    // The hours are recorded for all sources together, also in facts saved earlier.
+    expect(projected.lenses![0]!.facts).not.toHaveProperty('dayNightActivity');
   });
   it('omits unattributed Agent rows from every public collection and source lens, retaining named shares and totals', () => {
     const rows = ['codex', 'unknown', 'legacy', 'custom-acp'].map(agentId => ({ agentId, share: .25, tokens: 10, coverage }));

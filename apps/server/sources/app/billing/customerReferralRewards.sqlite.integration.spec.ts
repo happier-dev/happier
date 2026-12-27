@@ -374,7 +374,10 @@ describe('settled customer referral rewards', () => {
         }
     });
 
-    it("applies a reused Polar customer's referral credit from the invoice that redeemed it", async () => {
+    it.each([
+        { status: 'paid', refunded_amount: 0 },
+        { status: 'partially_refunded', refunded_amount: 500 },
+    ])("applies a reused Polar customer's referral credit from the invoice that redeemed it ($status)", async refund => {
         const [referrer, previous] = await Promise.all([
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: 'max', planSource: 'polar' } }),
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
@@ -390,7 +393,7 @@ describe('settled customer referral rewards', () => {
             current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(), cancel_at_period_end: false, discount_id: null,
             metadata: { reference_id: referrer.id }, product: { metadata: { happier_kind: 'max' } }, ...reused };
         const invoice = { id: randomUUID(), created_at: new Date().toISOString(), product_id: productId, subscription_id: subscriptionId,
-            billing_reason: 'subscription_cycle', status: 'paid', paid: true, net_amount: 3_000, currency: 'usd', refunded_amount: 0,
+            billing_reason: 'subscription_cycle', paid: true, net_amount: 3_000, currency: 'usd', ...refund,
             discount_id: creditId, metadata: { reference_id: referrer.id }, product: { metadata: { happier_kind: 'max' } }, ...reused };
         const fetchImpl: typeof fetch = async input => {
             const url = new URL(String(input));
