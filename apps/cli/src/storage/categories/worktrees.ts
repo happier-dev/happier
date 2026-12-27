@@ -30,7 +30,7 @@ function adapter(raw: unknown, deps: StorageCategoryCatalogDeps): StorageCategor
     if (!owner) throw new StorageCategoryAdapterError('owner_unavailable');
     return {
         ownerData: data, restorable: data.retentionSupported, requiresIdle: true,
-        async retire({ payloadPath, beforeEffect, removalContext }) {
+        async retire({ payloadPath, beforeEffect, removalContext, completingPreparedMove }) {
             if (!data.retentionSupported) throw new StorageCategoryAdapterError('restore_unsupported');
             const sourceIdentity = await readStoragePathIdentity(data.worktreePath).catch((error: unknown) => {
                 if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -38,6 +38,7 @@ function adapter(raw: unknown, deps: StorageCategoryCatalogDeps): StorageCategor
             });
             const removal = await owner.retire({ repositoryRoot: data.repositoryRoot, worktreePath: data.worktreePath, removalContext,
                 targetPath: payloadPath, retentionKind: data.retentionKind, entryId: basename(dirname(payloadPath)),
+                ...(completingPreparedMove ? { completingPreparedMove } : {}),
                 beforeEffect: async () => { await beforeEffect?.(); if (data.referenceOwnerData !== undefined) {
                     if (!deps.checkoutReferences) throw new StorageCategoryAdapterError('owner_unavailable');
                     if (sourceIdentity) await deps.checkoutReferences.assertCurrent(data.referenceOwnerData);

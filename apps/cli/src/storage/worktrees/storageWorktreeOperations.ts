@@ -10,6 +10,7 @@ import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/proje
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { prepareProjectCheckoutRemoval, type ProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import type { TrashRetirementGuard } from '../trash/trashStore';
 
 /** Private admitted requester and parent operation; never persisted in Trash owner data. */
 export type StorageWorktreeRemovalContext = Readonly<{
@@ -22,11 +23,12 @@ export type StorageWorktreeRemovalContext = Readonly<{
 type Target = Readonly<{ repositoryRoot: string; worktreePath: string; retentionKind?: 'main' | 'common' | 'orphan';
     retainedSourcePath?: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>;
 type MoveTarget = Target & Readonly<{ targetPath: string; entryId: string }>;
+type RetireTarget = MoveTarget & TrashRetirementGuard;
 
 /** Storage delegates to the same selected contribution as interactive source-control operations. */
 export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: string; registry?: ScmBackendRegistry;
     resolveProjectRuntime?: (ingress: RpcHandlerContext) => Promise<ProjectFiniteActionRuntime | null> }>) {
-    async function run(target: Target, operation: 'retire' | 'reinstate' | 'remove', move?: MoveTarget): Promise<ProjectCheckoutRemoval | undefined> {
+    async function run(target: Target, operation: 'retire' | 'reinstate' | 'remove', move?: RetireTarget): Promise<ProjectCheckoutRemoval | undefined> {
         let cwd = target.repositoryRoot;
         if (operation === 'remove' && target.retentionKind && target.beforeEffect) {
             try { await lstat(target.worktreePath); }
@@ -44,7 +46,7 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
         let guardFailed = false;
         let guardError: unknown;
         let preparation: Promise<ProjectCheckoutRemoval> | undefined;
-        const liveRemoval = operation !== 'reinstate' && (!target.retainedSourcePath
+        const liveRemoval = operation !== 'reinstate' && !move?.completingPreparedMove && (!target.retainedSourcePath
             || canonicalAbsolutePathsEqual(target.retainedSourcePath, target.worktreePath));
         const runBeforeFilesystemMutation: NonNullable<BackendRuntimeContext['beforeFilesystemMutation']> = async missingWorktree => {
             try {
@@ -96,7 +98,7 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
                 onNonRepository: () => ({ success: false }), runWithBackend: ({ context, selection }) =>
                     selection.backend.worktreesEnrichment?.({ context, request: { cwd: repositoryRoot, worktreePaths } })
                     ?? Promise.resolve({ success: false }) }), { happyHomeDir: deps.happyHomeDir }),
-        retire: (target: MoveTarget) => run(target, 'retire', target),
+        retire: (target: RetireTarget) => run(target, 'retire', target),
         reinstate: (target: MoveTarget) => run(target, 'reinstate', target),
         remove: (target: Target) => run(target, 'remove'),
     };

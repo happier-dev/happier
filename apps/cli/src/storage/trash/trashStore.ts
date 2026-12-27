@@ -48,11 +48,15 @@ export type TrashRollbackPrepared = (input: Readonly<{
     beforeEffect(): Promise<void>;
     assertRestorePath(path: string): Promise<void>;
 }>) => Promise<void>;
+export type TrashRetirementGuard = Readonly<
+    { completingPreparedMove?: never; beforeEffect?: () => Promise<void> }
+    | { completingPreparedMove: true; beforeEffect: () => Promise<void> }
+>;
 export type TrashOwnerAdapter = Readonly<{
     rollbackPrepared?: TrashRollbackPrepared;
     requiresIdle?: boolean;
     hasOwnerRecord?: () => Promise<boolean>;
-    retire?(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
+    retire?(input: Readonly<{ payloadPath: string }> & TrashRetirementGuard): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
         assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
     discard(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
@@ -576,16 +580,14 @@ export function createTrashStore(deps: TrashStoreDeps) {
                     await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                     if (record.manifest.phase === 'prepared') {
                         if (record.manifest.ownerData !== undefined) {
-                            const { categoryId, originalPath } = record.manifest.entry;
-                            if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
-                            const adapter = await deps.resolveOwnerAdapter(categoryId, record.manifest.ownerData);
-                            if (!adapter.retire) throw Object.assign(new Error('Trash retirement recovery unavailable'), { code: 'owner_unavailable' });
+                            const { originalPath } = record.manifest.entry;
+                            if (!recoveryAdapter?.retire) throw Object.assign(new Error('Trash retirement recovery unavailable'), { code: 'owner_unavailable' });
                             const beforeEffect = async () => {
                                 await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                                 if (await present(originalPath)) throw Object.assign(new Error('Original path reappeared during retirement recovery'), { code: 'changed_since_review' });
                                 await assertEligible();
                             };
-                            await adapter.retire({ payloadPath: record.payloadPath, beforeEffect });
+                            await recoveryAdapter.retire({ payloadPath: record.payloadPath, beforeEffect, completingPreparedMove: true });
                             await beforeEffect();
                         }
                         await measure(record, true); await input.beforeEffect?.(); record.manifest.phase = 'moved'; await save(record); changed = true;

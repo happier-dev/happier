@@ -116,7 +116,8 @@ export type StorageCategoryAdapter = Readonly<{
     hasOwnerRecord?: () => Promise<boolean>;
     /** Return payload already moved during an interrupted retirement. */
     rollbackPrepared?: import('../trash/trashStore').TrashRollbackPrepared;
-    retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
+    retire(input: Readonly<{ payloadPath: string; removalContext?: StorageWorktreeRemovalContext }>
+        & import('../trash/trashStore').TrashRetirementGuard): Promise<void>;
     reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
         assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
     discard(input: Readonly<{ payloadPath?: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
