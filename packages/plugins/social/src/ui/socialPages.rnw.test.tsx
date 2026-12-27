@@ -2794,17 +2794,21 @@ describe('Growth → Social → New post', () => {
     expect(await buttonNamed(page, 'Site')).toBeDefined();
   });
 
-  it('says that Home delivery needs a plan with Cloud Social posts', async () => {
+  it.each([
+    ['growth_social_plan_required', 'needs a plan that includes Cloud Social posts'],
+    ['growth_media_delivery_unavailable', 'isn’t set up to publish images'],
+    ['growth_worker_recipient_unavailable', 'isn’t set up to publish images'],
+  ])('says why Home cannot deliver the post for %s', async (code, reason) => {
     const project = { machineId: 'machine-1', directory: '/work/lumen', sessionPlacement: { kind: 'machineDefault' } };
     const page = await liveComposer(['x', 'bluesky'], () => ({ status: 'published' }), {}, {
       [SOCIAL_ACTIONS.scheduledList]: () => ({ items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000,
         parts: [{ text: 'Queued post' }], outcome: null, automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project } }],
         nextCursor: null }),
-      [SOCIAL_ACTIONS.schedule]: () => { throw new PluginError({ code: 'growth_social_plan_required' }); },
+      [SOCIAL_ACTIONS.schedule]: () => { throw new PluginError({ code }); },
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await page.press(await buttonNamed(page, 'Schedule 2 posts'));
-    await vi.waitFor(() => expect(document.body.textContent).toContain('needs a plan that includes Cloud Social posts'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
     expect(byTestId('social.compose')).not.toBeNull();
   });
 

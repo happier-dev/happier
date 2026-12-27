@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "Permitir que Home publique para {account}",
   "plugins.social.compose.cloud.encryptedLogin": "Home no puede usar este acceso cifrado.",
   "plugins.social.compose.cloud.planRequired": "Programar desde Home requiere un plan que incluya publicaciones de Social en la nube. Aún puedes programar desde una máquina.",
+  "plugins.social.compose.cloud.mediaUnavailable": "Este Home no está configurado para publicar imágenes ni vídeos. Programa desde una máquina o pregunta a la persona que lo administra.",
   "plugins.social.compose.project.prepare": "Preparar desde",
   "plugins.social.compose.project": "Enviar desde",
   "plugins.social.compose.project.cloudDescription": "Este proyecto prepara la publicación. Home la publica a la hora programada.",

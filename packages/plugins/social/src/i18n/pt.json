@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "Permitir que o Home publique por {account}",
   "plugins.social.compose.cloud.encryptedLogin": "O Home não pode usar este acesso criptografado.",
   "plugins.social.compose.cloud.planRequired": "Agendar pelo Home requer um plano que inclua publicações do Social na nuvem. Você ainda pode agendar a partir de uma máquina.",
+  "plugins.social.compose.cloud.mediaUnavailable": "Este Home não está configurado para publicar imagens e vídeos. Agende a partir de uma máquina ou fale com quem administra este Home.",
   "plugins.social.compose.project.prepare": "Preparar a partir de",
   "plugins.social.compose.project": "Enviar de",
   "plugins.social.compose.project.cloudDescription": "Este projeto prepara a publicação. O Home a publica no horário agendado.",

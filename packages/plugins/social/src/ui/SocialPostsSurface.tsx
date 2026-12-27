@@ -512,7 +512,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
         ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
           'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
-        : <Action.Failure execution={composerSchedule.execution} />}
+        : composerSchedule.execution.status === 'error' && ['growth_media_delivery_unavailable', 'growth_worker_recipient_unavailable'].includes(composerSchedule.execution.code)
+          ? <Text tone="warning" value={t('plugins.social.compose.cloud.mediaUnavailable',
+            'This Home isn’t set up to publish images and videos. Schedule from a Machine, or ask the person who runs this Home.')} />
+          : <Action.Failure execution={composerSchedule.execution} />}
       {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
       {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
         ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}

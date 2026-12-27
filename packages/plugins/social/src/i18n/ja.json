@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "Homeに {account} への投稿を許可",
   "plugins.social.compose.cloud.encryptedLogin": "Homeはこの暗号化されたログインを使用できません。",
   "plugins.social.compose.cloud.planRequired": "Homeから予約するには、クラウドの Social 投稿を含むプランが必要です。マシンからは引き続き予約できます。",
+  "plugins.social.compose.cloud.mediaUnavailable": "このHomeは画像や動画を公開するように設定されていません。マシンから予約するか、このHomeの管理者に確認してください。",
   "plugins.social.compose.project.prepare": "準備元",
   "plugins.social.compose.project": "送信元",
   "plugins.social.compose.project.cloudDescription": "このプロジェクトが投稿を準備します。予約した時刻にHomeが公開します。",

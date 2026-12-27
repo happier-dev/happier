@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "Home das Veröffentlichen für {account} erlauben",
   "plugins.social.compose.cloud.encryptedLogin": "Home kann diese verschlüsselte Anmeldung nicht verwenden.",
   "plugins.social.compose.cloud.planRequired": "Aus Home zu planen erfordert einen Tarif, der Social-Posts aus der Cloud enthält. Von einem Rechner aus kannst du weiterhin planen.",
+  "plugins.social.compose.cloud.mediaUnavailable": "Dieses Home ist nicht für das Veröffentlichen von Bildern und Videos eingerichtet. Plane von einem Rechner aus oder frag die Person, die dieses Home betreibt.",
   "plugins.social.compose.project.prepare": "Vorbereiten aus",
   "plugins.social.compose.project": "Senden aus",
   "plugins.social.compose.project.cloudDescription": "Dieses Projekt bereitet den Post vor. Home veröffentlicht ihn zur geplanten Zeit.",

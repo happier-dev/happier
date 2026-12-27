@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "Zezwól Home na publikowanie w imieniu {account}",
   "plugins.social.compose.cloud.encryptedLogin": "Home nie może użyć tego zaszyfrowanego logowania.",
   "plugins.social.compose.cloud.planRequired": "Planowanie z Home wymaga planu obejmującego posty Social w chmurze. Nadal możesz planować z maszyny.",
+  "plugins.social.compose.cloud.mediaUnavailable": "Ten Home nie jest skonfigurowany do publikowania obrazów i filmów. Zaplanuj z maszyny albo zapytaj osobę, która prowadzi ten Home.",
   "plugins.social.compose.project.prepare": "Przygotuj z",
   "plugins.social.compose.project": "Wyślij z",
   "plugins.social.compose.project.cloudDescription": "Ten projekt przygotowuje post. Home publikuje go w zaplanowanym czasie.",

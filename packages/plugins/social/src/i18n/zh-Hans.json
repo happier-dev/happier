@@ -224,6 +224,7 @@
   "plugins.social.compose.cloud.allowCredential": "允许 Home 为 {account} 发帖",
   "plugins.social.compose.cloud.encryptedLogin": "Home 无法使用此加密登录。",
   "plugins.social.compose.cloud.planRequired": "从 Home 定时需要包含云端 Social 帖子的套餐。你仍然可以从 Machine 定时。",
+  "plugins.social.compose.cloud.mediaUnavailable": "此 Home 未设置为可发布图片和视频。请从 Machine 定时，或联系管理此 Home 的人。",
   "plugins.social.compose.project.prepare": "准备自",
   "plugins.social.compose.project": "发送自",
   "plugins.social.compose.project.cloudDescription": "由此项目准备帖子，Home 在定时时间发布。",
