@@ -278,6 +278,31 @@ it.each([['the person\'s own', true], ['the Machine\'s', false]] as const)('admi
     expect(JSON.stringify(answer).includes('host_api_method_unavailable:executeAction')).toBe(!admitted);
 });
 
+it('admits a personal Account write without a daemon on a Can-use mount and refuses other writes', async () => {
+    const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+        access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+    const hostAccountOrigin = { ...CURRENT_ACCOUNT_LIFETIME.scope, custodyId: 'acme.browser:account',
+        sourceCustody: { kind: 'bundled_first_party' as const, packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/browser' } } };
+    const resolveContributedAction: NonNullable<BoundPluginSurfaceFacts['resolveContributedAction']> = identity => identity.localId === 'settings/update' ? {
+        id: identity.localId, pluginId: identity.pluginId, occurrenceId: hostAccountOrigin.custodyId, available: true, title: 'Update settings',
+        scopes: ['global'], surfaces: ['ui'], dangerLevel: 'safe',
+        execution: { target: 'account' as const, account: { artifactId: 'runtime', exportName: 'activate' } },
+        hostAccountOrigin,
+    } : resolveDaemonTargetAction(identity);
+    const facts = { ...FACTS, daemonInteractionEnabled: false, resolveContributedAction };
+    const ownPage = createBoundPluginSurfaceController({ facts });
+    const foreignPage = createBoundPluginSurfaceController({ facts: { ...facts, rendererKind: 'hostedWeb' } });
+    onTestFinished(() => { ownPage.dispose(); foreignPage.dispose(); });
+    const accountWrite = request('admitAction', { action: 'settings/update', input: { enabled: true } });
+    const machineWrite = request('admitAction', { action: 'refresh-index', input: {} });
+    const refused = { code: 'unavailable', diagnostics: ['host_api_method_unavailable:admitAction'] };
+
+    await expect(Promise.resolve(foreignPage.hostApi.handleRequest(accountWrite))).resolves.toMatchObject(refused);
+    await expect(Promise.resolve(ownPage.hostApi.handleRequest(machineWrite))).resolves.toMatchObject(refused);
+    await expect(Promise.resolve(ownPage.hostApi.handleRequest(accountWrite))).resolves.toEqual({ admitted: true });
+});
+
 it('runs and applies through a Can-use mount, including inline commits and typed refusals', async () => {
     const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
         access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });

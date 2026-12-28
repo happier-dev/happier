@@ -7,7 +7,7 @@ import {
     resolveHappierFormPending,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { readInputPath } from '@happier-dev/protocol/inputs';
+import { readInputPath, type InputWidget } from '@happier-dev/protocol/inputs';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useAddMachineAction } from '@/components/settings/machines/collection/useAddMachineAction';
@@ -96,14 +96,17 @@ function confirmSettledAction(settled: ActionInputFormSubmissionResult, title: s
     });
 }
 
+function isMissingInputValue(value: unknown, widget?: InputWidget): boolean {
+    // The JSON editor can deliberately supply null. The Action decides if it accepts that value.
+    return value === undefined || (value === null && widget !== 'json') || (typeof value === 'string' && value.trim() === '');
+}
+
 /** A required field the person left empty: its owner would refuse the input, so the form says so first. */
 function isMissingRequiredValue(
-    field: Readonly<{ path: string; required?: boolean }>,
+    field: Readonly<{ path: string; required?: boolean; widget: InputWidget }>,
     input: Readonly<Record<string, unknown>>,
 ): boolean {
-    if (field.required !== true) return false;
-    const value = readInputPath(input, field.path);
-    return value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+    return field.required === true && isMissingInputValue(readInputPath(input, field.path), field.widget);
 }
 
 export type ReadSubmittedActionOption = (fieldPath: string) => Readonly<{ value: string; label: string }> | undefined;
@@ -115,11 +118,14 @@ function isMachineField(field: Readonly<{ inputType?: object }>): boolean {
 }
 
 /** A field the Action's schema refuses is said in the form's own words: missing or not acceptable. */
-function resolveSchemaIssueCopy(path: string, input: Readonly<Record<string, unknown>>): string {
-    const value = path === '' ? undefined : readInputPath(input, path);
-    const missing = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+function resolveSchemaIssueCopy(
+    path: string,
+    input: Readonly<Record<string, unknown>>,
+    widget: InputWidget | undefined,
+): string {
     if (path === '') return t('pluginRuntime.invalidParameters');
-    return missing ? t('pluginRuntime.requiredFieldMissing') : t('pluginRuntime.fieldInvalid');
+    return isMissingInputValue(readInputPath(input, path), widget)
+        ? t('pluginRuntime.requiredFieldMissing') : t('pluginRuntime.fieldInvalid');
 }
 
 export type ActionInputFormModalProps = Readonly<{
@@ -172,7 +178,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const issue = missingAccountField ? undefined : props.validateInput?.(input);
     // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
     const validationMessage = issue?.message
-        ?? (submitAsked && issue?.path !== undefined ? resolveSchemaIssueCopy(issue.path, input) : undefined);
+        ?? (submitAsked && issue?.path !== undefined ? resolveSchemaIssueCopy(issue.path, input,
+            props.form.presentation.inputHints.fields.find(field => field.path === issue.path)?.widget) : undefined);
     // Only an issue that says its reason holds the primary back; the rest explain themselves when it is pressed.
     const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
     const fieldOptions = useInputFieldOptions({

@@ -183,18 +183,30 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     rowOpHandlers.current = { handleStagedKey, isKeyboardCarrying, openMoveSheet, title };
     const moveLabel = t('commandPalette.hints.move');
     const mentionLabel = t('entityDragDrop.composer.mentionInComposer');
-    const rowOperation = React.useMemo(() => ({
-        // A row menu item: the menu already names its row, so the verb alone (the grip keeps the full name).
-        id: 'entity.move', label: moveLabel, disabled: !enabled,
-        onSelect: () => { if (!rowOpHandlers.current.isKeyboardCarrying()) rowOpHandlers.current.handleStagedKey(' ', false); },
-        onKeyDown: (key: string, event: unknown) => {
-            const input = event as Readonly<{ repeat?: boolean }>;
-            return rowOpHandlers.current.isKeyboardCarrying() && rowOpHandlers.current.handleStagedKey(key, input.repeat === true);
-        },
-        additionalOperations: [{ id: 'entity.mentionInComposer', label: mentionLabel, disabled: !enabled,
-            onSelect: () => { void rowOpHandlers.current.openMoveSheet({ runtime, sourceLabel: rowOpHandlers.current.title, composerOnly: true,
-                prepareSource: () => mounted.current ? { sourceId: mounted.current.id, dispose: () => {} } : null }); } }],
-    }), [enabled, mentionLabel, moveLabel, runtime]);
+    const rowOperation = React.useMemo(() => {
+        const openSheet = (composerOnly?: true) => {
+            const { openMoveSheet, title } = rowOpHandlers.current;
+            void openMoveSheet({ runtime, sourceLabel: title, composerOnly,
+                prepareSource: () => mounted.current ? { sourceId: mounted.current.id, dispose: () => {} } : null });
+        };
+        return {
+            // A row menu item: the menu already names its row, so the verb alone (the grip keeps the full name).
+            id: 'entity.move', label: moveLabel, disabled: !enabled,
+            onSelect: () => {
+                if (Platform.OS !== 'web') {
+                    openSheet();
+                    return;
+                }
+                if (!rowOpHandlers.current.isKeyboardCarrying()) rowOpHandlers.current.handleStagedKey(' ', false);
+            },
+            onKeyDown: (key: string, event: unknown) => {
+                const input = event as Readonly<{ repeat?: boolean }>;
+                return rowOpHandlers.current.isKeyboardCarrying() && rowOpHandlers.current.handleStagedKey(key, input.repeat === true);
+            },
+            additionalOperations: [{ id: 'entity.mentionInComposer', label: mentionLabel, disabled: !enabled,
+                onSelect: () => openSheet(true) }],
+        };
+    }, [enabled, mentionLabel, moveLabel, runtime]);
     const grip = gripEnabled ? <EntityDragGripChooser
         open={chooserOpen} onOpenChange={setChooserOpen} sections={sections} closeOnSelect={false}
         onSelect={key => { void chooser.select(destinations[Number(key)]); }}

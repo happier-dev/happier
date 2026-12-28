@@ -544,7 +544,9 @@ export function usePluginSurfaceDestinationNavigationBinding(): PluginSurfaceDes
 /** Stamp the actual mounted column, including when a parent lends its opener to a child surface. */
 export function usePaneRegionPluginSurfaceOpener(open: PluginSurfaceOpenHandler | undefined): PluginSurfaceOpenHandler | undefined {
     const region = usePaneRegion();
-    return React.useMemo(() => open ? (request, account, origin) => open(request, account, origin ?? region) : undefined, [open, region]);
+    return React.useMemo(() => open
+        ? (request, account, origin, openTemporaryPage) => open(request, account, origin ?? region, openTemporaryPage)
+        : undefined, [open, region]);
 }
 
 /**

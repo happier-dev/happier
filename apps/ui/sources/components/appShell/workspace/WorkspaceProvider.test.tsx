@@ -23,11 +23,13 @@ import { storage } from '@/sync/domains/state/storage';
 import { hrefForDestinationRef, readDestinationInstanceTitle, resolveCompactAppDestinations, resolveDestinationRefFromHref, useDestinationInstanceTitleSources, useActivateAppDestination, useCompactAppDestinations, useDestinationInstanceTitles, type CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import { useHydrateSessionForRoute, useHydrateSession } from '@/hooks/session/useHydrateSessionForRoute';
 import { AppPaneProvider, useAppPaneContext } from '../panes/AppPaneProvider';
+import { PaneRegionProvider } from '../panes/paneRegionContext';
 import { qualifyPaneScopeId } from '../panes/paneScopeIdentity';
 import { useOpenAppRightSidebarTab } from '../rightSidebar/appScopeRightSidebarNavigation';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ConnectedAccountActionApprovalNotice } from '@/components/settings/connectedServices/ConnectedAccountActionApprovalNotice';
 import { t } from '@/text';
+import { useDestinationInstanceIdentity } from './destinationInstanceContext';
 import { DestinationInstanceHost, useDestinationInstanceKey, useDestinationPageTitle, useDestinationParams, useDestinationRouter } from './DestinationInstanceHost';
 import { useOptionalWorkspaceNavigation, useWorkspaceNavigationActive, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 import { WorkspaceProvider } from './WorkspaceProvider';
@@ -75,7 +77,12 @@ import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
 import { PluginPageLaunchInputScope, usePluginPageDestinationHandler, usePluginPageLaunch } from '@/components/plugins/pages/pluginPageNavigation';
 import { readPluginPageSubPath, resolvePluginPages } from '@/components/plugins/pages/pluginPages';
-import { createPluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import {
+    createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider,
+    usePluginSurfaceDestinationNavigationBinding, useRegisterPluginSurfaceDestinationNavigationOwner,
+    type PluginSurfaceDestinationContainerHandler,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { WorkspaceRootStack } from './WorkspaceRootStack';
 import { openInWorkspace } from './useWorkspaceOpenActions';
@@ -399,15 +406,26 @@ describe('consumed workspace navigation owner', () => {
                 externalSessions: false, inbox: false, workflows: false, friends: false,
             } });
             const binding = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app', placements, accountLifetime: lifetime });
+            const openerRegions: Parameters<PluginSurfaceOpenHandler>[2][] = [];
             function PageOwner() {
                 const handler = usePluginPageDestinationHandler({ pages });
-                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler }), [handler]);
+                const trackOpening: PluginSurfaceDestinationContainerHandler = React.useCallback(resolution => {
+                    openerRegions.push(resolution.openerRegion);
+                    return handler(resolution);
+                }, [handler]);
+                const owner = React.useMemo(() => ({ container: 'appPage' as const, handler: trackOpening }), [trackOpening]);
                 useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
                 return null;
             }
             function PageProbe({ localId, tabId }: Readonly<{ localId: string; tabId: string }>) {
                 const launch = usePluginPageLaunch({ pluginId: 'acme.notes', localId, subPath: '' });
-                return React.createElement('PageProbe', { tabId, launch });
+                const openSurface = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
+                const openTemporaryPage = useDestinationInstanceIdentity()?.navigation?.openTemporaryPage;
+                const openEditor: PluginSurfaceOpenHandler = (request, sourceAccount, openerRegion) => {
+                    if (!openSurface || !openTemporaryPage) throw new Error('Expected the mounted App binding and Workspace opener');
+                    return openSurface(request, sourceAccount, openerRegion, openTemporaryPage);
+                };
+                return React.createElement('PageProbe', { tabId, localId, launch, openEditor });
             }
             const screen = await renderScreen(<PluginPageLaunchInputScope target={{ kind: 'app' }} pages={pages} pluginUiProjection={null}>
                 <PageOwner />
@@ -423,7 +441,11 @@ describe('consumed workspace navigation owner', () => {
                                 focused={activeTab === tab.id}
                                 visible={Object.values(state.groups).some(group => group.activeTabId === tab.id)}
                                 navigation={navigation.navigationForTab(tab.id)}>
-                                <PageProbe localId={localId} tabId={tab.id} />
+                                <PluginSurfaceDestinationNavigationBindingProvider binding={binding}>
+                                    <PaneRegionProvider region="main">
+                                        <PageProbe localId={localId} tabId={tab.id} />
+                                    </PaneRegionProvider>
+                                </PluginSurfaceDestinationNavigationBindingProvider>
                             </DestinationInstanceHost>;
                         })}
                     </>;
@@ -455,19 +477,31 @@ describe('consumed workspace navigation owner', () => {
             const otherEditorId = activeTab();
             expect(navigation().state.focusedGroupId).not.toBe(openerGroup);
             expect(screen.root.findAllByType('PageProbe').some(page => page.props.tabId === otherEditorId)).toBe(true);
-            await act(async () => { navigation().activateTab(openerGroup, openerId); });
+            const boardId = screen.root.findAllByType('PageProbe').find(page => page.props.localId === 'board')?.props.tabId;
+            expect(boardId).toBeDefined();
+            expect(boardId).not.toBe(openerId);
             const initialTabs = Object.keys(navigation().state.tabs).sort();
-            for (const action of ['Save', 'Cancel']) {
+            for (const { action, sourceId, region, expectedRegion } of [
+                { action: 'Save', sourceId: openerId, region: undefined, expectedRegion: 'main' },
+                { action: 'Cancel', sourceId: boardId, region: 'side' as const, expectedRegion: 'side' },
+            ]) {
+                const group = Object.values(navigation().state.groups).find(group => group.tabIds.includes(sourceId));
+                if (!group) throw new Error('Expected the opener to be mounted');
+                await act(async () => { navigation().activateTab(group.id, sourceId); });
+                expect(activeTab()).toBe(sourceId);
+                const openEditor: PluginSurfaceOpenHandler | undefined = screen.root.findAllByType('PageProbe')
+                    .find(page => page.props.tabId === sourceId)?.props.openEditor;
+                if (!openEditor) throw new Error('Expected the opener to have mounted navigation');
                 await act(async () => {
-                    const { openTemporaryPage } = navigation().navigationForTab(openerId);
-                    const opened = await binding.openSurface({
+                    const opened = await openEditor({
                         destination: { pluginId: 'acme.notes', localId: 'edit' },
                         input: { artifactId: 'exact-view', action }, presentation: 'temporary',
-                    }, lifetime.scope, undefined, openTemporaryPage);
+                    }, lifetime.scope, region);
                     expect(opened).toEqual({ ok: true });
                 });
+                expect(openerRegions.at(-1)).toBe(expectedRegion);
                 const editorId = activeTab();
-                expect(editorId).not.toBe(openerId);
+                expect(editorId).not.toBe(sourceId);
                 expect(editorId).not.toBe(otherEditorId);
                 expect(launchFor(otherEditorId)?.input).toBeUndefined();
                 expect(launchFor(editorId)?.input).toEqual({ artifactId: 'exact-view', action });
@@ -480,7 +514,7 @@ describe('consumed workspace navigation owner', () => {
                     expect(await finish?.()).toBe(true);
                 });
                 expect(navigation().state.tabs[editorId]).toBeUndefined();
-                expect(activeTab()).toBe(openerId);
+                expect(activeTab()).toBe(sourceId);
                 expect(Object.keys(navigation().state.tabs).sort()).toEqual(initialTabs);
                 expect(launchFor(openerId)?.input).toEqual({ artifactId: 'exact-view' });
             }

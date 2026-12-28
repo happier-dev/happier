@@ -149,6 +149,11 @@ describe('generic Action input form', () => {
                         title: 'Socket URL',
                         widget: 'url',
                     }, {
+                        path: 'connectionId',
+                        title: 'Existing connection',
+                        widget: 'text',
+                        visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } },
+                    }, {
                         path: 'pairingCode',
                         title: 'Pairing code',
                         widget: 'secret',
@@ -170,6 +175,7 @@ describe('generic Action input form', () => {
 
         form.replaceInput({
             socketUrl: 'wss://example.test/socket',
+            connectionId: 'connection-a',
             pairingCode: 'never-retain-this',
             topics: ['one', 'two'],
         });
@@ -180,6 +186,7 @@ describe('generic Action input form', () => {
         });
         expect(submit.mock.calls[0]?.[0]).toEqual({
             socketUrl: 'wss://example.test/socket',
+            connectionId: 'connection-a',
             pairingCode: 'never-retain-this',
             topics: ['two'],
         });
@@ -224,6 +231,41 @@ describe('generic Action input form', () => {
         // this protects a form restored or updated through another valid
         // owner from an unrequested post-failure mutation.
         expect(form.getInput()).toEqual({ topics: ['one', 'two'] });
+    });
+
+    it('omits a webhook secret pin from polling submissions and keeps it available on return to webhooks', async () => {
+        const pin = { resourceId: 'notice-token', resourceRevision: 2 };
+        const submit = vi.fn(async (_candidate: Readonly<Record<string, unknown>>) => ({ ok: false }));
+        const form = createActionInputForm({
+            presentation: {
+                title: 'Configure messaging',
+                description: null,
+                inputHints: { fields: [
+                    { path: 'credentialRef', title: 'Bot account', widget: 'text', required: true },
+                    { path: 'transport', title: 'Receive messages', widget: 'select', options: [
+                        { value: 'checkpointedPull', label: 'Poll' },
+                        { value: 'durablePush', label: 'Receive webhooks' },
+                    ] },
+                    { path: 'statusNoticeSecret', title: 'Status notice token', widget: 'select',
+                        inputType: { hostType: 'hostedWorkerSecret', consent: { service: 'always_on', purpose: 'channel_status_notice' } },
+                        visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' } },
+                ] },
+            },
+            initialInput: { credentialRef: 'bot', transport: 'durablePush', statusNoticeSecret: pin },
+            submit,
+        });
+        form.replaceInput({ ...form.getInput(), transport: 'checkpointedPull' });
+        expect(form.getFields().map(field => field.path)).not.toContain('statusNoticeSecret');
+        await form.submit();
+        expect(submit.mock.calls[0]?.[0]).toEqual({ credentialRef: 'bot', transport: 'checkpointedPull' });
+        expect(form.getInput().statusNoticeSecret).toEqual(pin);
+
+        form.replaceInput({ ...form.getInput(), transport: 'durablePush' });
+        expect(form.getFields().map(field => field.path)).toContain('statusNoticeSecret');
+        await form.submit();
+        expect(submit.mock.calls[1]?.[0]).toEqual({
+            credentialRef: 'bot', transport: 'durablePush', statusNoticeSecret: pin,
+        });
     });
 
     it('retains only safe draft fields after a rejected submission while clearing nested secret presentation state', async () => {
