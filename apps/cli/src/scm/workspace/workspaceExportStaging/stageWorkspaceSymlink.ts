@@ -34,7 +34,7 @@ export async function stageWorkspaceSymlink(params: Readonly<{
         throw new Error('Workspace staging symlink path must stay within the workspace root');
     }
 
-    const target = params.target.trim();
+    const target = params.target;
     if (target.length === 0) {
         throw new Error('Workspace staging symlink target must not be empty');
     }

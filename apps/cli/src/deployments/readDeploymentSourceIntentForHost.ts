@@ -151,7 +151,7 @@ export async function previewDeploymentFolderOnHost(folder: FolderSelection, con
     });
     try {
         if (copyReview && folder.compose) {
-            const path = normalizeWorkspacePath(folder.compose.path);
+            const path = normalizeWorkspacePath(folder.compose.path.trim());
             const file = captured.captured.workspaceExportArtifacts.manifest.entries
                 .find(entry => entry.relativePath === path);
             const blob = file?.kind === 'file' ? captured.captured.blobProvider.getBlobFilePath(file.digest) : undefined;
