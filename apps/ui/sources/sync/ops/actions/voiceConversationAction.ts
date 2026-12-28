@@ -187,7 +187,7 @@ async function resolveHistoryConversation(
     address: SessionAddress | undefined,
     open: boolean,
     isCurrent?: () => boolean,
-): Promise<Readonly<{ code: string } | { address: SessionAddress } | { address: SessionAddress; target: VoiceIdleTarget }>> {
+): Promise<Readonly<{ code: string } | { address: SessionAddress; target: VoiceIdleTarget | null }>> {
     if (!address) return { code: 'invalid_voice_action_input' };
     if (isCurrent?.() === false) return { code: 'voice_action_account_changed' };
     if (!areServerProfileIdentifiersEquivalent(address.serverId, getActiveServerSnapshot().serverId)) {
@@ -200,7 +200,7 @@ async function resolveHistoryConversation(
     const isConversation = isVoiceConversationCustodySessionMetadata(metadata);
     if (open) {
         return isConversation || isVoiceTranscriptHistorySession({ active: state.sessions[address.sessionId]?.active, metadata })
-            ? { address } : { code: 'session_unavailable' };
+            ? { address, target: null } : { code: 'session_unavailable' };
     }
     if (!isConversation) return { code: 'session_unavailable' };
     if (!isVoiceConversationSystemSessionMetadata(metadata)) return { code: 'voice_conversation_retired' };
@@ -231,7 +231,7 @@ export async function executeVoiceConversationAction(
     // What to watch is not where a call starts.
     const requestedStart = !requested || requested.kind === 'run' || requested.kind === 'marked_region' || requested.kind === 'browser' || 'sessionId' in requested
         ? undefined : requested;
-    const current = await readConversation(ownsVoiceRuntime, history && 'target' in history ? history.target : requestedStart, deps.presentUser);
+    const current = await readConversation(ownsVoiceRuntime, history && 'target' in history && history.target ? history.target : requestedStart, deps.presentUser);
     const unavailable = (code: string) => ({ status: 'unavailable' as const, code, voice: current.voice,
         ...(actionId === 'ui.voice_global.setup.microphone.permission.request' ? { permission: 'unknown' as const } : {}) });
     if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
@@ -242,7 +242,7 @@ export async function executeVoiceConversationAction(
     let conversationSelection: VoiceConversationSelection | undefined;
     if (history) {
         if ('code' in history) return unavailable(history.code);
-        if (!('target' in history)) {
+        if (!history.target) {
             const { sessionId, serverId } = history.address;
             await deps.navigate(buildScopedSessionRouteHref({ sessionId, serverId }));
             return { status: 'completed', voice: current.voice };

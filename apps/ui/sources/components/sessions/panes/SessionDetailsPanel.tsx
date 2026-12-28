@@ -304,7 +304,6 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         openDetailsTab,
         platform: resolveBrowserSurfacePlatform(pluginRuntime.platform),
         browserProfile: browserProductModels?.browserProfile?.profile,
-        localServicePreviewState,
         localServiceAddressScope: pluginRuntime.machineId ? {
             machineId: pluginRuntime.machineId, sessionId: props.sessionId,
             ...(fileWriteScope?.rootPath ? { scope: 'workspace', workspaceRoot: fileWriteScope.rootPath } : {}),

@@ -41,12 +41,12 @@ export async function readSessionRecapForAddress(
     if (synopsisRecap) return { status: 'ready', recap: synopsisRecap };
     const transcript = readStoredSessionTranscriptForAddress(storage.getState(), address, { activeServerId });
     const pointer = transcript?.latestWorkerUpdates?.latestMessage;
-    let message = pointer ? transcript?.messagesById[pointer.messageId] : null;
+    let message = pointer ? transcript?.messagesById[pointer.messageId] : undefined;
     let transcriptLoaded = transcript?.isLoaded ?? false;
     if (!message && !transcriptLoaded && readTranscript) {
         const page = await readTranscript(address);
         signal?.throwIfAborted();
-        if ((focused && !lifetime?.isCurrent()) || !page.ok || !('items' in page)) return unavailable;
+        if ((focused && !lifetime?.isCurrent()) || !page.ok || 'projection' in page) return unavailable;
         const workerMessages: Message[] = [];
         for (const item of page.items) {
             const normalized = normalizeRawMessage(item.id, null, item.createdAt, item.raw, { seq: item.seq });
@@ -56,7 +56,7 @@ export async function readSessionRecapForAddress(
             }
         }
         const latest = buildLatestWorkerUpdates(workerMessages).latestMessage;
-        message = latest ? workerMessages.find(item => item.id === latest.messageId) : null;
+        message = latest ? workerMessages.find(item => item.id === latest.messageId) : undefined;
         transcriptLoaded = true;
     }
     const update = message?.kind === 'agent-event' && message.event.type === 'worker-update' ? message.event.update : null;
