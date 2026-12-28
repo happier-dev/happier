@@ -4,6 +4,7 @@ import { say, setDesignTranslations } from '../../designText.js';
 async function openDesign() {
     const context = await createPluginUiRenderContext();
     setDesignTranslations(context.surface);
+    document.documentElement.lang = context.surface.locale;
     document.querySelector('#status')!.textContent = say('plugins.design.ui.loadingDesignWork', 'Loading design work…');
     document.querySelector('#more')!.textContent = say('plugins.design.ui.loadMore', 'Load more');
     document.querySelector('#works')!.setAttribute('aria-label', say('plugins.design.ui.designWork', 'Design work'));

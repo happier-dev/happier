@@ -10,6 +10,9 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginHostedWebArtifactBinaryOperationV1, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 
+import french from '../i18n/fr.json';
+import { DESIGN_STUDIO_ID, DESIGN_DETAILS_ID } from './designPage.js';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
@@ -51,6 +54,51 @@ function studioFixture(width: number) {
     return { root, lifetime, work, artifact, context, discussions,
         retry: root.querySelector<HTMLButtonElement>('#retry')! };
 }
+
+it.each([
+    { localId: DESIGN_STUDIO_ID, container: 'appPage', target: { kind: 'app' } },
+    { localId: DESIGN_DETAILS_ID, container: 'detailsTab', target: { kind: 'session', sessionId: 'session' } },
+] as const)('uses the host language for French accessible names in $container', async ({ localId, container, target }) => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    const previousLanguage = document.documentElement.lang;
+    document.documentElement.lang = 'en';
+    vi.resetModules();
+    const sdk = await import('@happier-dev/plugin-sdk/ui/client');
+    const { setDesignTranslations } = await import('./designText.js');
+    const readWork = vi.fn(() => ({ artifact }));
+    const hostApi = {
+        async executeAction(id: string) {
+            if (id === 'artifact.get') return readWork();
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return discussions;
+            throw new Error(id);
+        },
+        publishCurrentUiContext: () => {},
+        watchResource: async () => ({ dispose: () => {} }),
+    } satisfies Partial<PluginUiHostApi>;
+    const hostedContext = vi.spyOn(sdk, 'createPluginUiRenderContext').mockResolvedValue({
+        ...context,
+        plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' },
+        surface: createSurfaceContextFixture({
+            ...context.surface, target, locale: 'fr', translations: french,
+            mount: { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId }, container },
+        }),
+        hostApi: hostApi as PluginUiHostApi,
+    });
+    try {
+        await act(async () => {
+            await import('./hosted-web/design-page/entry.js');
+            await vi.waitFor(() => expect(readWork).toHaveBeenCalled());
+        });
+        const canvas = root.querySelector('[aria-label="Canevas de design"]');
+        expect(canvas).not.toBeNull();
+        expect(canvas?.closest('[lang]')?.getAttribute('lang')).toBe('fr');
+    } finally {
+        hostedContext.mockRestore();
+        setDesignTranslations(createSurfaceContextFixture());
+        document.documentElement.lang = previousLanguage;
+    }
+});
 
 it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio controls for %s access', async access => {
     const { root, artifact, context, discussions } = studioFixture(1440);
