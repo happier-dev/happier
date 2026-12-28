@@ -134,34 +134,6 @@ function shouldIgnoreLocalApprovalError(error: unknown): boolean {
   return /not authenticated/i.test(message);
 }
 
-export function summarizeDiscoveredRemoteDaemonServices(data: Record<string, unknown>): RemoteBootstrapExistingDaemonServiceSummary[] {
-  const rawServices = Array.isArray(data.services) ? data.services : [];
-  return rawServices.flatMap((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      return [];
-    }
-    const record = entry as Record<string, unknown>;
-    if (record.serviceType !== 'daemon') {
-      return [];
-    }
-    const label = typeof record.label === 'string' ? record.label.trim() : '';
-    if (!label) {
-      return [];
-    }
-    const releaseChannel = normalizePublicReleaseRingLabel(record.ring) || null;
-    const targetMode =
-      record.targetMode === 'default-following' || record.targetMode === 'pinned'
-        ? record.targetMode
-        : null;
-    return [{
-      label,
-      releaseChannel,
-      targetMode,
-      running: record.running === true,
-    }];
-  });
-}
-
 /**
  * The one remedy for `service_reconciliation_declined`, shared by machine setup
  * and Home creation. It names no host-specific control or flag, so it stays
@@ -175,22 +147,22 @@ function readRemoteServicePlatform(value: unknown): HappierServicePlatform | nul
 }
 
 /**
- * Whether the remote host's installed daemon services conflict with the service
- * this setup is about to install, decided by the one canonical install conflict
+ * The remote host's daemon services that conflict with the service this
+ * setup is about to install, selected by the canonical install conflict
  * plan over the remote `service list --json` inventory. Every listed service
  * lives on the same remote host, so an entry that omits its platform shares
  * the host platform. The inventory carries no Happier home directory, so
  * foreign-home detection stays with the remote CLI's own install/setup owner.
  */
-function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
+function resolveCompetingRemoteDaemonServices(params: Readonly<{
   data: Record<string, unknown>;
   targetReleaseChannel: PublicReleaseRingLabel;
   mode: 'user' | 'system';
-}>): boolean {
+}>): readonly HappierService[] {
   const entries = (Array.isArray(params.data.services) ? params.data.services : [])
     .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
     .filter((entry) => entry.serviceType === 'daemon');
-  if (entries.length === 0) return false;
+  if (entries.length === 0) return [];
   const platform = entries.map((entry) => readRemoteServicePlatform(entry.platform)).find((value) => value !== null) ?? 'linux';
   const services = entries.map((entry, index): HappierService => {
     const mode = entry.mode === 'system' ? 'system' : 'user';
@@ -201,7 +173,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
       serviceType: 'daemon',
       platform,
       backend: resolveDaemonServiceBackend(platform, mode),
-      label: typeof entry.label === 'string' ? entry.label : '',
+      label: typeof entry.label === 'string' ? entry.label.trim() : '',
       ...(entry.targetMode === 'default-following' || entry.targetMode === 'pinned' ? { targetMode: entry.targetMode } : {}),
       verification: 'verified',
       ring: normalizePublicReleaseRingLabel(entry.ring) || null,
@@ -227,7 +199,7 @@ function remoteDaemonServicesConflictWithInstallTarget(params: Readonly<{
     },
     strategy: 'require-explicit',
     services,
-  }).competingServices.length > 0;
+  }).competingServices;
 }
 
 /**
@@ -252,11 +224,12 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
     // The remote install/setup owner still returns its exact typed failure.
     return false;
   }
-  if (!remoteDaemonServicesConflictWithInstallTarget({
+  const competingServices = resolveCompetingRemoteDaemonServices({
     data,
     targetReleaseChannel: params.targetReleaseChannel,
     mode: params.mode,
-  })) {
+  });
+  if (competingServices.length === 0) {
     return false;
   }
   const answer = await params.ctx.prompt({
@@ -266,7 +239,12 @@ export async function preflightRemoteBackgroundServiceReplacement(params: Readon
     data: {
       targetServerUrl: params.targetServerUrl,
       targetReleaseChannel: params.targetReleaseChannel,
-      services: summarizeDiscoveredRemoteDaemonServices(data),
+      services: competingServices.flatMap((service): RemoteBootstrapExistingDaemonServiceSummary[] => service.label ? [{
+        label: service.label,
+        releaseChannel: service.ring,
+        targetMode: service.targetMode ?? null,
+        running: service.running === true,
+      }] : []),
     },
   }) as { replaceExistingServices?: boolean } | null;
   if (answer?.replaceExistingServices !== true) {

@@ -4,8 +4,9 @@ import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHo
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { basename, resolve } from 'node:path';
-import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
+import { shouldPersistDefaultManagedReleaseChannel } from '../../firstPartyRuntime/installLayoutContract.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import { parseSystemTaskSshConfig, readRelayRuntimeTaskChannel, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
@@ -572,8 +573,12 @@ export function createRemoteSshManageHostTaskKind(
             mode: runtimeMode,
             stepId: 'personal_home.service_preflight',
           });
-          let switchChannel = parsed.switchChannel;
-          if (!switchChannel) {
+          const canSwitchDefault = shouldPersistDefaultManagedReleaseChannel(
+            'happier-cli',
+            resolvePublicReleaseRingIdForLabel(runtimeChannel),
+          );
+          let switchChannel = canSwitchDefault && parsed.switchChannel;
+          if (canSwitchDefault && !switchChannel) {
             let currentDefaultReleaseChannel: PublicReleaseRingLabel | null = null;
             let managedReleaseChannels: SystemTaskJsonValue[] = [];
             try {

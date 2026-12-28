@@ -251,7 +251,14 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(runPersonalHomeRelocation).not.toHaveBeenCalled();
   });
 
-  it('creates a Personal Home through the installed remote CLI and returns only strict descriptor facts', async () => {
+  it.each([
+    { channel: 'preview', switchChannel: false, replacesSharedService: true, servicePresent: true },
+    { channel: 'dev', switchChannel: false, replacesSharedService: true, servicePresent: true },
+    { channel: 'alpha', switchChannel: false, replacesSharedService: false, servicePresent: false },
+    { channel: 'alpha', switchChannel: true, replacesSharedService: false, servicePresent: true },
+  ] as const)('creates a $channel Home through the installed remote CLI (switch flag: $switchChannel)', async ({
+    channel, switchChannel, replacesSharedService, servicePresent,
+  }) => {
     const controller = new AbortController();
     const descriptor = {
       v: 1 as const,
@@ -264,13 +271,13 @@ describe('createRemoteSshManageHostTaskKind', () => {
       if (args[0] === 'service') return {
           ok: true,
           data: {
-            services: [{
+            services: servicePresent ? [{
               serviceType: 'daemon',
               label: 'happier-daemon.stable',
               ring: 'stable',
               targetMode: 'pinned',
               running: true,
-            }],
+            }] : [],
           },
         };
       if (args[0] === 'self') return {
@@ -287,7 +294,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
             homeServerIdentityId: 'srv_remote_home',
             canonicalServerUrl: 'http://127.0.0.1:43123',
             accountCreated: true,
-            channel: 'preview',
+            channel,
             mode: 'system',
             descriptor,
             accountServiceLink: { kind: 'not_requested' },
@@ -311,8 +318,9 @@ describe('createRemoteSshManageHostTaskKind', () => {
     const result = await kind.run({
       params: {
         action: 'personalHome.create',
-        channel: 'preview',
-        relayRuntime: { channel: 'preview', mode: 'system' },
+        channel,
+        relayRuntime: { channel, mode: 'system' },
+        switchChannel,
         pairDevice: true,
         enrollInvokingClient: true,
         ssh: { target: 'dev@example.test', auth: 'agent' },
@@ -322,35 +330,36 @@ describe('createRemoteSshManageHostTaskKind', () => {
       prompt: async (prompt) => {
         promptKinds.push(prompt.kind);
         if (prompt.kind === 'daemon.replaceRemoteBackgroundServices') {
-          expect(prompt.data).toMatchObject({ targetReleaseChannel: 'preview' });
+          expect(prompt.data).toMatchObject({ targetReleaseChannel: channel });
           return { replaceExistingServices: true };
         }
         expect(prompt).toMatchObject({
           kind: 'releaseChannel.switchDefaultForSetup',
-          data: { targetReleaseChannel: 'preview', currentDefaultReleaseChannel: 'stable' },
+          data: { targetReleaseChannel: channel, currentDefaultReleaseChannel: 'stable' },
         });
         return { switchDefaultReleaseChannel: true };
       },
     });
 
     expect(runPersonalHomeCommand).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       mode: 'system',
-      args: ['home', 'create', '--yes', '--json', '--link-account', 'never', '--channel', 'preview', '--mode', 'system', '--replace-services', '--switch-channel'],
+      args: ['home', 'create', '--yes', '--json', '--link-account', 'never', '--channel', channel, '--mode', 'system',
+        ...(replacesSharedService ? ['--replace-services', '--switch-channel'] : [])],
       signal: controller.signal,
     }));
-    expect(promptKinds).toEqual([
+    expect(promptKinds).toEqual(replacesSharedService ? [
       'daemon.replaceRemoteBackgroundServices',
       'releaseChannel.switchDefaultForSetup',
-    ]);
+    ] : []);
     expect(runPersonalHomePairDevice).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       mode: 'system',
       homeServerIdentityId: descriptor.homeServerIdentityId,
       args: ['home', 'pair-device', '--system-task-stream'],
     }));
     expect(enrollInvokingClient).toHaveBeenCalledWith(expect.objectContaining({
-      channel: 'preview',
+      channel,
       descriptor,
     }));
     expect(result).toEqual({
@@ -360,7 +369,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
         homeServerIdentityId: 'srv_remote_home',
         canonicalServerUrl: 'http://127.0.0.1:43123',
         accountCreated: true,
-        channel: 'preview',
+        channel,
         mode: 'system',
         descriptor,
         pairing: { kind: 'completed', requestedDeviceLabel: null },

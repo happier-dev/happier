@@ -3237,6 +3237,33 @@ describe('preflightRemoteBackgroundServiceReplacement', () => {
     }]);
   });
 
+  it('offers only the conflicting alpha service when a stable service is also installed', async () => {
+    const { ctx, prompts } = createPromptContext({ replaceExistingServices: true });
+    const stableService = {
+      serviceType: 'daemon', platform: 'linux', mode: 'user', label: 'happier-daemon.default',
+      ring: 'stable', targetMode: 'default-following', running: true,
+    };
+    const alphaService = {
+      serviceType: 'daemon', platform: 'linux', mode: 'user', label: 'happier-daemon-alpha.home',
+      ring: 'alpha', targetMode: 'pinned', serverId: 'srv_alpha', running: true,
+    };
+
+    await expect(preflightRemoteBackgroundServiceReplacement({
+      ctx,
+      listServices: listing(stableService, alphaService),
+      targetReleaseChannel: 'alpha',
+      targetServerUrl: null,
+      mode: 'user',
+      stepId: 'daemon.service.preflight',
+    })).resolves.toBe(true);
+    expect(prompts).toEqual([expect.objectContaining({
+      kind: 'daemon.replaceRemoteBackgroundServices',
+      data: expect.objectContaining({
+        services: [{ label: alphaService.label, releaseChannel: 'alpha', targetMode: 'pinned', running: true }],
+      }),
+    })]);
+  });
+
   it('refuses with the typed reconciliation error when replacement is declined', async () => {
     const { ctx } = createPromptContext({ replaceExistingServices: false });
     await expect(preflightRemoteBackgroundServiceReplacement({
