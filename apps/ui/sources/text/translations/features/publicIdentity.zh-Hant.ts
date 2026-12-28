@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `正在公開${item}…`,
         hidden: ({ item }: { item: string }) => `${item}已在你的公開頁面上隱藏。`,
         shared: ({ item }: { item: string }) => `${item}已在你的公開頁面上公開。`,
+        enabledWithoutContent: ({ item }: { item: string }) => `已開啟「${item}」的分享。在「詳細資料」中加入內容並套用變更後，內容才會顯示。`,
         failedHide: ({ item }: { item: string }) => `無法隱藏${item}，你的公開頁面未改變。`,
         failedShare: ({ item }: { item: string }) => `無法公開${item}，你的公開頁面未改變。`,
         uncertain: ({ item }: { item: string }) => `不確定對${item}的變更是否已儲存。請先查看頁面再重試。`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: '未做任何變更。請稍後再試。',
       retry: '重試',
       actionFailed: '操作未成功。未做任何變更。',
-      actionUncertain: '服務沒有回應。下方的頁面是它目前顯示的內容。',
+      actionUncertain: '無法確認變更。請先檢查你的個人資料，再試一次。',
       reasons: {
         feature_disabled: '此服務已關閉公開檔案。',
         username_required: '請先選擇使用者名稱。',

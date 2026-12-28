@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `S’està compartint ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} està amagat a la teva pàgina pública.`,
         shared: ({ item }: { item: string }) => `${item} es comparteix a la teva pàgina pública.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `S’ha activat l’opció de compartir ${item}. Afegeix contingut a Detalls i aplica els canvis perquè es mostri.`,
         failedHide: ({ item }: { item: string }) => `No s’ha pogut amagar ${item}. La teva pàgina pública no ha canviat.`,
         failedShare: ({ item }: { item: string }) => `No s’ha pogut compartir ${item}. La teva pàgina pública no ha canviat.`,
         uncertain: ({ item }: { item: string }) => `No és segur que s’hagi desat el canvi de ${item}. Comprova la pàgina abans de tornar-ho a provar.`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'No ha canviat res. Torna-ho a provar d’aquí a un moment.',
       retry: 'Torna-ho a provar',
       actionFailed: 'No s’ha completat. No ha canviat res.',
-      actionUncertain: 'El servei no ha respost. La teva pàgina de sota és el que mostra ara.',
+      actionUncertain: 'No s’ha pogut confirmar el canvi. Comprova el teu perfil abans de tornar-ho a provar.',
       reasons: {
         feature_disabled: 'Els perfils públics estan desactivats en aquest servei.',
         username_required: 'Tria primer un nom d’usuari.',

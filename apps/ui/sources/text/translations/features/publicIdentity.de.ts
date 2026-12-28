@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `${item} wird geteilt…`,
         hidden: ({ item }: { item: string }) => `${item} ist auf deiner öffentlichen Seite ausgeblendet.`,
         shared: ({ item }: { item: string }) => `${item} wird auf deiner öffentlichen Seite geteilt.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Das Teilen von ${item} ist aktiviert. Füge unter Details Inhalte hinzu und wende die Änderungen an, damit sie sichtbar werden.`,
         failedHide: ({ item }: { item: string }) => `${item} konnte nicht ausgeblendet werden. Deine öffentliche Seite ist unverändert.`,
         failedShare: ({ item }: { item: string }) => `${item} konnte nicht geteilt werden. Deine öffentliche Seite ist unverändert.`,
         uncertain: ({ item }: { item: string }) => `Unklar, ob die Änderung an ${item} gespeichert wurde. Prüfe deine Seite, bevor du es erneut versuchst.`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Es hat sich nichts geändert. Versuche es gleich noch einmal.',
       retry: 'Erneut versuchen',
       actionFailed: 'Das hat nicht geklappt. Es hat sich nichts geändert.',
-      actionUncertain: 'Der Dienst hat nicht geantwortet. Deine Seite unten zeigt den aktuellen Stand.',
+      actionUncertain: 'Die Änderung konnte nicht bestätigt werden. Prüfe dein Profil, bevor du es erneut versuchst.',
       reasons: {
         feature_disabled: 'Öffentliche Profile sind auf diesem Dienst ausgeschaltet.',
         username_required: 'Wähle zuerst einen Benutzernamen.',

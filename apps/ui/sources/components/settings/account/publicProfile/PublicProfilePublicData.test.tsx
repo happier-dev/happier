@@ -60,7 +60,7 @@ describe('PublicProfileConsentStatus', () => {
 
   it('confirms an acknowledged hide and offers Undo', async () => {
     const onUndo = vi.fn();
-    const screen = await renderScreen(<PublicProfileConsentStatus state={{ kind: 'acknowledged', field: 'tokens', previousShown: true }}
+    const screen = await renderScreen(<PublicProfileConsentStatus state={{ kind: 'acknowledged', field: 'tokens', previousShown: true, hasContent: false }}
       onUndo={onUndo} onRetry={() => {}} onCheck={() => {}} />);
     expect(screen.getTextContent()).toContain(t('publicIdentity.publicData.consent.hidden', { item: tokens() }));
     await screen.pressByTestIdAsync('public-data-consent-action');
@@ -69,9 +69,21 @@ describe('PublicProfileConsentStatus', () => {
 
   it('presents an atomic sharing acknowledgement as shared and offers its direct Undo', async () => {
     const onUndo = vi.fn();
-    const screen = await renderScreen(<PublicProfileConsentStatus state={{ kind: 'acknowledged', field: 'tokens', previousShown: false }}
+    const screen = await renderScreen(<PublicProfileConsentStatus state={{ kind: 'acknowledged', field: 'tokens', previousShown: false, hasContent: true }}
       onUndo={onUndo} onRetry={() => {}} onCheck={() => {}} />);
     expect(screen.getTextContent()).toContain(t('publicIdentity.publicData.consent.shared', { item: tokens() }));
+    await screen.pressByTestIdAsync('public-data-consent-action');
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Undo with a truthful notice when sharing is enabled but there is no published bio', async () => {
+    const onUndo = vi.fn();
+    const item = t('publicIdentity.publicData.fields.bio');
+    const screen = await renderScreen(<PublicProfileConsentStatus
+      state={{ kind: 'acknowledged', field: 'bio', previousShown: false, hasContent: false }}
+      onUndo={onUndo} onRetry={() => {}} onCheck={() => {}} />);
+    expect(screen.getTextContent()).toContain(t('publicIdentity.publicData.consent.enabledWithoutContent', { item }));
+    expect(screen.getTextContent()).not.toContain(t('publicIdentity.publicData.consent.shared', { item }));
     await screen.pressByTestIdAsync('public-data-consent-action');
     expect(onUndo).toHaveBeenCalledTimes(1);
   });
@@ -82,7 +94,7 @@ describe('PublicProfileConsentStatus', () => {
       onUndo={() => {}} onRetry={onRetry} onCheck={() => {}} />);
     expect(refused.getTextContent()).toContain(t('publicIdentity.publicData.consent.failedHide', { item: tokens() }));
     await refused.pressByTestIdAsync('public-data-consent-action');
-    expect(onRetry).toHaveBeenCalledWith('tokens', false);
+    expect(onRetry).toHaveBeenCalledTimes(1);
     const onCheck = vi.fn();
     const uncertain = await renderScreen(<PublicProfileConsentStatus state={{ kind: 'failed', field: 'tokens', shown: false, errorCode: 'action_uncertain' }}
       onUndo={() => {}} onRetry={() => {}} onCheck={onCheck} />);

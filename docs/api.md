@@ -128,7 +128,14 @@ boolean. The Home merges supplied values into the current row on each
 transaction attempt. A full policy sets every choice. First Publish still
 requires a full policy, and unknown fields are rejected. An Update that needs new facts
 commits its prepared snapshot in that same write. A policy hide prunes stored facts even
-when Usage is offline; layout-only updates preserve current consent. Refresh
+when Usage is offline. Undo can supply previously published values using
+`restoreMetadata` in a policy write. It fills missing metadata in the current
+edition before the normal consent projection, including on transaction replay.
+Metadata already present in the current edition takes precedence. The Action
+uses `restoreMetadataSelection` to prepare any restored repository selections
+through the existing host check. Each restore input is exclusive with its full
+metadata replacement counterpart. Older 0.3 Homes reject the additive wire input.
+Layout-only updates preserve current consent. Refresh
 replaces permitted facts only for an already published record and cannot publish,
 resume, change policy, apply a draft layout or remove an operator restriction.
 Pause retains the owner's edition; unpublish removes it and preserves only an

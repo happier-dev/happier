@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Udostępnianie: ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} jest ukryte na Twojej stronie publicznej.`,
         shared: ({ item }: { item: string }) => `${item} jest udostępnione na Twojej stronie publicznej.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Udostępnianie jest włączone dla pozycji ${item}. Dodaj treść w sekcji Szczegóły i zastosuj zmiany, aby ją wyświetlić.`,
         failedHide: ({ item }: { item: string }) => `Nie udało się ukryć: ${item}. Twoja strona publiczna się nie zmieniła.`,
         failedShare: ({ item }: { item: string }) => `Nie udało się udostępnić: ${item}. Twoja strona publiczna się nie zmieniła.`,
         uncertain: ({ item }: { item: string }) => `Nie wiadomo, czy zmiana (${item}) została zapisana. Sprawdź stronę, zanim spróbujesz ponownie.`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Nic się nie zmieniło. Spróbuj ponownie za chwilę.',
       retry: 'Spróbuj ponownie',
       actionFailed: 'To się nie udało. Nic się nie zmieniło.',
-      actionUncertain: 'Usługa nie odpowiedziała. Twoja strona poniżej to to, co pokazuje teraz.',
+      actionUncertain: 'Nie udało się potwierdzić zmiany. Sprawdź swój profil przed ponowną próbą.',
       reasons: {
         feature_disabled: 'Profile publiczne są wyłączone w tej usłudze.',
         username_required: 'Najpierw wybierz nazwę użytkownika.',

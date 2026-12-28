@@ -29,12 +29,15 @@ export async function updatePublicProfile(accountId: string, body: PublicProfile
                 }
             }
             const policy = mergePublicProfilePolicy(current.policy, body.policy);
-            const metadata = projectPublicProfileMetadata(body.metadata ?? current.metadata, policy);
+            // Undo fills withdrawn content against the current edition in this transaction.
+            // A value another device has already published takes precedence.
+            const metadata = projectPublicProfileMetadata(body.metadata ?? { ...body.restoreMetadata, ...current.metadata }, policy);
+            const incomingSelections = body.restoreMetadata && current.metadata.projects !== undefined ? undefined : body.projectSelections;
             const query = body.query ? normalizeUsageQuery(body.query) : current.query;
             const queryChanged = getUsageQueryKey(query) !== getUsageQueryKey(current.query);
             return publicProfileUpdated(await updatePublicProfileInTx(tx, row, {
                 policyJson: JSON.stringify(policy), metadataJson: JSON.stringify({ disclosure: metadata,
-                    projectSelections: policy.fields.projects ? body.projectSelections ?? current.projectSelections : [] }),
+                    projectSelections: policy.fields.projects ? incomingSelections ?? current.projectSelections : [] }),
                 queryJson: JSON.stringify(query), snapshotJson: body.snapshot ? JSON.stringify(projectPublicProfileSnapshot(body.snapshot, policy))
                     : queryChanged || !current.snapshot ? null : JSON.stringify(projectPublicProfileSnapshot(current.snapshot, policy)),
                 ...(body.layout ? { layoutJson: JSON.stringify(body.layout) } : {}), ...(appearance ? { appearanceJson: JSON.stringify(appearance) } : {}),

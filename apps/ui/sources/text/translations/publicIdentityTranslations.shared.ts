@@ -15,6 +15,7 @@ export const publicIdentityEn = {
         sharing: ({ item }: { item: string }) => `Sharing ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} is hidden on your public page.`,
         shared: ({ item }: { item: string }) => `${item} is shared on your public page.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Sharing is on for ${item}. Add content in Details and apply it to make it visible.`,
         failedHide: ({ item }: { item: string }) => `Couldn’t hide ${item}. Your public page is unchanged.`,
         failedShare: ({ item }: { item: string }) => `Couldn’t share ${item}. Your public page is unchanged.`,
         uncertain: ({ item }: { item: string }) => `Not sure the change to ${item} was saved. Check your page before trying again.`,
@@ -218,7 +219,7 @@ export const publicIdentityEn = {
       loadFailedBody: 'Nothing changed. Try again in a moment.',
       retry: 'Try again',
       actionFailed: 'That didn’t go through. Nothing changed.',
-      actionUncertain: 'The service didn’t answer. Your page below is what it shows now.',
+      actionUncertain: 'Couldn’t confirm the change. Check your profile before trying again.',
       reasons: {
         feature_disabled: 'Public profiles are turned off on this service.',
         username_required: 'Choose a username first.',

@@ -47,6 +47,28 @@ function recordMetadata(record: PublicProfileOwnerRecordV1 | null): PublicProfil
   return { ...metadata, ...(record?.projectSelections?.length ? { projectSelections: record.projectSelections } : {}) };
 }
 
+/** Take Undo's value from the acknowledged edition. The editor may hold a different private value. */
+export function publicProfileConsentRestoration(record: PublicProfileOwnerRecordV1, field: PublicProfileField): PublicProfileMetadataSelectionV1 | undefined {
+  const metadata = record.metadata;
+  switch (field) {
+    case 'bio': return metadata?.bio ? { bio: metadata.bio } : undefined;
+    case 'links': return metadata?.links?.length ? { links: metadata.links } : undefined;
+    case 'avatar': return metadata?.avatar ? { avatar: metadata.avatar } : undefined;
+    case 'projects': return record.projectSelections.length ? { projectSelections: record.projectSelections } : undefined;
+    default: return undefined;
+  }
+}
+
+/** A sharing switch for authored content may be on before any content is published. */
+export function publicProfileConsentHasContent(record: PublicProfileOwnerRecordV1, field: PublicProfileField): boolean {
+  switch (field) {
+    case 'bio': return Boolean(record.metadata?.bio);
+    case 'links': return Boolean(record.metadata?.links?.length);
+    case 'projects': return Boolean(record.metadata?.projects?.length);
+    default: return true;
+  }
+}
+
 export function shareablePublicProfileDraftMetadata(draft: Pick<PublicProfileDraft, 'metadata' | 'policy'>): PublicProfileMetadataSelectionV1 {
   const { projectSelections, ...metadata } = draft.metadata;
   return { ...projectPublicProfileMetadata(metadata, draft.policy),
@@ -74,7 +96,8 @@ export function reconcilePublicProfileDraft(current: PublicProfileDraft | null, 
     const field = key === 'projectSelections' ? 'projects' : key;
     // Private text never participates in acknowledging a publication. A removed visible
     // value still settles, including a repository that the forge left out.
-    const before = submitted && record.policy?.fields[field] ? submitted.metadata[key] : prior.metadata[key];
+    const before = submitted?.policy.fields[field] && record.policy?.fields[field]
+      ? submitted.metadata[key] : prior.metadata[key];
     if (!sameDraftMember(current.metadata[key], before)) {
       if (current.metadata[key] === undefined) delete metadata[key];
       else Object.assign(metadata, { [key]: current.metadata[key] });

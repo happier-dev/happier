@@ -108,9 +108,13 @@ export const PublicProfilePublishBodyV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export const PublicProfileUpdateBodyV1Schema = lazyZodSchema(() => z.strictObject({
   policy: z.optional(PublicProfilePolicyPatchV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
+  restoreMetadata: z.optional(PublicProfileMetadataV1Schema),
   query: z.optional(preparedQuery), snapshot: z.optional(PublicProfileSnapshotV1Schema),
   layout: z.optional(PublicProfileLayoutV1Schema), appearance: z.optional(PublicProfilePreparedAppearanceV1Schema),
-}).check(z.refine(value => Object.values(value).some(value => value !== undefined))));
+}).check(
+  z.refine(value => Object.values(value).some(member => member !== undefined)),
+  z.refine(value => !value.metadata || !value.restoreMetadata),
+));
 export const PublicProfileRefreshBodyV1Schema = lazyZodSchema(() => z.strictObject({
   query: preparedQuery, snapshot: PublicProfileSnapshotV1Schema, projectLinks: z.optional(z.array(PublicProfileLinkV1Schema)),
 }));

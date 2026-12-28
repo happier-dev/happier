@@ -23,7 +23,6 @@ import type {
   PublicProfilePreparedAppearanceV1,
 } from '@happier-dev/protocol/account/publicProfilePublication';
 import type { PublicProfilePreviewAdmission } from '@happier-dev/protocol/actions/executor/publicProfileActions';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BuiltinUsagePublicPresentationV1 } from '@happier-dev/protocol/widgets';
 
 import { AtmospherePreview, PublicPictureBand } from '@/components/atmosphere/look/AtmospherePreview';
@@ -74,7 +73,7 @@ import {
   type PublicProfileDraft,
   type PublicProfilePeriod,
 } from './publicProfileDraft';
-import { publicProfileMutationNotice, settlePublicProfileMutation } from './publicProfileMutation';
+import { reportPublicProfileMutationFailure, settlePublicProfileMutation } from './publicProfileMutation';
 import { usePublicProfileOwnerRead } from './usePublicProfileOwnerRead';
 import { usePublicProfileStorePublishedHost } from './publicProfileStorePublished';
 import { usePublicProfileWidgetArea } from './usePublicProfileWidgetArea';
@@ -222,12 +221,12 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   React.useEffect(() => {
     if (record?.state === 'published') return;
     // A local result belongs to the live publication, including when another Session withdraws it.
-    setNoticeState(null);
+    setNoticeState(current => current?.tone === 'warning' ? current : null);
     setPublishMoment(null);
     setUndoable(null);
   }, [record?.state]);
   const prepareLook = usePreparePublicProfileLook(serverId);
-  const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: acknowledge });
+  const consent = usePublicProfileConsent({ record, draft, setDraft, execution, onAcknowledged: acknowledge, reload });
 
   const query = publicProfileDraftQuery({ period: areaPeriod });
   const previewMetadata = React.useMemo(() => draft ? draftPreviewMetadata(draft, record) : {}, [draft?.metadata, record]);
@@ -483,7 +482,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
             ...(changed.metadata ? { metadataSelection: shareablePublicProfileDraftMetadata(draft) } : {}), ...(changed.period ? { query } : {}),
           });
       if (!outcome.ok) {
-        if (!isActionApprovalDeclinedErrorCode(outcome.errorCode)) setNotice(publicProfileMutationNotice(outcome));
+        await reportPublicProfileMutationFailure(outcome, setNotice, reload);
         return;
       }
       const outcomeNotice = settlePublicProfileMutation(outcome.result, (record, omittedCount) => {
@@ -502,8 +501,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       setUndoable(!publishing && !outcomeNotice && record ? publicProfileUndo(record, changed, appliedAppearance) : null);
       // The publication push owns the edition read; a confirmed write is not another invalidation.
     } catch {
-      setNotice(t('publicIdentity.profile.actionUncertain'));
-      await reload();
+      await reportPublicProfileMutationFailure(undefined, setNotice, reload);
     } finally {
       setSubmitting(false);
     }
@@ -530,11 +528,15 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const undo = React.useCallback(async () => {
     const prior = undoable;
     if (!prior || !draft) return;
+    const reconcileUndo = () => {
+      setUndoable(null);
+      return reload();
+    };
     setSubmitting(true);
     try {
       const outcome = await execution.execute('account.public_profile.update', prior);
       if (!outcome.ok) {
-        if (!isActionApprovalDeclinedErrorCode(outcome.errorCode)) setNotice(publicProfileMutationNotice(outcome));
+        await reportPublicProfileMutationFailure(outcome, setNotice, reconcileUndo);
         return;
       }
       setUndoable(null);
@@ -545,8 +547,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       else setNotice(t('publicIdentity.editor.undone'), 'success');
       // The same publication push settles Undo's edition without a second read.
     } catch {
-      setNotice(t('publicIdentity.profile.actionUncertain'));
-      await reload();
+      await reportPublicProfileMutationFailure(undefined, setNotice, reconcileUndo);
     } finally {
       setSubmitting(false);
     }
@@ -573,7 +574,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     <PublicProfileConsentStatus
       state={consent.state}
       onUndo={() => { void consent.undo(); }}
-      onRetry={(field, shown) => { void consent.updateField(field, shown); }}
+      onRetry={() => { void consent.retry(); }}
       onCheck={() => { void reload(); }}
     />
   );

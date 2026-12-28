@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `${item} を公開しています…`,
         hidden: ({ item }: { item: string }) => `${item} は公開ページで非公開です。`,
         shared: ({ item }: { item: string }) => `${item} は公開ページで公開されています。`,
+        enabledWithoutContent: ({ item }: { item: string }) => `${item} の共有はオンです。「詳細」で内容を追加して適用すると、公開ページに表示されます。`,
         failedHide: ({ item }: { item: string }) => `${item} を非公開にできませんでした。公開ページは変わっていません。`,
         failedShare: ({ item }: { item: string }) => `${item} を公開できませんでした。公開ページは変わっていません。`,
         uncertain: ({ item }: { item: string }) => `${item} の変更が保存されたか不明です。もう一度試す前にページを確認してください。`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: '何も変更されていません。少し待ってからもう一度お試しください。',
       retry: 'もう一度試す',
       actionFailed: '完了しませんでした。何も変更されていません。',
-      actionUncertain: 'サービスから応答がありませんでした。以下のページが現在表示されている内容です。',
+      actionUncertain: '変更を確認できませんでした。もう一度試す前にプロフィールを確認してください。',
       reasons: {
         feature_disabled: 'このサービスでは公開プロフィールがオフになっています。',
         username_required: '先にユーザー名を選んでください。',

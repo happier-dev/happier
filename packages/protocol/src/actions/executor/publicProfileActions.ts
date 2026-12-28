@@ -222,7 +222,8 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     throwIfAborted(context.signal);
     if (layout && 'ok' in layout) return { kind: 'settled', result: layout };
     const policy = mergePublicProfilePolicy(record.policy, intent.policy);
-    const metadata = intent.metadataSelection ? await resolveMetadata(intent.metadataSelection, policy, ports, context) : undefined;
+    const selection = intent.metadataSelection ?? intent.restoreMetadataSelection;
+    const metadata = selection ? await resolveMetadata(selection, policy, ports, context) : undefined;
     if (metadata === null) return unavailable('project_visibility_unavailable');
     if (metadata && 'ok' in metadata) return { kind: 'settled', result: metadata };
     throwIfAborted(context.signal);
@@ -236,7 +237,9 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
       ...(metadata?.omittedPrivateProjectCount ? { omittedPrivateProjectCount: metadata.omittedPrivateProjectCount } : {}),
       request: PublicProfilePreparedRequestV1Schema.parse({ operation: 'update', body: {
         ...(intent.policy ? { policy: intent.policy } : {}),
-        ...(metadata ? { metadata: metadata.metadata, projectSelections: metadata.projectSelections } : {}),
+        ...(metadata && intent.metadataSelection ? { metadata: metadata.metadata, projectSelections: metadata.projectSelections } : {}),
+        ...(metadata && intent.restoreMetadataSelection ? { restoreMetadata: metadata.metadata,
+          ...(metadata.projectSelections.length ? { projectSelections: metadata.projectSelections } : {}) } : {}),
         ...(intent.query ? { query } : {}), ...(built?.kind === 'ready' ? { snapshot: built.snapshot } : {}),
         ...(layout ? { layout } : {}), ...(intent.appearance ? { appearance: intent.appearance } : {}),
       } }),

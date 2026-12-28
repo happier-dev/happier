@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Открываем: ${item}…`,
         hidden: ({ item }: { item: string }) => `${item}: скрыто на вашей публичной странице.`,
         shared: ({ item }: { item: string }) => `${item}: показано на вашей публичной странице.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Показ поля «${item}» включён. Добавьте содержимое в разделе «Подробности» и примените изменения, чтобы оно появилось на странице.`,
         failedHide: ({ item }: { item: string }) => `Не удалось скрыть: ${item}. Публичная страница не изменилась.`,
         failedShare: ({ item }: { item: string }) => `Не удалось открыть: ${item}. Публичная страница не изменилась.`,
         uncertain: ({ item }: { item: string }) => `Неясно, сохранилось ли изменение (${item}). Проверьте страницу, прежде чем повторять.`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Ничего не изменилось. Попробуйте ещё раз через мгновение.',
       retry: 'Повторить',
       actionFailed: 'Не получилось. Ничего не изменилось.',
-      actionUncertain: 'Сервис не ответил. Ваша страница ниже показана в том виде, как он её отображает сейчас.',
+      actionUncertain: 'Не удалось подтвердить изменение. Проверьте свой профиль, прежде чем повторить попытку.',
       reasons: {
         feature_disabled: 'Публичные профили отключены в этом сервисе.',
         username_required: 'Сначала выберите имя пользователя.',

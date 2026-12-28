@@ -25,6 +25,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         sharing: ({ item }: { item: string }) => `Partage de ${item}…`,
         hidden: ({ item }: { item: string }) => `${item} est masqué sur ta page publique.`,
         shared: ({ item }: { item: string }) => `${item} est partagé sur ta page publique.`,
+        enabledWithoutContent: ({ item }: { item: string }) => `Le partage de ${item} est activé. Ajoute du contenu dans Détails et applique les modifications pour le rendre visible.`,
         failedHide: ({ item }: { item: string }) => `Impossible de masquer ${item}. Ta page publique n’a pas changé.`,
         failedShare: ({ item }: { item: string }) => `Impossible de partager ${item}. Ta page publique n’a pas changé.`,
         uncertain: ({ item }: { item: string }) => `Pas sûr que la modification de ${item} ait été enregistrée. Vérifie ta page avant de réessayer.`,
@@ -229,7 +230,7 @@ export const publicIdentity: PublicIdentityTranslations = {
       loadFailedBody: 'Rien n’a changé. Réessaie dans un instant.',
       retry: 'Réessayer',
       actionFailed: 'Cela n’a pas abouti. Rien n’a changé.',
-      actionUncertain: 'Le service n’a pas répondu. Ta page ci-dessous est ce qu’il affiche actuellement.',
+      actionUncertain: 'Impossible de confirmer la modification. Vérifie ton profil avant de réessayer.',
       reasons: {
         feature_disabled: 'Les profils publics sont désactivés sur ce service.',
         username_required: 'Choisis d’abord un nom d’utilisateur.',

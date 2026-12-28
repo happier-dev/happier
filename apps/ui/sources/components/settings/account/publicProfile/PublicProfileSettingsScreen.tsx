@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { PUBLIC_PROFILE_FIELDS_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -27,7 +26,7 @@ import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import {
-  publicProfileMutationNotice,
+  reportPublicProfileMutationFailure,
   settlePublicProfileMutation,
   type PublicProfileOperation,
 } from './publicProfileMutation';
@@ -39,11 +38,15 @@ import { publicProfileLinkLabel } from './publicProfilePresentation';
  * public, indexing, and the reversible-then-destructive lifecycle controls (lab S0/S1/S2).
  * Field choices live on the page itself; this page only summarises them.
  */
-export const PublicProfileSettingsScreen = React.memo(
-  function PublicProfileSettingsScreen() {
+export function PublicProfileSettingsScreen() {
+  const scope = useAccountSettingsScope();
+  return <CapturedPublicProfileSettingsScreen key={JSON.stringify(scope)} scope={scope} />;
+}
+
+const CapturedPublicProfileSettingsScreen = React.memo(
+  function CapturedPublicProfileSettingsScreen({ scope }: Readonly<{ scope: ReturnType<typeof useAccountSettingsScope> }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const scope = useAccountSettingsScope();
     const execution = useMountedActionExecution(scope);
     const feature = useFeatureDecision('account.publicProfiles', {
       scopeKind: 'runtime',
@@ -69,17 +72,14 @@ export const PublicProfileSettingsScreen = React.memo(
             input,
           );
           if (!outcome.ok) {
-            if (!isActionApprovalDeclinedErrorCode(outcome.errorCode))
-              setNotice(publicProfileMutationNotice(outcome));
+            await reportPublicProfileMutationFailure(outcome, setNotice, reload);
             return;
           }
           const message = settlePublicProfileMutation(outcome.result, acknowledge);
           if (message) setNotice(message);
           // Successful changes arrive through the shared publication push, once.
         } catch {
-          // The answer was lost, not refused: reread the record rather than guess what changed.
-          setNotice(t('publicIdentity.profile.actionUncertain'));
-          await reload();
+          await reportPublicProfileMutationFailure(undefined, setNotice, reload);
         } finally {
           setPending(null);
         }
@@ -135,10 +135,21 @@ export const PublicProfileSettingsScreen = React.memo(
       </ItemGroup>
     ) : null;
 
+    const mutationNotice = notice ? (
+      <SurfaceStateCard
+        testID="settings-public-profile-notice"
+        kind="warning"
+        layout="inline"
+        size="line"
+        title={notice}
+      />
+    ) : null;
+
     if (state.kind === 'loading' || (feature === null && !record)) {
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-loading"
             kind="loading"
@@ -154,6 +165,7 @@ export const PublicProfileSettingsScreen = React.memo(
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-unavailable"
             kind="unavailable"
@@ -168,6 +180,7 @@ export const PublicProfileSettingsScreen = React.memo(
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           <SurfaceStateCard
             testID="settings-public-profile-load-failed"
             kind="error"
@@ -186,6 +199,7 @@ export const PublicProfileSettingsScreen = React.memo(
       return (
         <ItemList style={{ paddingTop: 0 }}>
           {header}
+          {mutationNotice}
           {restrictedNotice}
           <EmptyState
             testID="settings-public-profile-invitation"
@@ -221,15 +235,7 @@ export const PublicProfileSettingsScreen = React.memo(
       <ItemList style={{ paddingTop: 0 }}>
         {header}
         {restrictedNotice}
-        {notice ? (
-          <SurfaceStateCard
-            testID="settings-public-profile-notice"
-            kind="warning"
-            layout="inline"
-            size="line"
-            title={notice}
-          />
-        ) : null}
+        {mutationNotice}
 
         <ItemGroup title={t('publicIdentity.profile.yourPage')}>
           {pageUrl ? (

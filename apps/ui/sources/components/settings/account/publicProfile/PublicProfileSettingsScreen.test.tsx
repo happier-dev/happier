@@ -56,7 +56,7 @@ const publishedRecord = {
   layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, publishedAtMs: 1_700_000_000_000,
 };
 
-async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown } = {}) {
+async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown; loseUnpublishReply?: boolean } = {}) {
   const serverUrl = 'https://profile-restriction.test';
   const serverId = await harness.addHome({ name: 'Profile restriction', serverUrl,
     accountId: 'account-a', currentAccount: true });
@@ -79,8 +79,14 @@ async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean
     credentials: { token: home.token }, request: harness.request });
   const ownerRead = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context,
     record: options.record ?? { ...unpublishedRecord, restriction: restricted ? restriction : null } });
-  harness.answer(serverId, 'GET /v1/account/public-profile', { body: ownerRead });
-  harness.answer(serverId, 'DELETE /v1/account/public-profile', { body: { kind: 'updated', record: null } });
+  let withdrawn = false;
+  harness.answer(serverId, 'GET /v1/account/public-profile', {
+    select: () => ({ body: withdrawn ? { kind: 'absent', context } : ownerRead }),
+  });
+  harness.answer(serverId, 'DELETE /v1/account/public-profile', { select: () => {
+    withdrawn = true;
+    return options.loseUnpublishReply ? { dispatchThenFail: true } : { body: { kind: 'updated', record: null } };
+  } });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
   const screen = await renderScreen(<PublicProfileSettingsScreen />);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());
@@ -101,6 +107,15 @@ describe('PublicProfileSettingsScreen', () => {
     const screen = await renderOwnerPage(false);
 
     expect(screen.findByTestId('settings-public-profile-restricted')).toBeNull();
+  });
+
+  it('reports a lost Unpublish reply and reads the committed withdrawal without sending it again', async () => {
+    const screen = await renderOwnerPage(false, { record: publishedRecord, loseUnpublishReply: true });
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    await act(async () => { screen.pressByTestId('settings-public-profile-unpublish'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('publicIdentity.profile.actionUncertain')));
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')).toBeNull());
+    expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1);
   });
 
   it('lets the owner remove a page that is still published after the Home turned public profiles off', async () => {

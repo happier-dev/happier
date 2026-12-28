@@ -33,6 +33,40 @@ describe('anonymous public-profile delivery', () => {
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { vi.restoreAllMocks(); harness.restoreEnv(); await db.account.deleteMany(); });
 
+    it('restores a hidden bio into the current edition without replacing a second device’s link', async () => {
+        const account = await db.account.create({ data: { publicKey: 'restore-bio-owner', username: 'restore_bio' } });
+        const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+            fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true, links: true } };
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy, metadata: { bio: 'Former public bio' }, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const path = '/v1/account/public-profile';
+            const update = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: path + '/policy', headers, payload });
+            const read = async () => {
+                const result = PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/restore_bio')).json());
+                if (result.kind !== 'published') throw new Error('Expected published profile');
+                return result.view.metadata;
+            };
+            expect((await app.inject({ method: 'POST', url: path + '/publish', headers, payload: candidate })).json().kind).toBe('updated');
+            const prior = (await read()).bio;
+            expect(prior).toBe('Former public bio');
+            expect((await update({ policy: { fields: { bio: false } } })).json().kind).toBe('updated');
+            expect(await read()).not.toHaveProperty('bio');
+            const link = { label: 'B’s new link', url: 'https://link.test' };
+            expect((await update({ metadata: { links: [link] } })).json().kind).toBe('updated');
+            const restored = await update({ policy: { fields: { bio: true } }, restoreMetadata: { bio: prior } });
+            expect(restored.statusCode).toBe(200);
+            expect(await read()).toMatchObject({ bio: prior, links: [link] });
+            expect((await update({ metadata: { bio: 'B’s newer bio', links: [link] } })).json().kind).toBe('updated');
+            expect((await update({ policy: { fields: { bio: true } }, restoreMetadata: { bio: prior } })).json().kind).toBe('updated');
+            expect(await read()).toMatchObject({ bio: 'B’s newer bio', links: [link] });
+        });
+    });
+
     it('preserves independent policy edits from two devices', async () => {
         const account = await db.account.create({ data: {
             publicKey: 'profile-policy-owner', username: 'policy_owner', name: 'Profile Owner',
