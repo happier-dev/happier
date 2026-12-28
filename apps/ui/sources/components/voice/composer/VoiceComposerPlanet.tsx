@@ -38,7 +38,7 @@ export const VoiceComposerPlanet = React.memo(function VoiceComposerPlanet(props
     markEvent?: VoiceMarkEvent | null;
     /** Localized by the caller: the composer leaf owns no copy. */
     accessibilityLabel: string;
-    accessibilityHint: string;
+    accessibilityHint?: string;
     /** Hover/focus help on pointer platforms, e.g. "Talk with Voice ⌥⌘V". */
     tooltip?: string;
     tooltipContent?: React.ReactNode;

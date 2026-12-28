@@ -209,7 +209,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         testID="voice-presence-capsule"
                         pointerEvents={glanceShown ? 'none' : 'box-none'}
                         aria-hidden={glanceShown}
-                        inert={Platform.OS === 'web' && glanceShown ? true : undefined}
+                        {...(Platform.OS === 'web' && glanceShown ? { inert: true } : {})}
                         style={glanceShown ? styles.yielded : undefined}
                     >
                     {orb ? (

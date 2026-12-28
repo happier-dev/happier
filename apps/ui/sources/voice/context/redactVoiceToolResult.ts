@@ -715,11 +715,11 @@ export function redactVoiceToolResultForProvider(
   if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
   if (actionId === SESSION_STATUS_GET_ACTION_ID_V1 && prefs?.sharePermissionRequests !== true && resultRecord.ok !== false) {
     const { pendingRequests: _pendingRequests, ...status } = readResultRecord(value);
+    value = status;
     if (status.agentState != null) {
       const { pendingRequestsCount: _pendingRequestsCount, ...agentState } = readResultRecord(status.agentState);
-      status.agentState = agentState;
+      value = { ...status, agentState };
     }
-    value = status;
   }
   const optionsLookup = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
   if (optionsLookup || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
