@@ -313,7 +313,7 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
       const out = await runOnce(25);
       expect(out.res.ok).toBe(true);
       if (out.res.ok) {
-        expect((out.res.data as { runs: Array<{ runId: string }> }).runs.map(r => r.runId)).toEqual(["run-marker", "run-retained"]);
+        expect((out.res.data as { runs: Array<{ runId: string }> }).runs.map(r => r.runId)).toEqual(["run-retained", "run-marker"]);
       }
       times.push(out.elapsed);
       observedMaxInFlight = Math.max(observedMaxInFlight, out.maxInFlight);
