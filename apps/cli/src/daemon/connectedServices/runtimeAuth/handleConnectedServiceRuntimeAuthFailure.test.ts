@@ -2,11 +2,74 @@ import '@/testkit/async/mockNodeTimers';
 import { describe, expect, it, vi } from 'vitest';
 
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
+import { readCodexOpenAiApiKeyOperationIdentity } from '../../../../../../packages/plugins/codex/src/agent/runtime/appServer/connectedServiceRuntimeIdentity';
+import {
+    HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+    serializeConnectedServiceChildSelectionValues,
+} from '../connectedServiceChildEnvironment';
+import { classifySelectedConnectedServiceRuntimeFailure } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { projectTemporaryThrottleRecoveryMetadata } from './projection/temporaryThrottleRecoveryMetadata';
 import { handleConnectedServiceRuntimeAuthFailure, recoverConnectedServiceRuntimeFailure } from './handleConnectedServiceRuntimeAuthFailure';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from './temporaryThrottleRetryScheduler';
 
 describe('handleConnectedServiceRuntimeAuthFailure', () => {
+    it('continues the interrupted Session once on the selected OpenAI key after its HTTP throttle', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const serviceId = 'happier.voice.openai/openai';
+        const selection = { kind: 'profile', serviceId, profileId: 'primary', credentialRevision: 'csr_abcdefghijklmnopqrstuv' } as const;
+        const identity = readCodexOpenAiApiKeyOperationIdentity({
+            [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection]) ?? undefined,
+        });
+        const failure = createCodexAppServerTurnFailure({
+            value: { turn: { status: 'failed', error: {
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+                message: 'unexpected status 429 Too Many Requests: {"error":{"code":"rate_limit_exceeded","type":"tokens","message":"Rate limit reached for gpt-5.5 on tokens per min (TPM). Please try again in 11s."}}',
+            } } },
+            sourceAccountIdentity: identity,
+        });
+        const classification = classifySelectedConnectedServiceRuntimeFailure(failure, [selection], [serviceId]);
+        const resumedProfiles: Array<string | null> = [];
+        const intents = new Map<string, unknown>();
+        const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+            nowMs: Date.now,
+            store: {
+                read: key => intents.get(key) ?? null,
+                readAll: () => [...intents],
+                write: (key, intent) => { intents.set(key, intent); },
+                remove: key => { intents.delete(key); },
+            },
+            resume: async intent => {
+                resumedProfiles.push(intent.profileId);
+                return { status: 'continued' };
+            },
+        });
+        const sessionId = 'selected-key-session';
+        try {
+            expect(classification).toMatchObject({
+                connectedServiceRecovery: 'available', profileId: selection.profileId, groupId: null,
+                expectedCredentialRevision: selection.credentialRevision,
+            });
+            if (!classification) throw new Error('Expected the provider throttle classification');
+            await expect(handleConnectedServiceRuntimeAuthFailure({
+                sessionId, classification, selection, switchesThisTurn: 0, switchCoordinator: null,
+                temporaryThrottleRecovery: { enable: timing => scheduler.enable({
+                    ...timing, continuation: { interruptedOriginId: 'throttled-turn', resumePromptMode: 'standard',
+                        customResumePrompt: null, recoveryKind: 'temporary_throttle' },
+                }) },
+            })).resolves.toMatchObject({ status: 'temporary_retry_armed', profileId: 'primary', groupId: null, retryAtMs: 12_000 });
+            await vi.advanceTimersByTimeAsync(10_999);
+            expect(resumedProfiles).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            await scheduler.wake({ sessionId, reason: 'timer' });
+            expect(resumedProfiles).toEqual(['primary']);
+        } finally {
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
     it('continues a pinned Run only when the original provider Retry-After has elapsed', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
