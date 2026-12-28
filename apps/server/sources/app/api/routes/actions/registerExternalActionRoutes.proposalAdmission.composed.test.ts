@@ -1735,6 +1735,9 @@ describe('installed Session proposal admission at the Home mint route', () => {
         'admits only current Environment reads prepared by the installed %s owner', async actionId => {
             storage.state.deploymentRead.enabled = true;
             storage.state.deploymentRead.sourceReadable = true;
+            const { candidate } = storage.state.deploymentRead;
+            const previousKind = candidate.kind;
+            candidate.kind = DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1;
             const { app, mint } = createApp('account');
             const serverId = 'srv_proposal_admission';
             const deploymentInput = {
@@ -1862,7 +1865,10 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 storage.state.bound = false;
                 expect(await verifyExternalActionDomainExecutionRequest(signedRequestProof(authorization,
                     path, undefined, 'deployments.environments.get', 'GET', { serverId, environmentId: 'staging' }))).toBeNull();
-            } finally { await app.close(); }
+            } finally {
+                candidate.kind = previousKind;
+                await app.close();
+            }
         });
     const publicProfileQuery = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 },
         population: 'public_eligible_personal', includeAccounting: true, includeActivity: true,
