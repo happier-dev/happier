@@ -14,7 +14,7 @@ import {
     type AutomationSessionLifecycleSubjectV1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { projectFollowEventConditionPickerV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowSessionAuthoringSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -172,7 +172,7 @@ export type TriggerThenValue =
         sourceDefinition?: WorkflowDefinitionV1 }>
     /** One Action step with literal field values, its fields drawn from the Action's own input hints. */
     | Readonly<{ kind: 'doAction'; actionId: string | null; input: Readonly<Record<string, unknown>> }>
-    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[] }>
+    | Readonly<{ kind: 'notifyMe'; message: string; title: string; channels: readonly NotificationSendTo[]; stepId?: string }>
     | Readonly<{ kind: 'runWorkflow'; ref: string | null; inputs: Readonly<Record<string, JsonValue>> }>
     /** Steps this popover does not author (several steps, an Action step): kept exactly as they are. */
     | Readonly<{ kind: 'kept'; target: TriggerTargetV1; inputs: Readonly<Record<string, JsonValue>> }>;
@@ -447,7 +447,7 @@ export function buildTriggerTarget(then: TriggerThenValue, scope: 'session' | 'a
                 version: 1,
                 blocks: [{
                     kind: 'action',
-                    id: 'notify',
+                    id: then.stepId ?? 'notify',
                     actionId: NOTIFY_ME_ACTION_ID,
                     input: {
                         message: { kind: 'literal', value: message },
@@ -519,14 +519,17 @@ export function readTriggerThen(
     if (only?.kind === 'action' && only.actionId === NOTIFY_ME_ACTION_ID) {
         const message = readLiteralString(only.input['message']);
         if (message !== null) {
-            return {
+            const compact: TriggerThenValue = {
                 kind: 'notifyMe',
+                ...(only.id === 'notify' ? {} : { stepId: only.id }),
                 message,
                 title: readLiteralString(only.input['title']) ?? '',
                 channels: readNotificationSendTo(Object.fromEntries(Object.entries(only.input)
                     .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))),
             };
+            if (sameStrictJsonValue(buildTriggerTarget(compact, 'account'), target)) return compact;
         }
+        return { kind: 'kept', target, inputs };
     }
     if (only?.kind === 'action') {
         const entries = Object.entries(only.input);

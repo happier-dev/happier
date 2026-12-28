@@ -2715,7 +2715,38 @@ describe('Account Workflow Library and settings', () => {
         expect(writes().at(-1)?.triggers[0]).toMatchObject({ kind: 'existing', triggerId: rows[0]?.triggers[0]?.id });
     });
 
-    it('reopens a saved executable Event with Done enabled and saves only its edited notification', async () => {
+    it('keeps notification options when editing only the schedule in the Account trigger editor', async () => {
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { buildTriggerTarget } = await import('./sessionTriggerForm');
+        const compact = buildTriggerTarget({ kind: 'notifyMe', message: 'A report is ready', title: '', channels: [] }, 'account');
+        if (compact?.kind !== 'inline') throw new Error('Expected an inline notification');
+        const [step] = compact.definition.blocks;
+        if (step?.kind !== 'action') throw new Error('Expected a notification Action');
+        const target = { ...compact, definition: { ...compact.definition, blocks: [{ ...step, input: { ...step.input,
+            open: { kind: 'literal' as const, value: { kind: 'session', sessionId: 'report-session' } },
+            html: { kind: 'literal' as const, value: '<p>A report is ready</p>' },
+            attachments: { kind: 'literal' as const, value: [{ filename: 'report.txt', mime: 'text/plain', bytesBase64: 'T0s=' }] },
+        } }] } };
+        await addWorkflowTrigger({ trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } }, target, project });
+        const saved = rows[0]!;
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${saved.id}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
+        const time = (value: string) => screen.findByProps({ accessibilityLabel: 'workflows.triggers.popover.at', value });
+        await act(async () => time('09:00').props.onChangeText('10:30'));
+        await act(async () => time('10:30').props.onBlur());
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        expect(writes()[0]?.triggers).toMatchObject([{ trigger: { schedule: { scheduleExpr: '30 10 * * 1' } } }]);
+        const recipe = saved.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
+        expect(recipe.workflow.v.inlineDefinition).toEqual(target.definition);
+        expect(rows[0]?.executionRecipe).toEqual(recipe);
+        await screen.unmount();
+    });
+
+    it.each(['notify', 'machine-alert'])('reopens a saved executable Event and edits its %s notification', async stepId => {
         const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { buildTriggerTarget } = await import('./sessionTriggerForm');
@@ -2725,8 +2756,11 @@ describe('Account Workflow Library and settings', () => {
             maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
                 machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1',
             } } });
-        const target = buildTriggerTarget({ kind: 'notifyMe', title: 'Machine offline', message: 'Check this machine', channels: [] }, 'account');
-        if (!target) throw new Error('Expected a notification target');
+        const compact = buildTriggerTarget({ kind: 'notifyMe', title: 'Machine offline', message: 'Check this machine', channels: [] }, 'account');
+        if (compact?.kind !== 'inline') throw new Error('Expected a notification target');
+        const target = { ...compact, definition: { ...compact.definition,
+            blocks: compact.definition.blocks.map(block => ({ ...block, id: stepId })),
+        } };
         await addWorkflowTrigger({ trigger, target, project });
         expect(rows[0]?.triggers[0]?.enabled).toBe(true);
         rows = [{ ...rows[0]!, enabled: false }];
@@ -2754,7 +2788,7 @@ describe('Account Workflow Library and settings', () => {
         const { writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { set } = await writeAccountTriggerEnabled({ automationId: saved.id, revision: rows[0]!.templateVersion }, null, true);
         expect(set).toMatchObject({ enabled: true, triggers: [{ id: saved.triggers[0]!.id, enabled: true }] });
-        expect(writtenContext(writes()[0]!)).toMatchObject({ inlineDefinition: { blocks: [{ input: {
+        expect(writtenContext(writes()[0]!)).toMatchObject({ inlineDefinition: { blocks: [{ id: stepId, input: {
             message: { kind: 'literal', value: 'The machine needs attention' },
         } }] } });
         await screen.pressByTestIdAsync(`workflows-column:trigger:${saved.id}`);
