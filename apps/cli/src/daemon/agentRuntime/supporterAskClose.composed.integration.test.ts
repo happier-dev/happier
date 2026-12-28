@@ -79,7 +79,7 @@ describe('Supporter ask Actions from a detached Session', () => {
             expect(await readDue(requester.observer)).toEqual({ due: 'star' });
 
             expect(await close(requester.agent)(operation, authority)).toMatchObject({ ok: true, result: { ok: true } });
-            expect(await readDue(requester.observer)).toEqual({ due: null });
+            expect(await readDue(requester.observer)).toEqual({ due: null, starClosed: true });
             expect(await readDue(other.observer)).toEqual({ due: 'star' });
         }, { authentication: 'real' });
     });
