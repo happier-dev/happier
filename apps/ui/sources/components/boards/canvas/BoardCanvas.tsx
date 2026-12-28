@@ -98,7 +98,7 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     const [previousSettled] = React.useState<{ current: ReadonlySet<string> }>(() => ({ current: new Set() }));
     const previousMembers = React.useRef<readonly CanvasMember[]>([]);
     const previousFootprints = React.useRef<readonly Pick<CanvasMember, 'key' | 'span' | 'kind'>[]>([]);
-    const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap);
+    const canvas = useBoardCanvasEntityDrop(props.binding, measured, props.snap, props.readOnly);
     // The existing Canvas grid is the quantization boundary; Home's owner supplies demand overscan.
     const [verticalDemand] = React.useState(() => createNearViewportTracker({
         quantum: gridStepPx, initialViewportHeight: viewportHeight || Dimensions.get('window').height,
@@ -442,7 +442,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         .onEnd((event, success) => { void adapter.current?.end(success, { x: event.absoluteX, y: event.absoluteY }); })
         .onFinalize(() => adapter.current?.finalize()), [runtime, sourceId, canvas, member.key]);
     const move = (direction: BoardCanvasDirection, stage: boolean) => {
-        const current = latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? origin.current;
+        const current = latest.current.position ?? latest.current.binding.getContext().board.positionsByItemRef[member.key] ?? origin.current;
         const next = moveBoardCardByKeyboard(staged.current ?? current, direction);
         if (stage) { staged.current = next; carry.current?.choose(canvas.targetId, next); }
         else void runtime.perform(sourceId, canvas.targetId, next, 'action').then(outcome => {

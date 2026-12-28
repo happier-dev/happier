@@ -32,16 +32,17 @@ function drag(type: string, x: number, y: number, dataTransfer: ReturnType<typeo
 }
 
 describe('Canvas browser drop at the shared entity owner', () => {
-    it.each(['saved', 'flow'] as const)('drops a %s card through the Board queue, settling an occupied destination and refusing a no-op or invalid kind', async placement => {
+    it.each(['saved', 'flow', 'reflow'] as const)('drops a %s card through the Board queue, settling an occupied destination and refusing a no-op or invalid kind', async placement => {
         const scope = { serverId: 'home', accountId: 'account' };
         const ref = { kind: 'machine', qualifiedId: { serverId: scope.serverId, id: 'machine' } } as const;
         const key = buildWorkBoardItemKeyV1(ref);
         const obstacle = { ...ref, qualifiedId: { ...ref.qualifiedId, id: 'obstacle' } };
         const obstacleKey = buildWorkBoardItemKeyV1(obstacle);
         const snap = placement === 'saved';
+        const reflow = placement === 'reflow';
         const settled = { x: snap ? 432 : 440, y: 96 };
         const board = { ...createWorkBoardV1({ id: 'board', name: 'Board' }), mode: 'canvas' as const,
-            source: { picked: [ref, obstacle] }, positionsByItemRef: placement === 'saved' ? { [key]: { x: 72, y: 0 } } : {} };
+            source: { picked: [ref, obstacle] }, positionsByItemRef: placement !== 'flow' ? { [key]: { x: 72, y: 0 } } : {} };
         const persistence = createWorkBoardArtifactBoundary({ v: 1, boards: [board] });
         let updates = 0;
         const store = createWorkBoardAccountStore({ ...persistence.transport,
@@ -69,7 +70,7 @@ describe('Canvas browser drop at the shared entity owner', () => {
         runtime.registerSource({ id: 'invalid', scope, isCurrent: () => true,
             getItem: () => ({ kind: 'destination', scope, href: '/inbox' }) });
         // Flow layout and persisted XY use the same padded Canvas coordinate space.
-        const measured = { current: new Map([[key, { x: 72, y: 0, width: 408, height: 72 }],
+        const measured = { current: new Map([[key, { x: 72, y: reflow ? 120 : 0, width: 408, height: 72 }],
             [obstacleKey, { x: 504, y: 0, width: 408, height: 72 }]]) };
         const canvas = await renderHook(() => useBoardCanvasEntityDrop(binding, measured, snap));
         const sourceHook = await renderHook(() => useEntityDragDomBinding({ runtime, sourceId: 'card', enabled: true,
@@ -90,7 +91,19 @@ describe('Canvas browser drop at the shared entity owner', () => {
         const data = delivery();
         const stopCancellation = installEntityDragCancellation(runtime, window);
         try {
-            act(() => { source.dispatchEvent(drag('dragstart', 210, 135, data)); });
+            act(() => { source.dispatchEvent(drag('dragstart', 210, reflow ? 255 : 135, data)); });
+            if (reflow) {
+                const expected = { x: 72, y: 135 };
+                act(() => { viewport.dispatchEvent(drag('dragover', 210, 270, data)); });
+                expect(runtime.getSnapshot().admission).toMatchObject({ status: 'allowed',
+                    effect: { input: { intent: { positionsByItemRef: { [key]: expected } } } } });
+                await act(async () => {
+                    viewport.dispatchEvent(drag('drop', 210, 270, data));
+                    await vi.waitFor(() => expect(runtime.getSnapshot().outcome?.status).toBe('applied'));
+                });
+                expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key]).toEqual(expected);
+                return;
+            }
             const noChange = drag('dragover', 210, 135, data);
             act(() => { viewport.dispatchEvent(noChange); });
             expect(noChange.defaultPrevented).toBe(false);
