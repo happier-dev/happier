@@ -1,6 +1,6 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -19,7 +19,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
 import { readWorkflowChildSession, waitForWorkflowChildSession } from '../../src/testkit/workflowChildSession';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { repoRootDir } from '../../src/testkit/paths';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { createTempDirHandle, type TempDirHandle } from '../../src/testkit/fs/tempDir';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { buildWorkflowActionContext } from '../../../../apps/cli/src/daemon/workflows/workflowActionContext';
@@ -57,12 +57,14 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
     serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_WEB_LATENCY_TRACE: '1',
       HAPPIER_SERVER_LOG_LEVEL: 'trace', HAPPIER_SERVER_LOG_FORMAT: 'json' } });
   const actor = await fixture.createAccount('habit-owner');
+  const openCodeBin = join(workspaceRoot.path, 'opencode');
+  await mkdir(openCodeBin);
+  await writeOpenCodeResponsesBoundary(openCodeBin, { echo: true });
   const machine = await fixture.enrollDaemon(actor, {
     workspaceDir: join(workspaceRoot.path, 'habit-owner', 'workspace'),
     env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
-      HAPPIER_OHMYPI_PATH: resolve(repoRootDir(), 'packages/tests/fixtures/acp-stub-provider/acp-stub-provider.mjs'),
-      PI_CODING_AGENT_DIR: join(workspaceRoot.path, 'ohmypi'),
-      GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
+      HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+      HAPPIER_OPENCODE_PATH: join(openCodeBin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'),
     } })
     .catch(cause => { throw new Error('F2 prerequisite daemon enrollment failed', { cause }); });
   const person = (actionId: ActionId, input: unknown, context: Parameters<typeof actor.execute>[2] = {}) =>
@@ -275,6 +277,21 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
   await waitFor(async () => (await readRuns(1)).length === 1 && (await readRuns(2)).length === 2 && (await readRuns(3)).length === 1,
     { context: 'Project/Machine/any scopes match the other Session' });
   expect(await readRuns(0), 'A Session subject cannot match another Session in its Project').toEqual([]);
+  const readScopeOccurrences = async () => {
+    const result = await actor.execute('workflow.trigger.list', { lifetimeSession: { sessionId: lifetime.sessionId } });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) throw new Error(`Habit occurrence list refused (${result.errorCode})`);
+    const triggers = WorkflowTriggerListResultV1Schema.parse(result.result).sets.flatMap(set => set.triggers);
+    return scopes.map(({ name }, index) => {
+      const trigger = triggers.find(row => row.id === saved[index]!.triggerId);
+      if (trigger?.kind !== 'sessionLifecycle') throw new Error(`${name} habit unavailable`);
+      return { name, revision: trigger.revision, remaining: trigger.remainingOccurrences };
+    });
+  };
+  const occurrencesBefore = await readScopeOccurrences();
+  expect(occurrencesBefore.map(({ name, remaining }) => [name, remaining]),
+    'Only the Session and Project policies still hold an occurrence to reserve')
+    .toEqual([['Session', 1], ['Project', 1], ['Machine', null], ['Any', 0]]);
   const traceOffset = (await readFile(fixture.server.proc.stdoutPath, 'utf8')).length;
   expect(await actor.execute('session.archive', { sessionId: watched.sessionId })).toMatchObject({ ok: true });
   let observedRuns: Awaited<ReturnType<typeof readRuns>> = [];
@@ -385,9 +402,12 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
   // Only the candidate owner's query represents cross-scope selection cost.
   const candidateSpans = new Set(requestTraces.filter(row => descendants.has(row.spanId)
     && row.phase === 'automation.sessionLifecycle.candidates').map(row => row.spanId));
+  expect(candidateSpans.size, 'One candidate selection serves all four scopes').toBe(1);
+  // Each scope reads through its own index. More triggers than scopes are saved here,
+  // so a read per trigger exceeds this count.
   expect(queries.filter(row => row.phase === 'db.AutomationTrigger.findMany'
     && row.parentSpanId !== undefined && candidateSpans.has(row.parentSpanId)),
-    'One set-oriented candidate selection serves all four scopes').toHaveLength(1);
+    'The candidate selection reads once per scope, never once per trigger').toHaveLength(scopes.length);
   // Archive/activity publication and the source projection have their own
   // audience censuses. Admission must not repeat its batch census per new Run.
   const admissionDescendants = descendantsOf(root.spanId);
@@ -395,11 +415,15 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
     'The Session audience is resolved once, never once per matching trigger').toBeLessThanOrEqual(1);
   const reservations = requestTraces.filter(row => descendants.has(row.spanId)
     && row.phase === 'automation.sessionLifecycle.reserve');
-  expect(reservations, 'Only the two bounded policies reserve an occurrence').toHaveLength(2);
-  const reservationSpans = new Set(reservations.map(row => row.spanId));
-  expect(queries.filter(row => row.phase === 'db.AutomationTrigger.updateMany'
-    && row.parentSpanId !== undefined && reservationSpans.has(row.parentSpanId)),
-    'Only the two bounded policies reserve an occurrence').toHaveLength(2);
+  expect(reservations, 'One reservation serves every bounded policy of the occurrence').toHaveLength(1);
+  // A reservation is one conditional write per saved revision, however many policies share it.
+  const reservedRevisions = new Set(occurrencesBefore.filter(row => row.remaining === 1).map(row => row.revision));
+  expect(queries.filter(row => row.phase.startsWith('db.AutomationTrigger.')
+    && row.parentSpanId === reservations[0]!.spanId).map(row => row.phase))
+    .toEqual([...reservedRevisions].map(() => 'db.AutomationTrigger.updateManyAndReturn'));
+  expect((await readScopeOccurrences()).map(({ name, remaining }) => [name, remaining]),
+    'The archive reserves exactly the Session and the last Project occurrence')
+    .toEqual([['Session', 0], ['Project', 0], ['Machine', null], ['Any', 0]]);
   expect(queries.filter(row => row.phase === 'db.AutomationRun.create'),
     'The Session, Project, Machine, exact cleanup and independent lifetime each admit one Run').toHaveLength(5);
   const detached = await actor.execute('workflow.trigger.list', {
@@ -484,12 +508,13 @@ it('P01.F2 Session scopes and habit lifetime', async () => {
   expect(await actor.execute('workflow.trigger.remove', { automationId: saved[0]!.set.automationId,
     triggerId: saved[0]!.triggerId }, { presentUserConfirmation: { actionId: 'workflow.trigger.remove' } })).toMatchObject({ ok: true });
   expect(await readRuns(0), 'Removing a habit retains its authoritative Run history').toHaveLength(1);
-  // Keep going is intentionally unavailable on native Goal owners. Its two
-  // lifetimes use a real ACP runtime independently of the cancellation journey.
+  // Keep going is intentionally unavailable on native Goal owners, and its Judge
+  // needs an Agent that can be kept from changing files. OpenCode meets both.
   const continuationAgent = {
-    target: { kind: 'agent', identity: { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' } },
-    prompt: 'ACP_STUB_USAGE_UPDATE=f2-continuation',
-    assistantSubstring: 'ACP_STUB_USAGE_UPDATE_DONE f2-continuation',
+    target: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+    permissionMode: 'default',
+    prompt: 'f2-continuation',
+    assistantSubstring: 'Answer to ',
   } as const;
   const goalLifetime = await fixture.assertKnownGoodSessionControl(actor, machine, continuationAgent);
   const goalNeighborLifetime = await fixture.assertKnownGoodSessionControl(actor, machine, continuationAgent);
