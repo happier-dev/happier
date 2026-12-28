@@ -1443,7 +1443,7 @@ describe('saved queries in the Console', () => {
       databaseAvailable = false;
       const beforeOutage = readFromHost.mock.calls.length;
       await act(async () => {
-        page.invalidateResource(ref, `sha256:${'1'.repeat(64)}`);
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
         await vi.waitFor(() => expect(readFromHost.mock.calls.length).toBeGreaterThan(beforeOutage));
         await expect(readFromHost.mock.results.at(-1)?.value).rejects.toMatchObject({ code: 'database_connection_unavailable' });
       });

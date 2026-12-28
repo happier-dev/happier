@@ -42,6 +42,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         {error ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
         {renderInertDeclarativeView(result.root, theme, labels)}
+        {error ? null : <Button title={t('plugins.database.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
         {result.canEditChart && result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
             <Button title={t('plugins.database.savedQuery.editViewChart', 'Edit chart')} variant="secondary"
                 onPress={async () => {
