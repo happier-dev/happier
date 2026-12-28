@@ -28,15 +28,9 @@ import {
 import { WorkflowSentencePreview } from '../sentence/WorkflowSentencePreview';
 import { formatNextScheduledRun, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
 import { resolveTriggerEventGroup } from '../triggers/triggerEventGroups';
-import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
-import {
-  isAccountWorkflowOff,
-  isAccountWorkflowReviewRequired,
-} from './AccountWorkflowRowAnchor';
 import type { WorkflowLibraryRow } from './useWorkflowLibraryView';
-import { startsOlderWorkflowVersion } from './workflowLibraryCollection';
+import type { WorkflowLibraryRecordRowState } from './workflowLibraryCollection';
 import {
-  readWorkflowLibraryActiveRunState,
   projectWorkflowRunStrip,
   WORKFLOW_RUN_STRIP_LENGTH,
   type WorkflowRunStrip,
@@ -50,7 +44,7 @@ export type WorkflowLibraryItem = Exclude<
 >;
 
 /** The one state word a row says (scene 8): needs you speaks in amber; off and unavailable stay quiet; healthy says nothing. */
-export type WorkflowLibraryRowState = 'needsYou' | 'running' | 'queued' | 'off' | 'unavailable' | null;
+export type WorkflowLibraryRowState = WorkflowLibraryRecordRowState;
 
 export function readWorkflowLibraryStateWord(state: WorkflowLibraryRowState): string | null {
   switch (state) {
@@ -64,11 +58,10 @@ export function readWorkflowLibraryStateWord(state: WorkflowLibraryRowState): st
 }
 
 /**
- * A Library item's trigger sentence. While a Run waits to start, the item says that state without a competing
- * trigger occurrence line ("Missed on …").
+ * While a Run waits to start, hide the occurrence line unless it tells the person future starts are off.
  */
 export function readWorkflowLibraryLineTrigger(facts: WorkflowLibraryRowFacts): string | null {
-  return facts.state === 'queued' ? null : facts.triggerLine;
+  return facts.state === 'queued' && !facts.triggerSetOff ? null : facts.triggerLine;
 }
 
 /**
@@ -80,6 +73,7 @@ export type WorkflowLibraryRowFacts = Readonly<{
   agents: readonly PluginContributionIdentityV1[];
   /** The trigger sentence ("Every day at 02:00"); null where the row has none to say (a plugin workflow). */
   triggerLine: string | null;
+  triggerSetOff: boolean;
   stepCount: number | null;
   /** The authored step labels for the static Sentence view. */
   steps: readonly string[];
@@ -114,14 +108,12 @@ export function readWorkflowLibraryRowFacts(
   if (isAccountItem(row)) {
     const inline = row.accountTrigger.context?.inlineDefinition;
     const lastRun = row.lastRunSummary?.lastRun ?? null;
-    const reviewRequired = isAccountWorkflowReviewRequired(row);
     const lastRunNeedsYou = lastRun?.invocationAttentionRequired === true;
-    const needsYou =
-      reviewRequired || lastRunNeedsYou || startsOlderWorkflowVersion(row.accountTrigger);
     return {
       triggers: row.accountTrigger.triggers,
       agents: inline ? workflowDefinitionPreviewAgentsV1(inline) : EMPTY_AGENTS,
-      triggerLine: row.accountTrigger.triggers.length === 0 ? null : row.triggerSummary,
+      triggerLine: row.accountTrigger.triggers.length > 0 || (row.triggerSetOff && row.state !== 'off') ? row.triggerSummary : null,
+      triggerSetOff: row.triggerSetOff,
       stepCount: inline ? countWorkflowStepsV1(inline.blocks) : null,
       steps: inline
         ? workflowDefinitionPreviewStepsV1(inline.blocks)
@@ -132,13 +124,8 @@ export function readWorkflowLibraryRowFacts(
         needsYouCount: lastRunNeedsYou ? 1 : 0,
         needsYouRunId: lastRunNeedsYou ? lastRun.id : null,
       }),
-      state: isWorkflowTriggerSourceGone(row.accountTrigger)
-        ? 'unavailable'
-        : needsYou
-          ? 'needsYou'
-          : readWorkflowLibraryActiveRunState(lastRun === null ? undefined : { recent: [{ ...lastRun, runId: lastRun.id }] })
-            ?? (isAccountWorkflowOff(row) ? 'off' : null),
-      needsYouRunId: reviewRequired
+      state: row.state,
+      needsYouRunId: row.reviewRequired
         ? null
         : lastRunNeedsYou
           ? (lastRun?.id ?? null)
@@ -152,6 +139,7 @@ export function readWorkflowLibraryRowFacts(
       triggers: [],
       agents: workflowDefinitionPreviewAgentsV1(row.plugin.definition),
       triggerLine: null,
+      triggerSetOff: false,
       stepCount: countWorkflowStepsV1(blocks),
       steps: workflowDefinitionPreviewStepsV1(blocks),
       lastRunAt: null,
@@ -171,6 +159,7 @@ export function readWorkflowLibraryRowFacts(
         ? definition.triggers
         : [],
     triggerLine: row.triggerSummary,
+    triggerSetOff: false,
     stepCount: available ? definition.stepCount : null,
     steps: available ? (definition.previewSteps ?? EMPTY_STEPS) : EMPTY_STEPS,
     lastRunAt: readStartedAt(summary?.lastRun?.startedAt),
@@ -204,10 +193,16 @@ export function readWorkflowLineThree(
  * Account set can be off with its triggers on); "Runs when it happens" while an event trigger is on; "No next run" for a
  * schedule with none. Only a saved definition carries the scheduler's time, so only it can say a schedule has none.
  */
-function readWorkflowNextRunPhrase(row: WorkflowLibraryItem, facts: WorkflowLibraryRowFacts, nowMs: number): string | null {
+function readWorkflowNextRunPhrase(
+  row: WorkflowLibraryItem,
+  facts: WorkflowLibraryRowFacts,
+  nowMs: number,
+  surface: 'lines' | 'table' = 'lines',
+): string | null {
+  if (facts.triggerSetOff) return t('automations.list.noNextRun');
   const nextRunAt = isAccountItem(row) || row.group === 'fromPlugins' ? undefined : row.definition.nextRunAt;
   if (nextRunAt != null) return formatNextScheduledRun(nextRunAt, true, nowMs);
-  if (facts.triggers.length === 0) return null;
+  if (surface === 'table' || facts.triggers.length === 0) return null;
   if (facts.state === 'off') return t('automations.list.noNextRun');
   if (facts.triggers.some((trigger) => trigger.kind !== 'schedule' && trigger.enabled !== false)) {
     return t('workflows.destination.runsWhenItHappens');
@@ -373,8 +368,8 @@ function formatLastRun(at: number | null, nowMs = Date.now()): string | null {
 }
 
 /**
- * The table's columns for "Your workflows" (scene 8 table): Uses, Trigger, Steps, Last run, the run strip and State.
- * Next run is the opt-in column (owner 11-19) the caller adds. Column visibility is the Columns menu's
+ * The table's columns for "Your workflows" (scene 8 table). Next run is opt-in (owner 11-19).
+ * Column visibility is the Columns menu's
  * (`collectionColumnPreferencesV1`); this only declares and draws.
  */
 export function buildWorkflowLibraryFields(
@@ -425,6 +420,14 @@ export function buildWorkflowLibraryFields(
         const at = readFacts(row).lastRunAt;
         return at === null ? null : formatRelativeTimeShort(at, Date.now());
       },
+    },
+    {
+      key: 'nextRun',
+      title: t('automations.detail.overview.nextRunTitle'),
+      minWidth: 112,
+      priority: 0,
+      defaultHidden: true,
+      render: (row) => readWorkflowNextRunPhrase(row, readFacts(row), Date.now(), 'table'),
     },
     {
       key: 'recentRuns',

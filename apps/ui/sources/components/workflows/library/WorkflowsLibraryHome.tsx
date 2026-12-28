@@ -76,15 +76,13 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
-import { formatNextScheduledRun } from '../triggers/formatTriggerSummary';
 import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 
 import { AddressedAccountTriggers } from '../triggers/AddressedAccountTriggers';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
-import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
-    type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
+import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
 import { isWorkflowLibraryTriggerSetOff } from './workflowLibraryCollection';
 import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -638,20 +636,10 @@ function useLibraryAnatomy(
             },
         };
     }, [details, extensions.details, readFacts, rowDetails]);
-    const nextRun = React.useMemo(() => [{
-        key: 'nextRun',
-        title: t('automations.detail.overview.nextRunTitle'),
-        minWidth: 112,
-        priority: 0,
-        defaultHidden: true,
-        render: row => !isAccountRow(row) && row.group !== 'fromPlugins' && row.definition.nextRunAt !== null
-            ? formatNextScheduledRun(row.definition.nextRunAt) : null,
-    }] satisfies readonly CollectionField<LibraryRow>[], []);
-    // Scene 8 table order: Workflow, Uses, Trigger, Steps, Last run, Next run (opt-in), Last 8 runs, State.
     const fields = React.useMemo(() => {
-        const [uses, trigger, steps, lastRun, recentRuns, state] = buildWorkflowLibraryFields(readFacts, (runId) => openRunRef.current(runId));
-        return [uses!, trigger!, steps!, lastRun!, ...nextRun, recentRuns!, ...extensions.columns, state!];
-    }, [extensions.columns, nextRun, readFacts]);
+        const [uses, trigger, steps, lastRun, nextRun, recentRuns, state] = buildWorkflowLibraryFields(readFacts, (runId) => openRunRef.current(runId));
+        return [uses!, trigger!, steps!, lastRun!, nextRun!, recentRuns!, ...extensions.columns, state!];
+    }, [extensions.columns, readFacts]);
 
     const anatomy = React.useMemo((): CollectionAnatomy<LibraryRow> => ({
         wrapItem: (row, children) => isAccountRow(row) ? <AccountWorkflowHomeRow row={row}>{children}</AccountWorkflowHomeRow>
@@ -714,7 +702,7 @@ function useLibraryAnatomy(
 
 /** Why a row can't run as it is: a legacy Account trigger to review, or a saved definition that can't be read. */
 function readLibraryRowReason(row: LibraryRow): string | null {
-    if (isAccountRow(row)) return isAccountWorkflowReviewRequired(row) ? t('workflows.triggers.legacy.reviewReason') : null;
+    if (isAccountRow(row)) return row.reviewRequired ? t('workflows.triggers.legacy.reviewReason') : null;
     if (row.group === 'fromPlugins') return null;
     return row.definition.contentStatus === 'unavailable'
         ? formatWorkflowDefinitionContentUnavailableReason(row.definition.contentUnavailableReason) : null;
@@ -734,12 +722,12 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
             if (id === 'remove') void accountRows?.editor.remove(target);
         },
     };
-    const off = isAccountWorkflowOff(row);
+    const off = row.triggerSetOff;
     return {
         busy: accountRows?.editor.pending.has(row.accountTrigger.automationId) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [{ id: 'toggle', label: t(off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff'),
-            disabled: isAccountWorkflowReviewRequired(row) }],
+            disabled: row.reviewRequired }],
         onSecondaryAction: (id) => {
             if (id === 'toggle') void accountRows?.editor.toggle(target, off);
         },

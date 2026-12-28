@@ -29,8 +29,7 @@ import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/wor
 import { AddressedAccountTriggers } from '@/components/workflows/triggers/AddressedAccountTriggers';
 import { useAccountWorkflowEditor } from '@/components/workflows/triggers/useAccountWorkflowEditor';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
-    type AccountWorkflowLibraryRow } from '@/components/workflows/library/AccountWorkflowRowAnchor';
+import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from '@/components/workflows/library/AccountWorkflowRowAnchor';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useWorkflowLibraryView, type WorkflowLibraryViewController } from '@/components/workflows/library/useWorkflowLibraryView';
@@ -664,7 +663,7 @@ const ColumnAccountWorkflowEntry = React.memo(function ColumnAccountWorkflowEntr
     const { row } = props;
     const renderRow = React.useCallback((open: () => void) => <WorkflowColumnRow row={row} title={row.name}
         testID={`workflows-column:library:${row.key}`} selected={false}
-        dimmed={isAccountWorkflowOff(row) && !isAccountWorkflowReviewRequired(row)} onPress={open} />, [row]);
+        dimmed={row.triggerSetOff && !row.reviewRequired} onPress={open} />, [row]);
     return <AccountWorkflowRowAnchor row={row} editor={props.editor}>{renderRow}</AccountWorkflowRowAnchor>;
 });
 
