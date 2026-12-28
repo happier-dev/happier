@@ -111,6 +111,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
       [sharedLabel],
     );
     const settled = props.status === 'ready' || props.status === 'refreshing';
+    const failed = props.status === 'error' || props.status === 'unavailable';
+    const partial = settled && Boolean(props.data?.unavailableDefaults?.length);
     const readOnly = scope === 'project' && settled && !props.editable;
     const line =
       scope === 'me'
@@ -184,10 +186,10 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
           details={scopeControl}
           detailsPlacement="column"
         />
-        {props.status === 'error' || props.status === 'unavailable' ? (
+        {failed || partial ? (
           <ItemGroup>
             <ItemLoadStateRows
-              testID={`${testID}.failed`}
+              testID={`${testID}.${failed ? 'failed' : 'partial'}`}
               state={{
                 kind: 'failed',
                 reason: t('projects.sessionDefaults.loadFailed'),
@@ -196,7 +198,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               }}
             />
           </ItemGroup>
-        ) : !settled ? (
+        ) : null}
+        {failed ? null : !settled ? (
           // The editor's own rows hold their places while it reads (lab L11-loading).
           <ProjectSessionDefaultsLoadingSection testID={`${testID}.loading`} shared={scope === 'project'} />
         ) : (

@@ -9,6 +9,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -19,7 +20,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { t } from '@/text';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
-import { ProjectSessionDefaultsView } from './ProjectSessionDefaultsBody';
+import { ProjectSessionDefaultsBody, ProjectSessionDefaultsView } from './ProjectSessionDefaultsBody';
 
 afterEach(standardCleanup);
 
@@ -74,6 +75,40 @@ const view = {
 };
 
 describe('Project session defaults', () => {
+    it('shows readable shared defaults while a failed Personal read can be retried', async () => {
+        let personalAvailable = false;
+        const accountId = 'account-defaults-partial';
+        const account = await createSecretSettingsTestHarness({ accountId, handleRequest: async (path, init) => {
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (key.kind !== 'project-session-defaults' || key.projectKey !== 'web') return Response.json({ status: 'absent' });
+                return personalAvailable
+                    ? Response.json({ status: 'present', row: { key, revision: 2,
+                        content: { t: 'plain', v: { key, value: { startAsPresetId: 'builtin:code' } } } } })
+                    : Response.json({}, { status: 503 });
+            }
+            if (path.startsWith('/v1/projects/sources/source-web?')) {
+                return Response.json({ ok: true, source: { id: 'source-web', revision: 3, name: 'Web',
+                    owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId },
+                    canManage: true, canManageSessionDefaults: true,
+                    sessionDefaults: { revision: 3, defaults: { startAsPresetId: 'builtin:work' } } });
+            }
+            if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            return null;
+        } });
+        onTestFinished(() => account.dispose());
+        const screen = await renderScreen(<ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+            serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+            source: { sourceId: 'source-web', revision: 3 } }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Work'));
+        expect(screen.findByTestId('project-session-defaults.partial-retry')).not.toBeNull();
+
+        personalAvailable = true;
+        await screen.pressByTestIdAsync('project-session-defaults.partial-retry');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Code'));
+        expect(screen.findByTestId('project-session-defaults.partial-retry')).toBeNull();
+    });
+
     it('keeps Start as and Subagents visible for a shared Project reader without offering a write', async () => {
         const save = vi.fn(async () => {});
         const screen = await renderScreen(<ProjectSessionDefaultsView {...view} scope="project" defaults={{}}
