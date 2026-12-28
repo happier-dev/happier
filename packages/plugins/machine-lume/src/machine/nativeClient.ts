@@ -398,7 +398,7 @@ export function createLumeNativeClient(options: { baseUrl: string; fetch?: typeo
           if (connection.success) {
             // VMDetails' optional DHCP/SSH facts can lag the accepted native run.
             // The host readiness owner waits; malformed or mismatched facts do not.
-            if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource };
+            if (!connection.data.ipAddress || connection.data.sshAvailable !== true) return { kind: 'pending' as const, resource, running: true };
             return { kind: 'connection' as const, resource, address: connection.data.ipAddress, guestOs: details.data.os };
           }
         }

@@ -70,11 +70,13 @@ export function createLumePreparationClient(options: Readonly<{
         if (acquired.kind === 'rejected') return { kind: 'refused', code: acquired.code };
         if (acquired.kind !== 'bound') return unknown(operation, nativeCode(acquired, 'lume_preparation_acquire_unconfirmed'));
         const resource = acquired.resource.value;
+        let startPending = acquired.startPending === true;
         for (;;) {
           signal?.throwIfAborted();
-          const connection = await native.connection(operation, signal, { startPending: acquired.startPending });
+          const connection = await native.connection(operation, signal, { startPending });
           if (connection.kind === 'connection') break;
           if (connection.kind !== 'pending') return unknown(operation, nativeCode(connection, 'lume_preparation_connection_unavailable'));
+          if (connection.running) startPending = false;
           // Native DHCP/SSH readiness has no push stream. The host owns this
           // active invocation's cadence and cancellation, with no local timer.
           await options.waitForNativeObservation();

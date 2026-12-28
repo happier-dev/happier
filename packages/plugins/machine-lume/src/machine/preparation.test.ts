@@ -159,6 +159,21 @@ describe('Lume credential-free image preparation', () => {
     expect(v.executed).toHaveLength(1);
     expect(v.effects.filter(effect => effect === 'POST /lume/pull')).toHaveLength(1);
   });
+  it('settles when a VM stops after running without SSH readiness', async () => {
+    const v = vendor(); v.holdStart(); v.setSshReady(false);
+    let waits = 0;
+    const preparation = createLumePreparationClient({ native: v.native, observedAt: 123, executeBuild: v.executeBuild,
+      waitForNativeObservation: async () => {
+        if (++waits === 1) v.setPresent('running');
+        else if (waits === 2) v.setPresent('stopped');
+        else throw new Error('Already observed the VM run and stop');
+      } });
+    expect(await preparation.build(buildInput)).toMatchObject({
+      kind: 'unknown', code: 'lume_preparation_connection_unavailable', nativeOperationRef: { value: operation },
+    });
+    expect(waits).toBe(2);
+    expect(v.executed).toEqual([]);
+  });
   it('cancels the native readiness wait without running setup or losing cleanup identity', async () => {
     const v = vendor(); v.setSshReady(false);
     const controller = new AbortController(), cancellation = new Error('cancelled');
