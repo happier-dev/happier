@@ -3,7 +3,7 @@ import React from 'react';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-import { parseSavedSecretCatalogReferenceV1, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { parseSavedSecretCatalogReferenceV1, SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from '@happier-dev/protocol/agents/claude/session-retention';
 import { parseRecoveryKey, formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -1242,73 +1242,61 @@ it('reopens a shared Saved Secret after the custodian sweep repairs a rotated re
 
 it('reopens the owner\'s own Saved Secret after each recovery-key replacement', async () => {
     const materialsPath = '/v1/account/saved-secrets/resources/materials';
-    // The wire value is written out, so this also runs against a Home and App without the preference.
-    const headerName = 'x-happier-saved-secret-predecessor';
     let owner: Parameters<typeof rotate>[0] = await newAccount();
     const viewer = await newAccount();
+    const unnamed = await newAccount();
     await makeShareEligibleForTest(owner.accountId, viewer.accountId);
     const scope = { accountId: owner.accountId, serverId: homeId };
     const value = 'disposable retained owner value';
     const created = await withMountedAccount(owner.credentials, () => createSavedSecretResource({ scope, name: 'Retained fixture',
         kind: 'token', value, accountGrants: [viewer.accountId], teamGrants: [], groupGrants: [] }));
     if (!created.ok) throw new Error(created.reason);
-    const readMaterials = async (credentials: AuthCredentials, headers?: Record<string, string>) => {
-        const response = await requestFor(credentials)(materialsPath, { method: 'GET', headers });
+    const readMaterials = async (credentials: AuthCredentials) => {
+        const response = await requestFor(credentials)(materialsPath, { method: 'GET' });
         expect(response.status).toBe(200);
-        return await response.json();
+        return SavedSecretResourceMaterialsResponseV1Schema.parse(await response.json());
     };
-    const withheld = { resources: [{ recipientEnvelope: null, entry: { materialStatus: 'preparing_encrypted_access' } }] };
+    const readReadyEnvelope = async (credentials: AuthCredentials, relationship: 'owner' | 'recipient') => {
+        const { resources } = await readMaterials(credentials);
+        expect(resources).toHaveLength(1);
+        const row = resources[0];
+        expect(row?.entry).toMatchObject({ ref: created.resourceRef, materialStatus: 'ready', relationship, revision: created.revision });
+        if (!row || !('recipientEnvelope' in row) || !row.recipientEnvelope) throw new Error('Expected the admitted Account envelope');
+        return row.recipientEnvelope.encryptedDataKey;
+    };
     const open = () => withProfileAccount(scope, undefined, context => readSavedSecretReferenceInContext(context, created.resourceRef));
-    const repair = async (credentials: AuthCredentials) => {
-        const encryption = getSyncSingleton().encryption;
-        if (!encryption) throw new Error('Expected mounted owner encryption');
-        await repairTeamResourceEnvelopes({
-            scope, credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
-            candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
-        });
-    };
+    const viewerEnvelope = await readReadyEnvelope(viewer.credentials, 'recipient');
+    let ownerEnvelope = await readReadyEnvelope(owner.credentials, 'owner');
+    expect(viewerEnvelope === ownerEnvelope).toBe(false);
 
     for (const replacement of ['first', 'second']) {
         owner = { accountId: owner.accountId, credentials: await rotate(owner) };
-        expect(await readMaterials(owner.credentials), `${replacement}: ordinary read withholds the retained envelope`).toMatchObject(withheld);
+        expect(await readReadyEnvelope(owner.credentials, 'owner') === ownerEnvelope,
+            `${replacement}: ordinary read serves the retained owner envelope`).toBe(true);
 
-        // A Home that predates the preference answers current-only: the sweep skips the Secret and stops.
-        let materialReads = 0;
-        const earlierHome = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, credentials: owner.credentials,
-            configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
-            async request(input, init) {
-                if (new URL(String(input)).pathname !== materialsPath) return requestRealHome(input, init);
-                const headers = new Headers(init?.headers);
-                if (headers.has(headerName)) materialReads++;
-                headers.delete(headerName);
-                return requestRealHome(input, { ...init, headers });
-            } });
-        try {
-            await repair(owner.credentials);
-            expect.soft(materialReads, `${replacement}: one retained read on an earlier Home`).toBe(1);
-        } finally {
-            await earlierHome.dispose();
-            setRuntimeFetch(requestRealHome);
-        }
-        expect(await readMaterials(owner.credentials), `${replacement}: an earlier Home leaves it unchanged`).toMatchObject(withheld);
+        const linked = await linkDeviceByHomeQr(owner.credentials);
+        await withMountedAccount(linked, async () => {
+            expect(await open(), `${replacement}: freshly linked device opens before repair`).toMatchObject({ ok: true, value, revision: created.revision });
+        }, 'storage');
+        expect(await readReadyEnvelope(owner.credentials, 'owner') === ownerEnvelope).toBe(true);
 
         await withMountedAccount(owner.credentials, async () => {
-            await repair(owner.credentials);
-            expect(await open(), `${replacement}: owner opens the repaired envelope`).toMatchObject({ ok: true, value, revision: created.revision });
+            const encryption = getSyncSingleton().encryption;
+            if (!encryption) throw new Error('Expected mounted owner encryption');
+            await repairTeamResourceEnvelopes({
+                scope, credentials: owner.credentials, encryption, isCurrent: () => true, artifactDataKeys: new Map(),
+                candidates: { savedSecrets: true, tasks: false, artifacts: false, machinePresets: false },
+            });
+            expect(await open(), `${replacement}: owner opens after repair`).toMatchObject({ ok: true, value, revision: created.revision });
         });
-        // A cold App needs no repair: the ordinary read now carries the current envelope.
-        await withMountedAccount(owner.credentials, async () => {
-            expect(await open(), `${replacement}: cold reopen`).toMatchObject({ ok: true, value, revision: created.revision });
-        });
-        expect(await readMaterials(owner.credentials)).toMatchObject({ resources: [{ entry: { materialStatus: 'ready' },
-            recipientEnvelope: { encryptedDataKey: expect.any(String) } }] });
+        const repairedEnvelope = await readReadyEnvelope(owner.credentials, 'owner');
+        expect(repairedEnvelope === ownerEnvelope).toBe(false);
+        ownerEnvelope = repairedEnvelope;
         const owed = await requestFor(owner.credentials)('/v1/account/saved-secrets/resources/envelope-census/owed', { method: 'GET' });
         expect(SavedSecretResourceOwedEnvelopeCensusResponseV1Schema.parse(await owed.json())).toEqual({ resources: [] });
+        expect(await readReadyEnvelope(viewer.credentials, 'recipient') === viewerEnvelope).toBe(true);
+        expect(await readMaterials(unnamed.credentials)).toEqual({ resources: [] });
     }
-
-    // The preference never hands a recipient their retained envelope.
-    const rotatedViewer = await rotate(viewer);
-    expect(await readMaterials(rotatedViewer, { [headerName]: 'read' })).toMatchObject(withheld);
 });
 
 it('never seals another Secret\'s key that the Home put in a Saved Secret\'s envelope', async () => {
