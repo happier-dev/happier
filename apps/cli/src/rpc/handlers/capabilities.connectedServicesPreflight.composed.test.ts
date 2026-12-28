@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -31,9 +31,7 @@ import type { StoredCredentials } from '@/persistence';
 import type {
   ConnectedAccountPurposeBindingOwner,
 } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
-import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authoring/sourceModule';
 import { materializeSamplePluginFixture, SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
-import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { writeKimiNativeProcessFixture } from '@/daemon/connectedServices/materialize/kimiNativeProcess.testkit';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 
@@ -494,36 +492,8 @@ describe('capabilities.invoke connected-service preflight', () => {
     const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
     const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
     const { createResolvedContributionRegistry, resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-    const { getResolvedContributionRegistry } = await import('@/plugins/projection/registry/builtIn/snapshot');
     const { createQualifiedConnectedAccountEstablishedRuntimeOwner } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
     const { createDaemonConnectedAccountPurposeBindingRuntime } = await import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime');
-    const { bindPluginRuntimeSourceAuthority } = await import('@/plugins/runtime/sourceAuthority');
-    const opencodeTarget = getResolvedContributionRegistry().activationTargets.find(target => target.pluginId === 'happier.agent.opencode');
-    // Module loading is a boundary: exercise the current source activation graph,
-    // not the ignored bundled daemon emitted by a different lane's prior build.
-    const preparedDevelopmentActivationGraphsByPluginId = new Map<string, PreparedPluginDevelopmentActivationGraph>();
-    if (agentId === 'opencode') {
-      if (!opencodeTarget?.daemonEntryPath || !opencodeTarget.sourceSpec || opencodeTarget.sourceSpec.kind !== 'bundled') throw new Error('Missing native source fixture');
-      const rootPath = realpathSync(fileURLToPath(new URL('../../../../../packages/plugins/opencode', import.meta.url)));
-      const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: { kind: 'development', registeredRootId: rootPath },
-        resolvedRoot: rootPath, observedRevision: 1 });
-      if (sourceAuthority.kind !== 'development') throw new Error('Missing source authority');
-      const { loadVerifiedPluginModule, createPluginTypeScriptCandidateScope } = await import('@/plugins/runtime/loadPluginModule');
-      const candidateScope = await createPluginTypeScriptCandidateScope({ rootPath });
-      const entryPath = join(rootPath, 'src/activate.ts');
-      const source = await loadVerifiedPluginModule({ entryPath, loadMode: 'source-ts', generationScope: candidateScope });
-      const activate = source.activate;
-      if (typeof activate !== 'function') throw new Error('Missing source activation');
-      preparedDevelopmentActivationGraphsByPluginId.set('happier.agent.opencode', { module: {
-        activate: (api: PluginApi) => activate({ ...api, agents: { ...api.agents,
-          // Source activation and its runner must share this loader graph. The
-          // packaged locator otherwise resolves a different compiled factory.
-          register: (id, factory, options) => api.agents.register(id, factory, { ...options,
-            sessionRunnerFactory: { ...options!.sessionRunnerFactory!, module: './agent/runtime/nativeRuntime.js' },
-          }),
-        } } satisfies PluginApi),
-      }, rootPath, entryPath, candidateScope, sourceAuthority });
-    }
     const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({
       reloadController: pluginReloadController, credentials,
       getAccountEncryptionMode: async () => 'e2ee',
@@ -570,12 +540,8 @@ describe('capabilities.invoke connected-service preflight', () => {
           // This native-account fixture admits only its real Agent sources;
           // unrelated UI release declarations are outside the exercised runtime.
           pluginDeclarations: base.pluginDeclarations?.filter(target => selectedPluginIds.includes(target.pluginId)),
-          activationTargets: base.activationTargets.filter(target => selectedPluginIds.includes(target.pluginId))
-            .map(target => preparedDevelopmentActivationGraphsByPluginId.has(target.pluginId)
-            ? { ...target, daemonEntryPath: preparedDevelopmentActivationGraphsByPluginId.get(target.pluginId)!.entryPath,
-              devDaemonEntryPath: preparedDevelopmentActivationGraphsByPluginId.get(target.pluginId)!.entryPath }
-            : target) }), pluginIds: selectedPluginIds,
-        preparedDevelopmentActivationGraphsByPluginId,
+          activationTargets: base.activationTargets.filter(target => selectedPluginIds.includes(target.pluginId)),
+        }), pluginIds: selectedPluginIds,
         // Account plugin settings are persistent storage. An absent record uses
         // the real declaration defaults without attempting a real Account read.
         accountSettingsRecordAdapter: {
