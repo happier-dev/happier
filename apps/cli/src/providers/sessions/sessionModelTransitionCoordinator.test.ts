@@ -801,7 +801,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     } finally { await harness.coordinator.dispose(); }
   });
 
-  it('reopens the same Connected Account on the next model and dispatches the waiting prompt', async () => {
+  it.each(['account', 'pool'] as const)('reopens the same Connected Account %s on the next model and dispatches the waiting prompt', async route => {
     const current = native('current');
     const next = native('next');
     const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
@@ -809,9 +809,12 @@ describe('createSessionModelTransitionCoordinator', () => {
       source: 'connected_account', purpose, endpointTemplateId: 'messages',
       agentTargetKey: current.agentTargetKey, modelId: current.modelId,
     });
+    const service = { pluginId: 'account.test', localId: 'api' };
     const connectedAccountBinding = {
       purpose,
-      target: { kind: 'group' as const, service: { pluginId: 'account.test', localId: 'api' }, groupId: 'working' },
+      target: route === 'account'
+        ? { kind: 'account' as const, account: { service, accountId: 'working' } }
+        : { kind: 'group' as const, service, groupId: 'working' },
     };
     const requested = { ...ref, modelId: next.modelId };
     const harness = createHarness({
@@ -819,7 +822,7 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
     const dispatch = vi.fn(async () => {});
     try {
-      await expect(harness.coordinator.submit(requested, { source: 'command', applyTiming: 'next_prompt' }))
+      await expect(harness.coordinator.submit(requested, { source: 'command', applyTiming: 'next_prompt', connectedAccountBinding }))
         .resolves.toMatchObject({ ok: true, status: 'armed' });
       await expect(harness.coordinator.submit(requested, {
         source: 'prompt',
@@ -938,12 +941,52 @@ describe('createSessionModelTransitionCoordinator', () => {
       await expect(harness.coordinator.submit(ref, differentPool)).resolves.toMatchObject({
         ok: false, status: 'restart_required', reason: 'provider_binding_changed',
       });
-      const runWithActiveSelection = vi.fn();
-      await expect(harness.coordinator.submit(ref, { source: 'prompt', runWithActiveSelection })).resolves.toMatchObject({
-        ok: false, status: 'restart_required', reason: 'provider_binding_changed',
-      });
-      expect(runWithActiveSelection).not.toHaveBeenCalled();
+      const dispatch = vi.fn(async () => {});
+      await expect(harness.coordinator.submit(ref, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active' });
+      expect(dispatch).toHaveBeenCalledOnce();
       expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  it('keeps sending on the running Pool after refusing a model on another exact Connected Account', async () => {
+    const current = native('gpt-5.6-sol');
+    const next = { ...current, modelId: 'gpt-5.5' };
+    const purpose = { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' };
+    const ref = ConnectedAccountSessionModelRefV2Schema.parse({
+      source: 'connected_account', purpose, endpointTemplateId: 'responses',
+      agentTargetKey: current.agentTargetKey, modelId: current.modelId,
+    });
+    const service = { pluginId: 'account.test', localId: 'subscription' };
+    const pool = { purpose, target: { kind: 'group' as const, service, groupId: 'pool' } };
+    const account = { purpose, target: { kind: 'account' as const, account: { service, accountId: 'chat2' } } };
+    const requested = { ...ref, modelId: next.modelId };
+    let metadata: Record<string, unknown> = {
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'account.test/subscription': { source: 'connected', selection: 'group', groupId: 'pool' },
+      } },
+    };
+    const initialMetadata = metadata;
+    const harness = createHarness({
+      initialTarget: { ...authorized(current), connectedAccountSelection: ref, connectedAccountBinding: pool },
+      publishIntent: async selection => {
+        metadata = { ...metadata, modelSelectionIntentV2: { v: 2, ref: selection, updatedAt: 12 } };
+        return { accepted: true, updatedAt: 12 };
+      },
+    });
+    const dispatch = vi.fn(async () => {});
+    try {
+      await expect(harness.coordinator.submit(requested, {
+        source: 'command', applyTiming: 'next_prompt', connectedAccountBinding: account,
+      })).resolves.toMatchObject({ ok: false, status: 'restart_required', reason: 'provider_binding_changed' });
+      expect(metadata).toEqual(initialMetadata);
+      await expect(harness.coordinator.submit(ref, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active' });
+      expect(dispatch).toHaveBeenCalledOnce();
     } finally { await harness.coordinator.dispose(); }
   });
 

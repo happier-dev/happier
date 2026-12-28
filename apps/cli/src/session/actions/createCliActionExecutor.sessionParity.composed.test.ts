@@ -17,6 +17,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createSessionFixture } from '../../../../ui/sources/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/standardCleanup';
+import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createSessionConfigOptionEnvironmentOwner, registerMachineSessionConfigOptionRpcHandlers } from '@/api/machine/rpcHandlers.sessionConfigOptions';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
@@ -249,10 +250,11 @@ describe('CLI current-Session control owners', () => {
     ['muse', 'meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor', 'agent'],
     ['muse', 'meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor', 'cli'],
     ['opencode', 'vendor/previous', 'vendor/next', 'agent'],
-  ] as const)('admits the next %s model option (%s → %s) on %s while the previous model is reported', async (agentId, before, after, surface) => {
+    ['codex', 'standin/old', 'standin/new', 'cli'],
+  ] as const)('admits the next %s model option (%s → %s) on %s', async (agentId, before, after, surface) => {
     const agentTargetKey = `agent:happier.agent.${agentId}/${agentId}`;
     const configId = 'reasoning_effort';
-    const readRow = installConfigSession({
+    const prior = {
       path: '/checkout', host: 'test', flavor: agentId, machineId,
       modelSelectionIntentV1: { v: 1, updatedAt: 12, selection: { agentTargetKey, providerConnectionId: null, modelId: after } },
       sessionModelsV1: { v: 1, agentId, updatedAt: 11, currentModelId: before, availableModels: [
@@ -263,7 +265,28 @@ describe('CLI current-Session control owners', () => {
           { id: configId, name: 'Thinking', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
         ] },
       ] },
-    });
+    } satisfies Parameters<typeof installConfigSession>[0];
+    const gatewayRef = { source: 'connected_account' as const, agentTargetKey, modelId: after,
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' },
+      endpointTemplateId: 'api' };
+    const acceptedValue = agentId === 'codex' ? 'medium' : 'high';
+    const selection = { agentTargetKey, providerConnectionId: null, modelId: after };
+    const readRow = installConfigSession(agentId === 'codex' ? applyActiveModelFacts({
+      ...prior,
+      modelSelectionIntentV1: undefined,
+      modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: gatewayRef },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'other-account' },
+      } },
+    }, {
+      selection,
+      sessionBindingMetadata: null,
+      providerBinding: { model: { id: after, name: 'Restarted model', modelOptions: [
+        { id: configId, name: 'Thinking', type: 'select', currentValue: 'low',
+          options: [{ value: 'medium', name: 'Medium' }] },
+      ] } },
+    }, agentId, createSessionActiveModelSelection({ selection, source: 'runtime_readback',
+      runner: { pid: 123, processStartTimeMs: 2000 }, teamCredentialModel: null, connectedAccountSelection: gatewayRef })) : prior);
     const handlers = new Map<string, RpcHandler>();
     registerMachineSessionConfigOptionRpcHandlers({
       withEnvironment: async (_sessionId, context, operation) => operation({ credentials, machineId, signal: context?.signal }),
@@ -277,13 +300,13 @@ describe('CLI current-Session control owners', () => {
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: storage.getState().settings }) });
     const context = { surface, authority: 'account_automation' as const, defaultSessionId: sessionId };
-    const config = { sessionId, configId, valueId: 'high' };
+    const config = { sessionId, configId, valueId: acceptedValue };
     expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, config, context))
       .toMatchObject({ ok: true, result: config });
     const owner = SessionOwnerMetadataEnvelopeV1Schema.parse(readRow().ownerMetadata);
     if (owner.t !== 'plain') throw new Error('Expected plain Account metadata');
     const visible = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: JSON.parse(readRow().metadata), ownerMetadata: owner.v });
-    expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [configId]: { value: 'high' } } });
+    expect(visible.acpConfigOptionOverridesV1).toMatchObject({ overrides: { [configId]: { value: acceptedValue } } });
     const acceptedVersion = readRow().metadataVersion;
     expect(await executor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, { ...config, valueId: 'low' }, context))
       .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });

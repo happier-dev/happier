@@ -16,7 +16,7 @@ import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/se
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
-import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { findCurrentSessionModel, readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -85,6 +85,9 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     } else if (exactTeam) {
       model = currentModel?.id === ref.modelId
         ? currentModel : observed?.availableModels.find(candidate => candidate.id === ref.modelId);
+    } else if ('source' in ref && ref.source === 'connected_account' && active && 'connectedAccountSelection' in active
+      && areConnectedAccountSessionModelRefsEqual(ref, active.connectedAccountSelection) && currentModel?.id === ref.modelId) {
+      model = currentModel;
     } else if (connectionId && env.readProviderModels) {
       const projection = await env.readProviderModels({
         machineId: env.machineId, agentTargetKey: ref.agentTargetKey,

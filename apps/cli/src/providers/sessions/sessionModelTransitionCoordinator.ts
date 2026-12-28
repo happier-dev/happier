@@ -1370,7 +1370,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     const canReopenOnOwnSignIn = params.startedInTerminal === true
       && activeTarget.connectedAccountSelection !== undefined && sharedGatewayId === null;
-    if ((requiresConnectedAccountRestart || (leavesConnectedAccountForNative && !canReopenOnOwnSignIn)) && proposal.source === 'prompt') {
+    const changesExactConnectedAccount = requiresConnectedAccountRestart && proposal.connectedAccountBinding !== undefined;
+    if (changesExactConnectedAccount
+      || (proposal.source === 'prompt' && (requiresConnectedAccountRestart || (leavesConnectedAccountForNative && !canReopenOnOwnSignIn)))) {
       await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
         proposal.selection, 'provider_binding_changed'));
       return;

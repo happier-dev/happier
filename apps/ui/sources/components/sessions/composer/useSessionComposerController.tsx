@@ -4,7 +4,7 @@ import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableRea
 import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { buildExistingSessionModeActionInput, buildExistingSessionConfigOptionActionInput, buildExistingSessionModelActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
-import { isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound, projectSessionModelSelectionV2ToV1, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { SessionRunnerRuntimeRefreshActionInputV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readProjectedConnectedAccountRoute } from '@/providers/session/resolveSessionRoutePresentation';
@@ -293,6 +293,7 @@ import { STALE_SESSION_RUNNER_STATUS_BADGE_KEY, buildStaleSessionRunnerNoticePre
 import { readStaleSessionRunnerRuntimeState } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatus";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
 import { RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
+import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionModelCatalogV1';
 import { readSessionWorkStateFromMetadata } from "@/sync/domains/session/workState/readSessionWorkState";
 import { SessionWorkStatePopover } from "@/components/sessions/workState/SessionWorkStatePopover";
 import type { SessionWorkStateGoalSetRequest, SessionWorkStateOperationResult } from "@/components/sessions/workState/SessionWorkStateContent";
@@ -501,7 +502,10 @@ function hasCanonicalOutboundHandoffForLocalId(sessionId: string, localId: strin
 }
 
 /** One press of the model picker: `taken` says whether the Session holds that model once its computer has answered. */
-type ModelChoice = Readonly<{ taken: Promise<boolean>; settle: (taken: boolean) => void }> & { carried: boolean };
+type ModelChoice = Readonly<{ taken: Promise<boolean>; settle: (taken: boolean) => void }> & {
+    carried: boolean;
+    checkRestart?: (cancelled?: true) => void;
+};
 
 function createModelChoice(): ModelChoice {
     const { promise: taken, resolve: settle } = createDeferredOnce<boolean>();
@@ -1114,6 +1118,7 @@ export function useSessionComposerController({
             scopeKey: string;
             sessionId: string;
             model: NonNullable<SessionRunnerRuntimeRefreshActionInputV1['connectedAccountModel']>;
+            effort?: string;
         }>;
         failureCause?: Extract<SessionModelTransitionResultV1, { status: 'reconciliation_required' }>['failureCause'];
         activeSelection?: ProviderBoundModelRef | null;
@@ -1122,8 +1127,14 @@ export function useSessionComposerController({
     const modelChoiceRef = React.useRef<ModelChoice | null>(null);
     const replaceModelChoice = React.useCallback((next: ModelChoice | null) => {
         modelChoiceRef.current?.settle(false);
+        modelChoiceRef.current?.checkRestart?.(true);
         modelChoiceRef.current = next;
     }, []);
+    const restartObservation = React.useRef({ metadata: ownerMetadata, active: session.active });
+    React.useLayoutEffect(() => {
+        restartObservation.current = { metadata: ownerMetadata, active: session.active };
+        modelChoiceRef.current?.checkRestart?.();
+    }, [ownerMetadata, session.active]);
     // A message that waits for that answer: no message can carry the choice, and the old model must not answer it.
     const [modelChoiceHoldsSend, setModelChoiceHoldsSend] = React.useState(false);
     const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
@@ -1251,7 +1262,9 @@ export function useSessionComposerController({
     const effectiveModelTransitionActionRequired =
         visibleLocalModelTransitionActionRequired
         ?? persistedModelTransitionActionRequired;
-    const exactConnectedAccountRestart = visibleLocalModelTransitionActionRequired?.exactRestart?.model;
+    const exactRestart = visibleLocalModelTransitionActionRequired?.exactRestart;
+    const exactConnectedAccountRestart = exactRestart?.model;
+    const exactRestartChoice = exactRestart ? modelChoiceRef.current : null;
     const modelPublicationRequiresRestart = visibleLocalModelTransitionActionRequired?.status === 'reconciliation_required'
         && visibleLocalModelTransitionActionRequired.failureCause?.retryable === false;
     const observedSelectionAfterPublicationRefusal = modelPublicationRequiresRestart && session.active === true
@@ -4395,7 +4408,8 @@ export function useSessionComposerController({
         ref: PersonalSessionModelRef | null,
         modelOptionsContext?: SessionModelOptionsContext,
         binding?: QualifiedConnectedAccountPurposeBindingV1,
-    ): Promise<boolean> => {
+        effort?: string,
+    ): Promise<boolean | 'exact_restart_required'> => {
         if (!agentId || !canSelectModel) return false;
         setModelTransitionFailure(null);
         const failureFallback = t(ref && isSessionModelRefSourceBound(ref)
@@ -4456,20 +4470,21 @@ export function useSessionComposerController({
                     || transition.data.status === 'reconciliation_required'
                 )
             ) {
+                const exactRestart = transition.data.status === 'restart_required' && ref && 'source' in ref && binding
+                    ? { scopeKey: sessionAccountScopeKey, sessionId, model: { modelRef: ref, binding }, effort }
+                    : undefined;
                 setModelTransitionActionRequired({
                     status: transition.data.status,
                     requestedSelection: ref && 'source' in ref ? ref : transition.data.requestedSelection,
                     intentBaselineUpdatedAt,
                     ...(binding ? { connectedAccountBinding: binding } : {}),
-                    ...(transition.data.status === 'restart_required' && ref && 'source' in ref && binding
-                        ? { exactRestart: { scopeKey: sessionAccountScopeKey, sessionId, model: { modelRef: ref, binding } } }
-                        : {}),
+                    ...(exactRestart ? { exactRestart } : {}),
                     ...(transition.data.status === 'reconciliation_required' ? {
                         failureCause: transition.data.failureCause,
                         activeSelection: transition.data.activeSelection,
                     } : {}),
                 });
-                return true;
+                return exactRestart ? 'exact_restart_required' : true;
             }
             // A message can carry the choice while the computer is away.
             if (choice.carried && result.errorCode === 'owner_unavailable') return true;
@@ -4502,20 +4517,20 @@ export function useSessionComposerController({
         readSelectableModelActionInput,
         replaceModelChoice,
     ]);
-    // Resolves whether the Session took the model (applied, armed for the next message, or awaiting
-    // its restart), so a card's option value is written only for a model the Session holds.
     const publishModelSelection = React.useCallback(async (
         ref: PersonalSessionModelRef | null,
         modelOptionsContext?: SessionModelOptionsContext,
         binding?: QualifiedConnectedAccountPurposeBindingV1,
+        effort?: string,
     ): Promise<boolean> => {
         const choice = createModelChoice();
         try {
-            const taken = await requestModelSelection(choice, ref, modelOptionsContext, binding);
-            choice.settle(taken);
-            return taken;
+            const outcome = await requestModelSelection(choice, ref, modelOptionsContext, binding, effort);
+            choice.settle(outcome !== false);
+            if (outcome !== true || effort === undefined) return outcome !== false;
+            return await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
         } finally { choice.settle(false); }
-    }, [requestModelSelection]);
+    }, [publishAcpConfigOptionOverride, requestModelSelection]);
     const publishTeamCredentialModelSelection = React.useCallback(async (
         teamCredentialModel: TeamCredentialProviderModelSelectionV1,
     ): Promise<boolean> => {
@@ -4730,9 +4745,8 @@ export function useSessionComposerController({
         binding?: QualifiedConnectedAccountPurposeBindingV1,
     ) => {
         hapticsLight();
-        if (!await publishModelSelection(ref, modelOptionsContext, binding)) return false;
-        return effort === undefined || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort);
-    }, [publishAcpConfigOptionOverride, publishModelSelection]);
+        return publishModelSelection(ref, modelOptionsContext, binding, effort);
+    }, [publishModelSelection]);
     const existingSessionModelPicker = React.useMemo(() => {
         if (modelChoiceByOwner) return undefined;
         if (!agentId || !modelPickerAgentTargetKey) return embedded?.allowedModels ? null : undefined;
@@ -6796,6 +6810,10 @@ export function useSessionComposerController({
                     }
                     return false;
                 }
+                const restartingChoice = exactRestartChoice;
+                if (exactRestart && (!restartingChoice || modelChoiceRef.current !== restartingChoice || restartingChoice.checkRestart)) return false;
+                const previousRunner = exactRestart?.effort === undefined ? undefined
+                    : readSessionModelCatalogV1(restartObservation.current.metadata)?.activeSelectionV1?.runner;
                 const actionResult = await actionExecutor.execute('session.runtime.refresh', {
                     sessionId, machineId: restartMachineId, mode: 'force_current_cli',
                     ...(exactConnectedAccountRestart ? { connectedAccountModel: exactConnectedAccountRestart } : {}),
@@ -6808,8 +6826,43 @@ export function useSessionComposerController({
                 }
                 const result = RestartSessionRunnerResultV1Schema.parse(actionResult.result);
                 if (result.status === 'restarted') {
+                    if (!exactRestart) {
+                        setModelTransitionActionRequired(null);
+                        return true;
+                    }
+                    if (!restartingChoice || modelChoiceRef.current !== restartingChoice || restartingChoice.checkRestart) return false;
+                    const effort = exactRestart.effort;
+                    // The replacement runner publishes its model and controls after the daemon can acknowledge the restart.
+                    const ready = effort === undefined || await new Promise<boolean>(resolve => {
+                        let sawRunning = false;
+                        const finish = (ready: boolean) => {
+                            callerSignal.removeEventListener('abort', abort);
+                            delete restartingChoice.checkRestart;
+                            resolve(ready);
+                        };
+                        const abort = () => finish(false);
+                        restartingChoice.checkRestart = cancelled => {
+                            const { metadata, active } = restartObservation.current;
+                            if (cancelled || (sawRunning && !active)) return finish(false);
+                            if (!active) return;
+                            sawRunning = true;
+                            const applied = readSessionModelCatalogV1(metadata)?.activeSelectionV1;
+                            if (!applied || !('connectedAccountSelection' in applied)) return;
+                            if (applied.runner.pid === previousRunner?.pid
+                                && applied.runner.processStartTimeMs === previousRunner.processStartTimeMs) return;
+                            if (result.next?.pid != null && applied.runner.pid !== result.next.pid) return;
+                            if (areConnectedAccountSessionModelRefsEqual(applied.connectedAccountSelection, exactRestart.model.modelRef)) {
+                                finish(true);
+                            }
+                        };
+                        callerSignal.addEventListener('abort', abort, { once: true });
+                        restartingChoice.checkRestart();
+                    });
+                    if (modelChoiceRef.current !== restartingChoice) return false;
+                    replaceModelChoice(null);
                     setModelTransitionActionRequired(null);
-                    return true;
+                    return ready && !callerSignal.aborted && (effort === undefined
+                        || await publishAcpConfigOptionOverride(PROVIDER_REASONING_EFFORT_OPTION_ID, effort));
                 }
                 if (!presentMachineAgentRefusal(result.diagnostics?.errorCode, restartMachineId)) alertComposerRunnerRestartFailure(result);
                 return false;
@@ -6821,10 +6874,14 @@ export function useSessionComposerController({
             actionExecutor,
             effectiveModelTransitionActionRequired,
             exactConnectedAccountRestart,
+            exactRestart,
+            exactRestartChoice,
             modelPublicationRequiresRestart,
             openSessionModelPicker,
             presentMachineAgentRefusal,
             presentUnavailableModelTransition,
+            publishAcpConfigOptionOverride,
+            replaceModelChoice,
             sessionRouteServerId,
             sessionViewCaller,
             sessionId,
@@ -6882,6 +6939,10 @@ export function useSessionComposerController({
             providerBindingStatus.refresh,
             restartSessionRunnerOnRequestedRoute,
         ]);
+        const dismissExactRestart = React.useCallback(() => {
+            replaceModelChoice(null);
+            setModelTransitionActionRequired(null);
+        }, [replaceModelChoice]);
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.
         const agentInputConnectionStatus = React.useMemo(() => (
@@ -6896,7 +6957,10 @@ export function useSessionComposerController({
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId
                     ? { ...connectionStatus, action: { label: t('machineGuard.session.keepRunning'), onPress: keepGuardedSessionRunning } }
                     : connectionStatus.providerBindingAction && providerBindingBanner
-                        ? { ...connectionStatus, action: { label: providerBindingBanner.actionLabel, onPress: handleProviderBindingAction } }
+                        ? { ...connectionStatus, action: { label: providerBindingBanner.actionLabel, onPress: handleProviderBindingAction },
+                            ...(exactRestart && providerBindingBanner.action === 'restart' ? {
+                                secondaryAction: { label: t('common.cancel'), onPress: dismissExactRestart },
+                            } : {}) }
                         : connectionStatus.pendingQueueAction
                             ? { ...connectionStatus, action: {
                                 label: connectionStatus.pendingQueueAction === 'review_start' ? t('approvals.review')
@@ -6922,7 +6986,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.
