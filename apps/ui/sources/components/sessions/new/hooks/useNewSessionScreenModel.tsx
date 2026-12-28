@@ -1230,7 +1230,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     // (prefetch effect moved below, after machines/recent/favorites are defined)
 
+    const projectTeamId = React.useRef<string | null>(null);
     const accessDraftState = useNewSessionAccessDraft({
+        projectTeamId,
         draftId,
         draftScope,
         targetServerId: targetServerId ?? null,
@@ -1258,6 +1260,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: resolveBackendTargetKeyV2(routeBackendTarget ?? hydratedTempBackendTarget
             ?? hydratedPersistedBackendTarget ?? { kind: 'backend', backendId: DEFAULT_AGENT_ID }),
     });
+    projectTeamId.current = accessDraftState.primaryTeamId === null ? managedSessionDefaults.read.context.primaryTeamId ?? null : null;
     // Session admission completes an omitted Start as with this winner. Show it without authoring it.
     const projectPresetId = React.useMemo(() => !launchProjectContext || authoredAgentChoice
         || sourceContextState.sourceContext || resumeSessionId.trim() ? null

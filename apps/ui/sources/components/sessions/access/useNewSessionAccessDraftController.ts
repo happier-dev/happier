@@ -103,6 +103,8 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     primaryTeamId: string | null;
     availability: SessionCollaborationAvailability;
     homeReconciled?: boolean;
+    /** The Team whose default row was already offered, or that came with a stored draft and so isn't a new choice. */
+    enteredContextTeamId: React.RefObject<string | null>;
     /**
      * Whether a mounted editor presentation is actually demanding candidate
      * discovery. The composer keeps this controller mounted for its chip label,
@@ -113,7 +115,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     onChange: (next: SessionInitialAccessDraftV1 | null) => void;
     onPrimaryTeamIdChange: (next: string | null) => void;
 }>): SessionAccessEditorController & Readonly<{ placementPending: boolean }> {
-    const { access, availability, demanded, draftId, draftScope, onChange, onPrimaryTeamIdChange, primaryTeamId, scope } = input;
+    const { access, availability, demanded, draftId, draftScope, enteredContextTeamId, onChange, onPrimaryTeamIdChange, primaryTeamId, scope } = input;
     const { teamSignInIntentId } = useNewSessionHostParams<{ teamSignInIntentId?: string }>();
     const { router: hostRouter } = useNewSessionHostNavigation();
     const draftServerId = draftScope?.serverId;
@@ -169,6 +171,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         setPendingContextDecision(null);
         setPendingConfirmation(null);
         setContextDecisionError(null);
+        setContextRefusal(null);
     }, [scopeKey]);
     const grants = React.useMemo(() => access?.grants ?? [], [access]);
     const subjectsKey = React.useMemo(() => JSON.stringify(
@@ -387,7 +390,6 @@ export function useNewSessionAccessDraftController(input: Readonly<{
      * actually enters the context, so a later removal stays the creator's
      * explicit private override and survives normal draft restoration.
      */
-    const enteredContextTeamId = React.useRef(primaryTeamId);
     const contextCreationPolicy = primaryTeamPolicy?.sessionCreationPolicy;
     React.useEffect(() => {
         const entering = enteredContextTeamId.current !== primaryTeamId;
@@ -400,7 +402,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         const existing = grantsRef.current.find((grant) => sessionAccessSubjectKey(grant.subject) === sessionAccessSubjectKey(subject));
         if (existing && existing.accessLevel !== 'view') return;
         replace(subject, sessionAccessGrantMutation(subject, { accessLevel: 'edit', canApprovePermissions: false }));
-    }, [contextCreationPolicy, editable, primaryTeamDecisionPending, primaryTeamId, replace]);
+    }, [contextCreationPolicy, editable, enteredContextTeamId, primaryTeamDecisionPending, primaryTeamId, replace]);
 
     const submitContext = React.useCallback((decision: SessionAccessCreationDecisionV1 | null) => {
         if (decision) {

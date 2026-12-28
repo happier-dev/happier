@@ -90,6 +90,8 @@ export function useNewSessionAccessDraft(input: Readonly<{
      */
     sourceAccessConflict?: boolean | null;
     sourcePrimaryTeamConflict?: boolean | null;
+    /** The Team of the chosen Project, or the only one shared with, which this screen saves into the draft itself. */
+    projectTeamId?: React.RefObject<string | null>;
 }>): NewSessionAccessDraftState {
     const serverId = input.targetServerId ?? null;
     const [access, setAccess] = React.useState<SessionInitialAccessDraftV1 | null>(input.initialAccess ?? null);
@@ -98,6 +100,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
     const previousServerId = React.useRef(serverId);
     const accessRef = React.useRef(access);
     const primaryTeamIdRef = React.useRef(primaryTeamId);
+    const enteredContextTeamId = React.useRef(primaryTeamId);
     const accessHasNewerLocalEdit = React.useRef(false);
     const primaryTeamHasNewerLocalEdit = React.useRef(false);
     const observedSource = React.useRef({
@@ -172,6 +175,12 @@ export function useNewSessionAccessDraft(input: Readonly<{
             if (primaryTeamId === sourcePrimaryTeamId) {
                 primaryTeamHasNewerLocalEdit.current = false;
             } else if (!primaryTeamHasNewerLocalEdit.current) {
+                // A stored Team comes with its access: a default row missing there was removed on purpose.
+                // Only the Team of a Project just chosen here is still a new choice.
+                if (sourcePrimaryTeamId === null || sourcePrimaryTeamId !== input.projectTeamId?.current
+                    || sourceAccess?.grants.some(({ subject }) => subject.kind !== 'account' && subject.teamId === sourcePrimaryTeamId)) {
+                    enteredContextTeamId.current = sourcePrimaryTeamId;
+                }
                 setPrimaryTeamId(sourcePrimaryTeamId);
             }
         }
@@ -219,6 +228,7 @@ export function useNewSessionAccessDraft(input: Readonly<{
         primaryTeamId,
         availability,
         homeReconciled,
+        enteredContextTeamId,
         demanded: popoverDemand > 0,
         onChange: updateAccess,
         onPrimaryTeamIdChange: updatePrimaryTeamId,

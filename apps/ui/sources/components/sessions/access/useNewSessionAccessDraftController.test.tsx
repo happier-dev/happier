@@ -130,6 +130,7 @@ function Probe(props: Readonly<{
     const controller = useNewSessionAccessDraftController({
         scope: props.scope ?? scope, draftId, draftScope: props.scope ?? scope, access, primaryTeamId, availability: props.availability,
         homeReconciled: props.homeReconciled === true,
+        enteredContextTeamId: React.useRef(props.initialPrimaryTeamId ?? null),
         demanded: props.demanded !== false,
         onChange: setAccess, onPrimaryTeamIdChange: setPrimaryTeamId,
     });
@@ -536,6 +537,7 @@ function AccessDraftProbe(props: Readonly<{
     sourcePrimaryTeamId: string | null;
     sourceAccessConflict?: boolean;
     sourcePrimaryTeamConflict?: boolean;
+    projectTeamId?: string;
     /** Mounts the composer popover exactly as the chip host does when it opens. */
     popoverOpen?: boolean;
     onReady: (state: NewSessionAccessDraftState) => void;
@@ -549,6 +551,7 @@ function AccessDraftProbe(props: Readonly<{
         sourceRevision: props.sourceRevision,
         sourceAccessConflict: props.sourceAccessConflict ?? false,
         sourcePrimaryTeamConflict: props.sourcePrimaryTeamConflict ?? false,
+        projectTeamId: React.useRef(props.projectTeamId ?? null),
     });
     props.onReady(state);
     const popoverContent = props.popoverOpen ? state.chip?.popoverContent : null;
@@ -612,6 +615,35 @@ describe('useNewSessionAccessDraft repository currentness', () => {
             sourceAccess={bob} sourcePrimaryTeamId="team-synced" onReady={(state) => { latest = state; }} />);
 
         expect(latest).toMatchObject({ access: bob, primaryTeamId: 'team-synced' });
+    });
+
+    const defaultTeamGrant = (accessLevel: 'view' | 'edit'): SessionInitialAccessDraftV1 => ({ grants: [{
+        subject: { kind: 'team', teamId: 'team-default' }, accessLevel, canApprovePermissions: false,
+    }] });
+    const groupGrant: SessionInitialAccessDraftV1 = { grants: [{
+        subject: { kind: 'group', teamId: 'team-default', groupId: 'group-one' }, accessLevel: 'view', canApprovePermissions: false,
+    }] };
+    it.each([
+        ['keeps a row removed on another device removed', undefined, null, null],
+        ['offers the row for the Team of the Project chosen here', 'team-default', null, defaultTeamGrant('edit')],
+        ['keeps the View chosen by hand for the Team of that Project', 'team-default', defaultTeamGrant('view'), defaultTeamGrant('view')],
+        ['keeps a Group of that Team the only one shared with', 'team-default', groupGrant, groupGrant],
+    ])('%s when the stored draft arrives after opening', async (_name, projectTeamId, sourceAccess, expected) => {
+        let latest: NewSessionAccessDraftState | null = null;
+        const onReady = (state: NewSessionAccessDraftState) => { latest = state; };
+        const screen = await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1} projectTeamId={projectTeamId}
+            sourceAccess={null} sourcePrimaryTeamId={null} onReady={onReady} />);
+
+        await screen.update(<AccessDraftProbe serverId="home-one" sourceRevision={2} projectTeamId={projectTeamId}
+            sourceAccess={sourceAccess} sourcePrimaryTeamId="team-default" onReady={onReady} />);
+        // The Team's policy has been read.
+        await vi.waitFor(() => {
+            const option = accessDraftEditor(latest!).model.context?.options.find(({ teamId }) => teamId === 'team-default');
+            expect(option).toBeDefined();
+            expect(option?.blockedReason).toBeUndefined();
+        });
+
+        expect(latest).toMatchObject({ access: expected, primaryTeamId: 'team-default' });
     });
 
     it('does not overwrite a newer device edit when an unrelated repository revision arrives', async () => {
