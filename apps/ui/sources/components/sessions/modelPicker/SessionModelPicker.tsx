@@ -52,6 +52,11 @@ import type {
     SessionConfigOptionValueId,
 } from '@/sync/domains/sessionControl/configOptionsControl';
 import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessionControl/configOptionsControl';
+import {
+    buildExtendedContextModelControl,
+    EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID,
+    resolveExtendedContextModelIdForToggle,
+} from '@/sync/domains/models/extendedContextModelControl';
 import type { SelectionListHeightBehavior } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -60,6 +65,7 @@ import type { ProviderModelSelectionPurpose } from '@/providers/models/presentPr
 import {
     buildSessionModelPickerSections,
     findConnectedAccountModelPickerOption,
+    findProviderExtendedContextModelRow,
     findSessionModelProjectionRow,
     resolveSessionModelSourceDescriptor,
     isSessionModelGatewaySlotSection,
@@ -678,10 +684,19 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
 }>) {
     const { declarationContext } = props;
     const router = useRouter();
+    const extendedContextRow = React.useMemo(() => props.selectedTeamCredentialModel
+        || (props.providerProtocols && !props.providerProtocols.includes('anthropic'))
+        ? null : findProviderExtendedContextModelRow(props.providerGroups, props.selected),
+    [props.providerGroups, props.providerProtocols, props.selected, props.selectedTeamCredentialModel]);
+    const selectedCatalogModel = extendedContextRow?.ref ?? props.selected;
+    const extendedContextModel = React.useMemo(() => extendedContextRow ? {
+        value: extendedContextRow.descriptor.id,
+        extendedContextModelId: extendedContextRow.descriptor.extendedContextModelId,
+    } : null, [extendedContextRow]);
     const selectedOptionControls = React.useMemo(() => {
         const selected = props.selectedTeamCredentialModel ?? props.selected;
         if (!selected) return undefined;
-        const descriptor = resolveSessionModelSourceDescriptor({
+        const descriptor = extendedContextRow?.descriptor ?? resolveSessionModelSourceDescriptor({
             selected, providerGroups: props.providerGroups, teamCredentialResources: props.teamCredentialResources,
             connectedAccountBinding: props.selectedConnectedAccountBinding,
         });
@@ -692,15 +707,18 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }
         // A surface must supply editable intent before these declaration-only
         // controls can reflect changes. Runtime native controls retain their own state above.
-        if (!props.onSelectOptionControlValue || props.modelOptionOverrides === undefined) return undefined;
-        return computeAcpConfigOptionControlsForProvider({
-            providerId: props.agentTargetKey,
-            configOptions: descriptor?.modelOptions,
-            modelScope: { modelId: selected.modelId },
-            overrides: Object.fromEntries(Object.entries(props.modelOptionOverrides ?? {})
-                .map(([id, value]) => [id, { value }])),
-        }) ?? undefined;
-    }, [props.agentTargetKey, props.modelOptionOverrides, props.onSelectOptionControlValue,
+        const declared = props.onSelectOptionControlValue && props.modelOptionOverrides !== undefined
+            ? computeAcpConfigOptionControlsForProvider({
+                providerId: props.agentTargetKey,
+                configOptions: descriptor?.modelOptions,
+                modelScope: { modelId: selected.modelId },
+                overrides: Object.fromEntries(Object.entries(props.modelOptionOverrides ?? {})
+                    .map(([id, value]) => [id, { value }])),
+            }) ?? undefined
+            : undefined;
+        const extendedContext = buildExtendedContextModelControl({ model: extendedContextModel, effectiveModelId: selected.modelId });
+        return extendedContext ? [extendedContext, ...(declared ?? [])] : declared;
+    }, [extendedContextModel, extendedContextRow, props.agentTargetKey, props.modelOptionOverrides, props.onSelectOptionControlValue,
         props.providerGroups, props.selected, props.selectedConnectedAccountBinding, props.selectedOptionControls,
         props.selectedTeamCredentialModel, props.teamCredentialResources]);
     const sourceUsageApprovalHref = props.sourceUsage?.pendingApproval?.href ?? null;
@@ -743,7 +761,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         providerProtocols: props.providerProtocols,
         hiddenNativeModelKeys: props.hiddenNativeModelKeys ?? new Set<string>(),
         providerProjectionAuthoritative: props.providerProjectionAuthoritative,
-        selected: props.selected,
+        selected: selectedCatalogModel,
         allowAutomatic: props.allowAutomatic,
         clearOption: props.clearOption,
         selectedTeamCredentialModel: props.selectedTeamCredentialModel ?? undefined,
@@ -779,7 +797,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         listedGroups,
         props.providerProtocols,
         props.providerProjectionAuthoritative,
-        props.selected,
+        selectedCatalogModel,
         props.selectedTeamCredentialModel,
         props.teamCredentialResources,
         props.teamCredentialUsePrimaryTeamId,
@@ -895,9 +913,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // the list is.
     const browsing = props.scope !== undefined;
     // With no preference-clear row, the ordinary Session picker still displays null as Automatic.
-    const selectedValue = React.useMemo(() => props.selectedTeamCredentialModel ?? props.selected
+    const selectedValue = React.useMemo(() => props.selectedTeamCredentialModel ?? selectedCatalogModel
         ?? (props.clearOption ? null : { agentTargetKey: props.agentTargetKey, providerConnectionId: null, modelId: 'default' }),
-    [props.agentTargetKey, props.clearOption, props.selected, props.selectedTeamCredentialModel]);
+    [props.agentTargetKey, props.clearOption, selectedCatalogModel, props.selectedTeamCredentialModel]);
     const selectedKey = sessionModelSelectionKey(selectedValue);
     const labeledSections = React.useMemo((): ReadonlyArray<SessionModelPickerSection> => {
         // What can run reads first; every model that can't sits in one "Unavailable (n)" group last, each
@@ -1041,6 +1059,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         }
         return props.onSelect(!props.clearOption && ref && isNativeAutomaticModelSelectionInputV1(ref) ? null : ref);
     }, [props.clearOption, props.onSelect, props.onSelectTeamCredentialModel, props.providerGroups, readConnectedAccountBinding]);
+    const selectOptionControlValue = useEventCallback((id: string, value: SessionConfigOptionValueId) => {
+        if (id === EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID && extendedContextModel && props.selected) {
+            const modelId = resolveExtendedContextModelIdForToggle({ model: extendedContextModel, enabled: value === 'true' });
+            if (modelId) void commitSelection({ ...props.selected, modelId });
+            return;
+        }
+        props.onSelectOptionControlValue?.(id, value);
+    });
     const selectOption = useEventCallback((option: SessionModelPickerOption) => {
         const { value, connectedAccountGroup, savedConnectedAccountFavorite } = option;
         if (option.disabled) return;
@@ -1432,7 +1458,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             // Keep the handler stable even when a source declares no controls:
             // it owns the popup's ARIA pattern, independently of the selected row.
             selectedOptionControls={selectedOptionControls}
-            onSelectOptionControlValue={props.onSelectOptionControlValue}
+            onSelectOptionControlValue={extendedContextModel ? selectOptionControlValue : props.onSelectOptionControlValue}
             selectedOptionBand={selectedOptionBand}
             summary={reportedModelPresentation.label
                 || props.mixedSelection

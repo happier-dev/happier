@@ -385,6 +385,18 @@ export function resolveProviderCatalogReferenceV1(input: Readonly<{
   }
   const active = activeRows.find((row) => row.descriptor.id === modelId);
   if (active) return { status: 'listed', row: active };
+  const base = activeRows.find((row) => row.descriptor.extendedContextModelId === modelId);
+  if (base) {
+    const { aliases, extendedContextModelId: _variant, ...descriptor } = base.descriptor;
+    const variantAliases = aliases?.filter((alias) => alias !== modelId);
+    return {
+      status: 'listed',
+      row: {
+        ...base,
+        descriptor: { ...descriptor, id: modelId, ...(variantAliases?.length ? { aliases: variantAliases } : {}) },
+      },
+    };
+  }
   if (!providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy, agentSupportsFreeformModelIds })) {
     return { status: 'not_found', errorCode: 'provider_model_not_found' };
   }

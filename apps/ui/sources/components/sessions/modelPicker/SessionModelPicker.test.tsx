@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -110,6 +112,72 @@ function brokeredTeamModelFixture() {
 }
 
 describe('SessionModelPicker', () => {
+    it.each([
+        ['minimax', 'claude', 'anthropic'],
+        ['minimax-cn', 'claude', 'anthropic'],
+        ['minimax', 'codex', 'openai-responses'],
+        ['minimax-cn', 'codex', 'openai-responses'],
+    ] as const)('uses the %s model catalog in the %s picker', async (region, agent, protocol) => {
+        const contribution = BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS[`happier.provider.minimax/${region}`].definition;
+        const { rows, staleRows } = mergeProviderCatalogV1({
+            staticModels: contribution.catalog.staticModels ?? [], manualModels: [],
+            probeState: { snapshot: null, staleProbeModels: [] },
+        });
+        const { providerGroups: [fixture], connectionId } = experimentalProviderGroup(`pc_${region}`);
+        const target = `agent:happier.agent.${agent}/${agent}`;
+        const select = (modelId: string) => ({ agentTargetKey: target, providerConnectionId: connectionId, modelId });
+        const group = createProviderModelProjectionGroupFixture({
+            ...fixture!,
+            rows: rows.map(row => ({
+                ...fixture!.rows[0]!, descriptor: row.descriptor, sources: row.sources, confidence: row.confidence,
+                catalog: { stale: row.catalogStale }, ref: select(row.descriptor.id),
+                compatibility: {
+                    result: { status: 'verified', selectedProtocol: protocol, evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-07-12' } },
+                    compatibilityFingerprint: 'compatibility:v1:minimax-fixture', confirmed: true,
+                },
+            })),
+        });
+        const baseId = 'MiniMax-M3.1-Flash';
+        const variantId = 'MiniMax-M3.1-Flash[1m]';
+        const toggle = 'model-picker-overlay-selected-option-control-switch:extended_context_model';
+        const onSelect = vi.fn();
+        const render = (modelId: string) => <SessionModelPicker agentTargetKey={target}
+            nativeModels={[]} providerGroups={[group]} providerProjectionAuthoritative providerProtocols={[protocol]}
+            selected={select(modelId)} onSelect={onSelect} />;
+        const screen = await renderScreen(render(baseId));
+        const assertCatalogRows = () => {
+            const sections = screen.findByType(SelectionList).props.rootStep.sections as readonly {
+                options: readonly { id: string }[];
+            }[];
+            expect(sections.flatMap(section => section.options.map(option => option.id))).toEqual(
+                rows.map(row => sessionModelSelectionKey(select(row.descriptor.id))),
+            );
+        };
+        try {
+            assertCatalogRows();
+            if (agent === 'codex') {
+                expect(screen.findByTestId(toggle)).toBeNull();
+                return;
+            }
+            expect(screen.findByTestId(toggle)?.props.value).toBe(false);
+            await act(async () => screen.findByTestId(toggle)?.props.onValueChange(true));
+            expect(onSelect).toHaveBeenLastCalledWith(select(variantId));
+            expect(resolveProviderCatalogReferenceV1({
+                modelId: onSelect.mock.lastCall?.[0].modelId,
+                activeRows: rows, staleRows, manualModelPolicy: contribution.catalog.manualModelPolicy, agentSupportsFreeformModelIds: true,
+            })).toMatchObject({
+                status: 'listed', row: { descriptor: { id: variantId, capabilities: { toolRoundTrips: 'supported' } } },
+            });
+            await screen.update(render(variantId));
+            expect(screen.findByTestId(toggle)?.props.value).toBe(true);
+            assertCatalogRows();
+            await act(async () => screen.findByTestId(toggle)?.props.onValueChange(false));
+            expect(onSelect).toHaveBeenLastCalledWith(select(baseId));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['known', 'unknown'] as const)('announces the running connected-account row when the account is %s', async (account) => {
         const { selected, providerGroups } = experimentalProviderGroup('pc_brokered_running');
         const connected = {

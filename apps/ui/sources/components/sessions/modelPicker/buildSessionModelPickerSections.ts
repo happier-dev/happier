@@ -71,6 +71,22 @@ export function findSessionModelProjectionRow(
     return null;
 }
 
+/** The base row carries the display and control facts for a declared Anthropic variant. */
+export function findProviderExtendedContextModelRow(
+    groups: readonly SessionModelProjectionGroup[],
+    selection: SessionModelPickerValue,
+) {
+    if (!selection || 'source' in selection || selection.providerConnectionId === null) return null;
+    return groups.find(group => group.connectionId === selection.providerConnectionId)?.rows.find(row => {
+        const { descriptor, compatibility, ref, catalog, visibility } = row;
+        return descriptor.extendedContextModelId !== undefined
+            && (selection.modelId === descriptor.id || selection.modelId === descriptor.extendedContextModelId)
+            && 'selectedProtocol' in compatibility.result && compatibility.result.selectedProtocol === 'anthropic'
+            && !catalog.selectionRecovery && (visibility === 'visible' || visibility === 'hidden_current_selection')
+            && sessionModelSelectionKey(ref) === sessionModelSelectionKey({ ...selection, modelId: descriptor.id });
+    }) ?? null;
+}
+
 /** One configured vendor slot a Gateway model is served through; display facts, never credential authority. */
 export type SessionModelGatewaySlot = NonNullable<SessionModelProjectionGroup['rows'][number]['gatewaySlots']>[number];
 
@@ -577,9 +593,10 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         return { subtitle: input.fallbackLabel };
     }
 
-    const selectedKey = sessionModelSelectionKey(selected);
     const teamSelection = isTeamCredentialProviderModelPickerValue(selected) ? selected : null;
-    const providerSelection = isTeamCredentialProviderModelPickerValue(selected) ? null : selected;
+    const providerSelection = isTeamCredentialProviderModelPickerValue(selected) ? null
+        : findProviderExtendedContextModelRow(input.providerGroups, selected)?.ref ?? selected;
+    const selectedKey = sessionModelSelectionKey(teamSelection ?? providerSelection);
     const nativeModels = providerSelection && !isSessionModelRefSourceBound(providerSelection)
         ? input.nativeModels.filter((model) => (
             sessionModelSelectionKey(nativeModelRef(input.agentTargetKey, model.value)) === selectedKey
@@ -617,7 +634,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     const selectedOption = selectedSection?.options.find((option) => (
         sessionModelSelectionKey(option.value) === selectedKey
     ));
-    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === selectedKey
+    const boundLabel = input.boundProviderModel && sessionModelSelectionKey(input.boundProviderModel.ref) === sessionModelSelectionKey(selected)
         ? input.boundProviderModel.label
         : null;
     if (!selectedSection || !selectedOption) {
