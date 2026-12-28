@@ -208,7 +208,7 @@ import { expandPromptTemplateInvocation } from "@/sync/domains/input/slashComman
 import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
-import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
 import { applyPermissionModeSelection, waitForPendingPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -9018,8 +9018,11 @@ export function useSessionComposerController({
                                 },
                                 submitted: {
                                     hold: () => {
-                                        if (existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)
-                                            && composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
+                                        if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
+                                        if (composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
+                                        if (sessionAccountScope) {
+                                            return flushSessionDraftLocally({ scope: sessionAccountScope, address: sessionComposerRef });
+                                        }
                                     },
                                     restore: (errorCode) => returnUnarrivedSend({
                                         message: sentMessage, started: submissionStarted, errorCode,
