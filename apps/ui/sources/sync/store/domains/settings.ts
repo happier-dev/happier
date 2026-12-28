@@ -375,17 +375,17 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
             }),
         applySettingsForScope: (scope, nextSettings, nextVersion, remoteAlertPolicyStatus) =>
             set((state) => {
-                if (!shouldAcceptScopedSettings(scope, nextVersion)) {
-                    if (state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined
-                        && areAccountSettingsScopesEqual(state.settingsScope, scope)) {
+                const isActiveScope = areAccountSettingsScopesEqual(state.settingsScope, scope);
+                if (shouldAcceptScopedSettings(scope, nextVersion)) {
+                    cacheAcceptedAccountSettings(scope, nextSettings, nextVersion);
+                } else if (!isActiveScope || (state.settingsVersion !== null && state.settingsVersion >= nextVersion)) {
+                    if (isActiveScope && state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined) {
                         return projectSettings(state, state.settings, nextVersion, scope, remoteAlertPolicyStatus);
                     }
                     return state;
                 }
-                cacheAcceptedAccountSettings(scope, nextSettings, nextVersion);
-                if (!areAccountSettingsScopesEqual(state.settingsScope, scope)) {
-                    return state;
-                }
+                // Another tab may have saved this version already; this App still has to apply it.
+                if (!isActiveScope) return state;
                 return projectSettings(state, nextSettings, nextVersion, scope, remoteAlertPolicyStatus);
             }),
         applyLocalSettings: (delta, options) =>

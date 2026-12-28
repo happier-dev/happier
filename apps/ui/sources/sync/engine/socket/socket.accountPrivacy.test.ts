@@ -30,7 +30,7 @@ it('honors the next telemetry events after a contiguous Account settings push', 
     }));
     vi.stubEnv('EXPO_PUBLIC_SENTRY_DSN', 'https://public@crashes.example.test/1');
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
-    const { saveAccountSettings, saveActiveAccountSettingsScope } = await import('@/sync/domains/state/accountSettingsPersistence');
+    const { loadAccountSettings, saveAccountSettings, saveActiveAccountSettingsScope } = await import('@/sync/domains/state/accountSettingsPersistence');
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const active = { serverId: getActiveServerSnapshot().serverId, accountId: 'privacy-account' };
     const inactive = { ...active, serverId: 'other-home' };
@@ -98,13 +98,25 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         expect(sentry.captureException).toHaveBeenCalledTimes(1);
         sentry.captureException.mockClear();
 
+        // Another tab shares this storage and saves the same push first.
+        saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), 13);
+        await push(13, 13, true);
+        expect(storage.getState().settings).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
+        await report('after another tab saved the opt-out');
+        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+
+        saveAccountSettings(active, settingsParse({}), 15);
+        await push(14, 14, false);
+        expect(storage.getState().settingsVersion).toBe(14);
+        expect(loadAccountSettings(active).version).toBe(15);
+
         applySettingsLocalDelta({
             expectedSettingsScope: active, delta: { analyticsOptOut: true, crashReportsOptOut: true },
             settingsSecretsKey: null, getPendingSettings: () => pending,
             setPendingSettings: next => { pending = next; }, schedulePendingSettingsFlush: () => {},
         });
         expect(pending).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
-        await push(13, 13, false);
+        await push(16, 16, false);
         await report('while local opt-out is pending');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
     } finally {

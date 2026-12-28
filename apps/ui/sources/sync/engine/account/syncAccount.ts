@@ -7,7 +7,7 @@ import { deletePushToken as deletePushTokenApi, fetchPushTokenRegistrationProjec
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { Profile } from '@/sync/domains/profiles/profile';
 import { tryParseProfile } from '@/sync/domains/profiles/profile';
-import { SUPPORTED_SCHEMA_VERSION, type Settings } from '@/sync/domains/settings/settings';
+import { applySettings as mergeSettings, SUPPORTED_SCHEMA_VERSION, type Settings } from '@/sync/domains/settings/settings';
 import {
     areAccountSettingsScopesEqual,
     type AccountSettingsScope,
@@ -366,9 +366,13 @@ export async function handleUpdateAccountSocketUpdate(params: {
         }
         // A live document can arrive while a choice on this device still awaits its write.
         const pending = params.getPendingSettings?.();
-        if (pending?.analyticsOptOut !== undefined) normalizedSettings.analyticsOptOut = pending.analyticsOptOut;
-        if (pending?.crashReportsOptOut !== undefined) normalizedSettings.crashReportsOptOut = pending.crashReportsOptOut;
-        applyAccountSettings(normalizedSettings, paramsForSettings.version);
+        const pendingPrivacyChoice: Partial<Settings> = {
+            ...(pending?.analyticsOptOut === undefined ? {} : { analyticsOptOut: pending.analyticsOptOut }),
+            ...(pending?.crashReportsOptOut === undefined ? {} : { crashReportsOptOut: pending.crashReportsOptOut }),
+        };
+        applyAccountSettings(Object.keys(pendingPrivacyChoice).length > 0
+            ? mergeSettings(normalizedSettings, pendingPrivacyChoice)
+            : normalizedSettings, paramsForSettings.version);
         // The socket carries the full document: catalog wakes for this write read it here, not over HTTP.
         if (settingsScope) retainAccountSettingsRawSnapshot(settingsScope, paramsForSettings.version, opened.raw);
         if (
