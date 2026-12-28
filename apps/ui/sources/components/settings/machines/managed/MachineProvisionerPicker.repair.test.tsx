@@ -240,7 +240,8 @@ describe('mounted provisioner repair', () => {
             </CurrentUiContextCommandsProvider>);
         })() : await renderScreen(contents);
         // The picker resolves the published controller; configuration receives the selected controller handoff.
-        const group = provisioner.descriptor.sessionPlacement?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
+        // Crabbox is local only once its local container is chosen, so its card starts among the cloud sandboxes.
+        const group = !isCrabbox && provisioner.descriptor.sessionPlacement?.kind === 'controller-local' ? 'local' : 'cloud-sandboxes';
         const card = surface === 'picker' ? `managed-picker.provisioners.${group}.${buildQualifiedPluginContributionKey(contribution)}.action`
             : 'managed-config.repair:systemTool:native-vm';
         const cardOf = () => screen.tree.findAll(node => Array.isArray(node.props.cards)).flatMap(node => node.props.cards)
