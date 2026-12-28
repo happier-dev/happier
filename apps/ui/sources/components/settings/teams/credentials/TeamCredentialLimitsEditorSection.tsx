@@ -228,122 +228,157 @@ export const TeamCredentialLimitsEditorSection = React.memo(function TeamCredent
                 </ItemGroup>
             ) : (
                 <>
-                    <ItemGroup
-                        title={t('teams.credentials.limits.subjectLabel')}
-                        accessibilityRole="radiogroup"
-                        accessibilityLabel={t('teams.credentials.limits.subjectLabel')}
-                    >
-                        {TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS.map((kind) => (
-                            <Item
-                                key={kind}
-                                testID={`team-credential-limit-subject:${kind}`}
-                                title={limitSubjectKindLabel(kind)}
-                                selected={draft.pendingLimit.subjectKind === kind}
-                                disabled={busy}
-                                onPress={() => {
-                                    setPickedSubjectMembershipId(null);
-                                    requestPendingChange({ ...draft.pendingLimit, subjectKind: kind, subjectId: '' });
-                                }}
-                                showChevron={false}
-                            />
-                        ))}
-                    </ItemGroup>
-
-                    {draft.pendingLimit.subjectKind === 'team_group' ? (
-                        <ItemGroup title={t('teams.credentials.limits.subject.group')}>
-                            {draft.pendingLimit.subjectId ? (
+                    {draft.pendingLimit.id !== undefined ? (
+                        <ItemGroup>
+                            {draft.pendingLimit.subjectKind === 'team_group' || draft.pendingLimit.subjectKind === 'team_member' ? (
                                 <Item
-                                    testID={`team-credential-limit-group:${draft.pendingLimit.subjectId}`}
+                                    testID={draft.pendingLimit.subjectKind === 'team_group'
+                                        ? `team-credential-limit-group:${draft.pendingLimit.subjectId}`
+                                        : `team-credential-limit-member-account:${draft.pendingLimit.subjectId}`}
                                     title={subjectLabel(draft.pendingLimit)}
-                                    selected
+                                    detail={limitSubjectKindLabel(draft.pendingLimit.subjectKind)}
                                     showChevron={false}
                                 />
-                            ) : null}
-                            <TeamCredentialAudiencePicker
-                                testID="team-credential-limit-group-choose"
-                                scope={context.scope}
-                                address={context.address}
-                                excludedGroupIds={draft.pendingLimit.subjectId ? [draft.pendingLimit.subjectId] : []}
-                                excludedMemberIds={[]}
-                                allowedKinds={['group']}
-                                label={t('teams.credentials.limits.subject.group')}
-                                disabled={busy}
-                                onChoose={(principal) => {
-                                    if (principal.kind !== 'group') return;
-                                    setPickedNames((names) => new Map(names).set(`team_group:${principal.id}`, principal.name));
-                                    requestPendingChange({ ...draft.pendingLimit, subjectId: principal.id });
-                                }}
-                            />
-                        </ItemGroup>
-                    ) : null}
-
-                    {draft.pendingLimit.subjectKind === 'team_member' ? (
-                        <ItemGroup title={t('teams.credentials.limits.subject.member')}>
-                            {draft.pendingLimit.subjectId ? (
+                            ) : (
                                 <Item
-                                    testID={`team-credential-limit-member-account:${draft.pendingLimit.subjectId}`}
-                                    title={subjectLabel(draft.pendingLimit)}
-                                    selected
+                                    title={t('teams.credentials.limits.subjectLabel')}
+                                    detail={limitSubjectKindLabel(draft.pendingLimit.subjectKind)}
                                     showChevron={false}
                                 />
-                            ) : null}
-                            <TeamCredentialAudiencePicker
-                                testID="team-credential-limit-member-choose"
-                                scope={context.scope}
-                                address={context.address}
-                                excludedGroupIds={[]}
-                                excludedMemberIds={pickedSubjectMembershipId ? [pickedSubjectMembershipId] : []}
-                                allowedKinds={['member']}
-                                label={t('teams.credentials.limits.subject.member')}
-                                disabled={busy}
-                                onChoose={(principal) => {
-                                    if (principal.kind !== 'member') return;
-                                    setPickedNames((names) => new Map(names).set(`team_member:${principal.accountId}`, principal.name));
-                                    setPickedSubjectMembershipId(principal.id);
-                                    requestPendingChange({ ...draft.pendingLimit, subjectId: principal.accountId });
-                                }}
+                            )}
+                            <Item
+                                title={t('teams.credentials.limits.metricLabel')}
+                                detail={limitMetricLabel(draft.pendingLimit.metric)}
+                                showChevron={false}
+                            />
+                            <Item
+                                title={t('teams.credentials.limits.periodLabel')}
+                                detail={limitPeriodLabel(draft.pendingLimit.period)}
+                                showChevron={false}
                             />
                         </ItemGroup>
-                    ) : null}
+                    ) : (
+                        <>
+                            <ItemGroup
+                                title={t('teams.credentials.limits.subjectLabel')}
+                                accessibilityRole="radiogroup"
+                                accessibilityLabel={t('teams.credentials.limits.subjectLabel')}
+                            >
+                                {TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS.map((kind) => (
+                                    <Item
+                                        key={kind}
+                                        testID={`team-credential-limit-subject:${kind}`}
+                                        title={limitSubjectKindLabel(kind)}
+                                        selected={draft.pendingLimit.subjectKind === kind}
+                                        disabled={busy}
+                                        onPress={() => {
+                                            setPickedSubjectMembershipId(null);
+                                            requestPendingChange({ ...draft.pendingLimit, subjectKind: kind, subjectId: '' });
+                                        }}
+                                        showChevron={false}
+                                    />
+                                ))}
+                            </ItemGroup>
 
-                    <ItemGroup
-                        title={t('teams.credentials.limits.metricLabel')}
-                        description={draft.pendingLimit.metric === 'cost_usd'
-                            ? t('teams.credentials.limits.costNote')
-                            : undefined}
-                        accessibilityRole="radiogroup"
-                        accessibilityLabel={t('teams.credentials.limits.metricLabel')}
-                    >
-                        {metrics.map((metric) => (
-                            <Item
-                                key={metric}
-                                testID={`team-credential-limit-metric:${metric}`}
-                                title={limitMetricLabel(metric)}
-                                selected={draft.pendingLimit.metric === metric}
-                                disabled={busy}
-                                onPress={() => requestPendingChange({ ...draft.pendingLimit, metric })}
-                                showChevron={false}
-                            />
-                        ))}
-                    </ItemGroup>
+                            {draft.pendingLimit.subjectKind === 'team_group' ? (
+                                <ItemGroup title={t('teams.credentials.limits.subject.group')}>
+                                    {draft.pendingLimit.subjectId ? (
+                                        <Item
+                                            testID={`team-credential-limit-group:${draft.pendingLimit.subjectId}`}
+                                            title={subjectLabel(draft.pendingLimit)}
+                                            selected
+                                            showChevron={false}
+                                        />
+                                    ) : null}
+                                    <TeamCredentialAudiencePicker
+                                        testID="team-credential-limit-group-choose"
+                                        scope={context.scope}
+                                        address={context.address}
+                                        excludedGroupIds={draft.pendingLimit.subjectId ? [draft.pendingLimit.subjectId] : []}
+                                        excludedMemberIds={[]}
+                                        allowedKinds={['group']}
+                                        label={t('teams.credentials.limits.subject.group')}
+                                        disabled={busy}
+                                        onChoose={(principal) => {
+                                            if (principal.kind !== 'group') return;
+                                            setPickedNames((names) => new Map(names).set(`team_group:${principal.id}`, principal.name));
+                                            requestPendingChange({ ...draft.pendingLimit, subjectId: principal.id });
+                                        }}
+                                    />
+                                </ItemGroup>
+                            ) : null}
 
-                    <ItemGroup
-                        title={t('teams.credentials.limits.periodLabel')}
-                        accessibilityRole="radiogroup"
-                        accessibilityLabel={t('teams.credentials.limits.periodLabel')}
-                    >
-                        {TEAM_CREDENTIAL_LIMIT_PERIODS.map((period) => (
-                            <Item
-                                key={period}
-                                testID={`team-credential-limit-period:${period}`}
-                                title={limitPeriodLabel(period)}
-                                selected={draft.pendingLimit.period === period}
-                                disabled={busy}
-                                onPress={() => requestPendingChange({ ...draft.pendingLimit, period })}
-                                showChevron={false}
-                            />
-                        ))}
-                    </ItemGroup>
+                            {draft.pendingLimit.subjectKind === 'team_member' ? (
+                                <ItemGroup title={t('teams.credentials.limits.subject.member')}>
+                                    {draft.pendingLimit.subjectId ? (
+                                        <Item
+                                            testID={`team-credential-limit-member-account:${draft.pendingLimit.subjectId}`}
+                                            title={subjectLabel(draft.pendingLimit)}
+                                            selected
+                                            showChevron={false}
+                                        />
+                                    ) : null}
+                                    <TeamCredentialAudiencePicker
+                                        testID="team-credential-limit-member-choose"
+                                        scope={context.scope}
+                                        address={context.address}
+                                        excludedGroupIds={[]}
+                                        excludedMemberIds={pickedSubjectMembershipId ? [pickedSubjectMembershipId] : []}
+                                        allowedKinds={['member']}
+                                        label={t('teams.credentials.limits.subject.member')}
+                                        disabled={busy}
+                                        onChoose={(principal) => {
+                                            if (principal.kind !== 'member') return;
+                                            setPickedNames((names) => new Map(names).set(`team_member:${principal.accountId}`, principal.name));
+                                            setPickedSubjectMembershipId(principal.id);
+                                            requestPendingChange({ ...draft.pendingLimit, subjectId: principal.accountId });
+                                        }}
+                                    />
+                                </ItemGroup>
+                            ) : null}
+
+                            <ItemGroup
+                                title={t('teams.credentials.limits.metricLabel')}
+                                description={draft.pendingLimit.metric === 'cost_usd'
+                                    ? t('teams.credentials.limits.costNote')
+                                    : undefined}
+                                accessibilityRole="radiogroup"
+                                accessibilityLabel={t('teams.credentials.limits.metricLabel')}
+                            >
+                                {metrics.map((metric) => (
+                                    <Item
+                                        key={metric}
+                                        testID={`team-credential-limit-metric:${metric}`}
+                                        title={limitMetricLabel(metric)}
+                                        selected={draft.pendingLimit.metric === metric}
+                                        disabled={busy}
+                                        onPress={() => requestPendingChange({ ...draft.pendingLimit, metric })}
+                                        showChevron={false}
+                                    />
+                                ))}
+                            </ItemGroup>
+
+                            <ItemGroup
+                                title={t('teams.credentials.limits.periodLabel')}
+                                accessibilityRole="radiogroup"
+                                accessibilityLabel={t('teams.credentials.limits.periodLabel')}
+                            >
+                                {TEAM_CREDENTIAL_LIMIT_PERIODS.map((period) => (
+                                    <Item
+                                        key={period}
+                                        testID={`team-credential-limit-period:${period}`}
+                                        title={limitPeriodLabel(period)}
+                                        selected={draft.pendingLimit.period === period}
+                                        disabled={busy}
+                                        onPress={() => requestPendingChange({ ...draft.pendingLimit, period })}
+                                        showChevron={false}
+                                    />
+                                ))}
+                            </ItemGroup>
+                        </>
+                    )}
+
+
 
                     <ItemGroup
                         title={t('teams.credentials.limits.maximumLabel')}

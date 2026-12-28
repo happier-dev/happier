@@ -109,9 +109,11 @@ describe('TeamCredentialLimitsEditorSection', () => {
             .toContain('Platform'));
         await screen.pressByTestIdAsync('team-credential-limit-edit:maya');
         expect(rowText('team-credential-limit-member-account:account-maya')).toContain('Maya');
+        expect(screen.findByTestId('team-credential-limit-member-choose')).toBeNull();
         await screen.pressByTestIdAsync('team-credential-limit-cancel');
         await screen.pressByTestIdAsync('team-credential-limit-edit:platform');
         expect(screen.findAllByTestId('team-credential-limit-group:group-platform')[0]?.props.title).toBe('Platform');
+        expect(screen.findByTestId('team-credential-limit-group-choose')).toBeNull();
     });
 
     it('identifies a known encrypted Group to a Home-managed Account in the list and when reopened', async () => {
@@ -180,6 +182,9 @@ describe('TeamCredentialLimitsEditorSection', () => {
         const { screen, draft } = await mount(initial);
 
         await screen.pressByTestIdAsync('team-credential-limit-edit:limit-existing');
+        expect(screen.findByTestId('team-credential-limit-period:week')).toBeNull();
+        expect(screen.findByTestId('team-credential-limit-subject:each_member')).toBeNull();
+        expect(screen.findByTestId('team-credential-limit-metric:inference_requests')).toBeNull();
         expect(draft().pendingLimit).toEqual(initial.limits[0]);
         expect(screen.findByTestId('team-credential-limit-maximum')?.props.value).toBe('raw-invalid-value');
 
@@ -220,6 +225,7 @@ describe('TeamCredentialLimitsEditorSection', () => {
         expect(screen.findByTestId('team-credential-limit-metric:total_tokens')).not.toBeNull();
         expect(screen.findByTestId('team-credential-limit-metric:cost_usd')).toBeNull();
         await screen.pressByTestIdAsync('team-credential-limit-subject:team_member');
+        await screen.pressByTestIdAsync('team-credential-limit-period:week');
 
         const picker = screen.tree.root.findAll((node) => (
             node.props.testID === 'team-credential-limit-member-choose'
@@ -236,6 +242,7 @@ describe('TeamCredentialLimitsEditorSection', () => {
             subjectKind: 'team_member',
             subjectId: 'account-maya',
             metric: 'inference_requests',
+            period: 'week',
             maximum: '10',
         })]);
         expect(screen.findAllByTestId('team-credential-limit-edit:new-0')[0]?.props.title).toContain('Maya');
