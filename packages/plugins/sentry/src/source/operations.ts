@@ -40,7 +40,7 @@ import {
   type SentryFailureV1,
 } from '../sentryContracts.js';
 import { createSentryApiClient, type SentryApiClientV1 } from '../api/sentryApiClient.js';
-import { classifySentryFailure } from '../api/sentryFailure.js';
+import { decodeSentryResponse } from '../api/sentryResponse.js';
 import { readSentryNextPageRelation } from '../api/sentryLinkHeader.js';
 import { resolveSentryAccountRoute } from '../auth/sentryAccountRoute.js';
 import type { SentryDeploymentV1 } from '../auth/sentryOrigin.js';
@@ -272,28 +272,14 @@ async function collectAccountCandidates(input: Readonly<{
       break;
     }
     const { response } = outcome;
-    if (response.status !== 200) {
-      fail(toTriageFailure(classifySentryFailure({
-        kind: 'status',
-        operation: 'organizations',
-        nowMs: input.nowMs,
-        response,
-      })));
+    const decoded = decodeSentryResponse(response, 'organizations', input.nowMs);
+    if (!decoded.ok) {
+      fail(toTriageFailure(decoded.failure));
       break;
     }
 
-    let body: unknown;
-    try {
-      body = JSON.parse(response.bodyText);
-    } catch {
-      fail(toTriageFailure(classifySentryFailure({
-        kind: 'unparseable',
-        operation: 'organizations',
-      })));
-      break;
-    }
-
-    const page = parseSentryOrganizationsPage({ deployment: input.deployment, body });
+    const { body } = decoded;
+    const page = parseSentryOrganizationsPage({ deployment: input.deployment, body, requestId: response.requestId });
     if (Array.isArray(body) && page.organizations.length < body.length && page.failure !== null) {
       incompleteReason ??= toTriageFailure(page.failure);
     }

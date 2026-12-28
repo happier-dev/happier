@@ -49,6 +49,7 @@ type RecordedResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
   body: unknown;
+  rawBody?: string;
 }>;
 
 /**
@@ -69,6 +70,7 @@ function host(options: Readonly<{
   listStatus?: 'complete' | 'truncated';
   responses?: readonly RecordedResponse[];
   binding?: unknown;
+  requestId?: string;
 }> = {}) {
   const responses = options.responses ?? [];
   let call = 0;
@@ -94,12 +96,13 @@ function host(options: Readonly<{
       status: recorded.status,
       finalUrl: input.url,
       headers: recorded.headers,
-      body: new TextEncoder().encode(JSON.stringify(recorded.body)),
+      body: new TextEncoder().encode(recorded.rawBody ?? JSON.stringify(recorded.body)),
     };
   });
   return {
     context: {
       signal: new AbortController().signal,
+      requestId: options.requestId,
       services: {
         connectedAccounts: { listAccounts, materializeListedAccount, getBinding },
         http: { request },
@@ -179,6 +182,21 @@ describe('Sentry Triage source operations', () => {
     const refusedHost = host({ responses: [{ status: 403, headers: {}, body: {} }] });
     expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, refusedHost.context)))
       .toMatchObject({ kind: 'failed', failure: { class: 'permission' } });
+    const unreadableHost = host({ requestId: 'projects-req', responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }] });
+    expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, unreadableHost.context)))
+      .toMatchObject({ kind: 'failed', failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'projects-req' } });
+  });
+
+  it('keeps the request ID for an unreadable organizations response', async () => {
+    const harness = host({
+      origins: ['https://us.sentry.io'],
+      requestId: 'orgs-req',
+      responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }],
+    });
+    const result = TriageListInstancesResultV1Schema.parse(await listSentryInstances({ v: 1 }, harness.context));
+    expect(result).toMatchObject({
+      failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'orgs-req' },
+    });
   });
 
   it('exposes searchable project pages and provider-silent configured selection through the registered Action', async () => {

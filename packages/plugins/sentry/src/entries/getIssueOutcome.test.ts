@@ -113,13 +113,13 @@ describe('resolveSentryGetOutcome', () => {
       nowMs: NOW_MS,
       outcome: {
         kind: 'response',
-        response: { status: 200, headers: {}, bodyText: 'not json at all' },
+        response: { status: 200, headers: {}, bodyText: 'not json at all', requestId: 'issue-req' },
       },
     });
 
     expect(outcome).toMatchObject({
       kind: 'unresolved',
-      failure: { class: 'unsupportedContract', code: 'sentry-response-unparseable' },
+      failure: { class: 'unsupportedContract', code: 'sentry-response-unparseable', requestId: 'issue-req' },
     });
 
     expect(resolve({ status: 200, body: [] })).toMatchObject({

@@ -40,7 +40,7 @@ export type SentryFailureInputV1 =
   /** This source's own invocation bound elapsed before Sentry answered. */
   | Readonly<{ kind: 'deadline'; operation: SentryOperationV1 }>
   /** A response arrived but its required fields could not be characterized. */
-  | Readonly<{ kind: 'unparseable'; operation: SentryOperationV1 }>
+  | Readonly<{ kind: 'unparseable'; operation: SentryOperationV1; response?: Pick<SentrySettledResponseV1, 'requestId'> }>
   /** An allowed public operation is absent, renamed, or shaped differently. */
   | Readonly<{ kind: 'selfHostedUnsupported'; operation: SentryOperationV1 }>;
 
@@ -55,8 +55,8 @@ function isInvalidSearchQueryBody(bodyText: string): boolean {
 
 export function classifySentryFailure(input: SentryFailureInputV1): SentryFailureV1 {
   const failure = classifyFailure(input);
-  return input.kind !== 'status' || input.response.requestId === undefined ? failure
-    : Object.freeze({ ...failure, requestId: input.response.requestId });
+  const requestId = input.kind === 'status' || input.kind === 'unparseable' ? input.response?.requestId : undefined;
+  return requestId === undefined ? failure : Object.freeze({ ...failure, requestId });
 }
 
 function classifyFailure(input: SentryFailureInputV1): SentryFailureV1 {
