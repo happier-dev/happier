@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab がこのマージリクエストの最新のコミットをまだ返していないため、ここからマージやレビュー可能への変更はできません。",
   "plugins.gitlab.ui.mutations.merge.merged": "マージしました。GitLab がこのマージリクエストのマージを確認しました。",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab は受け付け、後でマージします。キューに入っただけで、まだマージされていません。",
-  "plugins.gitlab.ui.mutations.markReady.ready": "レビュー可能になりました。GitLab がドラフト状態を解除し、レビュアーに通知しました。",
+  "plugins.gitlab.ui.mutations.markReady.ready": "レビュー可能になりました。",
   "plugins.gitlab.ui.mutations.close.closed": "クローズしました。GitLab がこのマージリクエストのクローズを確認しました。",
   "plugins.gitlab.ui.mutations.reconfirm": "何も書き込まれていません: 読み込んだ後にこのマージリクエストが変更されました。再読み込みして判断し直してください。",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "何も書き込まれていません: 確認したコミットの後に新しいコミットが追加されました。",

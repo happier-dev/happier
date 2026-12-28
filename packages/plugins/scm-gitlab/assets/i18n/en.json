@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab has not reported this merge request’s latest commit, so it cannot be merged or marked ready from here yet.",
   "plugins.gitlab.ui.mutations.merge.merged": "Merged. GitLab confirmed this merge request is merged.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab accepted this and will merge it later — it is queued, not merged.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Ready for review. GitLab cleared the draft flag and notified the reviewers.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Ready for review.",
   "plugins.gitlab.ui.mutations.close.closed": "Closed. GitLab confirmed this merge request is closed.",
   "plugins.gitlab.ui.mutations.reconfirm": "Nothing was written: this merge request changed after you read it. Reload and decide again.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Nothing was written: new commits arrived after the ones you looked at.",

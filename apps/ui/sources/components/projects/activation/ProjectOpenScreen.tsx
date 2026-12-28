@@ -646,7 +646,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             /> : null}
           />
           <ProjectOpenSubfolderRow subject={subject} subdir={choiceBase.subdir ?? ''} onChangeSubdir={setSubdir} />
-          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} subfolder={choiceBase.subdir ?? null}
+          {destinationError === undefined && <ProjectOpenOutcome open={open} settledPress={settledPress} gitRef={ref} repository={refusalRepository} repositoryProvider={refusalRepositorySelector?.provider} subfolder={choiceBase.subdir ?? null}
             place={{ serverId: props.scope.serverId, machineId, machineHomeDir }}
             destination={effectiveDestination}
             onUseDestination={setDestination}
@@ -977,6 +977,7 @@ function ProjectOpenOutcome(props: ProjectOpenOutcomeProps & Readonly<{
 type ProjectOpenOutcomeProps = Readonly<{ open: ReturnType<typeof useProjectOpen>; gitRef: string | null;
     /** The repository being opened, as the Source row shows it, so a refusal can name it. */
     repository: string | null;
+    repositoryProvider?: NonNullable<ProjectSourceV1['repository']>['provider'];
     /** The subfolder this Open asked for, so a refusal can name it. */
     subfolder: string | null;
     machineName(machineId: string): string;
@@ -1048,12 +1049,21 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                     disabled: props.open.checking, loading: props.open.checking } : undefined} />;
         }
         case 'refused':
-            if (result.code === 'REMOTE_RATE_LIMITED') return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
-                title={result.retryNotBeforeMs !== undefined
-                    ? t('projects.open.githubRateLimitedUntil', { time: formatResetAtTime(result.retryNotBeforeMs) })
-                    : t('projects.open.githubRateLimited')}
-                description={result.remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined}
-                details={[result.code]} action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
+            if (result.code === 'REMOTE_RATE_LIMITED') {
+                const time = result.retryNotBeforeMs === undefined ? undefined : formatResetAtTime(result.retryNotBeforeMs);
+                const provider = props.repositoryProvider;
+                if (provider && provider.kind !== 'github') {
+                    const title = `${provider.displayName} · ${t('session.usageLimitRecovery.rateLimitedTitle')}`;
+                    return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
+                        title={time === undefined ? title : t('connectedServices.errors.quotaRefreshRetryAt', { error: `${title}.`, time })}
+                        description={time === undefined ? t('providerEndpointFailure.rateLimited') : undefined}
+                        details={[result.code]} />;
+                }
+                return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
+                    title={time === undefined ? t('projects.open.githubRateLimited') : t('projects.open.githubRateLimitedUntil', { time })}
+                    description={result.remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined}
+                    details={[result.code]} action={connectGitHubAction(result.remediation, props.onConnectGitHub)} />;
+            }
             {
                 // A Machine that keeps each person's work separate proposes the member's own folder: a review, not an error.
                 const review = readProjectOpenPrivateDestinationReview(result, props.place);

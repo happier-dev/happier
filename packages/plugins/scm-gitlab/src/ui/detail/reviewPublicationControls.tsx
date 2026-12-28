@@ -250,7 +250,8 @@ export function GitlabMergeRequestPublicationControls({
           variant="secondary"
           action={SUBMIT_REVIEW_ACTION}
           controller={action.controllerFor(() => form.prepareInput((entry, content) =>
-            buildGitlabMergeRequestReviewPublicationInputV1(entry, content.proposals, content.verdict, acknowledgement)), onSettled)}
+            buildGitlabMergeRequestReviewPublicationInputV1(entry, content.proposals, content.verdict, acknowledgement)), onSettled,
+            form.verdict === 'none' ? undefined : form.verdict)}
         />
       )}
     </TriageReviewPublicationStep>

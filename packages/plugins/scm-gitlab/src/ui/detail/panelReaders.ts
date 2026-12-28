@@ -46,6 +46,7 @@ import {
   type GitlabPagedStateV1,
   type GitlabReadStateV1,
 } from './panelState.js';
+import type { GitlabConfirmedDiscussionV1 } from './mutations.js';
 import { dispatchFailure, ROUTE_UNAVAILABLE, UNREADABLE_RESULT, useGitlabRoutingToken,
   type ExecuteResult } from './readBoundary.js';
 export { useGitlabRoutingToken } from './readBoundary.js';
@@ -106,7 +107,9 @@ function useGitlabPagedWalk<TRow>(
   enabled: boolean,
   disabledFailure: TriageSourceFailureV1,
   options: Readonly<{ retainOnRefresh?: boolean; retainAcrossLeave?: boolean; active?: boolean }> = {},
-): GitlabPagedControllerV1<TRow> {
+): GitlabPagedControllerV1<TRow> & Readonly<{
+  updateRows: (update: (rows: readonly TRow[]) => readonly TRow[]) => void;
+}> {
   const [state, dispatch] = useReducer(
     gitlabPagedReducer<TRow>,
     undefined,
@@ -236,7 +239,10 @@ function useGitlabPagedWalk<TRow>(
     startWalk(pageSignal, options.retainOnRefresh === true);
   }, [options.retainOnRefresh, startWalk, state.pending]);
 
-  return useMemo(() => ({ state, loadMore, refresh }), [loadMore, refresh, state]);
+  const updateRows = useCallback((update: (rows: readonly TRow[]) => readonly TRow[]) => {
+    dispatch({ kind: 'updateRows', update });
+  }, []);
+  return useMemo(() => ({ state, loadMore, refresh, updateRows }), [loadMore, refresh, state, updateRows]);
 }
 
 type PagedResultShape<TRow> = Readonly<{
@@ -370,9 +376,13 @@ export function useGitlabActivityEvents(
 
 /* --------------------------------------------------------------- discussions */
 
+export type GitlabDiscussionsControllerV1 = GitlabPagedControllerV1<GitlabProjectedDiscussionRowV1> & Readonly<{
+  applyConfirmedResolution: (discussion: GitlabConfirmedDiscussionV1) => void;
+}>;
+
 export function useGitlabDiscussions(
   input: TriageDetailSurfaceInputV1,
-): GitlabPagedControllerV1<GitlabProjectedDiscussionRowV1> {
+): GitlabDiscussionsControllerV1 {
   const action = useMemo(
     () => ({
       pluginId: GITLAB_PLUGIN_ID,
@@ -410,7 +420,16 @@ export function useGitlabDiscussions(
     return { kind: 'page' as const, page: toPage(parsed.data) };
   }, [execute, instance, localRef, routingToken]);
 
-  return useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE);
+  const { state, loadMore, refresh, updateRows } = useGitlabPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE);
+  const applyConfirmedResolution = useCallback(({ id, resolved }: GitlabConfirmedDiscussionV1) => {
+    updateRows(rows => {
+      const row = rows.find(row => row.id === id);
+      return row === undefined || row.resolved === resolved
+        ? rows
+        : rows.map(candidate => candidate === row ? { ...candidate, resolved } : candidate);
+    });
+  }, [updateRows]);
+  return useMemo(() => ({ state, loadMore, refresh, applyConfirmedResolution }), [state, loadMore, refresh, applyConfirmedResolution]);
 }
 
 /* ------------------------------------------------------------------- changes */

@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "O GitLab ainda não informou o último commit deste merge request, por isso ele não pode ser mesclado nem marcado como pronto aqui.",
   "plugins.gitlab.ui.mutations.merge.merged": "Merge feito. O GitLab confirmou que este merge request foi mesclado.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "O GitLab aceitou e fará o merge mais tarde: está na fila, não mesclado.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Pronto para revisão. O GitLab removeu o estado de rascunho e avisou os revisores.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Pronto para revisão.",
   "plugins.gitlab.ui.mutations.close.closed": "Fechado. O GitLab confirmou que este merge request está fechado.",
   "plugins.gitlab.ui.mutations.reconfirm": "Nada foi gravado: este merge request mudou depois de você o ler. Recarregue e decida de novo.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Nada foi gravado: chegaram novos commits depois dos que você viu.",

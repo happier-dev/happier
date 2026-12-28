@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab 尚未提供此合併請求的最新提交，因此無法在此處合併或標記為可審查。",
   "plugins.gitlab.ui.mutations.merge.merged": "已合併。GitLab 確認此合併請求已合併。",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab 已接受並將稍後合併——它已排入佇列，尚未合併。",
-  "plugins.gitlab.ui.mutations.markReady.ready": "可以審查了。GitLab 已清除草稿標記並通知了審查者。",
+  "plugins.gitlab.ui.mutations.markReady.ready": "可以審查了。",
   "plugins.gitlab.ui.mutations.close.closed": "已關閉。GitLab 確認此合併請求已關閉。",
   "plugins.gitlab.ui.mutations.reconfirm": "未寫入任何內容：此合併請求在你讀取之後發生了變化。請重新載入並再次決定。",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "未寫入任何內容：在你查看的提交之後又有新提交。",

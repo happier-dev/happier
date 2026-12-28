@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab encara no ha informat del darrer commit d’aquesta sol·licitud de fusió, així que no es pot fusionar ni marcar com a llesta des d’aquí.",
   "plugins.gitlab.ui.mutations.merge.merged": "Fusionada. GitLab ha confirmat que aquesta sol·licitud de fusió està fusionada.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab ho ha acceptat i la fusionarà més tard: és a la cua, no fusionada.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Llesta per a revisió. GitLab ha tret l’estat d’esborrany i ha avisat els revisors.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Llesta per a revisió.",
   "plugins.gitlab.ui.mutations.close.closed": "Tancada. GitLab ha confirmat que aquesta sol·licitud de fusió està tancada.",
   "plugins.gitlab.ui.mutations.reconfirm": "No s’ha escrit res: aquesta sol·licitud de fusió ha canviat després que la llegissis. Torna a carregar i decideix de nou.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "No s’ha escrit res: han arribat commits nous després dels que has vist.",

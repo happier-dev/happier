@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveSessionGitPaneActions } from '../../../../../apps/ui/sources/components/sessions/panes/git/sessionGitPaneHeader.js';
 import type { ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 import { gitlabRestPullRequestAdapter as adapter } from './restAdapter.js';
 
@@ -32,6 +33,33 @@ describe('GitLab Connected Account REST pull requests', () => {
     fetcher.mockImplementation(async (url) => new Response(JSON.stringify(url.endsWith('/9') ? row() : [row()]), { status: 200 }));
     await expect(adapter.getPullRequest({ provider, runtimeServices, reference: { headBranch: 'feature' } }))
       .resolves.toMatchObject({ number: 9, description: 'Full body' });
+  });
+
+  it.each([{ targetProject: 3, crossRepository: false }, { targetProject: 4, crossRepository: true }])(
+    'keeps Publish for a same-named fork branch with no upstream ($targetProject)', async ({ targetProject, crossRepository }) => {
+      vi.stubGlobal('fetch', async () => Response.json([{ ...row(), source_project_id: 3, target_project_id: targetProject }]));
+      const requests = await adapter.listPullRequests({ provider, runtimeServices, head: 'feature', base: 'main' });
+      const open = requests.find(request => request.state === 'open' && request.headBranch === 'feature');
+      expect.soft(open).toMatchObject({ isCrossRepository: crossRepository });
+      const { primary } = resolveSessionGitPaneActions({
+        upstream: null, hasConflicts: false, changedCount: 0, ahead: 0, behind: 0,
+        prState: open ? 'open' : 'none', prFromFork: open?.isCrossRepository === true,
+        commitReady: false, canCreatePr: true, remoteActions: [{ key: 'publish', disabled: false }],
+      });
+      expect(primary.key).toBe('publish');
+      expect(primary.reason).toBe(crossRepository ? undefined : 'already-published');
+    },
+  );
+
+  it('resolves a note permalink to the same merge request as its bare URL', async () => {
+    const fetcher = vi.fn(async () => Response.json(row()));
+    vi.stubGlobal('fetch', fetcher);
+    const bare = await adapter.getPullRequest({ provider, runtimeServices, reference: { url: row().web_url } });
+    await expect(adapter.getPullRequest({ provider, runtimeServices, reference: { url: `${row().web_url}#note_123` } }))
+      .resolves.toEqual(bare);
+    await expect(adapter.getPullRequest({ provider, runtimeServices, reference: { url: `${row().web_url}#other` } }))
+      .rejects.toMatchObject({ errorCode: 'INVALID_REQUEST' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('reads a URL reference only within the exact repository and preserves detail body', async () => {

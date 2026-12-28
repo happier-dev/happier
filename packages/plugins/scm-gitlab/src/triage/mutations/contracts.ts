@@ -633,7 +633,9 @@ export type GitlabIssueAssignResultV1 = ReturnType<typeof GitlabIssueAssignResul
 export const GitlabIssueLabelInputV1Schema = defineProtocolObject({
   ...GitlabIssueMutationInputFields,
   operation: GitlabDeltaOperationV1Schema,
-  labelNames: NonEmptyUniqueNamesSchema,
+  labelNames: defineProtocolUniqueArray(defineProtocolString({ minLength: 1, pattern: '^[^,]+$' }), {
+    minItems: 1,
+  }),
 }, { policy: 'closed' });
 export type GitlabIssueLabelInputV1 = ReturnType<typeof GitlabIssueLabelInputV1Schema.parse>;
 

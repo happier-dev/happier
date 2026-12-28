@@ -107,6 +107,7 @@ import {
   useGitlabApprovals,
   useGitlabChanges,
   useGitlabDiscussions,
+  type GitlabDiscussionsControllerV1,
   useGitlabNotes,
   useGitlabOverview,
   useGitlabPipelines,
@@ -571,7 +572,7 @@ function GitlabActivityStream({
   nowMs: number;
   proposals: ReviewCommentProposalReadV1;
   notes: GitlabPagedControllerV1<GitlabProjectedNoteRowV1> | null;
-  discussions: GitlabPagedControllerV1<GitlabProjectedDiscussionRowV1> | null;
+  discussions: GitlabDiscussionsControllerV1 | null;
   events: GitlabEventWalksV1;
   header?: React.ReactNode;
 }>): React.ReactElement {
@@ -621,7 +622,10 @@ function GitlabActivityStream({
           : text('plugins.gitlab.ui.discussion.thread', 'thread'),
         row.row.individualNote ? 'comment' : 'review',
       );
-      return { ...event, inset: <DiscussionThread input={input} row={row.row} proposals={proposals} /> };
+      return { ...event, inset: discussions === null ? null : (
+        <DiscussionThread input={input} row={row.row} proposals={proposals}
+          onDiscussionConfirmed={discussions.applyConfirmedResolution} />
+      ) };
     }
     return {
       id: `event:${row.row.source}:${row.id}`, atMs: row.row.atMs ?? null,
@@ -814,7 +818,7 @@ const GitlabFilesDiffContext = React.createContext<GitlabFilesDiffV1 | null>(nul
 function splitGitlabDiffByFile(state: GitlabRawDiffStateV1): TriageRawDiffFilesV1 | null {
   if (state.kind !== 'ready') return null;
   return indexTriageRawDiffFilesV1(
-    splitUnifiedDiffByFile(state.text).map((diff) => ({ diff, paths: parseScmPatchPaths(diff) })), state.truncated);
+    splitUnifiedDiffByFile(state.text, { preserveText: true }).map((diff) => ({ diff, paths: parseScmPatchPaths(diff) })), state.truncated);
 }
 
 function GitlabFileBody({ row }: Readonly<{ row: GitlabFilesRowV1 }>): React.ReactElement {
@@ -919,12 +923,15 @@ function ChangesPanel({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>
   }
   if (state.rows.length === 0) {
     return (
-      <EmptyState
-        title="No changed files"
-        titleKey="plugins.gitlab.ui.noFiles"
-        description="GitLab reports that this merge request changes no files."
-        descriptionKey="plugins.gitlab.ui.noFiles.description"
-      />
+      <Stack gap="small">
+        <PageFailureBanner state={state} />
+        <EmptyState
+          title="No changed files"
+          titleKey="plugins.gitlab.ui.noFiles"
+          description="GitLab reports that this merge request changes no files."
+          descriptionKey="plugins.gitlab.ui.noFiles.description"
+        />
+      </Stack>
     );
   }
   return (
@@ -1188,10 +1195,11 @@ function ApprovalsSection({ controller }: Readonly<{ controller: GitlabApprovals
  * notes the boundary already published: GitLab documents no per-discussion note cursor, so
  * inventing a nested HTTP page would be a request nobody offered.
  */
-function DiscussionThread({ input, row, proposals }: Readonly<{
+function DiscussionThread({ input, row, proposals, onDiscussionConfirmed }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   row: GitlabProjectedDiscussionRowV1;
   proposals: ReviewCommentProposalReadV1;
+  onDiscussionConfirmed: GitlabDiscussionsControllerV1['applyConfirmedResolution'];
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const replies = row.notes.slice(1);
@@ -1246,6 +1254,7 @@ function DiscussionThread({ input, row, proposals }: Readonly<{
           input={input}
           discussionId={row.id}
           resolved={row.resolved}
+          onDiscussionConfirmed={onDiscussionConfirmed}
         />
       )}
       {row.individualNote ? null : (

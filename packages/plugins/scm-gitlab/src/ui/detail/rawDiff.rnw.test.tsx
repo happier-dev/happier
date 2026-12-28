@@ -105,6 +105,7 @@ async function mountFiles(
   dispatched: string[],
   holdOldDiff?: (signal: AbortSignal) => Promise<string>,
   refresh?: { current: () => void },
+  changesAtVersion?: (version: number) => JsonValue,
 ): Promise<PluginUiTestkit> {
   let version = 0;
   function RefreshableFiles({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -132,6 +133,7 @@ async function mountFiles(
           const localId = (action as Readonly<{ localId?: string }>).localId ?? '';
           dispatched.push(localId);
           if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges) {
+            if (changesAtVersion !== undefined) return changesAtVersion(version);
             return {
               kind: 'changes',
               rows: [
@@ -178,6 +180,28 @@ describe('the mounted GitLab Files panel', () => {
     expect(list!.querySelectorAll('[aria-label="More actions"]')).toHaveLength(2);
   });
 
+  it('shows a throttled refresh over the retained empty Files result and clears it after recovery', async () => {
+    const refresh = { current: () => {} };
+    const detail = await mountFiles([], undefined, refresh, version => version === 1 ? {
+      kind: 'unavailable', failure: { class: 'rateLimit', code: 'too-many-requests' },
+    } : {
+      kind: 'changes', rows: [], diffLimitStatus: 'unknown', omittedRowCount: 0, projectionTruncated: false,
+    });
+    await detail.press(await detail.getByRole('tab', { name: 'Changes' }));
+    await settle(() => bodyText().includes('No changed files'));
+    expect(bodyText()).toContain('No changed files');
+
+    await act(async () => refresh.current());
+    await settle(() => bodyText().includes('Showing what was read so far'));
+    expect(bodyText()).toContain('Showing what was read so far');
+    expect(bodyText()).toContain('No changed files');
+
+    await act(async () => refresh.current());
+    await settle(() => !bodyText().includes('Showing what was read so far'));
+    expect(bodyText()).not.toContain('Showing what was read so far');
+    expect(bodyText()).toContain('No changed files');
+  });
+
   it.each([false, true])('refreshes open patches and file counts together (old request pending: %s)', async pending => {
     const dispatched: string[] = [];
     let oldSignal: AbortSignal | undefined;
@@ -209,6 +233,23 @@ describe('the mounted GitLab Files panel', () => {
     } finally {
       release(RAW_DIFF);
     }
+  });
+
+  it('preserves the trailing spaces of whitespace-only changes in both files', async () => {
+    const patch = RAW_DIFF.replace('-export const before = 1;\n+export const providerAfter = 2;',
+      '-export const before = 1;\n+export const before = 1;  ')
+      .replace('+export const otherAfter = 2;', '+export const other = 1;   ');
+    const detail = await mountFiles([], async () => patch);
+    await detail.press(await detail.getByRole('tab', { name: 'Changes' }));
+    await settleFiles();
+
+    await pressFile(detail, 'src/provider.ts');
+    await settle(() => bodyText().includes('export const provider = 1;'));
+    expect.soft(bodyText()).toContain('export const before = 1;  ');
+
+    await pressFile(detail, 'src/other.ts');
+    await settle(() => bodyText().includes('export const other = 1;'));
+    expect(bodyText()).toContain('export const other = 1;   ');
   });
 
   it('opens one file in place from one diff read, and reads nothing until a file opens', async () => {

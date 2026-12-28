@@ -83,6 +83,32 @@ it('reads a public project without an account, and asks for one where GitLab doe
   expect(signedIn).toEqual([false, false]);
 });
 
+it.each([
+  { status: 429, retryAfter: '60', errorCode: 'REMOTE_RATE_LIMITED', retryInMs: 60_000 },
+  { status: 429, retryAfter: undefined, errorCode: 'REMOTE_RATE_LIMITED', retryInMs: undefined },
+  { status: 503, retryAfter: undefined, errorCode: 'BACKEND_UNAVAILABLE', retryInMs: undefined },
+])('reports clone discovery failure evidence for HTTP $status with Retry-After $retryAfter', async ({
+  status, retryAfter, errorCode, retryInMs,
+}) => {
+  const startedAt = Date.now();
+  vi.stubGlobal('fetch', async () => Response.json({ message: 'Unavailable' }, {
+    status,
+    headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter },
+  }));
+  await withClone(async clone => {
+    const error: unknown = await clone.describeCloneTargets({ ...input, runtimeServices: services('bound').runtimeServices })
+      .catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ errorCode, effectNotApplied: status === 429 });
+    const retryNotBeforeMs = error && typeof error === 'object' && 'retryNotBeforeMs' in error ? error.retryNotBeforeMs : undefined;
+    if (retryInMs === undefined) {
+      expect(retryNotBeforeMs).toBeUndefined();
+    } else {
+      expect(retryNotBeforeMs).toBeGreaterThanOrEqual(startedAt + retryInMs);
+      expect(retryNotBeforeMs).toBeLessThanOrEqual(Date.now() + retryInMs);
+    }
+  });
+});
+
 it('gives Git the chosen account only, in the form GitLab accepts over HTTPS', async () => {
   await withClone(async clone => {
     const bound = services('bound-token');

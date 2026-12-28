@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab 尚未提供此合并请求的最新提交，因此无法在此处合并或标记为可评审。",
   "plugins.gitlab.ui.mutations.merge.merged": "已合并。GitLab 确认此合并请求已合并。",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab 已接受并将稍后合并——它已排队，尚未合并。",
-  "plugins.gitlab.ui.mutations.markReady.ready": "可以评审了。GitLab 已清除草稿标记并通知了评审者。",
+  "plugins.gitlab.ui.mutations.markReady.ready": "可以评审了。",
   "plugins.gitlab.ui.mutations.close.closed": "已关闭。GitLab 确认此合并请求已关闭。",
   "plugins.gitlab.ui.mutations.reconfirm": "未写入任何内容：此合并请求在你读取之后发生了变化。请重新加载并再次决定。",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "未写入任何内容：在你查看的提交之后又有新提交。",

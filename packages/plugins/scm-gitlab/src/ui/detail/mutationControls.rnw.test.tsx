@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   GITLAB_CONNECTED_ACCOUNT_PURPOSE,
   GITLAB_PLUGIN_ID,
+  GITLAB_TRIAGE_DETAIL_ACTION_IDS,
   GITLAB_TRIAGE_MUTATION_ACTION_IDS,
 } from '../../triage/contribution.js';
 
@@ -114,7 +115,10 @@ let nextResult: JsonValue = { kind: 'unavailable', failure: { class: 'transient'
 let nextError: PluginError | null = null;
 let completedMutations = 0;
 
-async function mountDetail(input: JsonValue = launchInput()): Promise<MountedFixture> {
+async function mountDetail(
+  input: JsonValue = launchInput(),
+  readDiscussions?: JsonValue,
+): Promise<MountedFixture> {
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
     recorded.push({ action, input });
     if (nextError !== null) return { ok: false, errorCode: nextError.diagnostics?.some(diagnostic => diagnostic.code === 'plugin_action_current_intent_rejected') ? 'approval_rejected' : nextError.code, error: nextError.message,
@@ -153,6 +157,8 @@ async function mountDetail(input: JsonValue = launchInput()): Promise<MountedFix
           if (typeof action !== 'string' && Object.values(GITLAB_TRIAGE_MUTATION_ACTION_IDS).some(localId => localId === action.localId)) {
             throw new Error('A press write must execute through the host Action control.');
           }
+          if (typeof action !== 'string' && action.localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions
+            && readDiscussions !== undefined) return readDiscussions;
           recorded.push({ action, input: dispatched });
           if (nextError !== null) throw nextError;
           return nextResult;
@@ -188,6 +194,31 @@ afterEach(async () => {
 });
 
 describe('the mounted GitLab merge-request writes', () => {
+  it('offers the inverse action after GitLab confirms either discussion state', async () => {
+    const note = { id: 'note-1', author: 'Mara', body: 'Please check this.', system: false, atMs: 1_760_000_100_000 };
+    const detail = await mountDetail(launchInput(), {
+      kind: 'discussions',
+      rows: [{ id: 'discussion-1', individualNote: false, resolved: false, notes: [note], omittedNoteCount: 0 }],
+      omittedRowCount: 0, projectionTruncated: false,
+    });
+    const discussionOutcome = (resolved: boolean) => ({
+      kind: 'discussionStateChanged', item: STATE_ROW, discussion: { id: 'discussion-1', resolved },
+    });
+
+    await act(async () => detail.press(await detail.getByRole('tab', { name: 'Activity' })));
+    expect(document.body.textContent).toContain('Please check this.');
+    expect(detail.controls.presentation('Resolve discussion')).toBeDefined();
+    nextResult = discussionOutcome(true);
+    await act(async () => detail.controls.press('Resolve discussion'));
+    expect(detail.controls.presentation('Reopen discussion')).toBeDefined();
+
+    nextResult = discussionOutcome(false);
+    await act(async () => detail.controls.press('Reopen discussion'));
+    expect(detail.controls.presentation('Resolve discussion')).toBeDefined();
+    expect(recordedCallsFor(GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestDiscussionResolution).map(call => call.input))
+      .toMatchObject([{ discussionId: 'discussion-1', resolved: true }, { discussionId: 'discussion-1', resolved: false }]);
+  });
+
   it('shows a declined host confirmation without reporting a provider mutation', async () => {
     nextError = new PluginError({ code: 'denied',
       diagnostics: [{ code: 'plugin_action_current_intent_rejected', severity: 'error' }] });

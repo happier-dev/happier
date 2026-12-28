@@ -16,6 +16,7 @@ import { listGitlabPipelines } from '../../triage/detailOperations.js';
 import {
   createStubGitlabTransport,
   GITLAB_TEST_COLLISION_SCOPE,
+  gitlabNextLinkHeader,
   gitlabTestConfiguredInstance,
 } from '../../triage/testkit/gitlabTriage.test-support.js';
 import { renderSurface } from '../renderSurface.js';
@@ -285,6 +286,42 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
       expect(offered.at(-1)).toMatchObject({ kind: 'detail', checks: null });
       await expect(detail.queryByRole('image', { name: 'Passed' })).resolves.toBeUndefined();
     }
+  });
+
+  it('keeps the newest pipeline job totals when older pipelines are appended', async () => {
+    const pipelines = `/merge_requests/412/pipelines`;
+    const jobs = `/pipelines/91/jobs`;
+    const pipeline = { id: 91, sha: CURRENT_HEAD, ref: 'feature', status: 'success' };
+    const stub = createStubGitlabTransport({ respond: request => {
+      const url = new URL(request.url);
+      const older = url.searchParams.get('page') === '2';
+      const next = new URL(url);
+      next.searchParams.set('page', '2');
+      if (url.pathname.endsWith(pipelines)) return older
+        ? { status: 200, body: [{ ...pipeline, id: 90, sha: 'b'.repeat(40) }] }
+        : { status: 200, body: [pipeline], headers: gitlabNextLinkHeader(next.href) };
+      if (url.pathname.endsWith(jobs)) return older
+        ? { status: 200, body: [{ id: 2, name: 'lint', status: 'success' }] }
+        : { status: 200, body: [{ id: 1, name: 'unit', status: 'success' }], headers: gitlabNextLinkHeader(next.href) };
+      return undefined;
+    } });
+    const detail = await mountDetail(async ({ action, input }) => {
+      if (typeof action === 'string' || action.localId !== GITLAB_TRIAGE_DETAIL_ACTION_IDS.listPipelines) return unavailableChanges();
+      return await listGitlabPipelines({
+        ...input as object, instance: gitlabTestConfiguredInstance(),
+        localRef: { ...LOCAL_REF, collisionScope: GITLAB_TEST_COLLISION_SCOPE },
+      }, stub.context) as JsonValue;
+    });
+    await openTab(detail, 'Pipelines');
+
+    await expect(detail.getByText('Newest pipeline jobs')).resolves.toBeDefined();
+    const beforeAppend = stub.requests.length;
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith(jobs))).toHaveLength(2);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Show older pipelines' })));
+    await expect(detail.getByText('#90 · success')).resolves.toBeDefined();
+    await expect(detail.getByText('Newest pipeline jobs')).resolves.toBeDefined();
+    expect(stub.requests.slice(beforeAppend).map(request => new URL(request.url).pathname))
+      .toEqual([expect.stringContaining(pipelines)]);
   });
 
   it('keeps a previous head’s passing pipeline out of Overview and the hosting header', async () => {

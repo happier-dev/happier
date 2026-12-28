@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab hat den neuesten Commit dieses Merge Requests nicht gemeldet. Daher kann er hier noch nicht zusammengeführt oder als bereit markiert werden.",
   "plugins.gitlab.ui.mutations.merge.merged": "Zusammengeführt. GitLab hat bestätigt, dass dieser Merge Request zusammengeführt wurde.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab hat die Aktion angenommen und wird den Merge Request später zusammenführen – er befindet sich in der Warteschlange und ist noch nicht zusammengeführt.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Bereit für das Review. GitLab hat die Entwurfsmarkierung entfernt und die Reviewer benachrichtigt.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Bereit für das Review.",
   "plugins.gitlab.ui.mutations.close.closed": "Geschlossen. GitLab hat bestätigt, dass dieser Merge Request geschlossen wurde.",
   "plugins.gitlab.ui.mutations.reconfirm": "Es wurde nichts geschrieben: Dieser Merge Request hat sich nach dem Lesen geändert. Lade ihn neu und entscheide erneut.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Es wurde nichts geschrieben: Nach den angesehenen Commits sind neue Commits eingetroffen.",

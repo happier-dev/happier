@@ -73,6 +73,7 @@ import {
   gitlabOfferedMergeRequestWritesV1,
   gitlabWriteMayHaveChangedProviderStateV1,
   projectGitlabWriteOutcomeV1,
+  type GitlabConfirmedDiscussionV1,
   type GitlabWriteIdV1,
   type GitlabWriteEffectV1,
   type GitlabWriteOutcomeV1,
@@ -221,7 +222,7 @@ function describeApplied(
         tone: 'secondary',
         title: text(
           'plugins.gitlab.ui.mutations.markReady.ready',
-          'Ready for review. GitLab cleared the draft flag and notified the reviewers.',
+          'Ready for review.',
         ),
       };
     case 'reopened':
@@ -400,12 +401,14 @@ function GitlabWriteControl({
   label,
   labelKey,
   variant,
+  onDiscussionConfirmed,
 }: Readonly<{
   write: GitlabWriteIdV1;
   input: GitlabWriteInputV1 | null;
   label: string;
   labelKey?: string;
   variant: 'primary' | 'secondary';
+  onDiscussionConfirmed?: (discussion: GitlabConfirmedDiscussionV1) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [controllerExecution, setControllerExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
@@ -419,7 +422,11 @@ function GitlabWriteControl({
     onSettled(execution) {
       const settled = projectPluginActionControlExecutionV1(execution, text);
       setControllerExecution(settled);
-      void completeTriagePostMutationIfNeeded(completePostMutation, settled, (execution) => gitlabWriteMayHaveChangedProviderStateV1(projectGitlabWriteOutcomeV1(write, execution)));
+      const outcome = projectGitlabWriteOutcomeV1(write, settled);
+      if (outcome?.kind === 'applied' && outcome.discussion !== undefined) {
+        onDiscussionConfirmed?.(outcome.discussion);
+      }
+      void completeTriagePostMutationIfNeeded(completePostMutation, settled, () => gitlabWriteMayHaveChangedProviderStateV1(outcome));
     },
   };
 
@@ -640,10 +647,11 @@ export function GitlabMutationControls({
   );
 }
 
-export function GitlabDiscussionResolutionControl({ input, discussionId, resolved }: Readonly<{
+export function GitlabDiscussionResolutionControl({ input, discussionId, resolved, onDiscussionConfirmed }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   discussionId: string;
   resolved: boolean;
+  onDiscussionConfirmed: (discussion: GitlabConfirmedDiscussionV1) => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const built = buildGitlabDiscussionResolutionInputV1(input, discussionId, !resolved);
@@ -651,6 +659,7 @@ export function GitlabDiscussionResolutionControl({ input, discussionId, resolve
     <GitlabWriteControl
       write="discussionResolution"
       input={built}
+      onDiscussionConfirmed={onDiscussionConfirmed}
       label={resolved
         ? text('plugins.gitlab.ui.mutations.discussion.reopen', 'Reopen discussion')
         : text('plugins.gitlab.ui.mutations.discussion.resolve', 'Resolve discussion')}

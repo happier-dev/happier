@@ -150,7 +150,7 @@ const SETTLED = {
     verdict: { kind: 'notRequested' },
   },
   preexistingDraftCount: 0,
-} as unknown as JsonValue;
+} satisfies JsonValue;
 
 const mounted: PluginUiTestkit[] = [];
 type MountedFixture = PluginUiTestkit & { controls: ReturnType<typeof createPluginUiActionControlTestHost> };
@@ -826,7 +826,10 @@ describe('mounted GitLab Review publication controls', () => {
     expect(completed).toBe(1);
   });
 
-  it('reports pre-existing drafts, does not redispatch, and requires a second explicit press', async () => {
+  it.each([
+    { verdict: 'approve', choice: 'Approve', report: 'Approved.' },
+    { verdict: 'requestChanges', choice: 'Request changes', report: 'Changes requested.' },
+  ])('reports a confirmed $verdict after the explicit second press about existing drafts', async ({ verdict, choice, report }) => {
     nextResult = {
       kind: 'rejected',
       reason: 'preexisting_drafts',
@@ -834,6 +837,7 @@ describe('mounted GitLab Review publication controls', () => {
       preexistingDraftIds: ['draft-9', 'draft-10'],
     } as JsonValue;
     const detail = await mountControl('merge-request');
+    await act(async () => detail.press(await detail.getByRole('radio', { name: choice })));
     await act(async () => detail.controls.press('Publish 1 comment'));
 
     expect(recorded).toHaveLength(1);
@@ -841,12 +845,19 @@ describe('mounted GitLab Review publication controls', () => {
       'Happier left 2 existing draft(s) pending and published nothing. Continue only if you want to publish this Happier review without those drafts.',
     )).resolves.toBeDefined();
 
-    nextResult = SETTLED;
+    nextResult = {
+      ...SETTLED,
+      publication: {
+        ...SETTLED.publication,
+        verdict: { publicationCorrelationId: 'V'.repeat(43), outcome: { kind: 'published', externalRef: '92' } },
+      },
+    };
     await act(async () => detail.controls.press('Continue without publishing existing drafts'));
     expect(recorded).toHaveLength(2);
     expect(recorded.at(-1)).toMatchObject({
-      input: { acknowledgedPreexistingDraftIds: ['draft-9', 'draft-10'] },
+      input: { acknowledgedPreexistingDraftIds: ['draft-9', 'draft-10'], publicationPlan: { verdict: { kind: verdict } } },
     });
+    expect(document.body.textContent).toContain(report);
   });
 
   it('binds a reply to the exact review-thread subtarget before dispatch', async () => {

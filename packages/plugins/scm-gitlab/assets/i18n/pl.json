@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab nie podał jeszcze ostatniego commita tego żądania scalenia, więc nie można go stąd scalić ani oznaczyć jako gotowe.",
   "plugins.gitlab.ui.mutations.merge.merged": "Scalono. GitLab potwierdził, że żądanie scalenia zostało scalone.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab przyjął to i scali później — jest w kolejce, nie scalone.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Gotowe do przeglądu. GitLab usunął oznaczenie wersji roboczej i powiadomił recenzentów.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Gotowe do przeglądu.",
   "plugins.gitlab.ui.mutations.close.closed": "Zamknięto. GitLab potwierdził, że żądanie scalenia jest zamknięte.",
   "plugins.gitlab.ui.mutations.reconfirm": "Nic nie zapisano: to żądanie scalenia zmieniło się po tym, jak je odczytałeś. Odśwież i zdecyduj ponownie.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Nic nie zapisano: po obejrzanych przez Ciebie commitach pojawiły się nowe.",

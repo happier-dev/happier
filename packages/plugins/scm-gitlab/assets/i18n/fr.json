@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab n’a pas encore indiqué le dernier commit de cette demande de fusion, elle ne peut donc pas être fusionnée ni marquée comme prête ici.",
   "plugins.gitlab.ui.mutations.merge.merged": "Fusionnée. GitLab a confirmé que cette demande de fusion est fusionnée.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab l’a acceptée et la fusionnera plus tard : elle est en file d’attente, pas fusionnée.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Prête pour la revue. GitLab a retiré l’état brouillon et averti les relecteurs.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Prête pour la revue.",
   "plugins.gitlab.ui.mutations.close.closed": "Fermée. GitLab a confirmé que cette demande de fusion est fermée.",
   "plugins.gitlab.ui.mutations.reconfirm": "Rien n’a été écrit : cette demande de fusion a changé après ta lecture. Recharge et décide à nouveau.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Rien n’a été écrit : de nouveaux commits sont arrivés après ceux que tu as vus.",

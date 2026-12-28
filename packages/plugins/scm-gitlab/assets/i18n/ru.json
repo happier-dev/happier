@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab ещё не сообщил последний коммит этого запроса на слияние, поэтому его нельзя отсюда влить или отметить готовым.",
   "plugins.gitlab.ui.mutations.merge.merged": "Влито. GitLab подтвердил, что запрос на слияние влит.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab принял запрос и вольёт его позже — он в очереди, а не влит.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Готов к ревью. GitLab снял пометку черновика и уведомил ревьюеров.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Готов к ревью.",
   "plugins.gitlab.ui.mutations.close.closed": "Закрыто. GitLab подтвердил, что запрос на слияние закрыт.",
   "plugins.gitlab.ui.mutations.reconfirm": "Ничего не записано: запрос на слияние изменился после того, как вы его прочитали. Обновите и решите заново.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Ничего не записано: после просмотренных вами коммитов появились новые.",

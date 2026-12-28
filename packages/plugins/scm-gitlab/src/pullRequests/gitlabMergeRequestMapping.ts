@@ -14,20 +14,6 @@ function readProjectId(raw: Record<string, unknown>, snakeKey: string, camelKey:
   return readPositiveInt(raw[snakeKey]) ?? readPositiveInt(raw[camelKey]);
 }
 
-function readHeadRepositoryNameWithOwner(provider: ScmHostingProviderRef, raw: Record<string, unknown>): string | null {
-  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
-  const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
-  const providerNameWithOwner = provider.nameWithOwner?.trim() || null;
-  if (providerNameWithOwner && sourceProjectId !== null && sourceProjectId === targetProjectId) {
-    return providerNameWithOwner;
-  }
-  return null;
-}
-
-function sameNameWithOwner(left: string, right: string): boolean {
-  return left.trim().toLowerCase() === right.trim().toLowerCase();
-}
-
 export function readGitlabMergeRequestDraft(raw: Readonly<Record<string, unknown>>): boolean {
   return typeof raw.draft === 'boolean' ? raw.draft : raw.work_in_progress === true;
 }
@@ -58,8 +44,12 @@ export function mapGitlabMergeRequest(
     ? String(raw.id)
     : undefined;
   const description = options?.includeDescription ? readString(raw.description) : null;
-  const headRepositoryNameWithOwner = readHeadRepositoryNameWithOwner(provider, raw);
-  const providerNameWithOwner = provider.nameWithOwner?.trim() || null;
+  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
+  const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
+  const isCrossRepository = sourceProjectId === null || targetProjectId === null
+    ? undefined
+    : sourceProjectId !== targetProjectId;
+  const headRepositoryNameWithOwner = isCrossRepository === false ? provider.nameWithOwner?.trim() : undefined;
   const diffRefs = isRecord(raw.diff_refs) ? raw.diff_refs : null;
   const baseSha = diffRefs ? readString(diffRefs.base_sha) : null;
   const headSha = diffRefs ? readString(diffRefs.head_sha) : null;
@@ -80,9 +70,7 @@ export function mapGitlabMergeRequest(
     baseBranch,
     headBranch,
     ...(headRepositoryNameWithOwner ? { headRepositoryNameWithOwner } : {}),
-    ...(headRepositoryNameWithOwner && providerNameWithOwner
-      ? { isCrossRepository: !sameNameWithOwner(headRepositoryNameWithOwner, providerNameWithOwner) }
-      : {}),
+    ...(isCrossRepository === undefined ? {} : { isCrossRepository }),
     state,
     ...(baseSha !== null ? { baseSha } : {}),
     ...(headSha !== null ? { headSha } : {}),

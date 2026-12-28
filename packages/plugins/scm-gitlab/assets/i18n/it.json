@@ -188,7 +188,7 @@
   "plugins.gitlab.ui.mutations.pinUnavailable": "GitLab non ha ancora indicato l’ultimo commit di questa richiesta di merge, quindi non può essere unita né segnata come pronta da qui.",
   "plugins.gitlab.ui.mutations.merge.merged": "Unita. GitLab ha confermato che questa richiesta di merge è unita.",
   "plugins.gitlab.ui.mutations.merge.scheduled": "GitLab l’ha accettata e la unirà più tardi: è in coda, non unita.",
-  "plugins.gitlab.ui.mutations.markReady.ready": "Pronta per la revisione. GitLab ha rimosso lo stato bozza e avvisato i revisori.",
+  "plugins.gitlab.ui.mutations.markReady.ready": "Pronta per la revisione.",
   "plugins.gitlab.ui.mutations.close.closed": "Chiusa. GitLab ha confermato che questa richiesta di merge è chiusa.",
   "plugins.gitlab.ui.mutations.reconfirm": "Non è stato scritto nulla: questa richiesta di merge è cambiata dopo che l’hai letta. Ricarica e decidi di nuovo.",
   "plugins.gitlab.ui.mutations.refused.headAdvanced": "Non è stato scritto nulla: sono arrivati nuovi commit dopo quelli che hai visto.",
