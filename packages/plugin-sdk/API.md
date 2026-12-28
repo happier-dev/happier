@@ -3930,6 +3930,7 @@
 | `./scm/backend` | `BackendRuntimeHandlers` | type | daemon |
 | `./scm/backend` | `BackendRuntimeRegistration` | type | daemon |
 | `./scm/backend` | `BackendRuntimeServices` | type | daemon |
+| `./scm/backend` | `BackendRuntimeWorktreesEnrichmentResponse` | type | daemon |
 | `./scm/backend` | `CheckoutMaterializationRequest` | type | daemon |
 | `./scm/backend` | `CreatableWorkspaceCheckoutKind` | type | daemon |
 | `./scm/backend` | `PortableWorkspacePathClassification` | type | daemon |
