@@ -840,7 +840,8 @@ describe('Vercel retained REST resource', () => {
     const snapshots = Array.from({ length: 100 }, (_, i) => ({ ...snapshot, id: 'snap_' + i }));
     const { client, calls } = fixture(url => url.pathname === '/v2/sandboxes/snapshots'
       ? json({ snapshots, pagination: { next: null } }) : json({ session }));
-    expect(await client.preparation.snapshots(resource)).toEqual({ kind: 'present', ids: snapshots.map(row => row.id) });
+    expect(await client.preparation.snapshots(resource)).toEqual({ kind: 'present',
+      snapshots: snapshots.map(({ id, sourceSessionId, status, createdAt }) => ({ id, sourceSessionId, status, createdAt })) });
     expect(calls).toHaveLength(2);
   });
 
@@ -864,7 +865,9 @@ describe('Vercel retained REST resource', () => {
       expect(calls.filter(call => call.url.pathname.includes('/sessions/'))).toHaveLength(2);
     } finally {
       release();
-      expect(await qualification).toEqual({ kind: 'present', ids: [snapshot.id, second.id, 'snap_later'] });
+      expect(await qualification).toEqual({ kind: 'present',
+        snapshots: [snapshot, second, { ...snapshot, id: 'snap_later' }]
+          .map(({ id, sourceSessionId, status, createdAt }) => ({ id, sourceSessionId, status, createdAt })) });
     }
     expect(calls).toHaveLength(4);
   });

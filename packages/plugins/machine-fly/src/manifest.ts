@@ -181,7 +181,7 @@ export const PLUGIN = definePlugin({
       inputHints: optionsInputHints,
       async run(input, context) {
         const organizationSlug = await organization(context);
-        const facts = await runtime(context).options({ organizationSlug,
+        const facts = await runtime(context).options({ organizationSlug, includeVolumes: input.volume?.kind === 'attach',
           ...(input.app?.ownership === 'existing' ? { appName: input.app.name } : input.appName ? { appName: input.appName } : {}) });
         if (facts.kind !== 'available') return projectMachineProvisionerOptionsFailure(
           readMachineProvisionerCredentialRefusal(facts.status), facts.nativeCause);

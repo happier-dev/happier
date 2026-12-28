@@ -136,9 +136,24 @@ describe('Vercel preparation through public Actions', () => {
   it('recovers a lost snapshot reply in a fresh invocation without another build or setup', async () => withKit(async (kit, v) => {
     v.loseSnapshot();
     expect(await kit.invokeAction('prepare-build', buildInput, { surface: 'plugin' })).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { acquisition, launch } } });
-    const effects = v.calls.filter(call => call.method === 'POST').length;
+    const beforeRecovery = v.calls.length;
     expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' })).toEqual({ kind: 'ready', artifact: reference(artifact) });
-    expect(v.calls.filter(call => call.method === 'POST')).toHaveLength(effects);
+    const recovery = v.calls.slice(beforeRecovery);
+    const listPath = '/v2/sandboxes/snapshots';
+    const snapshotPath = listPath + '/' + operation.snapshotId;
+    const sourcePath = '/v2/sandboxes/sessions/sbx_build';
+    expect(recovery.filter(call => call.method !== 'GET')).toEqual([]);
+    expect(recovery.filter(call => call.url.pathname === listPath)).toHaveLength(1);
+    expect(recovery.filter(call => call.url.pathname === snapshotPath)).toHaveLength(0);
+    expect(recovery.filter(call => call.url.pathname === sourcePath)).toHaveLength(1);
+
+    const beforeRecorded = v.calls.length;
+    expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(operation) }, { surface: 'plugin' }))
+      .toEqual({ kind: 'ready', artifact: reference(artifact) });
+    const recorded = v.calls.slice(beforeRecorded);
+    expect(recorded.filter(call => call.url.pathname === listPath)).toHaveLength(0);
+    expect(recorded.filter(call => call.url.pathname === snapshotPath)).toHaveLength(1);
+    expect(recorded.filter(call => call.url.pathname === sourcePath)).toHaveLength(1);
   }));
 
   it('launches the supplied artifact through the existing acquire owner and native snapshot source', async () => withKit(async (kit, v) => {

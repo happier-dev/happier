@@ -73,6 +73,7 @@ export function createRailwayPreparationClient(request: typeof fetch, signal?: A
     if (before.availability === 'absent') return true;
     if (before.availability !== 'present') throw new NativeError('railway_preparation_guest_read_unconfirmed');
     const deleted = await native.destroy({ resource: guest });
+    if (deleted.kind === 'confirmed') return true;
     if (deleted.kind === 'unknown' || deleted.kind === 'refused') throw new NativeError(deleted.code ?? 'railway_preparation_guest_delete_unconfirmed');
     let observed = await native.inspect(guest);
     while (observed.availability === 'present' && waitForNativeObservation) {

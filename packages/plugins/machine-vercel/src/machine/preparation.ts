@@ -107,18 +107,19 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
       if (!owned) {
         const leftovers = await io.snapshots({ ...operation.acquisition, createdAt: 0 });
         if (leftovers.kind !== 'present') return unknown(operation, leftovers);
-        return base.kind === 'absent' && leftovers.ids.length === 0
+        return base.kind === 'absent' && leftovers.snapshots.length === 0
           ? { kind: 'absent' } : unknown(operation, 'vercel_cleanup_unqualified');
       }
       if (!operation.snapshotId) {
         const snapshots = await io.snapshots(owned);
         if (snapshots.kind !== 'present') return unknown(operation, snapshots);
-        if (snapshots.ids.length === 0) return base.kind === 'absent' ? { kind: 'absent' }
+        const [snapshot] = snapshots.snapshots;
+        if (!snapshot) return base.kind === 'absent' ? { kind: 'absent' }
           : { kind: 'failed', code: 'vercel_preparation_incomplete', nativeOperationRef: reference(operation) };
-        if (snapshots.ids.length !== 1) return unknown(operation, 'vercel_cleanup_unqualified');
-        operation = { ...operation, snapshotId: snapshots.ids[0] };
+        if (snapshots.snapshots.length !== 1) return unknown(operation, 'vercel_cleanup_unqualified');
+        return classify(operation, snapshot);
       }
-      const snapshot = await io.readOwnedSnapshot(owned, operation.snapshotId!);
+      const snapshot = await io.readOwnedSnapshot(owned, operation.snapshotId);
       return snapshot.kind === 'present' ? classify(operation, snapshot.value) : snapshot.kind === 'absent'
         ? { ...nativeFailureResult({ ...snapshot, kind: 'unknown', code: 'vercel_snapshot_deleted' }), kind: 'failed', nativeOperationRef: reference(operation) }
         : unknown(operation, snapshot);
@@ -138,12 +139,12 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
       if (!owned) {
         const leftovers = await io.snapshots({ ...operation.acquisition, createdAt: 0 });
         if (leftovers.kind !== 'present') return unknown(operation, leftovers);
-        return base.kind === 'absent' && leftovers.ids.length === 0
+        return base.kind === 'absent' && leftovers.snapshots.length === 0
           ? { kind: 'confirmed' } : unknown(operation, 'vercel_cleanup_unqualified');
       }
       const snapshots = await io.snapshots(owned);
       if (snapshots.kind !== 'present') return unknown(operation, snapshots);
-      const qualified = new Set(snapshots.ids);
+      const qualified = new Set(snapshots.snapshots.map(snapshot => snapshot.id));
       const ids = [...new Set([...qualified, ...(operation.snapshotId ? [operation.snapshotId] : [])])];
       // These are operation-owned manual snapshots. Ordinary Machine deletion
       // retains its existing shared-source/orphan policy at native.destroy.

@@ -160,6 +160,26 @@ describe('Railway preparation through public Actions', () => {
     } finally { await kit.dispose(); vendor.cleanup(); }
   });
 
+  it('finishes after an exact terminal guest deletion even when another read would fail', async () => {
+    const vendor = railwayVendor();
+    let deleted = false;
+    let readsAfterDelete = 0;
+    const kit = await kitFor(async (url, init) => {
+      const body = String(init?.body);
+      if (body.includes('sandboxDestroy(')) deleted = true;
+      if (deleted && body.includes('sandbox(')) {
+        readsAfterDelete++;
+        return new Response(null, { status: 503 });
+      }
+      return vendor.request(url, init);
+    });
+    try {
+      expect(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' })).toMatchObject({ kind: 'ready' });
+      expect(vendor.present).toBe(false);
+      expect(readsAfterDelete).toBe(0);
+    } finally { await kit.dispose(); vendor.cleanup(); }
+  });
+
   it('waits on the host cadence for native readiness and build guest deletion before returning ready', async () => {
     const vendor = railwayVendor(); vendor.setStatus('CREATING'); vendor.deferGuestDelete(true);
     let waits = 0;

@@ -632,7 +632,7 @@ describe('Fly exact native resource adapter', () => {
       { body: { total_apps: 1, apps: [{ id: 'native-app-id', name: 'existing-app', machine_count: 1, volume_count: 1 }] } },
       { body: [{ id: resource.volume.id, state: 'created', region: 'ord', size_gb: 1, attached_machine_id: null }] },
     ]);
-    expect(await adapter.options({ organizationSlug: 'exact-org', appName: 'existing-app' })).toMatchObject({ kind: 'available', regions: [{ code: 'ord' }], sizes: [{ name: 'shared-cpu-1x' }], apps: [{ name: 'existing-app' }], volumes: [{ id: resource.volume.id }], prices: [] });
+    expect(await adapter.options({ organizationSlug: 'exact-org', appName: 'existing-app', includeVolumes: true })).toMatchObject({ kind: 'available', regions: [{ code: 'ord' }], sizes: [{ name: 'shared-cpu-1x' }], apps: [{ name: 'existing-app' }], volumes: [{ id: resource.volume.id }], prices: [] });
     expect(calls.map(call => call.init?.method)).toEqual(['POST', 'GET', 'GET']);
     expect(calls[0].url).toBe('https://api.fly.io/graphql');
     expect(calls[1].url).toBe('https://api.machines.dev/v1/apps?org_slug=exact-org');
@@ -648,7 +648,7 @@ describe('Fly exact native resource adapter', () => {
   });
 
   it('retains a paid created volume identity independently of malformed native readiness', async () => {
-    const { adapter } = http([{ body: platform }, { body: scopedApps }, { body: [] }, { body: { id: 'paid-volume', state: null, region: 'ord' } }]);
+    const { adapter } = http([{ body: platform }, { body: scopedApps }, { body: { id: 'paid-volume', state: null, region: 'ord' } }]);
     expect(await adapter.acquire({ launch: { ...launch, volume: { kind: 'create', sizeGb: 1 } }, requestId: 'managed-request', boot })).toMatchObject({ kind: 'unknown', operation: { volume: { id: 'paid-volume', ownership: 'created' } } });
   });
 });

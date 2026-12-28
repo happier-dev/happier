@@ -408,6 +408,24 @@ describe('public fly machine provisioner', () => {
       .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-offered' } } });
     expect(runtime.requests.some(request => request.url.endsWith('/machines') && request.method === 'POST')).toBe(true);
   });
+  it('offers and creates a fresh disk without loading existing Fly volume inventory', async () => {
+    const choice = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    const runtime = await activated(request => request.url.endsWith('/volumes')
+      ? { id: 'vol-new', region: 'ams', state: 'created', attached_machine_id: null }
+      : { id: 'machine-new' }, request => request.method === 'GET' && request.url.endsWith('/volumes') ? 503 : 200);
+    expect(projectOptions(await runtime.handlers.get('options')!(choice, runtime.context))).toMatchObject({ kind: 'ready', launch: choice });
+    expect(await runtime.handlers.get('acquire')!({ launch: choice, managedId: 'new-disk' }, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { machineId: 'machine-new' } } });
+    expect(runtime.requests.filter(request => request.method === 'GET' && request.url.endsWith('/volumes'))).toHaveLength(0);
+    expect(runtime.requests.filter(request => request.method === 'POST' && request.url.endsWith('/volumes'))).toHaveLength(1);
+  });
+  it('still refuses an attached Fly volume that already belongs to a Machine', async () => {
+    const runtime = await activated(request => request.url.endsWith('/volumes')
+      ? [{ id: 'vol-1', region: 'ams', state: 'created', attached_machine_id: 'busy-machine' }] : {});
+    expect(await runtime.handlers.get('acquire')!({ launch, managedId: 'attach-busy' }, runtime.context)).toMatchObject({ kind: 'rejected' });
+    expect(runtime.requests.filter(request => request.method === 'GET' && request.url.endsWith('/volumes'))).toHaveLength(1);
+    expect(runtime.requests.some(request => request.method === 'POST' && request.url.endsWith('/machines'))).toBe(false);
+  });
   it('creates the offered Amsterdam shared 1 CPU, 256 MB launch with a new 1 GB disk', async () => {
     const choice = { app: { name: 'managed', ownership: 'created', organizationSlug: 'selected-org' }, region: 'ams',
       guest: { cpuKind: 'shared', cpus: 1, memoryMb: 256 }, volume: { kind: 'create', sizeGb: 1 } };
