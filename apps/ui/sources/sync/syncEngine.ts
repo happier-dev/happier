@@ -663,7 +663,6 @@ import {
 } from './domains/automations/automationRunDetailInspection';
 import {
     createPluginEventAutomationPrivateDetailReader,
-    readHealthCheckMonitorPlacementEditSeed,
     type HealthCheckMonitorPlacementEditSeed,
     type PluginEventAutomationEditSeed,
     type PluginEventAutomationStoredContentAccess,
@@ -11064,7 +11063,7 @@ class Sync {
         signal?: AbortSignal,
     ): Promise<HealthCheckMonitorPlacementEditSeed | null> {
         const seeds = await this.readAutomationPluginEventSeeds(
-            [{ automationId, triggerId }], (definition, id, account) => readHealthCheckMonitorPlacementEditSeed(definition, id, account), signal,
+            [{ automationId, triggerId }], (definition, id, reader) => reader.readPlacementSeed(definition, id), signal,
         );
         return seeds?.[0] ?? null;
     }
@@ -11080,10 +11079,7 @@ class Sync {
     }> | null> {
         const seeds = await this.readAutomationPluginEventSeeds(
             [{ automationId, triggerId }],
-            async (definition, id, account, reader) => ({
-                editSeed: await reader.readEditSeed(definition, id),
-                placementSeed: readHealthCheckMonitorPlacementEditSeed(definition, id, account),
-            }),
+            (definition, id, reader) => reader.readEditAndPlacementSeed(definition, id),
             signal,
         );
         return seeds?.[0] ?? null;
@@ -11095,13 +11091,13 @@ class Sync {
         signal?: AbortSignal,
         options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
     ): Promise<readonly PluginEventAutomationEditSeed[] | null> {
-        return this.readAutomationPluginEventSeeds(candidates, (definition, id, _account, reader) => reader.readEditSeed(definition, id),
+        return this.readAutomationPluginEventSeeds(candidates, (definition, id, reader) => reader.readEditSeed(definition, id),
             signal, options);
     }
 
     private async readAutomationPluginEventSeeds<T>(
         candidates: readonly Readonly<{ automationId: string; triggerId: string; triggerRevision?: number }>[],
-        readSeed: (definition: AutomationDefinition, triggerId: string, access: PluginEventAutomationStoredContentAccess,
+        readSeed: (definition: AutomationDefinition, triggerId: string,
             reader: ReturnType<typeof createPluginEventAutomationPrivateDetailReader>) => T | null | Promise<T | null>,
         signal?: AbortSignal,
         options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
@@ -11167,7 +11163,7 @@ class Sync {
             try {
                 const seeds: T[] = [];
                 for (const { definition, triggerId } of reads) {
-                    const seed = await readSeed(definition, triggerId, account, reader);
+                    const seed = await readSeed(definition, triggerId, reader);
                     assertCanDisclose();
                     if (!seed) return null;
                     seeds.push(seed);
