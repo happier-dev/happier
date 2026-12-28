@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isWebMobileLikeHost } from '@/utils/platform/webMobileHeuristics';
+import { isWebMobileHost } from '@/utils/platform/webMobileHeuristics';
 
 import { resolveWebVisualViewportKeyboardInset } from './resolveWebVisualViewportKeyboardInset';
 
@@ -28,10 +28,7 @@ function readWebKeyboardHeight(): number {
         visualViewportHeight: visualViewport.height,
         visualViewportOffsetTop: visualViewport.offsetTop,
         isEditableElementFocused: isEditableElementFocused(document.activeElement),
-        isMobileLikeHost: isWebMobileLikeHost({
-            width: visualViewport.width,
-            height: visualViewport.height,
-        }),
+        isMobileLikeHost: isWebMobileHost(),
     });
 }
 
