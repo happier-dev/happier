@@ -22,6 +22,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { TEAM_IDENTITY_CONNECTION_SETTINGS as TEAM_CONNECTION_SETTINGS, HOME_IDENTITY_CONNECTION_SETTINGS, TEAM_AUTHENTICATION_SETTINGS } from './teamAuthenticationSettings';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { identityAdministrationFailure, identityAdministrationFailureMessage, identityAdministrationFailureRecoveryLabel } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -218,8 +219,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         setSettingsDirty(true);
         setOrganizationLogin(value);
     }, []);
-    const reloadConnectionSettings = React.useCallback(() => {
-        if (!connection) return;
+    const adoptConnectionSettings = React.useCallback((connection: IdentityConnectionV1) => {
         setSettingsOrigin({ resourceId: connection.id, revision: connection.revision });
         setSettingsDirty(false);
         setSettingsConflict(false);
@@ -233,7 +233,21 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
         } else if (connection.settings.kind === 'github_app_identity') {
             setOrganizationLogin(connection.settings.organizationLogin);
         }
-    }, [connection]);
+    }, []);
+    const reloadConnectionSettings = React.useCallback(() => {
+        if (connection) adoptConnectionSettings(connection);
+    }, [adoptConnectionSettings, connection]);
+    const acknowledgeConnectionSettings = useEventCallback((saved: IdentityConnectionV1, submitted: OidcConnectionSettingsDraft | string) => {
+        if (saved.id !== props.connectionId) return;
+        const current = typeof submitted === 'string' ? organizationLogin : oidcSettings;
+        if (current === submitted) {
+            adoptConnectionSettings(saved);
+        } else {
+            // The Home saved this revision while the editor moved on to the next draft.
+            setSettingsOrigin({ resourceId: saved.id, revision: saved.revision });
+            setSettingsConflict(false);
+        }
+    });
     React.useEffect(() => {
         if (!connection) return;
         const next = { resourceId: connection.id, revision: connection.revision };
@@ -430,11 +444,11 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                 ? { v: 1 as const, kind: 'github_app_identity' as const, organizationLogin: organizationLogin.trim() }
                 : null;
         if (!settings) { reportActionFailure('invalid_parameters'); return; }
+        const submitted = settings.kind === 'oidc' ? oidcSettings : organizationLogin;
         setPending('settings'); setActionFailure(null);
         try {
-            const applySettingsSuccess = () => {
-                setSettingsDirty(false);
-                setSettingsConflict(false);
+            const applySettingsSuccess = (value: TeamIdentityActionOutput<'teams.identity.connections.settings.update'>) => {
+                acknowledgeConnectionSettings(value.connection, submitted);
                 refresh();
             };
             const result = await client.execute('teams.identity.connections.settings.update', {
@@ -455,7 +469,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                     refresh();
                 }
             }
-            else applySettingsSuccess();
+            else applySettingsSuccess(result.value);
         } finally { setPending(null); }
     };
 
