@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "El teu refinament · versió {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "Ha vist una imatge d’aquesta ronda, però només l’estructura del millor disseny anterior.",
   "plugins.design.ui.bestRenderedDraftStructure": "Ha vist una imatge del millor disseny anterior a aquesta ronda, però només l’estructura d’aquesta ronda.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "Aquesta versió ja no és a l’Historial. Continua millorant a partir d’una ronda més recent.",
   "plugins.design.ui.structureOnly": "només l’estructura",
   "plugins.design.ui.1Note": "1 nota",
   "plugins.design.ui.notes": "{count} notes",

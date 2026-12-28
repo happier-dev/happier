@@ -125,10 +125,14 @@ export const designImprovedRevisionKey = (improve: ImproveInput, revision: Artif
 
 const roundTitle = (round: number) => (round === 0 ? say('plugins.design.ui.asDrawn', 'As drawn') : say('plugins.design.ui.round', 'Round {round}', { round }));
 
+export type DesignImprovementPreviewFailure =
+    | Readonly<{ kind: 'history-unavailable'; showDraft: boolean }>
+    | Readonly<{ kind: 'retryable'; message: string }>;
+
 /** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
 export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
     words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
-    previewFailure?: string): DesignPanelVariant {
+    previewFailure?: DesignImprovementPreviewFailure): DesignPanelVariant {
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
     const published = round.status === 'saved' ? view.published.get(designImprovedRevisionKey(view.improve, round.revision)) ?? [] : [];
@@ -146,7 +150,11 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         }
         case 'rejected':
         case 'saved':
-            if (previewFailure !== undefined) return { ...base, ...review, status: 'unopenable', error: previewFailure };
+            if (previewFailure?.kind === 'history-unavailable') {
+                return { ...base, ...review, status: 'history-unavailable',
+                    ...(round.status === 'rejected' && previewFailure.showDraft ? { work: round.draft } : {}) };
+            }
+            if (previewFailure?.kind === 'retryable') return { ...base, ...review, status: 'unopenable', error: previewFailure.message };
             return preview ? { ...base, ...review, ...preview, status: 'ready', ...(refinement ? { refinement } : {}) }
                 : { ...base, ...review, status: 'queued' };
     }

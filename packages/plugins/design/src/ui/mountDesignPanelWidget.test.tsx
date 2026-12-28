@@ -4,7 +4,7 @@ import { PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY } from '../../.
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
-    DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DesignPanelCandidateSchema,
+    DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, DesignPanelCandidateSchema,
     designPanelImproveEvaluationProjection,
 } from '../workflows/designPanelResults.js';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema, type SessionInputHandoffResultV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -704,6 +704,70 @@ describe('mounted Design panel result', () => {
         expect(readInvocations).toHaveBeenCalledTimes(2);
         expect(execute.mock.calls.filter(([id]) => id === WORKFLOW_RUN_GET_ACTION_ID_V1)).toHaveLength(1);
         expect(execute.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toBe(false);
+    });
+
+    it('shows evicted Keep improving rounds without retrying and still lets a transient read retry', async () => {
+        const { revision, ...ref } = centered;
+        const draft = createPricingHeroResult();
+        const latest = { headerVersion: 3, bodyVersion: 3 };
+        const raw = 'The exact Artifact revision is unavailable.';
+        const expired = new PluginError({ code: 'artifact_revision_unavailable', message: raw });
+        const read = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']>()
+            .mockImplementation(async pinned => {
+                if (pinned.revision.bodyVersion === revision.bodyVersion) throw expired;
+                if (read.mock.calls.filter(([request]) => request.revision.bodyVersion === latest.bodyVersion).length === 1) {
+                    throw new PluginError({ code: 'content_unavailable', message: raw });
+                }
+                return { artifactId: ref.artifactId, revision: latest, work: draft, title: 'Saved pricing' };
+            });
+        const details = [
+            { blockId: DESIGN_PANEL_PREPARE_DRAFT_ID, iteration: 0, result: { draft } },
+            { blockId: DESIGN_PANEL_KEEP_BEST_ID, iteration: 0, result: {
+                better: false, decision: 'continue', reason: 'Keep the earlier hierarchy.',
+                notes: [{ text: 'Keep the smaller heading.' }], basis: 'structure', best: { revision },
+            } },
+            { blockId: DESIGN_PANEL_KEEP_BEST_ID, iteration: 1, result: {
+                better: true, decision: 'done', reason: 'This round works.',
+                notes: [], basis: 'rendered', best: { revision: latest },
+            } },
+        ];
+        const history = WorkflowInvocationListResultV1Schema.parse({
+            invocations: [], parentRevision: 1,
+            invocationDetails: details.map(({ blockId, iteration, result }, index) => {
+                const id = `finished-${index}`;
+                return { index: { id, runId, sequence: String(index + 1), parentRecordId: null,
+                    memberOrdinal: '0', attempt: '0', contentRevision: '1', lifecycle: 'completed', createdAt: at, updatedAt: at },
+                    parentRevision: 1,
+                    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: id,
+                        invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: DESIGN_PANEL_IMPROVE_LOOP_ID, index: iteration }] },
+                        result },
+                };
+            }),
+        });
+        const panel = await fixture(async () => get({ finished: true, inputs: { improve: { ref, revision, frameId: 'f1', rounds: 2 } } }),
+            launchInput, read, undefined, { readInvocations: async () => history, onRefine: vi.fn() });
+        const tab = (index: number) => panel.element.querySelectorAll<HTMLButtonElement>('[role=tab]')[index]!;
+        const text = () => panel.element.textContent ?? '';
+        const recovery = 'This version is no longer in History. Keep improving from a newer round.';
+        const checkExpired = () => {
+            expect(text().split(recovery)).toHaveLength(2);
+            expect(text()).not.toContain(raw);
+            expect(text()).not.toContain('was saved but couldn’t be opened');
+            expect([...panel.element.querySelectorAll('button')].some(button => /^Open .+ again$/u.test(button.textContent?.trim() ?? ''))).toBe(false);
+            expect(panel.button('Implement').disabled).toBe(true);
+            expect(panel.button('Refine').disabled).toBe(true);
+        };
+        checkExpired();
+        await act(async () => tab(1).click());
+        checkExpired();
+        expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
+        expect(text()).toContain('Keep the earlier hierarchy.');
+        expect(text()).toContain('Keep the smaller heading.');
+        await act(async () => tab(2).click());
+        expect(text()).toContain(raw);
+        expect(text()).not.toContain(recovery);
+        await act(async () => panel.button('Open Round 2 again').click());
+        expect(panel.button('Implement').disabled).toBe(false);
     });
 
     it('shows that Keep improving stopped when its final history needs another read', async () => {

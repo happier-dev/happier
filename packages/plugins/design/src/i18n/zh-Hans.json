@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "你的优化 · 版本 {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "模型看到了本轮的图像，但只看到了本轮之前最佳设计的结构。",
   "plugins.design.ui.bestRenderedDraftStructure": "模型看到了本轮之前最佳设计的图像，但只看到了本轮的结构。",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "此版本已不在历史记录中。请从较新的轮次继续改进。",
   "plugins.design.ui.structureOnly": "仅结构",
   "plugins.design.ui.1Note": "1 条备注",
   "plugins.design.ui.notes": "{count} 条备注",

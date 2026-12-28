@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "Your refinement · version {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "It saw this round as a picture, but only the structure of the best design before it.",
   "plugins.design.ui.bestRenderedDraftStructure": "It saw the best design before this round as a picture, but only the structure of this round.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "This version is no longer in History. Keep improving from a newer round.",
   "plugins.design.ui.structureOnly": "structure only",
   "plugins.design.ui.1Note": "1 note",
   "plugins.design.ui.notes": "{count} notes",

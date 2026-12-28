@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "Ваша доработка · версия {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "Модель увидела изображение этого раунда, а у лучшего дизайна до этого раунда — только структуру.",
   "plugins.design.ui.bestRenderedDraftStructure": "Модель увидела изображение лучшего дизайна до этого раунда, а у этого раунда — только структуру.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "Этой версии больше нет в истории. Продолжите улучшение с более нового раунда.",
   "plugins.design.ui.structureOnly": "только структура",
   "plugins.design.ui.1Note": "1 заметка",
   "plugins.design.ui.notes": "Заметки: {count}",

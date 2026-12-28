@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "Ton affinage · version {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "Le modèle a vu ce tour en image, mais seulement la structure du meilleur design qui le précédait.",
   "plugins.design.ui.bestRenderedDraftStructure": "Le modèle a vu en image le meilleur design avant ce tour, mais seulement la structure de ce tour.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "Cette version n’est plus dans l’historique. Continue d’améliorer le design à partir d’un tour plus récent.",
   "plugins.design.ui.structureOnly": "structure uniquement",
   "plugins.design.ui.1Note": "1 note",
   "plugins.design.ui.notes": "{count} notes",

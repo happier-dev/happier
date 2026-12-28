@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "Deine Verfeinerung · Version {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "Das Modell hat diese Runde als Bild gesehen, vom besten Design vor dieser Runde aber nur die Struktur.",
   "plugins.design.ui.bestRenderedDraftStructure": "Das Modell hat das beste Design vor dieser Runde als Bild gesehen, von dieser Runde aber nur die Struktur.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "Diese Version ist nicht mehr im Verlauf. Verbessere das Design ausgehend von einer neueren Runde weiter.",
   "plugins.design.ui.structureOnly": "nur Struktur",
   "plugins.design.ui.1Note": "1 Notiz",
   "plugins.design.ui.notes": "{count} Notizen",

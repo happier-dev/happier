@@ -54,7 +54,7 @@ export type DesignPanelVariant = Readonly<{
   frameId?: string;
   selectionPin?: DesignMixPinned;
   /** `queued` hasn't started; `unopenable` was saved, but its exact revision couldn't be read. */
-  status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable';
+  status: 'queued' | 'building' | 'ready' | 'failed' | 'unopenable' | 'history-unavailable';
   /** Drawn, and saving it waits for the person's approval. */
   awaitingApproval?: boolean;
   /** Why a variant failed or couldn't be opened, as its owner said it. */
@@ -747,6 +747,11 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     // A first round has nothing to tell apart: the round reference appears from round 2 on.
     const round = props.round && props.round.number > 1 ? props.round : undefined;
     const ready = focus.status === 'ready';
+    const historyUnavailable = focus.status === 'history-unavailable';
+    const showPreview = Boolean(focus.frameId && focusWork && (ready || (historyUnavailable && focus.work)));
+    const historyNotice = historyUnavailable && !mix
+      ? say('plugins.design.ui.thisVersionIsNoLongerInHistory', 'This version is no longer in History. Keep improving from a newer round.')
+      : null;
     const parts = props.mixParts ?? [];
     const refinement = focus.refinement;
     // A phone shows the whole design at its own shape, before and after it is drawn, instead of a tall box half empty.
@@ -811,10 +816,11 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         ? <p className="t" id={`${baseId}-why`}>{own ? <b className="own">{own}</b> : null}{focus.hypothesis}</p> : null;
     }
 
-    const review = mix || selecting ? undefined : focus.review;
+    const review = mix || (selecting && !historyUnavailable) ? undefined : focus.review;
     const notes = review ? designReviewNotes(review, focusWork, focus) : [];
     const shown = shownNote?.variantId === focus.id ? notes.find(({ note, part }) => part && note.id === shownNote.noteId)?.part : undefined;
-    const keepImproving = props.onKeepImproving && !rounds?.running ? () => props.onKeepImproving!(focus.id) : undefined;
+    const keepImproving = props.onKeepImproving && !rounds?.running && !historyUnavailable
+      ? () => props.onKeepImproving!(focus.id) : undefined;
     let reviewBlock: ReactNode = null;
     if (review) {
       const meta = [rounds ? inSentence(focus.title) : null, review.basis === 'structure' ? say('plugins.design.ui.structureOnly', 'structure only') : rounds ? null
@@ -1099,9 +1105,10 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               </button>
             )}
           </header>
-          {row || round ? (
+          {row || round || (showPreview && historyNotice) ? (
             <div className={`dpc-why${selecting?.refusal ? ' refusal' : ''}`}>
               {row}
+              {showPreview && historyNotice ? <p className="t" role="status">{historyNotice}</p> : null}
               {selecting?.onRemove && previousPicks.map(pick => (
                 <button key={designMixPartKey(pick)} type="button" className="dpc-link" onClick={() => selecting.onRemove?.(pick)}>
                   {say('plugins.design.ui.remove', 'Remove {part}', { part: pick.name })}
@@ -1147,7 +1154,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   </span>
                 ) : <span className="dpc-ribbon">{say('plugins.design.ui.previewNotSaved', 'Preview · not saved')}</span>}
               </>
-            ) : ready && focusWork && focus.frameId ? (
+            ) : showPreview && focusWork && focus.frameId ? (
               <div className={arrived ? 'dpc-arrive' : undefined} onAnimationEnd={() => waited.current.delete(focus.id)}>
                 <DesignFramePreview
                   work={focusWork}
@@ -1162,6 +1169,8 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   ring={shown ? { layerId: shown.layerId, label: shown.name } : undefined}
                 />
               </div>
+            ) : historyNotice ? (
+              <div className="dpc-state" role="status"><span>{historyNotice}</span></div>
             ) : (
               <VariantState variant={focus} onRetry={props.onRetry} onOpenAgain={props.onOpenAgain} keepFrom={keepFrom} />
             )}

@@ -348,6 +348,7 @@
   "plugins.design.ui.yourRefinementRevision": "Il tuo perfezionamento · versione {revision}",
   "plugins.design.ui.draftRenderedBestStructure": "Ha visto un’immagine di questo round, ma solo la struttura del miglior design precedente.",
   "plugins.design.ui.bestRenderedDraftStructure": "Ha visto un’immagine del miglior design prima di questo round, ma solo la struttura di questo round.",
+  "plugins.design.ui.thisVersionIsNoLongerInHistory": "Questa versione non è più nella cronologia. Continua a migliorare da un round più recente.",
   "plugins.design.ui.structureOnly": "solo struttura",
   "plugins.design.ui.1Note": "1 nota",
   "plugins.design.ui.notes": "{count} note",
