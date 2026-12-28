@@ -612,8 +612,14 @@ function useDocumentTabEntityBindings(source: DocumentTabEntityDragSource | unde
 export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabStripProps<T>) {
     // Keep theme-driven container styles live as well as each row's material.
     useUnistyles();
-    // Order is shared by bar projection and keyboard events, not a changing render prop on every row.
-    const tabIndexes = React.useMemo(() => new Map(props.tabs.map((tab, index) => [tab.key, index])), [props.tabs]);
+    const barTabs = React.useMemo(() => {
+        if (props.variant !== 'bar') return null;
+        const pinned = props.tabs.filter(tab => tab.isPinned);
+        const unpinned = props.tabs.filter(tab => !tab.isPinned);
+        return { pinned, unpinned, ordered: [...pinned, ...unpinned] };
+    }, [props.tabs, props.variant]);
+    const orderedTabs = barTabs?.ordered ?? props.tabs;
+    const tabIndexes = React.useMemo(() => new Map(orderedTabs.map((tab, index) => [tab.key, index])), [orderedTabs]);
     const bindings = useDocumentTabEntityBindings(props.entityDragDrop ?? props.entityDragSource, props.entityDragDrop);
     const refreshDropMeasurements = React.useCallback(() => {
         void props.entityDragDrop?.runtime.refreshMeasurements();
@@ -640,11 +646,11 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
         const currentIndex = tabIndexes.get(currentKey);
         if (currentIndex === undefined) return;
         const nextIndex = resolveHappierTabKeySelection({
-            tabs: props.tabs, key: event.key, currentIndex, rtl: I18nManager.isRTL,
+            tabs: orderedTabs, key: event.key, currentIndex, rtl: I18nManager.isRTL,
         });
         if (nextIndex === null) return;
         event.preventDefault();
-        const nextTab = props.tabs[nextIndex];
+        const nextTab = orderedTabs[nextIndex];
         if (!nextTab) return;
         props.onActivate(nextTab.key);
         if (nextIndex === currentIndex) return;
@@ -681,7 +687,8 @@ export function DocumentTabStrip<T extends DocumentTabItem>(props: DocumentTabSt
         };
     };
     if (props.variant === 'rail') return <DocumentRail strip={props} rowProps={rowProps} />;
-    if (props.variant === 'bar') return <DocumentBar strip={props} rowProps={rowProps} tabIndexes={tabIndexes} />;
+    if (barTabs) return <DocumentBar strip={props} rowProps={rowProps} tabIndexes={tabIndexes}
+        pinned={barTabs.pinned} unpinned={barTabs.unpinned} />;
     return (
         <ScrollView horizontal style={stylesheet.tabsScroll} contentContainerStyle={stylesheet.tabsContent}
             showsHorizontalScrollIndicator={false} accessibilityRole="tablist" role={Platform.OS === 'web' ? 'presentation' : undefined}
@@ -943,17 +950,17 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     strip: DocumentTabStripProps<T>;
     rowProps: (tab: T, index: number) => DocumentTabRowProps<T>;
     tabIndexes: ReadonlyMap<string, number>;
+    pinned: readonly T[];
+    unpinned: readonly T[];
 }>) {
     const styles = stylesheet;
-    const { strip } = props;
+    const { strip, pinned, unpinned } = props;
     const { theme } = useUnistyles();
     const { scrollRef, frames, viewport, reveal, readViewport, registerFrameNode } = useRevealedActiveTab(strip.activeTabKey);
     const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 2, edgeThreshold: 2 });
     const viewportHost = React.useRef<unknown>(null);
     const viewportBounds = React.useRef<WindowBounds | null>(null);
     const heightPx = strip.barTabHeightPx ?? B.tabHeightPx;
-    const pinned = strip.tabs.filter(tab => tab.isPinned);
-    const unpinned = strip.tabs.filter(tab => !tab.isPinned);
     const refresh = strip.entityDragDrop?.runtime;
     // A strip that scrolls holds every tab at its minimum width, so a tab's place along it is its index:
     // only the tabs near the viewport mount, and one spacer stands for each run left out.
