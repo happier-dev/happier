@@ -135,7 +135,9 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                     setIsDirty(dirty);
                     liveDraftRef.current = { server: rebased.server };
                     setDraftServer(current => sameStrictJsonValue(current, rebased.server) ? current : rebased.server);
-                    setConfigurationConflict(null);
+                    // A later change elsewhere refreshes an open review; it doesn't answer it.
+                    setConfigurationConflict(current => current?.phase === 'reviewing' && !acknowledged
+                        ? { ...current, currentServer: existingServer } : null);
                     return;
                 }
             }
@@ -209,8 +211,9 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         router.replace(MCP_COLLECTION_ROUTE);
     }, [router]);
 
-    const commitDraft = React.useCallback(async (): Promise<boolean> => {
-        if (configurationConflict && (configurationConflict.phase === 'detected' || !configurationConflict.currentServer)) return false;
+    const commitDraft = React.useCallback(async (keepMine = false): Promise<boolean> => {
+        // An open conflict is answered only by Keep mine after Review; leaving a field doesn't answer it.
+        if (configurationConflict && !(keepMine && configurationConflict.phase === 'reviewing' && configurationConflict.currentServer)) return false;
         const submittedFields = { ...dirtyFields.current };
         if (!writableMcpSettings) {
             Modal.alert(t('common.error'), t('settings.mcpServersValidationFailed'));
@@ -235,10 +238,10 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 }
             }
             if (!areAccountSettingsScopesEqual(base.scope, liveScopeRef.current)) return false;
+            setConfigurationConflict(null);
             const acknowledged = draftBaseRef.current?.server ?? submittedDraft;
             if (!sameServerFields(liveDraftRef.current.server, acknowledged)) return false;
             dirtyFields.current = { server: false };
-            setConfigurationConflict(null);
             setIsDirty(false);
             return true;
         } catch (error) {
@@ -289,7 +292,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
 
     // Review's two answers: keep the open version (saved over the reviewed current one) or take what is
     // saved now. A server removed elsewhere has nothing to take, so the open edit is dropped and the page closes.
-    const keepMyConfiguration = React.useCallback(() => { void commitDraft(); }, [commitDraft]);
+    const keepMyConfiguration = React.useCallback(() => { void commitDraft(true); }, [commitDraft]);
     const useCurrentConfiguration = React.useCallback(() => {
         if (configurationConflict?.currentServer) {
             discardDraft();

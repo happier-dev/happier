@@ -3186,15 +3186,27 @@ describe('McpServerEditorScreen', () => {
     ).toBe('reviewing');
     // Review compares both versions; its explicit Keep mine choice accepts the reviewed version.
     expect(rowMutationRequests).toHaveLength(0);
+    // Neither a further change elsewhere nor leaving a field answers the open comparison.
+    catalogRevision = 6;
+    await act(async () => {
+      await refreshMcpServerCatalog(accountScope!);
+    });
+    await typeConfig(screen, 'mcp.server.editor.command', 'local-command-again');
+    await leaveConfig(screen, 'mcp.server.editor.command');
+    await flushHookEffects();
+    expect(rowMutationRequests).toHaveLength(0);
+    expect(
+      screen.findByType(McpServerDetailPage).props.configurationConflict?.phase,
+    ).toBe('reviewing');
     await screen.pressByTestIdAsync('mcp.server.conflict.keepMine');
     await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(1));
-    expect(rowMutationRequests[0]?.expectedRevision).toBe(5);
+    expect(rowMutationRequests[0]?.expectedRevision).toBe(6);
     expect(rowMutationRequests[0]?.content).toMatchObject({
       t: 'plain',
       v: {
         servers: [
           {
-            stdio: { command: 'local-command', args: ['remote-argument'] },
+            stdio: { command: 'local-command-again', args: ['remote-argument'] },
             env: { REGION: { t: 'literal', v: 'eu' } },
           },
         ],
