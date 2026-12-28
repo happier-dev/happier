@@ -17,6 +17,10 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import type { TeamSharedResourcesSummaryV1 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { createDiscussion } from '@/app/discussions/mutations';
@@ -47,15 +51,17 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
 
     afterAll(async () => { if (database) await database.close(); });
 
-    it('counts exact Team kinds from stored hints with a late Preset', async () => {
+    it('counts exact Team kinds with a case-distinct custom kind and a late Preset', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Shared kinds', memberships: { create: [
             { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
         ] } } });
-        const rows = Array.from({ length: 120 }, (_, index) => ({
+        const roles = Array.from({ length: 118 }, () => ROLE_ARTIFACT_KIND_V1);
+        const kinds = [...roles, ROLE_ARTIFACT_KIND_V1.toUpperCase(), LAUNCH_PROFILE_ARTIFACT_KIND_V1];
+        const rows = kinds.map((kind, index) => ({
             id: randomUUID(), accountId: owner.id,
-            kind: deriveArtifactStoredKindV1({ kind: index === 119 ? LAUNCH_PROFILE_ARTIFACT_KIND_V1 : ROLE_ARTIFACT_KIND_V1 }),
+            kind: deriveArtifactStoredKindV1({ kind }),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared item' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
@@ -67,7 +73,60 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
         })) });
         expect(await inReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, {
             actorAccountId: member.id, sharedWithTeamId: team.id,
-        }))).toMatchObject({ ok: true, counts: { otherArtifacts: 120 }, exactCounts: { roles: 119, presets: 1 } });
+        }))).toMatchObject({ ok: true, counts: { otherArtifacts: 120 }, exactCounts: { roles: 118, presets: 1 } });
+    });
+
+    it('keeps case-distinct shared Artifact kinds in their own Team lists and summary counts', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Case-distinct kinds', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+        ] } } });
+        const reviewId = randomUUID();
+        const customId = randomUUID();
+        const customKind = 'REVIEW.v1';
+        const reviewRound = { ordinal: 1, state: 'completed', startedAt: 10, finishedAt: 20, reviewerIds: [], runs: [] };
+        const headers = (id: string) => ({ 'x-test-user-id': id,
+            'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
+
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerTeamRoutes(app);
+        }, async app => {
+            const review = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                id: reviewId, kind: 'v1:other:review.v1',
+                header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [reviewRound] }) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                    state: 'completed', currentRoundOrdinal: 1, startedAt: 10, finishedAt: 20 },
+            } });
+            expect(review.statusCode, review.body).toBe(200);
+            const custom = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                id: customId, kind: 'v1:other:REVIEW.v1',
+                header: encodePlainArtifactStoredContent({ kind: customKind, title: 'Custom Artifact' }),
+                body: encodePlainArtifactStoredContent({ body: 'Custom content' }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } });
+            expect(custom.statusCode, custom.body).toBe(200);
+            for (const artifactId of [reviewId, customId]) {
+                const shared = await app.inject({ method: 'PUT', url: `/v1/artifacts/${artifactId}/access/grants`,
+                    headers: headers(owner.id), payload: { artifactId, principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' } });
+                expect(shared.statusCode, shared.body).toBe(200);
+                expect(shared.json()).toMatchObject({ changed: true });
+            }
+            for (const [bucket, artifactId] of [['reviews', reviewId], ['otherArtifacts', customId]] as const) {
+                const page = await app.inject({ method: 'GET', headers: headers(member.id),
+                    url: `/v1/artifacts?sharedWithTeamId=${team.id}&teamResourceKind=${bucket}&limit=2` });
+                expect(page.statusCode, page.body).toBe(200);
+                expect.soft(page.json<{ items: { id: string }[] }>().items.map(item => item.id), bucket).toEqual([artifactId]);
+            }
+            const summary = await app.inject({ method: 'POST', headers: headers(member.id),
+                url: homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), payload: { v: 1, teamId: team.id } });
+            expect(summary.statusCode, summary.body).toBe(200);
+            expect(summary.json<TeamSharedResourcesSummaryV1>().kinds.filter(row => row.kind === 'reviews' || row.kind === 'otherArtifacts'))
+                .toEqual([{ kind: 'reviews', status: 'available', count: 1 }, { kind: 'otherArtifacts', status: 'available', count: 1 }]);
+        });
     });
 
     it('applies ancestor grants across projections and withdraws them after a move or revocation', async () => {

@@ -173,11 +173,13 @@ async function sourceContextDocumentIdsSqlInTx(tx: Tx, input: TeamArtifactQuery)
 type TeamArtifactSql = ReturnType<typeof teamArtifactCandidatesSql>;
 
 function artifactTeamBucketSql(documentIds?: TeamArtifactSql): Readonly<Record<ArtifactTeamResourceKindV1, TeamArtifactSql>> {
-    const { sql: runtime, identifier: id } = storageSql();
+    const { sql: runtime, identifier: id, mysql } = storageSql();
     const sql = runtime.sql;
     const stored = getArtifactTeamResourceStoredKindsV1();
     const kind = sql`a.${id('kind')}`;
-    const inKinds = (kinds: readonly string[]) => sql`${kind} IN (${runtime.join([...kinds])})`;
+    const exact = mysql ? sql`CAST(${kind} AS BINARY)` : kind;
+    const literal = (value: string) => mysql ? sql`CAST(${value} AS BINARY)` : sql`${value}`;
+    const inKinds = (kinds: readonly string[]) => sql`${exact} IN (${runtime.join(kinds.map(literal))})`;
     const projectDocuments = documentIds
         ? sql`(${inKinds(stored.projectDocument)} AND EXISTS (
             SELECT 1 FROM (${documentIds}) AS source_documents WHERE source_documents.artifact_id = a.${id('id')}
@@ -251,6 +253,9 @@ export async function countTeamSharedArtifactsInTx(tx: Tx, input: TeamArtifactQu
     const { sql: runtime, identifier: id, mysql } = storageSql();
     const sql = runtime.sql;
     const buckets = artifactTeamBucketSql(documents.ids);
+    const kind = sql`a.${id('kind')}`;
+    // Split case-distinct MySQL groups while projecting the original string for the decoder.
+    const exactGroup = mysql ? sql`, CAST(${kind} AS BINARY)` : runtime.empty;
     const rows = await tx.$queryRaw<Array<{ bucket: ArtifactTeamResourceKindV1; storedKind: string | null; count: bigint | number | string }>>(sql`
         SELECT CASE
             WHEN ${buckets.projectDocuments} THEN 'projectDocuments'
@@ -258,12 +263,12 @@ export async function countTeamSharedArtifactsInTx(tx: Tx, input: TeamArtifactQu
             WHEN ${buckets.workflows} THEN 'workflows'
             WHEN ${buckets.reviews} THEN 'reviews'
             ELSE 'otherArtifacts'
-        END AS ${id('bucket')}, a.${id('kind')} AS ${id('storedKind')}, COUNT(*) AS ${id('count')}
+        END AS ${id('bucket')}, ${kind} AS ${id('storedKind')}, COUNT(*) AS ${id('count')}
         FROM ${id('Artifact')} a
         WHERE a.${id('deletedAt')} IS NULL
             AND ${runtime.raw(artifactOrdinarySqlPredicate(mysql))}
             AND a.${id('id')} IN (SELECT ${id('artifactId')} FROM (${teamArtifactCandidatesSql(input)}) candidates)
-        GROUP BY 1, 2
+        GROUP BY 1, 2${exactGroup}
     `);
     const counts = { projectDocuments: 0, prompts: 0, workflows: 0, reviews: 0, otherArtifacts: 0 };
     const exactCounts: Partial<Record<TeamExactArtifactResourceKindV1, number>> = {};
