@@ -1216,81 +1216,83 @@ describe('WebIframeEngine diagnostics wiring', () => {
 
     it('posts eval requests into the iframe and routes nonce-bound eval results back to diagnostics', async () => {
         const testWindow = installTestWindow();
-        const iframeSource = { postMessage: vi.fn() } as unknown as WindowProxy;
+        const postMessage = vi.fn<(message: string, origin: string) => void>();
+        const iframeSource = { postMessage } as unknown as WindowProxy;
         const onEvalResult = vi.fn();
         const onPropertiesResult = vi.fn();
         const onReleaseObjectGroupResult = vi.fn();
         const onElementPickerResult = vi.fn();
 
-        await renderScreen(
+        const diagnostics = {
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 6,
+            collectorId: 'collector_1',
+            nonce: 'nonce_1',
+            collectorVersion: '1.0.0',
+            sourceOrigin: 'https://preview.example.test',
+            webPostMessageTargetOrigin: 'https://app.example.test',
+            evalRequest: {
+                v: 1,
+                evalRequestId: 'eval_1',
+                viewId: 'view_1',
+                navigationGeneration: 6,
+                tier: 'injectedPage',
+                expression: '({ ok: true })',
+
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            getPropertiesRequest: {
+                v: 1,
+                propertyRequestId: 'props_1',
+                viewId: 'view_1',
+                navigationGeneration: 6,
+                tier: 'injectedPage',
+                objectId: 'obj_1',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            releaseObjectGroupRequest: {
+                v: 1,
+                releaseRequestId: 'release_1',
+                viewId: 'view_1',
+                navigationGeneration: 6,
+                tier: 'injectedPage',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            elementPickerRequest: {
+                v: 1,
+                pickerRequestId: 'picker_1',
+                viewId: 'view_1',
+                navigationGeneration: 6,
+                tier: 'injectedPage',
+                action: 'start',
+                diagnosticsInteractionEnabled: true,
+            },
+            onEvents: vi.fn(),
+            onEvalResult,
+            onPropertiesResult,
+            onReleaseObjectGroupResult,
+            onElementPickerResult,
+        } satisfies NonNullable<React.ComponentProps<typeof WebIframeEngine>['diagnostics']>;
+        const render = (bridge: NonNullable<React.ComponentProps<typeof WebIframeEngine>['diagnostics']>) => (
             <WebIframeEngine
                 title="Preview"
                 url="https://preview.example.test/app"
                 sandbox="allow-scripts"
                 testID="browser-web-frame"
-                diagnostics={{
-                    browserSessionId: 'browser_session_1',
-                    viewId: 'view_1',
-                    navigationGeneration: 6,
-                    collectorId: 'collector_1',
-                    nonce: 'nonce_1',
-                    collectorVersion: '1.0.0',
-                    sourceOrigin: 'https://preview.example.test',
-                    webPostMessageTargetOrigin: 'https://app.example.test',
-                    evalRequest: {
-                        v: 1,
-                        evalRequestId: 'eval_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 6,
-                        tier: 'injectedPage',
-                        expression: '({ ok: true })',
-
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    getPropertiesRequest: {
-                        v: 1,
-                        propertyRequestId: 'props_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 6,
-                        tier: 'injectedPage',
-                        objectId: 'obj_1',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    releaseObjectGroupRequest: {
-                        v: 1,
-                        releaseRequestId: 'release_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 6,
-                        tier: 'injectedPage',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    elementPickerRequest: {
-                        v: 1,
-                        pickerRequestId: 'picker_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 6,
-                        tier: 'injectedPage',
-                        action: 'start',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    onEvents: vi.fn(),
-                    onEvalResult,
-                    onPropertiesResult,
-                    onReleaseObjectGroupResult,
-                    onElementPickerResult,
-                }}
-            />,
-            {
-                createNodeMock: (element) => (
-                    (element as { type?: string }).type === 'iframe'
-                        ? { contentWindow: iframeSource }
-                        : null
-                ),
-            },
+                diagnostics={bridge}
+            />
         );
+        const screen = await renderScreen(render(diagnostics), {
+            createNodeMock: (element) => (
+                (element as { type?: string }).type === 'iframe'
+                    ? { contentWindow: iframeSource }
+                    : null
+            ),
+        });
 
         expect(iframeSource.postMessage).toHaveBeenCalledWith(
             expect.stringContaining('"kind":"browser.diagnostics.evalRequest"'),
@@ -1308,6 +1310,20 @@ describe('WebIframeEngine diagnostics wiring', () => {
             expect.stringContaining('"kind":"browser.diagnostics.elementPickerRequest"'),
             'https://preview.example.test',
         );
+
+        const sentEvalCommands = () => postMessage.mock.calls
+            .map(([command]) => command)
+            .filter(command => typeof command === 'string' && command.includes('"kind":"browser.diagnostics.evalRequest"'));
+        // The runtime republishes its bridge as other work queues but keeps the active eval.
+        await screen.update(render({ ...diagnostics }));
+        expect(sentEvalCommands()).toHaveLength(1);
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, action: 'cancel' } }));
+        expect(sentEvalCommands()).toHaveLength(2);
+        expect(sentEvalCommands().at(-1)).toContain('"evalRequestId":"eval_1"');
+        expect(sentEvalCommands().at(-1)).toContain('"action":"cancel"');
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, evalRequestId: 'eval_2', expression: '2 + 2' } }));
+        expect(sentEvalCommands()).toHaveLength(3);
+        expect(sentEvalCommands().at(-1)).toContain('"expression":"2 + 2"');
 
         dispatchMessage(testWindow, {
             data: JSON.stringify({

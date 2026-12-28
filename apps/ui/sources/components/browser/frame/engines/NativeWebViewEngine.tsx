@@ -113,6 +113,8 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         inlineDocument,
         onBlockedNavigation: props.onBlockedNavigation,
     }), [inlineDocument, props.onBlockedNavigation, props.originWhitelist]);
+    const diagnosticsRef = React.useRef(props.diagnostics);
+    diagnosticsRef.current = props.diagnostics;
     const diagnosticsEventSequenceRef = React.useRef(0);
 
     const nextNativeDiagnosticsEventId = React.useCallback((kind: string): string => {
@@ -380,9 +382,9 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
         diagnostics.onRejectedMessage?.(parsed.reasonCode);
     }, [bridgeDocument, props.automation, props.diagnostics, props.javaScriptEnabled, props.nativeMessageBridge]);
 
+    const evalRequest = props.diagnostics?.evalRequest;
     React.useEffect(() => {
-        const diagnostics = props.diagnostics;
-        const evalRequest = diagnostics?.evalRequest;
+        const diagnostics = diagnosticsRef.current;
         if (!diagnostics || !evalRequest || props.javaScriptEnabled === false) return;
 
         webViewRef.current?.injectJavaScript?.(buildInjectedBrowserDiagnosticsEvalCommandScript({
@@ -392,7 +394,14 @@ export const NativeWebViewEngine = React.memo(function NativeWebViewEngine(props
             version: diagnostics.collectorVersion,
             request: evalRequest,
         }));
-    }, [props.diagnostics, props.javaScriptEnabled]);
+    }, [
+        evalRequest,
+        props.diagnostics?.browserSessionId,
+        props.diagnostics?.collectorId,
+        props.diagnostics?.nonce,
+        props.diagnostics?.collectorVersion,
+        props.javaScriptEnabled,
+    ]);
 
     React.useEffect(() => {
         const diagnostics = props.diagnostics;

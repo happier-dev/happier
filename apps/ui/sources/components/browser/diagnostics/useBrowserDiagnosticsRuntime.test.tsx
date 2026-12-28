@@ -374,12 +374,11 @@ describe('useBrowserDiagnosticsRuntime', () => {
         const hook = await renderHook(({ currentView }: { currentView: BrowserControlViewState }) =>
             useBrowserDiagnosticsRuntime({ view: currentView, enabled: true }), { initialProps: { currentView: view } });
         await act(async () => hook.getCurrent()?.interaction?.onEnableInteraction?.());
-        await act(async () => {
-            hook.getCurrent()?.requestEval({ expression: 'first()' });
-            hook.getCurrent()?.requestEval({ expression: 'second()' });
-        });
+        await act(async () => { hook.getCurrent()?.requestEval({ expression: 'first()' }); });
         const firstBridge = hook.getCurrent()!.bridge!;
         expect(firstBridge.evalRequest?.expression).toBe('first()');
+        await act(async () => { hook.getCurrent()?.requestEval({ expression: 'second()' }); });
+        expect(hook.getCurrent()?.bridge?.evalRequest).toBe(firstBridge.evalRequest);
         const result = BrowserDiagnosticsEvalResultV1Schema.parse({ v: 1, evalRequestId: firstBridge.evalRequest!.evalRequestId,
             viewId: view.viewId, navigationGeneration: view.navigationGeneration, tier: 'injectedPage', audited: true,
             status: 'completed', result: { type: 'number', value: 1 } });
@@ -516,6 +515,18 @@ describe('useBrowserDiagnosticsRuntime', () => {
         await act(async () => hook.getCurrent()?.interaction?.onStartElementPicker?.());
         expect(admitted).toEqual(['browser.diagnostics.eval', 'browser.diagnostics.elementPicker.start']);
         expect(hook.getCurrent()?.bridge?.elementPickerRequest).toMatchObject({ action: 'start', viewId: 'view_1' });
+
+        await act(async () => hook.getCurrent()?.interaction?.onDisableInteraction?.());
+        expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
+        const cancel = hook.getCurrent()?.bridge?.elementPickerRequest;
+        expect(cancel).toMatchObject({ action: 'cancel', viewId: 'view_1' });
+        if (!cancel) throw new Error('Missing engine picker cancellation');
+        await act(async () => hook.getCurrent()?.bridge?.onElementPickerResult?.({
+            v: 1, pickerRequestId: cancel.pickerRequestId, viewId: cancel.viewId,
+            navigationGeneration: cancel.navigationGeneration, tier: 'injectedPage', audited: true, status: 'cancelled',
+        }));
+        expect(hook.getCurrent()?.bridge?.elementPickerRequest).toBeUndefined();
+        expect(hook.getCurrent()?.interaction?.state).toBe('disabled');
     });
     it('collects event updates without re-rendering the producer host after availability is established', async () => {
         stubCryptoRandomUuid();

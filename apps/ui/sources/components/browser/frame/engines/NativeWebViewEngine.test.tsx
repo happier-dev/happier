@@ -468,71 +468,87 @@ describe('NativeWebViewEngine', () => {
         const onReleaseObjectGroupResult = vi.fn();
         const onElementPickerResult = vi.fn();
 
-        await renderScreen(
+        const diagnostics = {
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 5,
+            collectorId: 'collector_1',
+            nonce: 'nonce_1',
+            collectorVersion: '1.0.0',
+            evalRequest: {
+                v: 1,
+                evalRequestId: 'eval_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                expression: '({ ok: true })',
+
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            getPropertiesRequest: {
+                v: 1,
+                propertyRequestId: 'props_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                objectId: 'obj_1',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            releaseObjectGroupRequest: {
+                v: 1,
+                releaseRequestId: 'release_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                objectGroupId: 'group_1',
+                diagnosticsInteractionEnabled: true,
+            },
+            elementPickerRequest: {
+                v: 1,
+                pickerRequestId: 'picker_1',
+                viewId: 'view_1',
+                navigationGeneration: 5,
+                tier: 'injectedPage',
+                action: 'start',
+                diagnosticsInteractionEnabled: true,
+            },
+            onEvents: vi.fn(),
+            onEvalResult,
+            onPropertiesResult,
+            onReleaseObjectGroupResult,
+            onElementPickerResult,
+        } satisfies NonNullable<React.ComponentProps<typeof NativeWebViewEngine>['diagnostics']>;
+        const render = (bridge: NonNullable<React.ComponentProps<typeof NativeWebViewEngine>['diagnostics']>) => (
             <NativeWebViewEngine
                 title="Preview"
                 url="https://preview.example.test/app"
                 testID="browser-native-frame"
                 originWhitelist={['https://preview.example.test']}
-                diagnostics={{
-                    browserSessionId: 'browser_session_1',
-                    viewId: 'view_1',
-                    navigationGeneration: 5,
-                    collectorId: 'collector_1',
-                    nonce: 'nonce_1',
-                    collectorVersion: '1.0.0',
-                    evalRequest: {
-                        v: 1,
-                        evalRequestId: 'eval_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        expression: '({ ok: true })',
-
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    getPropertiesRequest: {
-                        v: 1,
-                        propertyRequestId: 'props_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        objectId: 'obj_1',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    releaseObjectGroupRequest: {
-                        v: 1,
-                        releaseRequestId: 'release_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        objectGroupId: 'group_1',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    elementPickerRequest: {
-                        v: 1,
-                        pickerRequestId: 'picker_1',
-                        viewId: 'view_1',
-                        navigationGeneration: 5,
-                        tier: 'injectedPage',
-                        action: 'start',
-                        diagnosticsInteractionEnabled: true,
-                    },
-                    onEvents: vi.fn(),
-                    onEvalResult,
-                    onPropertiesResult,
-                    onReleaseObjectGroupResult,
-                    onElementPickerResult,
-                }}
-            />,
+                diagnostics={bridge}
+            />
         );
+        const screen = await renderScreen(render(diagnostics));
 
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.evaluate'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.getProperties'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.releaseObjectGroup'));
         expect(injectJavaScriptSpy).toHaveBeenCalledWith(expect.stringContaining('__happierBrowserDiagnostics.elementPicker'));
+
+        const sentEvalCommands = () => injectJavaScriptSpy.mock.calls
+            .map(([command]) => command)
+            .filter(command => typeof command === 'string' && command.includes('__happierBrowserDiagnostics.evaluate('));
+        // The runtime republishes its bridge as other work queues but keeps the active eval.
+        await screen.update(render({ ...diagnostics }));
+        expect(sentEvalCommands()).toHaveLength(1);
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, action: 'cancel' } }));
+        expect(sentEvalCommands()).toHaveLength(2);
+        expect(sentEvalCommands().at(-1)).toContain('"evalRequestId":"eval_1"');
+        expect(sentEvalCommands().at(-1)).toContain('"action":"cancel"');
+        await screen.update(render({ ...diagnostics, evalRequest: { ...diagnostics.evalRequest, evalRequestId: 'eval_2', expression: '2 + 2' } }));
+        expect(sentEvalCommands()).toHaveLength(3);
+        expect(sentEvalCommands().at(-1)).toContain('"expression":"2 + 2"');
 
         const onMessage = lastWebViewProps?.onMessage as (event: { nativeEvent: { data: string } }) => void;
         onMessage({

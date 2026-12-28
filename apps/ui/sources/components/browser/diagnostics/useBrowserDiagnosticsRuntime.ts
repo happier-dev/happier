@@ -373,8 +373,11 @@ export function useBrowserDiagnosticsRuntime(
         const current = currentRef.current;
         const view = current.input.view;
         const request = args.input as Record<string, unknown>;
+        // The Action executor has validated the distinct request shapes.
+        const isCleanup = typeof request.releaseRequestId === 'string'
+            || (typeof request.pickerRequestId === 'string' && request.action === 'cancel');
         if (!view || current.input.isCurrent?.() === false || !current.bridgeBase || !current.interactionSupported
-            || (current.interactionEnabled === false && args.actionId !== 'browser.diagnostics.releaseObjectGroup')
+            || (current.interactionEnabled === false && !isCleanup)
             || request.browserSessionId !== view.browserSessionId || request.viewId !== view.viewId
             || request.navigationGeneration !== view.navigationGeneration || request.tier !== 'injectedPage'
             || args.context.signal?.aborted) return unavailable;
@@ -414,7 +417,7 @@ export function useBrowserDiagnosticsRuntime(
                     break;
                 default: return unavailable;
         }
-        if (current.interactionEnabled === null && args.actionId !== 'browser.diagnostics.releaseObjectGroup') {
+        if (current.interactionEnabled === null && !isCleanup) {
             currentRef.current.interactionEnabled = true;
             setInteractionEnabled(true);
         }
@@ -738,10 +741,18 @@ export function useBrowserDiagnosticsRuntime(
             pickerState: pickerActive ? 'active' : 'idle',
             evalConsole,
             onDisableInteraction: () => {
-                // Release the live object group on the page, then clear local console/inspector state.
+                // Let an admitted picker cancellation finish on the page while interaction is closed.
                 const view = input.view;
                 currentRef.current.interactionEnabled = false;
-                for (const requestId of pendingResults.current.keys()) settleResult(requestId, unavailable);
+                let pickerCancellationPending = false;
+                for (const [requestId, pending] of pendingResults.current) {
+                    if (pending.request.elementPickerRequest?.action === 'cancel') {
+                        pickerCancellationPending = true;
+                    } else {
+                        settleResult(requestId, unavailable);
+                    }
+                }
+                if (pickerActive && !pickerCancellationPending) cancelElementPicker();
                 if (view) {
                     requestReleaseObjectGroup({ objectGroupId: defaultObjectGroupId(view) });
                 }

@@ -661,9 +661,9 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
         automationActionsKey,
     ]);
 
+    const evalRequest = props.diagnostics?.evalRequest;
     React.useEffect(() => {
-        const diagnostics = props.diagnostics;
-        const evalRequest = diagnostics?.evalRequest;
+        const diagnostics = diagnosticsRef.current;
         if (!diagnostics || !evalRequest) return;
 
         const sourceOrigin = normalizePostMessageOrigin(diagnostics.sourceOrigin);
@@ -683,7 +683,14 @@ function WebIframeGuest(props: WebIframeEngineProps): React.ReactElement {
             request: evalRequest,
         });
         targetWindow.postMessage(JSON.stringify(command), sourceOrigin);
-    }, [props.diagnostics]);
+    }, [
+        evalRequest,
+        props.diagnostics?.browserSessionId,
+        props.diagnostics?.collectorId,
+        props.diagnostics?.nonce,
+        props.diagnostics?.collectorVersion,
+        props.diagnostics?.sourceOrigin,
+    ]);
 
     React.useEffect(() => {
         const diagnostics = props.diagnostics;

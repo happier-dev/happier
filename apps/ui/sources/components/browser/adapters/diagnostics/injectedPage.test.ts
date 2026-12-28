@@ -269,7 +269,7 @@ function executeInjectedDiagnosticsScript(
         afterRun?: (context: Readonly<{
             window: FakeDiagnosticsWindow;
             postedMessages: readonly string[];
-            dispatchWindowEvent: (type: string) => void;
+            dispatchWindowEvent: (type: string, event?: unknown) => void;
             console: FakeDiagnosticsConsole;
         }>) => void;
         locationHref?: string;
@@ -370,8 +370,8 @@ function executeInjectedDiagnosticsScript(
     options.afterRun?.({
         window: fakeWindow,
         postedMessages,
-        dispatchWindowEvent: (type) => {
-            listeners.get(type)?.forEach((listener) => listener());
+        dispatchWindowEvent: (type, event) => {
+            listeners.get(type)?.forEach((listener) => listener(event));
         },
         console: fakeConsole,
     });
@@ -1892,6 +1892,35 @@ describe('injected browser diagnostics collector', () => {
             .flatMap(message => message?.elementPickerResult ? [message.elementPickerResult] : []);
         expect(results).toEqual([expect.objectContaining({ status: 'selected', selectorPath: 'button:nth-of-type(1)',
             accessibleName: 'Checkout', rect: { x: 10, y: 20, width: 80, height: 30 } })]);
+    });
+
+    it('returns the next page click to the document after cancelling an interactive picker', async () => {
+        const { buildInjectedBrowserDiagnosticsScript, parseInjectedBrowserDiagnosticsMessage } = await import('./injectedPage');
+        const collector = { collectorId: expectedCollector.collectorId, nonce: expectedCollector.nonce, version: '1.0.0' };
+        const target = {};
+        const preventDefault = vi.fn();
+        const stopPropagation = vi.fn();
+        const messages = executeInjectedDiagnosticsScript(buildInjectedBrowserDiagnosticsScript({ ...expectedCollector, version: collector.version }), {
+            afterRun: ({ window, dispatchWindowEvent }) => {
+                const diagnostics = window.__happierBrowserDiagnostics as { elementPicker: (message: unknown) => void };
+                const send = (action: 'start' | 'cancel') => diagnostics.elementPicker({
+                    v: 1, kind: 'browser.diagnostics.elementPickerRequest',
+                    browserSessionId: expectedCollector.browserSessionId, viewId: expectedCollector.viewId,
+                    navigationGeneration: expectedCollector.navigationGeneration, collector,
+                    request: { v: 1, pickerRequestId: action, viewId: expectedCollector.viewId,
+                        navigationGeneration: expectedCollector.navigationGeneration, tier: 'injectedPage', action,
+                        diagnosticsInteractionEnabled: true },
+                });
+                send('start');
+                send('cancel');
+                dispatchWindowEvent('click', { target, preventDefault, stopPropagation });
+            },
+        });
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(stopPropagation).not.toHaveBeenCalled();
+        const results = messages.map(message => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector))
+            .flatMap(message => message.ok && message.elementPickerResult ? [message.elementPickerResult] : []);
+        expect(results).toEqual([expect.objectContaining({ pickerRequestId: 'cancel', status: 'cancelled' })]);
     });
 
     it('builds element-picker command scripts and parses selected element results', async () => {
