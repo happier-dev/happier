@@ -24,13 +24,14 @@ function createDaemonService(overrides: Partial<HappierService> = {}): HappierSe
 }
 
 describe('buildBackgroundServiceRepairPlan', () => {
-    it('does not remove default-following services with missing Happier home metadata from another release channel', () => {
+    it.each(['default', null])('keeps a default with missing Home for manual follow-up (instance %s)', (instanceId) => {
         const plan = buildBackgroundServiceRepairPlan({
             currentReleaseChannel: 'preview',
             preferredMode: 'user',
             services: [
                 createDaemonService({
                     ring: 'stable',
+                    instanceId,
                     happierHomeDir: null,
                 }),
             ],

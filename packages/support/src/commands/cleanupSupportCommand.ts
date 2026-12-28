@@ -33,6 +33,7 @@ const WARNING_CODES_WITH_PATH_INSTALL_CLEANUP = new Set([
 type SupportCleanupExecutionResult = Readonly<{
     executedActions: readonly string[];
     manualActions: readonly SupportDelegatedAction[];
+    manualWarnings: readonly string[];
 }>;
 
 function resolveProcessUid(): number | null {
@@ -131,7 +132,7 @@ function buildDefaultServiceInstallManualAction(context: SupportMaintenanceConte
     };
 }
 
-function buildCleanupPreviewActions(context: SupportMaintenanceContext): readonly SupportDelegatedAction[] {
+function buildCleanupPreviewActions(context: SupportMaintenanceContext) {
     const actions: SupportDelegatedAction[] = [];
     const processUid = resolveProcessUid();
     let hasAddedRootManualAction = false;
@@ -181,7 +182,7 @@ function buildCleanupPreviewActions(context: SupportMaintenanceContext): readonl
         }
     }
     actions.push(...buildManualCleanupActions(context));
-    return actions;
+    return { actions, manualWarnings: plan?.manualWarnings ?? [] };
 }
 
 async function applyDirectCleanupActions(context: SupportMaintenanceContext): Promise<SupportCleanupExecutionResult> {
@@ -253,11 +254,13 @@ async function applyDirectCleanupActions(context: SupportMaintenanceContext): Pr
     return {
         executedActions,
         manualActions,
+        manualWarnings: plan?.manualWarnings ?? [],
     };
 }
 
 function renderCleanupPreview(
     actions: readonly SupportDelegatedAction[],
+    manualWarnings: readonly string[],
     context: SupportMaintenanceContext,
     presentation?: cliOutput.OutputPresentation,
 ): string {
@@ -280,6 +283,12 @@ function renderCleanupPreview(
     });
     if (actions.length > 0) {
         builder.line(`Re-run with ${renderCmd('--yes')} to apply.`);
+    }
+    if (manualWarnings.length > 0) {
+        builder.blank();
+        builder.section('Manual follow-up', (section) => {
+            section.bullets(manualWarnings);
+        });
     }
     return `${builder.render()}\n`;
 }
@@ -312,10 +321,13 @@ function renderCleanupApplied(
                 : ['No direct cleanup actions were applied.'],
         );
     });
-    if (result.manualActions.length > 0) {
+    if (result.manualActions.length > 0 || result.manualWarnings.length > 0) {
         builder.blank();
         builder.section('Manual follow-up', (section) => {
-            section.bullets(result.manualActions.map((action) => `${action.reason}: ${action.command}`));
+            section.bullets([
+                ...result.manualActions.map((action) => `${action.reason}: ${action.command}`),
+                ...result.manualWarnings,
+            ]);
         });
     }
     return `${builder.render()}\n`;
@@ -326,11 +338,16 @@ export async function runCleanupSupportCommand(
     deps: CleanupSupportCommandDeps = {},
 ): Promise<CleanupSupportCommandResult> {
     const context = await (deps.collectMaintenanceContext ?? collectSupportMaintenanceContext)();
-    const actions = buildCleanupPreviewActions(context);
+    const { actions, manualWarnings } = buildCleanupPreviewActions(context);
     if (!input.yes) {
         const output = input.json
-            ? `${JSON.stringify({ ok: true, executed: false, actions }, null, 2)}\n`
-            : renderCleanupPreview(actions, context, deps.presentation);
+            ? `${JSON.stringify({
+                ok: true,
+                executed: false,
+                actions,
+                ...(manualWarnings.length > 0 ? { manualWarnings } : {}),
+            }, null, 2)}\n`
+            : renderCleanupPreview(actions, manualWarnings, context, deps.presentation);
         return { output, executed: false };
     }
 
@@ -341,6 +358,7 @@ export async function runCleanupSupportCommand(
             executed: true,
             executedActions: result.executedActions,
             actions: result.manualActions,
+            ...(result.manualWarnings.length > 0 ? { manualWarnings: result.manualWarnings } : {}),
         }, null, 2)}\n`
         : renderCleanupApplied(result, context, deps.presentation);
     return { output, executed: true };

@@ -46,7 +46,7 @@ function toRepairableDaemonServices(services: readonly HappierService[]): Happie
         && (service.scope === 'user' || service.scope === 'system')
         && (service.platform === 'darwin' || service.platform === 'linux' || service.platform === 'win32')
         // Discovery leaves the logical instance ID unset for default-following services.
-        && ((service.targetMode === 'default-following' && Boolean(service.happierHomeDir)) || Boolean(service.instanceId?.trim()))
+        && (service.targetMode === 'default-following' || Boolean(service.instanceId?.trim()))
         && typeof service.definitionPath === 'string'
         && service.definitionPath.trim().length > 0
         && typeof service.targetMode === 'string'

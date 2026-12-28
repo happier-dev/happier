@@ -105,7 +105,7 @@ export async function runSupportCli(
       },
     );
     stdout.write(result.output);
-    return { exitCode: 0, stdout: result.output };
+    return { exitCode: result.ok ? 0 : 1, stdout: result.output };
   }
 
   const title = String(values.title ?? '').trim();
