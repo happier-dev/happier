@@ -82,6 +82,10 @@ import { PublicProfileWidgetArea, publicProfilePresetNames, usePublicProfileUsag
 import { usePublicProfileConsent } from './usePublicProfileConsent';
 import { publicProfileLinkLabel, publicProfilePageLabels, usePublicProfileUsageHost } from './publicProfilePresentation';
 import { openUsageRecapComposer } from '@/components/settings/usage/widgets/recap/UsageRecapComposer';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { useProfile } from '@/sync/domains/state/storage';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PublishRiseBand } from './publicProfilePublishRise';
 import { PublicProfileWidgetPreviewProvider, type PublicProfileWidgetPreview } from './PublicProfileWidgetSurface';
@@ -161,6 +165,8 @@ export function PublicProfileEditorScreen(): React.ReactElement {
 /** Private snapshot, consent and Look memory belong to the captured publishing Account. */
 function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnType<typeof useAccountSettingsScope> }>): React.ReactElement {
   const RecapCommandBridge = useCurrentUiContextCommandBridge();
+  const router = useRouter();
+  const profileUsername = useProfile((profile) => profile.username ?? null, ['username']);
   const execution = useMountedActionExecution(scope);
   const serverId = scope?.serverId ?? '';
   const { state, reload, acknowledge } = usePublicProfileOwnerRead(execution, scope);
@@ -571,6 +577,26 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
           reason={t('publicIdentity.profile.loadFailedBody')}
           action={{ label: t('publicIdentity.profile.retry'), onPress: reload }}
           replacesContent
+        />
+      </ItemList>
+    );
+  }
+  // A page has an address only with a username; without one there is nothing to prepare.
+  if (context && !(context.handle ?? profileUsername)) {
+    return (
+      <ItemList style={{ paddingTop: 0 }}>
+        <SettingsPageHeader title={t('publicIdentity.editor.title')} />
+        <EmptyState
+          testID="public-profile-editor-username-first"
+          layout="page"
+          scene="shipped"
+          title={t('publicIdentity.profile.invitationTitle')}
+          subtitle={t('publicIdentity.profile.usernameFirst')}
+          primaryAction={{
+            testID: 'public-profile-editor-choose-username',
+            label: t('publicIdentity.profile.chooseUsername'),
+            onPress: () => router.push(`${SETTINGS_ROUTES.account}?edit=username`),
+          }}
         />
       </ItemList>
     );
