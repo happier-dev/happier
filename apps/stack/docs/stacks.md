@@ -750,8 +750,9 @@ The browser selector compares current unreserved memory among those configured h
 Browser IPC identities are bounded independently of the displayed lane name, so long lane names fit the macOS and Linux Unix socket limits. Launch and cleanup use the same internal identity. If both fail, the launch error remains primary and retains the cleanup error as its cause.
 
 Host identity and memory observations are read-only and need neither dependency
-preparation nor workspace synchronization. Ordinary commands and browser startup
-retain their source-readiness checks.
+preparation nor workspace synchronization. Browser startup needs neither: it sends
+the few files that run the browser to the host itself. Ordinary commands retain
+their source-readiness checks.
 
 ## Edit a stack (interactive)
 

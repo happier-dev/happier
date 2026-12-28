@@ -12,7 +12,7 @@ import { buildStackFixtureEnv, withPatchedProcessEnv } from './testkit/core/env_
 import { spawnDetachedInlineNodeTestProcess } from './testkit/core/spawn_test_process.mjs';
 import { readStackInfoSnapshot, resolveStackComponentRuntime } from './stack/stack_info_snapshot.mjs';
 import { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } from './utils/expo/source_ui_status.cjs';
-import { resolveQaBrowserUrl } from './utils/dev_targets/qa_browser.mjs';
+import { resolveQaBrowserUrl } from './utils/dev_targets/qa_browser_session.mjs';
 import { resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
 import { createRuntimeSnapshotFixture } from './testkit/runtime_snapshot_testkit.mjs';
 import { beginPendingSourceStart, registerSourceRestartRunner } from './runtime/shared/pending_source_start.mjs';

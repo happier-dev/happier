@@ -10,7 +10,7 @@ import { projectStackDevTargetRetirement, retireStackDevTarget } from '../dev_ta
 import { prepareDevTargetOpenSsh, runDevTargetControlProcess } from '../dev_targets/sync_project.mjs';
 import { resolveDevTargetMutagenRuntime } from '../dev_targets/mutagen_runtime.mjs';
 import { loadControlledRuntimeConfig, resolveControlledRuntimeSyncConfig } from '../dev_targets/service_placement.mjs';
-import { stopStackQaBrowsers } from '../dev_targets/qa_browser.mjs';
+import { stopStackQaBrowsers } from '../dev_targets/qa_browser_session.mjs';
 import { normalizeStackRuntimeOwnerStartedAt } from './runtime_owner_incarnation.mjs';
 import { redactFailureDiagnostic, runCaptureResult } from '../proc/proc.mjs';
 import { listListenPidsWithStatus } from '../net/ports.mjs';
