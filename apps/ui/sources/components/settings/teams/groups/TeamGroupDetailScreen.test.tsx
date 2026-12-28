@@ -687,8 +687,9 @@ describe('TeamGroupDetailScreen', () => {
         );
     });
 
-    it('sends the Group its own history intent, not the Team horizon', async () => {
+    it.each([false, true])('continues Group history with approval set to %s', async (requiresApproval) => {
         const serverId = await addManagedHome();
+        if (requiresApproval) await harness.requireUiApproval(serverId, 'teams.groups.members.add');
         harness.answer(serverId, GROUP_GET_PATH, {
             body: teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, memberCount: 0 }),
         });
@@ -739,7 +740,7 @@ describe('TeamGroupDetailScreen', () => {
         });
         expect(groupRouterPush).toHaveBeenCalledWith(
             `/settings/teams/${encodeURIComponent(serverId)}/team-1/members/membership-grace`
-            + '?groupId=group-1&accountId=account-grace&prepareHistory=1',
+            + '?groupId=group-1&accountId=account-grace',
         );
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });

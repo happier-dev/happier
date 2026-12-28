@@ -1,11 +1,20 @@
 import * as React from 'react';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { act } from 'react-test-renderer';
+import tweetnacl from 'tweetnacl';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
+import { encodeBase64 } from '@/encryption/base64';
+import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { makeClassicalAccountResourceRecipient, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamIdentityConnectionV1Schema, TeamIdentityConnectionListResultV1Schema, type TeamIdentityConnectionV1 } from '@happier-dev/protocol/teams';
 
-import { collectRenderedTestIds, createDeferred, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamGroupFixture, teamInvitationRowFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createRootLayoutFeaturesResponse, collectRenderedTestIds, createDeferred, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamGroupFixture, teamGroupMemberFixture, teamInvitationRowFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
@@ -32,6 +41,13 @@ const createRouterModule = vi.hoisted(() => async () => (await import('@/dev/tes
 // ModalChromeHost already loads the App's destination router and link opener, so their boundaries are set before that import too.
 vi.mock('expo-router', createRouterModule);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(),
+        renderItemLimit: 20,
+    }).module;
+});
 
 installSettingsViewCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
@@ -172,7 +188,9 @@ beforeAll(async () => {
     await import('./identity/TeamAuthenticationSettingsScreen');
     await import('@/app/(app)/settings/teams/[serverId]/[teamId]/authentication/[connectionId]');
     await import('./groups/TeamGroupCreateScreen');
+    await import('./groups/TeamGroupDetailScreen');
     await import('./members/TeamMemberAddScreen');
+    await import('@/app/(app)/settings/teams/[serverId]/[teamId]/members/[membershipId]');
     await import('./invitations/TeamInvitationCreateScreen');
     await import('./TeamCreateScreen');
     await import('./TeamSettingsScreen');
@@ -395,6 +413,173 @@ describe('native-confirmed Group creation', () => {
     });
 });
 
+const memberHistoryPath = '/v2/teams/team-1/members/membership-grace/sessions/data-key/envelopes';
+const groupHistoryPath = '/v2/teams/team-1/groups/group-1/members/account-grace/sessions/data-key/envelopes';
+const groupMemberAddPath = '/v1/teams/groups/members/add';
+const historyMembership = teamMembershipFixture({
+    id: 'membership-grace', accountId: 'account-grace', historyAccess: 'all_existing',
+});
+
+async function addHistoryHome(approvalAction?: 'teams.members.add' | 'teams.groups.members.add') {
+    const managerKeys = tweetnacl.box.keyPair();
+    const publicKey = encodeBase64(managerKeys.publicKey, 'base64');
+    const serverId = await harness.addHome({
+        name: 'History Home', serverUrl: 'https://history-home.example', serverIdentityId: 'srv_history',
+        accountId: 'account-ada', teamsEnabled: true, accountEncryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests('account-ada'),
+            encryption: { publicKey, machineKey: encodeBase64(managerKeys.secretKey, 'base64') } },
+    });
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_history' } } });
+    expect(tryWriteServerEnabledBitInPlace(features, 'teams', true)).toBe(true);
+    expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    const material = createAccountScopedCryptoMaterialSnapshotV1({
+        accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: managerKeys.secretKey },
+        dataKeyPublicKey: managerKeys.publicKey,
+    });
+    harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+        recipientEnvelopeReadiness: { status: 'available' }, updatedAt: 1,
+    } });
+    if (approvalAction) {
+        const actionsSettingsV1 = setActionApprovalOverride({
+            settings: normalizeActionsSettingsV1(undefined), actionId: approvalAction, surface: 'ui', approvalRequired: true,
+        });
+        const content = sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'account_settings', material: { type: 'dataKey', machineKey: managerKeys.secretKey },
+            payload: { actionsSettingsV1 }, randomBytes: length => new Uint8Array(length).fill(17),
+        });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'encrypted', c: content }, version: 1 } });
+    }
+    await harness.selectHomes([serverId]);
+    harness.answer(serverId, TEAM_GET_PATH, {
+        body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageGroups: true }) }),
+    });
+    harness.answer(serverId, '/v1/teams/members/get', { body: historyMembership });
+    const recipient = (await makeSignedAccountResourceRecipient({
+        homeId: 'srv_history', accountId: historyMembership.accountId, recoverySecret: new Uint8Array(32).fill(42),
+    })).projection;
+    const classical = makeClassicalAccountResourceRecipient(tweetnacl.box.keyPair().publicKey);
+    const sessionKey = new Uint8Array(32).fill(7);
+    const metadata = (await new AES256Encryption(sessionKey).encrypt([
+        { v: 1, teamShareStatementV1: { v: 1, teamIds: ['team-1'] } },
+    ]))[0]!;
+    const envelopePage = {
+        status: 'ready', recipientAccountId: historyMembership.accountId, currentRecipient: recipient,
+        contentKey: { status: 'available', accountSigningPublicKey: classical.publicKey,
+            contentPublicKey: encodeBase64(classical.contentPublicKey, 'base64'),
+            contentPublicKeySignature: encodeBase64(classical.contentPublicKeySig, 'base64') },
+        items: [{ sessionId: 'session-1', callerDataKeyEnvelope: sealLegacySessionDataKeyEnvelopeFixtureV1(sessionKey, publicKey),
+            metadata: encodeBase64(metadata, 'base64'), metadataLayoutVersion: 1 }],
+        exceptions: { callerEnvelopeRepairRequiredCount: 0, callerVisibleNonTransferableSessionCount: 0 },
+        nextCursor: null,
+    };
+    for (const path of [memberHistoryPath, groupHistoryPath]) {
+        harness.answer(serverId, `GET ${path}`, { body: envelopePage });
+        harness.answer(serverId, `PATCH ${path}`, { body: { appliedCount: 1 } });
+    }
+    return serverId;
+}
+
+async function renderHistoryDetail(serverId: string, search: Record<string, string> = {}) {
+    return renderHistoryRoute({ serverId, teamId: 'team-1', membershipId: historyMembership.id, ...search });
+}
+
+async function renderHistoryRoute(params: Record<string, string>) {
+    routeParams.current = params;
+    const { TeamMemberDetailRoute } = await import('@/app/(app)/settings/teams/[serverId]/[teamId]/members/[membershipId]');
+    return renderScreen(<TeamMemberDetailRoute />);
+}
+
+function historyWrites(path = memberHistoryPath) {
+    return harness.requestsFor(path).filter(({ method }) => method === 'PATCH');
+}
+
+it('opens a member link without writing history until Prepare is pressed', async () => {
+    const serverId = await addHistoryHome();
+    const screen = await renderHistoryDetail(serverId, { prepareHistory: '1' });
+    await waitForTestId(screen, 'team-member-encryption-status');
+    expect(historyWrites()).toHaveLength(0);
+    await screen.pressByTestIdAsync('team-member-encryption-prepare');
+    await waitForHomeGovernance(() => expect(historyWrites()).toHaveLength(1));
+});
+
+it.each([
+    { target: 'Team', approval: false },
+    { target: 'Team', approval: true },
+    { target: 'Group', approval: false },
+    { target: 'Group', approval: true },
+] as const)('prepares $target history once after adding a member with approval set to $approval', async ({ target, approval }) => {
+    const group = target === 'Group';
+    const actionId = group ? 'teams.groups.members.add' : 'teams.members.add';
+    const serverId = await addHistoryHome(approval ? actionId : undefined);
+    const addPath = group ? groupMemberAddPath : MEMBER_ADD_PATH;
+    const historyPath = group ? groupHistoryPath : memberHistoryPath;
+    const navigate = group ? routerPush : routerReplace;
+    harness.answer(serverId, addPath, { body: group ? { status: 'added', member: teamGroupMemberFixture({
+        accountId: historyMembership.accountId, membershipId: historyMembership.id,
+    }) } : historyMembership });
+
+    let screen: Screen;
+    let submit: string;
+    if (group) {
+        harness.answer(serverId, '/v1/teams/groups/get', { body: teamGroupFixture({
+            capabilities: { updateMetadata: true, archive: true, restore: true, manageNativeMembers: true }, memberCount: 0,
+        }) });
+        harness.answer(serverId, '/v1/teams/groups/members/list', { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/list', { body: { items: [historyMembership], nextCursor: null } });
+        const { TeamGroupDetailScreen } = await import('./groups/TeamGroupDetailScreen');
+        screen = await renderScreen(<TeamGroupDetailScreen serverId={serverId} teamId="team-1" groupId="group-1" />);
+        await waitForTestId(screen, 'team-group-add-member');
+        await screen.pressByTestIdAsync('team-group-add-member');
+        await waitForTestId(screen, 'team-group-history:all_existing');
+        await screen.pressByTestIdAsync('team-group-history:all_existing');
+        submit = 'team-group-candidate:account-grace';
+    } else {
+        harness.answer(serverId, ACCOUNT_SEARCH_PATH, {
+            body: { accounts: [homeAccountPickerRowFixture('account-grace', 'Grace')] },
+        });
+        const { TeamMemberAddScreen } = await import('./members/TeamMemberAddScreen');
+        screen = await renderScreen(<TeamMemberAddScreen serverId={serverId} teamId="team-1" />);
+        await waitForTestId(screen, 'team-member-add-search');
+        act(() => screen.changeTextByTestId('team-member-add-search', 'Grace'));
+        await waitForTestId(screen, 'team-member-add-candidate:account-grace');
+        await screen.pressByTestIdAsync('team-member-add-candidate:account-grace');
+        await waitForTestId(screen, 'team-member-add-history:all_existing');
+        await screen.pressByTestIdAsync('team-member-add-history:all_existing');
+        submit = 'team-member-add-submit';
+    }
+    await waitForTestId(screen, submit);
+    if (approval) {
+        const confirmation = holdConfirmation();
+        act(() => screen.pressByTestId(submit));
+        await waitForHomeGovernance(() => expect(modalConfirm).toHaveBeenCalledOnce());
+        expect(harness.requestsFor(addPath)).toHaveLength(0);
+        await settleConfirmation(confirmation, true);
+    } else {
+        await screen.pressByTestIdAsync(submit);
+    }
+    await waitForHomeGovernance(() => expect(navigate).toHaveBeenCalledOnce());
+    expect(historyWrites(historyPath)).toHaveLength(0);
+    const destination = new URL(String(navigate.mock.calls[0]?.[0]), 'https://app.example.test');
+    const [, , , home, team, , membership] = destination.pathname.split('/');
+    const route = {
+        serverId: decodeURIComponent(home!), teamId: decodeURIComponent(team!), membershipId: decodeURIComponent(membership!),
+        ...Object.fromEntries(destination.searchParams),
+    };
+    await act(async () => screen.tree.unmount());
+    const detail = await renderHistoryRoute(route);
+    await waitForHomeGovernance(() => expect(historyWrites(historyPath)).toHaveLength(1));
+    expect(historyWrites(group ? memberHistoryPath : groupHistoryPath)).toHaveLength(0);
+    await act(async () => detail.tree.unmount());
+    const revisited = await renderHistoryRoute(route);
+    await waitForTestId(revisited, 'team-member-encryption-prepare');
+    expect(historyWrites(historyPath)).toHaveLength(1);
+});
+
 describe('native-confirmed Team admission', () => {
     async function renderMemberAdd(serverId: string) {
         const { TeamMemberAddScreen } = await import('./members/TeamMemberAddScreen');
@@ -442,7 +627,7 @@ describe('native-confirmed Team admission', () => {
         // is prepared at exists only in the Home's answer.
         await waitForHomeGovernance(() => {
             expect(routerReplace).toHaveBeenCalledWith(
-                `/settings/teams/${serverId}/team-1/members/membership-grace?prepareHistory=1`,
+                `/settings/teams/${serverId}/team-1/members/membership-grace`,
             );
         });
         expect(harness.requestsFor(MEMBER_ADD_PATH)).toHaveLength(1);

@@ -42,6 +42,7 @@ import { readTeamSeatCost, TeamSeatReceipt } from '../plan/TeamSeatReceipt';
 import { shownTeamSeatPrice } from '../plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from '../plan/useTeamPlanRead';
 import { teamMemberRefusalAction, teamMemberRefusalLabel } from './teamMemberPresentation';
+import { leaveTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from './teamMemberHistoryHandoff';
 
 const ADMISSIBLE_ROLES: readonly TeamAdmissibleRoleV1[] = Object.freeze(['admin', 'member', 'guest']);
 const SEARCH_DEBOUNCE_MS = 250;
@@ -152,12 +153,15 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
      * instruction, so it must not be reduced to "somebody joined, reload".
      */
     const settleAdmission = React.useCallback((
-        membership: Readonly<{ id: string }>,
+        membership: Readonly<{ id: string; accountId: string }>,
         includeHistory: boolean,
     ) => {
         context.refresh();
         if (includeHistory) {
-            router.replace(teamMemberDetailPath(context.address, membership.id, { prepareHistory: true }));
+            leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
+                context.scope, context.address.teamId, membership.id, membership.accountId,
+            ));
+            router.replace(teamMemberDetailPath(context.address, membership.id));
             return;
         }
         safeRouterBack({ router, fallbackHref: teamMembersPath(context.address) });

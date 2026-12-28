@@ -19,6 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import type { TeamMemberSectionContext } from './teamMemberSectionContext';
+import { takeTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from './teamMemberHistoryHandoff';
 
 /**
  * The member-detail encrypted-access row.
@@ -205,13 +206,6 @@ export function TeamMemberEncryptionSection(props: Readonly<{
     context: TeamMemberSectionContext;
     /** Group member detail addresses the same resource by its own public identity. */
     target?: MembershipSessionDataKeyEnvelopeTarget;
-    /**
-     * Set only when this detail was reached from an add journey that explicitly chose
-     * to include existing history. That choice is the instruction, so the first pass
-     * starts here instead of asking the administrator to repeat it. It fires at most
-     * once per membership and never for a detail opened any other way.
-     */
-    autoStartPreparation?: boolean;
 }>) {
     const { context } = props;
     const readFailureAction = useTeamReadFailureAction(context.address);
@@ -357,19 +351,19 @@ export function TeamMemberEncryptionSection(props: Readonly<{
         })();
     }, [context, discover, request, state]);
 
-    // The `all_existing` add journey already made this decision, so the first pass
-    // starts on arrival rather than asking for it again. It is gated on real
-    // actionable work and on this exact membership, so a rerender, a retry, or an
-    // ordinary visit to the same detail never starts another one.
-    const autoStarted = React.useRef<string | null>(null);
-    const autoStartKey = scopeKey;
+    const arrivalKey = groupId === null || groupAccountId === recipientAccountId
+        ? teamMemberHistoryArrivalKey(context.scope, teamId, membershipId, recipientAccountId, groupId)
+        : null;
+    const arrival = React.useRef<{ key: string | null; prepare: boolean } | null>(null);
     React.useEffect(() => {
-        if (props.autoStartPreparation !== true) return;
-        if (autoStarted.current === autoStartKey) return;
-        if (state.kind !== 'ready' || !state.actionable || !context.mutationsAvailable) return;
-        autoStarted.current = autoStartKey;
+        // Keep the instruction only for this visit while the existing readiness read settles.
+        if (!arrival.current || arrival.current.key !== arrivalKey) {
+            arrival.current = { key: arrivalKey, prepare: arrivalKey !== null && takeTeamMemberHistoryPreparation(arrivalKey) };
+        }
+        if (!arrival.current.prepare || state.kind !== 'ready' || !state.actionable || !context.mutationsAvailable) return;
+        arrival.current.prepare = false;
         prepare();
-    }, [props.autoStartPreparation, autoStartKey, state, context.mutationsAvailable, prepare]);
+    }, [arrivalKey, state, context.mutationsAvailable, prepare]);
 
     if (state.kind === 'unavailable' || state.kind === 'refused') {
         if (state.kind === 'unavailable' && !state.retryable) return null;

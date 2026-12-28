@@ -38,6 +38,8 @@ import {
     projectTeamMemberPreparationOutcome,
 } from './TeamMemberEncryptionSection';
 
+import { leaveTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from './teamMemberHistoryHandoff';
+
 const announcements = vi.hoisted(() => vi.fn());
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -530,9 +532,12 @@ describe('TeamMemberEncryptionSection mounted membership history', () => {
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
             v: 1, actions: { 'teams.members.history.prepare': { disabledSurfaces: ['ui'] } },
         }) } });
+        const context = createMountedContext(setup.profile.id, vi.fn());
+        leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
+            context.scope, context.address.teamId, context.membership.id, context.membership.accountId, 'group-1',
+        ));
         const screen = await renderSettingsView(React.createElement(TeamMemberEncryptionSection, {
-            context: createMountedContext(setup.profile.id, vi.fn()), autoStartPreparation: true,
-            target: { kind: 'group', teamGroupId: 'group-1', accountId: 'recipient-1' },
+            context, target: { kind: 'group', teamGroupId: 'group-1', accountId: 'recipient-1' },
         }));
         await vi.waitFor(() => expect(screen.findRow('team-member-encryption-unavailable')).not.toBeNull());
         expect(screen.getTextContent()).toContain(t('actionConfirmations.openActionSettings'));

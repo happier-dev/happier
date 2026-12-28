@@ -69,6 +69,7 @@ import {
     teamIdentityConnectionPath,
     teamMembersPath,
 } from '../teamsRoutes';
+import { leaveTeamMemberHistoryPreparation, teamMemberHistoryArrivalKey } from '../members/teamMemberHistoryHandoff';
 import { TeamMemberDefaultsSection } from '../defaults/TeamMemberDefaultsSection';
 import { memberDefaultsAccess } from '../defaults/memberDefaults';
 
@@ -521,13 +522,11 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
         const includeHistory = groupHistoryAccess === 'all_existing';
         const continueHistoryPreparation = (result: TeamGroupMemberMutationResultV1) => {
             if (result.status !== 'added' || !includeHistory) return;
-            router.push(teamGroupMemberDetailPath(
-                context.address,
-                member.membershipId,
-                groupId,
-                member.accountId,
-                { prepareHistory: true },
+            const { membershipId, accountId } = result.member;
+            leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
+                context.scope, context.address.teamId, membershipId, accountId, groupId,
             ));
+            router.push(teamGroupMemberDetailPath(context.address, membershipId, groupId, accountId));
         };
         const onFailed = (failure: HomeDomainFailure<string>) => setNotice({ place: 'roster-refusal', failure });
         const outcome = await runRosterChange(
