@@ -10,6 +10,7 @@ import {
   designGradientLabel,
   followDesignGradient,
   normalizeDesignAngle,
+  orderDesignGradientStops,
   parseDesignGradient,
   serializeDesignGradient,
   setDesignGradientAngle,
@@ -342,7 +343,7 @@ function DesignGradientBody({
   const angle = gradientAngle(gradient);
   const stops = gradient.stops;
   const withStops = (next: readonly DesignGradientStop[]): DesignGradient =>
-    ({ ...gradient, stops: [...next].sort((a, b) => a.at - b.at) });
+    ({ ...gradient, stops: orderDesignGradientStops(next) });
   const setStops = (next: readonly DesignGradientStop[]) => onGradient(withStops(next));
   const setStop = (index: number, change: Partial<DesignGradientStop>) =>
     setStops(

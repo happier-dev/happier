@@ -24,7 +24,7 @@ import {
 import {
   addDesignGradientStop, designGradientPosition, designMaskGradientCss, designMaskGradientStyles, dragDesignGradient,
   DESIGN_GRADIENT_VECTOR_ATTRIBUTE, followDesignGradient, parseDesignGradient, placeAuthoredDesignGradient, placeDesignGradientHandles,
-  readDesignGradientTarget, serializeDesignGradient, writeDesignGradientVector,
+  orderDesignGradientStops, readDesignGradientTarget, serializeDesignGradient, writeDesignGradientVector,
   type DesignGradient, type DesignGradientHandle, type DesignGradientTarget,
 } from './designGradients.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview } from './designLayerPreview.js';
@@ -371,7 +371,10 @@ export function attachDesignCanvasGestures(
         const { base } = gesture.target;
         const at = { x: ((point.x - x) / zoom - base.x) / (base.width || 1), y: ((point.y - y) / zoom - base.y) / (base.height || 1) };
         gesture.gradient = dragDesignGradient(gesture.gradient, gesture.handle, at, base);
-        gesture.css = serializeDesignGradient(gesture.gradient, base);
+        // Keep handle indices stable until release; only the painted CSS needs the sorted stops.
+        const painted = gesture.gradient.stops === gesture.original.stops ? gesture.gradient
+          : { ...gesture.gradient, stops: orderDesignGradientStops(gesture.gradient.stops) };
+        gesture.css = serializeDesignGradient(painted, base);
         paintChange(gesture.target, gradientStyles(gesture.effect, gesture.css));
         placeGradientHandles(gesture.effect, gesture.gradient, base, gesture.handleContainer, gesture.editorRoot);
         return;

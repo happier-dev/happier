@@ -568,6 +568,37 @@ describe('design canvas gestures', () => {
     await act(async () => f.root.unmount());
   });
 
+  it('previews crossed and tied gradient stops in visual order while dragging the same handle back', async () => {
+    const css = 'linear-gradient(90deg, red 0%, gold 30%, blue 70%, black 100%)';
+    const f = await mountEditor([], () => ({ 'background-image': css }));
+    f.store.setSelection(['card']);
+    const handle = document.createElement('i');
+    handle.setAttribute('data-design-gradient-handle', 'stop:1');
+    handle.setAttribute('data-design-gradient-property', 'background-image');
+    handle.setAttribute('data-design-gradient-kind', 'fill');
+    handle.setAttribute('data-design-gradient-layer', 'card');
+    f.viewport.append(handle);
+    try {
+      pointer('pointerdown', { x: 160, y: 160, target: handle });
+      const move = (x: number, stops: string) => {
+        pointer('pointermove', { x, y: 160, target: handle });
+        expect(f.card.style.getPropertyValue('background-image')).toBe(
+          inlineStyleValue('background-image', `linear-gradient(90deg, red 0%, ${stops}, black 100%)`),
+        );
+        expect(handle.style.left).toBe(`${x}px`);
+      };
+      move(270, 'blue 70%, gold 85%');
+      move(240, 'gold 70%, blue 70%');
+      move(180, 'gold 40%, blue 70%');
+      move(270, 'blue 70%, gold 85%');
+      pointer('pointerup', { x: 270, y: 160, target: handle });
+      expect(f.commits[0]?.changes[0]?.styles['background-image'])
+        .toBe('linear-gradient(90deg, red 0%, blue 70%, gold 85%, black 100%)');
+    } finally {
+      await act(async () => f.root.unmount());
+    }
+  });
+
   it('a gradient handle press without a parsable gradient, or by a viewer, starts nothing and commits nothing', async () => {
     const f = await mountEditor([], () => ({ background: '#fff' }));
     f.store.setSelection(['card']);
