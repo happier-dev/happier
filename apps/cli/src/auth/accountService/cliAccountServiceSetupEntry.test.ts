@@ -1450,7 +1450,7 @@ describe('production CLI Account Service approval continuation', () => {
         expect(provisionedPublicKey).toBeTruthy();
         expect(body).toMatchObject({ publicKey: provisionedPublicKey, requireExistingAccount: true });
         expect(body).not.toHaveProperty('credentialKind', 'terminal');
-        if (body.proofSuite === 'ml-dsa-65') return { status: 401, data: { error: 'Invalid signature' } };
+        if (body && typeof body === 'object' && 'proofSuite' in body && body.proofSuite === 'ml-dsa-65') return { status: 401, data: { error: 'Invalid signature' } };
         return { status: 200, data: { token: accountToken } };
       }
       return { status: 404, data: {} };

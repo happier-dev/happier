@@ -197,10 +197,9 @@ describe('terminal auth wait bound', () => {
             if (scenario === 'offline') await app.close();
             process.emit('SIGINT');
             if (scenario === 'interrupted') {
-                const next = await Promise.race([withdrawalStarted.promise, outcome]);
-                expect(next).toBeTypeOf('function');
-                if (typeof next !== 'function') throw new Error('The withdrawal did not reach the Home');
-                closeWithdrawal = next;
+                const next = await Promise.race([withdrawalStarted.promise.then(() => 'withdrawal'), outcome]);
+                expect(next, 'The withdrawal did not reach the Home').toBe('withdrawal');
+                closeWithdrawal = await withdrawalStarted.promise;
                 process.emit('SIGINT');
             }
             expect(await outcome).toBeInstanceOf(AuthenticationCancelledError);

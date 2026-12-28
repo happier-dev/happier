@@ -305,7 +305,7 @@ describe('DesktopTrayRuntime — this computer\'s services (R16 c)', () => {
         };
         const { useThisComputerSetupPreflight } = await import('@/components/onboarding/checklists/setupThisComputer/useThisComputerSetupPreflight');
         const bannerTitle = vi.fn<(title: string | null) => void>();
-        const pendingChecks = vi.fn<(relayUrl: string | null, checking: boolean) => void>();
+        const pendingChecks = vi.fn<(relayUrl: string | null, checking: boolean | undefined) => void>();
         function SecondConsumer() {
             const preflight = useThisComputerSetupPreflight();
             bannerTitle(preflight.relayDriftBanner?.title ?? null);

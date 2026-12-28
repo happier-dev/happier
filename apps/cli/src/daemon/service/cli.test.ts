@@ -116,7 +116,7 @@ function writeValidInstalledDaemonServiceFile(
   options: Readonly<{
     activeServerId?: string;
     execStart?: string[];
-    releaseChannel?: 'stable' | 'preview' | 'dev';
+    releaseChannel?: PublicReleaseRingLabel;
     targetMode?: 'default-following' | 'pinned';
   }> = {},
 ): void {

@@ -157,7 +157,7 @@ it.each([
 
 it.each([
     ['a Home is known', {}, () => t('welcome.useDifferentHome')],
-    ['no Home is known', { homeTarget: null, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],
+    ['no Home is known', { homeTarget: undefined, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],
 ] as const)('says who set the Home choice and who can change it when %s', async (_case, options, title) => {
     const screen = await renderScreen(
         <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, ...options }} canChangeHome={false}
@@ -748,10 +748,11 @@ describe('WelcomeDecisionPanel', () => {
 
     it('opens a selected sign-in service provider once when it also advertises sign-up', async () => {
         const service = readyAccountServiceEntry(['github']);
-        if (service.status !== 'ready') throw new Error('Expected ready sign-in service');
+        if (service.status !== 'ready' || !service.discovery) throw new Error('Expected ready sign-in service');
         const keyedSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyed' });
         const keylessSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyless' });
-        if (keyedSignup.status !== 'ready' || keylessSignup.status !== 'ready') throw new Error('Expected ready sign-in service');
+        if (keyedSignup.status !== 'ready' || !keyedSignup.discovery
+            || keylessSignup.status !== 'ready' || !keylessSignup.discovery) throw new Error('Expected ready sign-in service');
         const { callbacks, screenPromise } = renderPanel({ requestedHomeTarget: undefined }, chosenAccountServiceEntry({
             ...service,
             discovery: {

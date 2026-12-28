@@ -501,9 +501,10 @@ describe('Account Directory OAuth exchange custody', () => {
         let homeSilent = probeUnavailable;
         const shownKeys: Uint8Array[] = [];
         vi.mocked(Modal.show).mockImplementation((modal) => {
-            const props = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
-            shownKeys.push(props.secret.slice());
-            queueMicrotask(() => { void props.onSaved(); });
+            const { secret, onSaved } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array) || !onSaved) throw new Error('Expected the generated key bytes and a save step');
+            shownKeys.push(secret.slice());
+            queueMicrotask(() => { void onSaved(); });
             return 'recovery-key';
         });
         if (failSave) {

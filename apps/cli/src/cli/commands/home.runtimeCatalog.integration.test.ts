@@ -791,10 +791,10 @@ describe('handleHomeCommand', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it.each([
+  it.each<{ pairing: SystemTaskJsonObject; message: string }>([
     { pairing: { kind: 'failed', status: 503 }, message: 'pairing is incomplete' },
     { pairing: { kind: 'features_failed', cause: { status: 'error', reason: 'response_status', httpStatus: 401 } }, message: 'HTTP 401' },
-  ] satisfies Array<{ pairing: SystemTaskJsonObject; message: string }>)('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
+  ])('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
     const remoteCreated = success('remote-create-pair-failed', {
       action: 'personalHome.create',
       personalHome: {

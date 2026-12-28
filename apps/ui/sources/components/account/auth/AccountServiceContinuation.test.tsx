@@ -61,6 +61,7 @@ vi.mock('@/modal', async (importOriginal) => ({
     ...(await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
 }));
 import { Modal } from '@/modal';
+import type { CustomModalInjectedProps } from '@/modal/types';
 
 await initializeTerminalRouteRuntimeForTests();
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -673,7 +674,7 @@ describe('exact invoking-surface continuation', () => {
                 return boundary.request(requestUrl.origin, requestUrl.pathname, init);
             });
             await act(async () => {
-                HostedModal.update<React.ComponentProps<typeof AccountServiceContinuation>>(modalId, {
+                HostedModal.update<React.ComponentProps<typeof AccountServiceContinuation> & CustomModalInjectedProps>(modalId, {
                     input: { ...input, intent: { kind: 'refresh' },
                         session: new AccountDirectorySession(credentialScope, { capability: fixture.service.capability }) },
                     result: { kind: 'failure', stage: 'refresh', code: { source: 'local', code: 'refresh_failed' },

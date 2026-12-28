@@ -471,7 +471,8 @@ describe('HomeAuthenticationFlow', () => {
         const serverUrl = 'https://home.example.test';
         const actions = ([
             ['provision', 'keyed'], ['provision', 'keyless'], ['login', 'keyless'],
-        ] as const).map(([action, mode]) => actionFromEntry({ kind: 'authenticate', methodId: 'github', action, mode, origin: 'home' }));
+        ] as const).map(([action, mode]) => actionFromEntry({ kind: 'authenticate', methodId: 'github', action, mode, origin: 'home',
+            presentation: { displayName: 'GitHub' } }));
         const screen = await renderScreen(<StepMotionStage><AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow
                 target={{ kind: 'descriptor', authority: 'account_directory', descriptor: {

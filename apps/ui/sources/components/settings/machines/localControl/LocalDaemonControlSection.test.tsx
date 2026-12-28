@@ -14,6 +14,7 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { storage } from '@/sync/domains/state/storageStore';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { SystemTaskJsonObject } from '@happier-dev/protocol/system/tasks/spec';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
 (
@@ -254,7 +255,7 @@ describe('LocalDaemonControlSection', () => {
             daemonServerUrl: 'https://relay.example.test', daemonAccountId: 'acct_app',
             cliUpdate: { currentVersion: '0.3.0', latestVersion: '0.3.1', updateAvailable: true, managed: true },
         };
-        const deliver = async (index: number, data: Record<string, unknown> = {}) => {
+        const deliver = async (index: number, data: SystemTaskJsonObject = {}) => {
             await vi.waitFor(() => expect(manual.bridge.start.mock.results.length).toBeGreaterThan(index));
             const taskId = await manual.bridge.start.mock.results[index]!.value;
             await renderer.act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data }));

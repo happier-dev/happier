@@ -8,6 +8,7 @@ import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/l
 import { DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildApprovalPreviewSummary, prepareApprovalRequest } from '@happier-dev/protocol/actions/executor/approvalPreparation';
@@ -325,13 +326,13 @@ describe('native confirmation of a carried executor review', () => {
     const actionId = 'deployments.rollback';
     const spec = getActionSpec(actionId);
     const actionArgs = spec.inputSchema.parse({ serverId: 'home', environmentId: 'production', deploymentId: 'historical' });
-    const deploymentReview = DeploymentApprovalReviewV1Schema.parse({
+    const deploymentReview = StrictJsonValueSchema.parse(DeploymentApprovalReviewV1Schema.parse({
       environment: { id: 'production', name: 'Production website' },
       revision: { kind: 'repository', sha: 'abcdef1'.padEnd(40, 'a') },
       replaces: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'fedcba2'.padEnd(40, 'b') } },
       rollbackData, inspection: 'complete', services: [], risks: [],
       target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' },
-    });
+    }));
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
     if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');
@@ -367,14 +368,14 @@ describe('native confirmation of a carried executor review', () => {
     const actionId = 'deployments.deploy';
     const spec = getActionSpec(actionId);
     const actionArgs = spec.inputSchema.parse({ serverId, environmentId: 'production', targetLinkId: 'runtime' });
-    const deploymentReview = DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
+    const deploymentReview = StrictJsonValueSchema.parse(DeploymentApprovalReviewV1Schema.parse({ inspection: 'complete',
       environment: { id: 'production', name: 'Production website' },
       revision: { kind: 'stored', contentRevision: 2, composeDigest: `sha256:${'c'.repeat(64)}` },
       machineId: 'reviewed-runtime',
       services: [{ name: 'reviewed-website', replicas: 1, resources: { cpus: null, memory: null },
         restartPolicy: 'unless-stopped', healthcheck: 'configured', ports: [], mounts: [] }],
       risks: [{ kind: 'privileged', service: 'reviewed-website' }],
-      target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } });
+      target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }));
     const prepared = await prepareApprovalRequest({ actionId, input: actionArgs, actionArgs, deploymentReview,
       context: { surface: 'ui' }, deps: {} });
     if (!prepared || 'ok' in prepared) throw new Error('fixture_preparation_failed');

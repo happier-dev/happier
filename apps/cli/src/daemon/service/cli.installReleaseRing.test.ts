@@ -47,7 +47,7 @@ it.skipIf(process.platform !== 'linux').each([
     vi.stubEnv('XDG_CONFIG_HOME', join(home, '.config'));
     vi.resetModules();
     vi.doMock('../../../package.json', async (importOriginal) => {
-      const original = await importOriginal<typeof import('../../../package.json')>();
+      const original = await importOriginal<{ default: typeof import('../../../package.json') }>();
       return { default: { ...original.default, version } };
     });
     const { readCliProcessReleaseRing } = await import('@/cli/runtime/publicReleaseChannel');

@@ -850,7 +850,7 @@ function withoutAgentCliPathOverrides(): () => void {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
       const { handleSetupCommand } = await importHandleSetupCommand();
       const homeUrl = `http://${host}:3005`;
-      const canonicalServerUrl = 'ownAddress' in row ? row.ownAddress : homeUrl;
+      const canonicalServerUrl = row.ownAddress ?? homeUrl;
       const serverIdentityId = 'srv_private_home';
       const descriptor: HomeConnectionDescriptorV1 = {
         v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl, revision: 1,

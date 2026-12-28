@@ -6,6 +6,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { RELEASED_SERVER_V0_2_1_FEATURES_JSON } from '@/dev/testkit/fixtures/releasedServerV021Compatibility';
+import type { ConnectHomeAtAddressInput } from './connectHomeAtAddress';
 
 const boundary = vi.hoisted(() => ({ fetch: vi.fn() }));
 
@@ -134,7 +135,7 @@ describe('connectHomeAtAddress', () => {
         source: 'manual' | 'url' | 'notification';
         signal: AbortSignal;
         confirmInsecureHttp: () => Promise<boolean>;
-        confirmCanonicalUrl: () => Promise<boolean>;
+        confirmCanonicalUrl: ConnectHomeAtAddressInput['confirmCanonicalUrl'];
     }> = {}) {
         return {
             serverUrl: enteredUrl,
