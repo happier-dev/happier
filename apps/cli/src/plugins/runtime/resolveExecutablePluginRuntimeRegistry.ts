@@ -1047,6 +1047,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         pluginId: string;
         localAgentId: string;
         includeDefaults?: boolean;
+        withholdAccount?: boolean;
         signal?: AbortSignal;
     }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null> = async () => null;
     let targetActionInvocations: ReturnType<typeof buildTargetActionInvocationRegistry> | null = null;
@@ -3534,20 +3535,33 @@ export async function resolveExecutablePluginRuntimeRegistry(
     }
     function bindAgentPreflightManagedServices(input: Readonly<{
         pluginId: string; localAgentId: string; occurrenceId: string;
-        exec: ExecService; signal: AbortSignal; isCurrent(): boolean;
-    }>): PluginServices['managedServices'] {
+        exec: ExecService; signal: AbortSignal; withholdAccount?: boolean; isCurrent(): boolean;
+    }>): PluginServices['managedServices'] & { redactResultText(value: string): string } {
         const isCurrent = () => input.isCurrent()
             && readCurrentPluginOccurrenceId(input.pluginId) === input.occurrenceId
             && isPluginConsumerCurrent(input.pluginId);
         if (!isCurrent()) throw new Error('Agent preflight managed service belongs to a retired occurrence');
-        const requester = readDaemonManagedServiceRequester();
-        return daemonManagedServicesOwner.bindScope({
+        const requester = input.withholdAccount ? undefined : readDaemonManagedServiceRequester();
+        const operationId = randomUUID();
+        const seed = {
+            plugin: { id: input.pluginId }, occurrenceId: input.occurrenceId,
+            correlationId: operationId, signal: input.signal, isOccurrenceCurrent: isCurrent,
+        };
+        const diagnosticScope = { pluginId: input.pluginId, occurrenceId: input.occurrenceId, correlationId: operationId };
+        invocationServiceOwners.beginDiagnosticScope(diagnosticScope, input.signal, null, []);
+        const declaredSecretReadPort = input.withholdAccount ? null : invocationServiceOwners.bindManagedServiceSecretReadPort(seed);
+        const services = daemonManagedServicesOwner.bindScope({
             pluginId: input.pluginId, occurrenceId: input.occurrenceId,
             contributionQualifiedId: `${input.pluginId}/agents/${input.localAgentId}`,
-            operationId: randomUUID(), signal: input.signal, isOccurrenceCurrent: isCurrent,
+            operationId, signal: input.signal, isOccurrenceCurrent: isCurrent,
+            ...(declaredSecretReadPort ? { declaredSecretReadPort } : {}),
             ...(requester ? { requesterWorkAttributionV1: requester } : {}),
             ...(readCurrentPluginSourceCustody(input.pluginId) ? { sourceCustody: readCurrentPluginSourceCustody(input.pluginId)! } : {}),
         }, input.exec);
+        return {
+            ...services,
+            redactResultText: value => invocationServiceOwners.redactDiagnosticText(diagnosticScope, value, 'result'),
+        };
     }
     declaredMcpTransportConnector = createStableDeclaredMcpTransportConnector({
         resolveExecutable: executableResolver,
@@ -7784,9 +7798,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 : null;
         };
 
-    resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, signal }) => {
+    resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, withholdAccount, signal }) => {
         const context = await resolveAgentAccountSettingsApplicationContext({
-            mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, signal,
+            mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, withholdAccount, signal,
             registry: { contributes: authoritativeContributes, createPluginSettingsService: createAmbientPluginSettingsService },
             readReleasedAccountSettings: readAmbientReleasedAgentSettings,
         });

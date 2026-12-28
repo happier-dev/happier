@@ -85,6 +85,30 @@ function request(provider: string, model: string) {
       OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ['ollama'] }) } } };
 }
 describe('OpenCode selected native accounts', () => {
+  it.each(['session', 'run'] as const)('refuses external attach with a selected direct Account for a %s', async scope => {
+    const f = launchFixture(cases[4]);
+    const boundary = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213' });
+    vi.mocked(boundary.managedServices.supervise).mockRejectedValue(new Error('External server was contacted'));
+    const signal = new AbortController().signal;
+    const context = { signal, services: {
+      ...f.context.services, settings: unsetAccountSettings, exec: boundary.exec,
+      logger: boundary.logger, managedServices: boundary.managedServices, storage: boundary.storage,
+    } };
+    const runtime = createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
+      agent: { id: 'opencode' }, signal });
+    const launch = { kind: 'create', cwd: tmpdir(), configuration: request('openai', 'gpt-4.1-mini').configuration,
+      launchEnvironment: { values: { HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:49213' } } } as const;
+    const opened = scope === 'session'
+      ? runtime.sessions!.open({ ...launch, sessionId: 'external-account' },
+        { ...context, session: { id: 'external-account' } } as unknown as AgentRuntimeContext)
+      : (runtime.sessions!.open as AgentConversationOpener)({ ...launch, runId: 'external-account',
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'Work.' } },
+      { ...context, scope: { kind: 'execution_run', executionRunId: 'external-account' },
+        executionRun: { id: 'external-account', services: {} } } as unknown as AgentExecutionRunRuntimeContextV1);
+    await expect(opened).rejects.toThrow('OpenCode isolated authentication requires a managed server');
+    expect(boundary.managedServices.supervise).not.toHaveBeenCalled();
+  });
+
   it.each(['write_failure', 'no_diagnostic_sink', 'cleanup_only', 'session_open_failure', 'run_open_failure'] as const)(
     'preserves primary failures and keeps cleanup failures observable (%s)', async scenario => {
     const purpose = OPEN_CODE_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID;

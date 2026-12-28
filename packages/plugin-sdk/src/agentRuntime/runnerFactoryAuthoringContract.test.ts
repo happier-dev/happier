@@ -204,7 +204,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<AgentPreflightSessionControlsCommandV1>()
       .not.toHaveProperty('timeoutMs');
     expectTypeOf<keyof AgentPreflightSessionControlsProbeInputV1>().toEqualTypeOf<
-      'accountSettings' | 'environment' | 'nonblankEnvironment' | 'matchesEnvironment' | 'pluginSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride' | 'configOptionOverrides'
+      'accountSettings' | 'environment' | 'nonblankEnvironment' | 'matchesEnvironment' | 'pluginSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride' | 'configOptionOverrides' | 'homeServerIds'
     >();
     expectTypeOf<AgentPreflightSessionControlsProbeContextV1>()
       .not.toHaveProperty('exec');

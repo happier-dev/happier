@@ -672,6 +672,8 @@ export type AgentPreflightJsonRpcRequestClientV1 = Readonly<{
 }>;
 
 export type AgentPreflightSessionControlsProbeInputV1 = Readonly<{
+  /** Identity and saved profile of the request Home, in preference order. Absent for managed placement. */
+  homeServerIds?: readonly string[];
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   /** Supported 0.2 preflight wire input; interpretation belongs to the Agent. */
   runtimeKindOverride?: string;

@@ -477,6 +477,7 @@ async function probeAgentModels(params: {
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
+  homeServerIds?: PreflightSessionControlsProbeParams['homeServerIds'];
   cwd: string;
   timeoutMs?: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -485,6 +486,7 @@ async function probeAgentModels(params: {
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: boolean;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
@@ -524,6 +526,8 @@ async function probeAgentModels(params: {
     runtimeCacheKey: params.runtimeCacheKey,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     runtimeKindOverride: params.runtimeKindOverride,
+    homeServerIds: params.homeServerIds,
+    configOptionOverrides: params.configOptionOverrides,
     probeKind: 'models',
     backendTarget: params.backendTarget,
     accountSettings: params.accountSettings,
@@ -699,7 +703,9 @@ async function probeAgentModels(params: {
             ...(runtimeContext.cleanupScope ? { cleanupScope: runtimeContext.cleanupScope } : {}),
             runtimeDescriptorV1: params.runtimeDescriptorV1,
             runtimeKindOverride: params.runtimeKindOverride,
+            homeServerIds: params.homeServerIds,
             probeKind: 'models',
+            withholdAccount: params.withholdAccount,
             bypassCache: params.bypassCache,
             includeConfiguredDefaultModel,
             cwd,

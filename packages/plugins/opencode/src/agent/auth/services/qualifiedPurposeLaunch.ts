@@ -54,6 +54,7 @@ export type PreparedOpenCodeQualifiedConnectedAccounts<
   Request extends OpenCodeAccountLaunchRequest,
 > = Readonly<{
   request: Request;
+  hasSelectedAccount: boolean;
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   isInvalidated(): boolean;
   bindSession(session: AgentSessionRuntime): AgentSessionRuntime;
@@ -180,6 +181,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
   if (request.providerBinding !== undefined) {
     return Object.freeze({
       request,
+      hasSelectedAccount: false,
       isInvalidated: () => context.signal?.aborted === true,
       bindSession: (session) => session,
       bindExecutionRun: (runtime) => runtime,
@@ -421,6 +423,7 @@ export async function prepareOpenCodeQualifiedConnectedAccounts<Request extends 
 
     return Object.freeze({
       request: preparedRequest,
+      hasSelectedAccount,
       ...(hasSelectedAccount ? { catalogConfidence: 'account_unverified' as const } : {}),
       // Inventory resyncs also notify unbound purposes. Only a binding admitted
       // for this launch can invalidate the launch's credential snapshot.

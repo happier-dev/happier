@@ -10,6 +10,7 @@ import { materializeOpenCodeAuthEnvironment } from '../auth/services/materialize
 import { resolveOpenCodeConnectedConfigHomeDir, resolveOpenCodeRequestAuthPluginPath } from '../auth/services/requestAuth/assets.js';
 import { buildOpenCodeRequestAuthMarker } from '../auth/services/requestAuth/source.js';
 import { asRecord } from '../runtime/server/openCodeParsing.js';
+import { OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../systemTool.js';
 
 function fixture(options: Readonly<{ generation?: string; version?: string; versionOk?: boolean; failSkills?: boolean; chatgptInventory?: boolean; emptyNativeInventory?: boolean; openaiBaseURL?: unknown }> = {}) {
   const requests: ManagedServiceRequest[] = [];
@@ -67,6 +68,26 @@ async function probe(context: AgentPreflightSessionControlsProbeContextV1) {
 }
 
 describe('OpenCode before-session native catalogs', () => {
+  it('uses the scoped Account mode and generation for probe identity and every inventory', async () => {
+    const f = fixture();
+    const context: AgentPreflightSessionControlsProbeContextV1 = {
+      ...f.context,
+      pluginSettings: { account: { opencodeBackendMode: 'acp', opencodeCliGeneration: 'v2' } },
+      async probeDeclaredAcpCatalogs({ toolId }) { return { commands: [{ name: toolId }], skills: null }; },
+      async probeDeclaredAcpSessionControls({ toolId }) {
+        return { models: [{ id: toolId, name: toolId }], modes: [{ id: toolId, name: toolId }], configOptions: [] };
+      },
+    };
+    const contribution: AgentPreflightSessionControlsContributionV1 = OPENCODE_PREFLIGHT_SESSION_CONTROLS;
+    const id = OPEN_CODE_V2_SYSTEM_TOOL_ID;
+    expect.soft(contribution.resolveProbeVariant!(context)).toBe(`acp|${id}`);
+    await expect.soft(contribution.probeCatalogs!(context)).resolves.toMatchObject({ commands: [{ name: id }] });
+    await expect.soft(contribution.probeModes!(context)).resolves.toMatchObject([{ id }]);
+    await expect.soft(contribution.probeModels!(context)).resolves.toMatchObject([{ id }]);
+    await expect.soft(contribution.probeConfigOptions!(context)).resolves.toMatchObject({ models: [{ id }] });
+    expect(f.services).toEqual([]);
+  });
+
   it.each([{ generation: 'stable', version: '1.18.33' }, { generation: 'v2', version: '2.0.20' }])('refuses unproven ChatGPT model entitlement while preserving other native providers ($generation)', async selection => {
     const rootDir = await mkdtemp(join(tmpdir(), 'opencode-account-catalog-'));
     try {

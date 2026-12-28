@@ -73,7 +73,7 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
   custodianAccountId?: string | null;
   resolveProviderPreparation?(request: ExecutionRunProviderLaunchRequest, context: Context): Promise<RunnerExecutionRunProviderPreparation | null>;
   withNativeModelAccount?<T>(context: Context, read: (account: Pick<Parameters<typeof readNativeExecutionRunOfferedModel>[0],
-    'accountSettings' | 'promptCredentials' | 'preflightDependencies'>) => Promise<T>): Promise<T>;
+    'accountSettings' | 'promptCredentials' | 'preflightDependencies' | 'withholdAccount'>) => Promise<T>): Promise<T>;
 }>) {
   const held = new Map<string, Held>();
   const profileProjections = new WeakMap<PluginRuntimeRegistryLease['registry'], Readonly<{

@@ -97,6 +97,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
+  homeServerIds?: PreflightSessionControlsProbeParams['homeServerIds'];
   cwd: string;
   timeoutMs?: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -105,6 +106,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: boolean;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
@@ -124,6 +126,8 @@ export async function probeAgentConfigOptionsBestEffort(params: {
     runtimeCacheKey: params.runtimeCacheKey,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     runtimeKindOverride: params.runtimeKindOverride,
+    homeServerIds: params.homeServerIds,
+    configOptionOverrides: params.configOptionOverrides,
     probeKind: 'configOptions',
     backendTarget: params.backendTarget,
     accountSettings: params.accountSettings,
@@ -207,7 +211,9 @@ export async function probeAgentConfigOptionsBestEffort(params: {
           commandArgsSuffix: params.commandArgsSuffix,
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
+          homeServerIds: params.homeServerIds,
           probeKind: 'configOptions',
+          withholdAccount: params.withholdAccount,
           bypassCache: params.bypassCache,
           cwd,
           timeoutMs,

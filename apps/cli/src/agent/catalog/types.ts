@@ -93,6 +93,8 @@ export type ProviderSessionRuntimePreferences = AgentCliSessionCommandOptionsV1;
 
 export type ProviderSessionRuntimePreferencesResolver = (
   params: AgentCliSessionCommandBuildInputV1,
+  /** The host may supply the Settings snapshot it already resolved for this requester. */
+  admittedPluginSettings?: AgentCliSessionCommandPluginSettingsV1,
 ) => ProviderSessionRuntimePreferences | Promise<ProviderSessionRuntimePreferences>;
 
 export type ConnectedServiceStateSharingDescriptorEntry =
@@ -408,7 +410,7 @@ export type AgentCatalogEntry = Readonly<{
     targets: readonly Readonly<{ id: string; directory: string }>[],
     context?: Readonly<{ pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null }>,
   ) => Promise<import('@happier-dev/protocol/json/strictJsonValue').JsonValue>;
-  resolveProbePluginSettings?: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>;
+  resolveProbePluginSettings?: (options?: Readonly<{ signal?: AbortSignal; withholdAccount?: boolean }>) => Promise<AgentCliSessionCommandPluginSettingsV1 | null>;
   /**
    * Optional cache-variant shaper for the dynamic models probe.
    *

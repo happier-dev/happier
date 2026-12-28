@@ -122,21 +122,12 @@ export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
     );
     const isCurrent = params.isCurrent ?? (() => true);
     const resolveSessionRuntimePreferences: NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']> | null = cliSessionCommand.buildSessionOptions
-        ? async (input: SessionRuntimePreferencesInput) => {
+        ? async (input: SessionRuntimePreferencesInput, admittedPluginSettings) => {
             if (!isCurrent()) return {};
-            if (!params.resolvePluginSettings) {
-                const result = normalizeAgentCliSessionCommandOptions(
-                    await cliSessionCommand.buildSessionOptions!({
-                        ...input,
-                        pluginSettings: Object.freeze({}),
-                    }),
-                );
-                return isCurrent() ? result : {};
-            }
             const result = normalizeAgentCliSessionCommandOptions(
                 await cliSessionCommand.buildSessionOptions!({
                     ...input,
-                    pluginSettings: await params.resolvePluginSettings() ?? Object.freeze({}),
+                    pluginSettings: admittedPluginSettings ?? await params.resolvePluginSettings?.() ?? Object.freeze({}),
                 }),
             );
             return isCurrent() ? result : {};

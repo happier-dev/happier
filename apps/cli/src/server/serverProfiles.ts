@@ -17,6 +17,8 @@ import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/o
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
+import { matchesServerProfileAddress } from '@/configuration/serverSelection';
+import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
 import { isSameHomeEndpoint, isSameHomeRoute } from './homeConnectionRoute';
 
@@ -355,6 +357,25 @@ export async function isServerProfileHomeIdentityAmbiguous(homeServerIdentityId:
 export async function resolveServerProfileHomeIdentityId(profileId: string): Promise<string | null> {
   const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
   return resolveSavedServerProfileHomeIdentityId(servers, profileId);
+}
+
+/** The portable Home identity and saved profile id for the current request, in preference order. */
+export async function resolveRequestHomeServerIds(): Promise<readonly string[]> {
+  const requestAddress = resolveServerHttpBaseUrl();
+  let profileId: string;
+  let servers: NonNullable<Settings['servers']>;
+  if (requestAddress === resolveActiveHomeHttpBaseUrl()) {
+    profileId = configuration.activeServerId;
+    servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  } else {
+    servers = (await readSettings()).servers ?? {};
+    const profiles = Object.values(servers).map(coerceProfile)
+      .filter(profile => profile && matchesServerProfileAddress(profile, requestAddress));
+    if (profiles.length !== 1 || !profiles[0]) return [];
+    profileId = profiles[0].id;
+  }
+  const homeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
+  return homeId ? [homeId, profileId] : [profileId];
 }
 
 /** Synchronous read of a saved profile's exact Home identity from the settings snapshot. */

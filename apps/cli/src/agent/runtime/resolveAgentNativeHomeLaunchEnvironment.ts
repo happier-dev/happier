@@ -6,6 +6,7 @@ export async function resolveAgentNativeHomeLaunchEnvironment(input: Readonly<{
   agent?: Pick<AgentCatalogEntry, 'getConnectedServiceStateSharingDescriptor' | 'resolveSessionRuntimePreferences'> | null;
   settings: Readonly<Record<string, unknown>>;
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  admittedPluginSettings?: AgentCliSessionCommandPluginSettingsV1;
   environment: Readonly<NodeJS.ProcessEnv>;
   directory?: string;
   signal?: AbortSignal;
@@ -22,7 +23,7 @@ export async function resolveAgentNativeHomeLaunchEnvironment(input: Readonly<{
     pluginSettings: input.pluginSettings ?? {},
     environment: input.environment,
     startOrigin: 'daemon',
-  });
+  }, input.admittedPluginSettings);
   // The declared home is the only preference shared with this launch boundary.
   // Explicit Profile and materialized credential overlays keep their own precedence.
   const value = sanitizeEnvVarRecord(preferences.environmentVariables)[nativeHome.environmentKey];

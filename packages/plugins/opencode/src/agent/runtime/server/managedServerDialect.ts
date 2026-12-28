@@ -8,7 +8,6 @@ import {
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
-  OPEN_CODE_SYSTEM_TOOL_ID,
   OPEN_CODE_STABLE_SYSTEM_TOOL_ID,
   OPEN_CODE_V2_SYSTEM_TOOL_ID,
   type OpenCodeSystemToolId,
@@ -51,10 +50,10 @@ async function statLocalOpenCodeBinary(executablePath: string | undefined): Prom
 }
 
 /**
- * Which OpenCode generation an *owned* server will be. An explicit user
- * V2 selection is authoritative. Auto and Stable both inspect the resolved
- * `opencode --version` major: Stable selects that executable, not a promise
- * that it still serves V1. The `opencode2` preview name identifies V2 directly.
+ * Resolves the owned server's generation and readiness route. Auto and Stable
+ * inspect `opencode --version`. A confirmed generation is also required for
+ * handoff and cold catalog reads when the V2 tool resolves to plain `opencode`.
+ * The `opencode2` preview name identifies V2 directly.
  *
  * This is the single owner of that question for every surface that spawns
  * `opencode serve`: the Session runtime and the External Sessions browse
@@ -87,15 +86,13 @@ export async function resolveOpenCodeManagedServerDialect(params: Readonly<{
       ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    let dialect = params.systemToolId === OPEN_CODE_V2_SYSTEM_TOOL_ID
+    let dialect = params.systemToolId === OPEN_CODE_V2_SYSTEM_TOOL_ID && !params.requireKnownGeneration
       ? 'v2'
       : params.systemToolId === OPEN_CODE_STABLE_SYSTEM_TOOL_ID
         ? 'v1'
         : readOpenCodeManagedServerDialect(resolved.executablePath);
     let knownGeneration = dialect === 'v2';
-    if (params.systemToolId !== OPEN_CODE_V2_SYSTEM_TOOL_ID
-      && dialect === 'v1'
-      && (params.readVersion || (resolved.executable && params.exec.run))) {
+    if (dialect === 'v1' && (params.readVersion || (resolved.executable && params.exec.run))) {
       try {
         const binaryKey = params.readVersion ? null : await statLocalOpenCodeBinary(resolved.executablePath);
         const cached = binaryKey !== null ? openCodeDialectProbeByExecutablePath.get(resolved.executablePath) : undefined;

@@ -3704,7 +3704,7 @@ export async function startDaemonSessionControlRuntime(
     custodianAccountId: params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token),
     withNativeModelAccount: async (context, read) => {
       // The native model of a Session whose Account stays closed is read with no Account's settings or credentials.
-      if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {} });
+      if (keepsAccountContentClosed(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {}, withholdAccount: true });
       return await withSessionAccountContext(context.sessionId, async (requester) => {
         await assertSessionAccountCurrent(context.sessionId, requester);
         const credentials = requester ? requester.bootstrap.credentials : params.credentials;

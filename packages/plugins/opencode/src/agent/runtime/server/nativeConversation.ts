@@ -14,21 +14,26 @@ import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
 import { readOpenCodeServerEndpoint } from './endpoint.js';
 import { createOpenCodeRuntimeContext } from './runtimeContext.js';
 
+type OpenCodeConversationOptions = Readonly<{
+  hasSelectedAccount: boolean;
+  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar;
+  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
+}>;
+
 export function openOpenCodeServerConversation(
   request: AgentExecutionRunOpenRequest,
   context: AgentExecutionRunRuntimeContextV1,
+  options?: OpenCodeConversationOptions,
 ): Promise<AgentExecutionRunConversationRuntimeV1>;
 export function openOpenCodeServerConversation(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
-  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar,
-  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
+  options?: OpenCodeConversationOptions,
 ): Promise<AgentSessionRuntime>;
 export async function openOpenCodeServerConversation(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
-  bindActiveSkillsReader?: OpenCodeActiveSkillsReaderRegistrar,
-  catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
+  { hasSelectedAccount, bindActiveSkillsReader, catalogConfidence }: OpenCodeConversationOptions = { hasSelectedAccount: false },
 ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
   const admission = 'executionRun' in context
     ? ('runId' in request ? { kind: 'execution_run' as const, request, context } : null)
@@ -52,6 +57,7 @@ export async function openOpenCodeServerConversation(
       ...(session ? { kind: session.request.kind, runtimeDescriptorV1: session.request.runtimeDescriptorV1 } : {}),
     }),
     env,
+    hasSelectedAccount,
     permissionMode: request.configuration?.permissionIntent.value ?? null,
     mcpServers: request.mcpServers,
     mcpService: hostServices?.mcp,

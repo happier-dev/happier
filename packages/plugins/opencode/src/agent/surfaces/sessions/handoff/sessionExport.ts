@@ -1,13 +1,15 @@
 import { projectPluginFailureText, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 
+import type { OpenCodeSystemToolId } from '../../../systemTool.js';
+import type { resolveOpenCodeManagedServerDialect } from '../../../runtime/server/managedServerDialect.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import { readOpenCodeV2Data, readOpenCodeV2SessionListPage } from '../../../runtime/server/openCodeV2Wire.js';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from '../../../runtime/server/timeoutPolicy.js';
 import type { OpenCodeExternalSessionSource } from '../external/client.js';
 import {
   resolveOpenCodeExternalSessionsDialect,
-  resolveOpenCodeExternalSessionsManagedService,
+  resolveOpenCodeSessionReadService,
 } from '../external/managedServer.js';
 
 /** A clean-up that fails is told in the log. It never replaces what the move already produced. */
@@ -35,15 +37,20 @@ export async function readOpenCodeSessionFromServer(params: Readonly<{
   context: PluginInvocationContext;
   source: OpenCodeExternalSessionSource;
   sessionId: string;
+  systemToolId?: OpenCodeSystemToolId;
+  resolvedDialect?: Awaited<ReturnType<typeof resolveOpenCodeManagedServerDialect>>;
 }>): Promise<Readonly<{ dialect: OpenCodeServerDialect; exportJson: string | null; hasChildren?: boolean }>> {
   const { exec, managedServices } = params.context.services;
   const { signal } = params.context;
-  const spec = await resolveOpenCodeExternalSessionsManagedService({ source: params.source, exec, signal });
-  if (!spec) throw new Error('The OpenCode server address of this conversation is not usable');
+  const declaration = await resolveOpenCodeSessionReadService({
+    source: params.source, systemToolId: params.systemToolId, resolvedDialect: params.resolvedDialect, exec, signal,
+  });
+  if (!declaration) throw new Error('The OpenCode server address of this conversation is not usable');
+  const { spec, ownedDialect } = declaration;
   const server = await managedServices.supervise({ ...spec, id: `handoff/${spec.id}` }, { signal });
   try {
     await server.waitUntilHealthy({ timeoutMs: OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS, signal });
-    const dialect = await resolveOpenCodeExternalSessionsDialect({
+    const dialect = ownedDialect ?? await resolveOpenCodeExternalSessionsDialect({
       source: params.source,
       managedEndpointRead: async (request) => await server.request({ ...request, method: 'GET', signal }),
       signal,

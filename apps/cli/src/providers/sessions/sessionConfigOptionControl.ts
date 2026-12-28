@@ -38,6 +38,7 @@ import { updateSessionMetadataForTarget } from '@/session/services/updateSession
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { probeAgentModelsBestEffort } from '@/session/actions/cliActionDeps/resolveAgentProbeInventoryDeps';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { logger } from '@/ui/logger';
 
 type ModelDescriptor = Readonly<{
@@ -49,6 +50,8 @@ export type SessionConfigOptionControlEnvironment = Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   signal?: AbortSignal;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
   readAccountSettings?: () => AccountSettings | null;
   readProviderModels?: (request: DaemonProviderModelProjectionRequestV1) => Promise<DaemonProviderModelProjectionResponseV1>;
 }>;
@@ -133,6 +136,7 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
         agentId, backendTarget: convertBackendTargetRefV2ToV1(target),
         runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined,
         cwd: metadata.path, credentials: env.credentials, signal: env.signal, modelId,
+        machineAdmission: env.machineAdmission, savedSecretOperationContext: env.savedSecretOperationContext,
         accountSettings: env.readAccountSettings ? env.readAccountSettings()
           : await resolveAvailableAccountSettings({ credentials: env.credentials, publication: 'invocation', signal: env.signal }),
       });

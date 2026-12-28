@@ -753,7 +753,7 @@ describe('useCreateNewSession permission seeding', () => {
         vi.clearAllMocks();
     });
 
-    it.each(['server', 'acp'] as const)('launches OpenCode %s with strict configuration instead of raw environment', async (mode) => {
+    it.each(['server', 'acp'] as const)('launches OpenCode %s without promoting the saved Home address to a launch override', async (mode) => {
         const launchHarness = await setupUseCreateNewSessionHarness();
         const { useCreateNewSession, captured, storage, renderWithActionExecutor, spawnActions, modalAlertSpy } = launchHarness;
         let handleCreateSession: (() => Promise<void>) | null = null;
@@ -789,8 +789,8 @@ describe('useCreateNewSession permission seeding', () => {
             expect(captured.value, JSON.stringify({ actions: spawnActions, alerts: modalAlertSpy.mock.calls, errors: errors.mock.calls.map(([error]) => String(error)) })).not.toBeNull();
             expect(captured.value?.configuration?.options).toMatchObject({
                 opencodeBackendMode: { value: mode },
-                opencodeServerBaseUrl: { value: 'https://opencode.example.test/' },
             });
+            expect(captured.value?.configuration?.options).not.toHaveProperty('opencodeServerBaseUrl');
             expect(captured.value).not.toHaveProperty('environmentVariables');
         } finally {
             errors.mockRestore();

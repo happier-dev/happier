@@ -36,6 +36,7 @@ export function createSessionConfigOptionEnvironmentOwner(params: Readonly<{
         const projectModels = params.projectModels;
         return await operation({
           credentials: params.credentials, machineId: params.machineId, signal,
+          machineAdmission: context?.machineAdmission,
           ...(projectModels ? { readProviderModels: request => projectModels(request, signal, context) } : {}),
         });
       }
@@ -43,6 +44,7 @@ export function createSessionConfigOptionEnvironmentOwner(params: Readonly<{
       const readSnapshot = () => requester.readAccountSettingsSnapshot();
       return await params.withSessionAccountHome(requester, () => operation({
         credentials, machineId: params.machineId, signal,
+        savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext,
         readAccountSettings: () => readSnapshot().settings,
         readProviderModels: request => {
           if (!params.projectModelsForAccount || !requester.resolveManagedPurposeBindingIntent) {

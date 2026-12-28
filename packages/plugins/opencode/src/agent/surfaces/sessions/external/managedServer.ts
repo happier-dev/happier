@@ -19,13 +19,12 @@ import {
 } from '../../../runtime/server/dialect.js';
 import {
   resolveOpenCodeManagedServerDialect,
-  type OpenCodeSystemToolResolver,
 } from '../../../runtime/server/managedServerDialect.js';
 import {
   projectOpenCodeExternalSessionSource,
   type OpenCodeExternalSessionSource,
 } from './client.js';
-import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../systemTool.js';
+import { OPEN_CODE_SYSTEM_TOOL_ID, type OpenCodeSystemToolId } from '../../../systemTool.js';
 
 export const OPENCODE_EXTERNAL_SESSIONS_SERVICE_ID = 'opencode-external-sessions-server';
 
@@ -96,30 +95,42 @@ function readOwnedBrowseServer(
 export async function resolveOpenCodeExternalSessionsManagedService(
   request: AgentExternalSessionsManagedEndpointServiceRequest,
 ): Promise<ManagedServiceSpec | null> {
+  const declaration = await resolveOpenCodeSessionReadService(request);
+  return declaration?.spec ?? null;
+}
+
+export async function resolveOpenCodeSessionReadService(
+  request: AgentExternalSessionsManagedEndpointServiceRequest & Readonly<{
+    systemToolId?: OpenCodeSystemToolId;
+    resolvedDialect?: Awaited<ReturnType<typeof resolveOpenCodeManagedServerDialect>>;
+  }>,
+): Promise<Readonly<{ spec: ManagedServiceSpec; ownedDialect?: OpenCodeServerDialect }> | null> {
   const source = projectOpenCodeExternalSessionSource(request.source);
   if (!source) return null;
   const baseUrl = typeof source.baseUrl === 'string' ? source.baseUrl.trim() : '';
   if (baseUrl) {
     const normalizedBaseUrl = normalizeAttachBaseUrl(baseUrl);
     if (!normalizedBaseUrl) return null;
-    return buildOpenCodeManagedServerAttachSpec({
+    return { spec: buildOpenCodeManagedServerAttachSpec({
       id: attachServiceId(normalizedBaseUrl),
       baseUrl: normalizedBaseUrl,
       requestedDialect: 'auto',
       autoReadiness: 'managedService',
-    });
+    }) };
   }
   const owned = readOwnedBrowseServer(source);
   if (!owned.owned) return null;
-  const resolution = await resolveOpenCodeManagedServerDialect({
+  const systemToolId = request.systemToolId ?? OPEN_CODE_SYSTEM_TOOL_ID;
+  const resolution = request.resolvedDialect ?? await resolveOpenCodeManagedServerDialect({
     exec: request.exec,
-    systemToolId: OPEN_CODE_SYSTEM_TOOL_ID,
+    systemToolId,
+    requireKnownGeneration: request.systemToolId !== undefined,
     ...(owned.directory ? { cwd: owned.directory } : {}),
     ...(request.signal ? { signal: request.signal } : {}),
   });
-  return buildOpenCodeManagedServerSpawnSpec({
+  const spec = buildOpenCodeManagedServerSpawnSpec({
     id: OPENCODE_EXTERNAL_SESSIONS_SERVICE_ID,
-    systemToolId: OPEN_CODE_SYSTEM_TOOL_ID,
+    systemToolId,
     dialect: resolution.dialect,
     healthPath: resolution.healthPath,
     additionalEnv: {
@@ -128,6 +139,7 @@ export async function resolveOpenCodeExternalSessionsManagedService(
       OPENCODE_DISABLE_PRUNE: '1',
     },
   });
+  return { spec, ownedDialect: resolution.dialect };
 }
 
 /**

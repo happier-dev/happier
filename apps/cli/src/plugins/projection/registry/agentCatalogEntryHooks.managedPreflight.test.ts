@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFile, symlink } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
@@ -163,8 +164,40 @@ describe('scoped managed preflight service', () => {
     } finally { await f.dispose(); }
   }, 60_000);
 
+  it('reads models and modes from the retained OpenCode server through the preflight host', async () => {
+    const f = await fixture({ bindProbe: true });
+    const server = createServer((request, response) => {
+      const path = request.url?.split('?')[0];
+      const body = path === '/global/health' ? { healthy: true }
+        : path === '/agent' ? [{ name: 'remote-only', mode: 'primary' }]
+        : path === '/provider' ? { all: [{ id: 'remote', models: {
+          'remote-only': { id: 'remote-only', name: 'Remote model' },
+        } }], connected: ['remote'] } : null;
+      response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      if (!f.adapter?.probeModesRaw || !f.adapter.probeModelsRaw) throw new Error('Missing OpenCode preflight adapter');
+      const params = {
+        cwd: f.root, timeoutMs: 30_000,
+        acquireEnvironment: async () => { throw new Error('Attached preflight must not acquire a local launch environment'); },
+        runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode', agent: {
+          backendMode: 'server', serverBaseUrlExplicit: true, serverBaseUrl: `http://127.0.0.1:${address.port}`,
+        } },
+      };
+      await expect(f.adapter.probeModesRaw(params)).resolves.toMatchObject([{ id: 'remote-only' }]);
+      await expect(f.adapter.probeModelsRaw(params)).resolves.toMatchObject([{ id: 'remote/remote-only' }]);
+    } finally {
+      if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      await f.dispose();
+    }
+  }, 60_000);
+
   it('reads the native OpenCode model catalog with the selected tool and native data directory', async () => {
-    const f = await fixture({ bindProbe: true, requireDataHome: true });
+    const f = await fixture({ bindProbe: true, requireDataHome: true, version: '2.6.7' });
     try {
       if (!f.adapter?.probeModelsRaw) throw new Error('Missing real projected model adapter');
       const params = {

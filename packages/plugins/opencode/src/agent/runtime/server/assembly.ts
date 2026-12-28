@@ -43,7 +43,10 @@ import { createOpenCodeServerRuntime } from './runtime.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
 import { normalizeOpenCodePromptConfigUpdate, projectOpenCodeSessionConfiguration } from './promptConfig.js';
-import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../identity/runtimeDescriptor.js';
+import {
+  buildOpenCodeAgentRuntimeDescriptorV1,
+  readCanonicalOpenCodeAgentRuntimeDescriptorV1,
+} from '../../identity/runtimeDescriptor.js';
 import {
   OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV,
 } from './managedServerState.js';
@@ -120,6 +123,7 @@ async function resolveOpenCodeServer(params: Readonly<{
   systemToolId: OpenCodeSystemToolId;
   requestedDialect: ReturnType<typeof resolveRequestedOpenCodeServerDialect>;
   requestAuthRequested: boolean;
+  hasSelectedAccount?: boolean;
 }>): Promise<ResolvedOpenCodeServer> {
   if (params.endpoint.mode === 'external-attach') {
     // Request-auth assets and their private capability are materialized for the owned child.
@@ -131,8 +135,9 @@ async function resolveOpenCodeServer(params: Readonly<{
       throw new Error('Choose a managed OpenCode server to use the Provider selected in Happier.');
     }
     if (
-      typeof params.env?.[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] === 'string'
-      && params.env[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV].trim().length > 0
+      params.hasSelectedAccount
+      || (typeof params.env?.[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] === 'string'
+        && params.env[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV].trim().length > 0)
     ) {
       throw new Error('OpenCode isolated authentication requires a managed server');
     }
@@ -204,6 +209,7 @@ type OpenCodeServerRuntimeAssemblyCommon = Readonly<{
   signal?: AbortSignal;
   mcpService?: AgentSessionMcpService;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  hasSelectedAccount?: boolean;
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   modes?: AgentSessionRuntimeContext['session']['services']['modes'];
   inputFiles?: NonNullable<AgentSessionRuntimeContext['session']['services']['inputFiles']>;
@@ -294,6 +300,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       systemToolId,
       requestedDialect,
       requestAuthRequested,
+      hasSelectedAccount: params.hasSelectedAccount,
     });
     let activeService = server.managedService;
     managedService = activeService;
@@ -452,12 +459,16 @@ export async function createOpenCodeServerRuntimeAssembly(
             if (!providerSessionId) {
               throw new Error('OpenCode provider session identity is unavailable for local CLI attach');
             }
+            const retained = 'runtimeDescriptorV1' in params.request
+              ? readCanonicalOpenCodeAgentRuntimeDescriptorV1(params.request.runtimeDescriptorV1)
+              : null;
             return {
               kind: 'provider_attach' as const,
               metadata: {
                 path: params.directory,
                 runtimeDescriptorV1: buildOpenCodeAgentRuntimeDescriptorV1({
                   backendMode: 'server',
+                  cliGeneration: retained?.cliGeneration,
                   providerSessionId,
                 }),
               },
