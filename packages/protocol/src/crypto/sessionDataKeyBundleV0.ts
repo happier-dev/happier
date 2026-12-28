@@ -43,14 +43,6 @@ export function frameSessionDataKeyBundle(payload: Uint8Array, version: 0 | 1): 
   return bundle;
 }
 
-export function packSessionDataKeyBundleV0(parts: Readonly<{
-  nonce: Uint8Array;
-  ciphertext: Uint8Array;
-  authTag: Uint8Array;
-}>): Uint8Array {
-  return packSessionDataKeyBundle({ ...parts, version: 0 });
-}
-
 export function packSessionDataKeyBundle(parts: Readonly<{
   nonce: Uint8Array;
   ciphertext: Uint8Array;

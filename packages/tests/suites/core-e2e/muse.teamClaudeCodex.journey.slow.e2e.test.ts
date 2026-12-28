@@ -14,7 +14,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -232,9 +232,9 @@ it('MUSE.J2 shares A’s Muse with B, launches Claude and Codex from the UI, pre
     const labelKey = Uint8Array.from(randomBytes(32));
     const displayName = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
       value: 'Team Muse', dataKey: labelKey, randomBytes, recipients: [
-        { accountId: ownerId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
+        { accountId: ownerId, envelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: labelKey,
           recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey, randomBytes }) },
-        { accountId: memberId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
+        { accountId: memberId, envelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: labelKey,
           recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(member.auth.accountMachineKey).publicKey, randomBytes }) },
       ] });
     const shared = await owner.executeAsPerson('teams.credentials.create', { teamId, resourceId, displayName, source: source.source,

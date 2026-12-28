@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { constants as bufferConstants } from 'node:buffer';
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, open, readFile, rename, rm, type FileHandle } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { open, readFile, rename, rm, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 
-import type { TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import {
-  createFileTransferPayloadSource,
   resolveTransferPayloadManifestHash,
 } from '@/machines/transfer/transferPayloadSource';
 import { withConfinedWorkspaceSyncParent } from '@/workspaces/sync/workspaceSyncConfinedFileSystem';
@@ -17,7 +14,6 @@ import type { SessionHandoffAgentBundle } from '../types';
 import { parseCanonicalSessionHandoffAgentBundle } from './parse';
 import { projectSessionHandoffAgentBundleForPredecessor } from './schema';
 
-const SESSION_HANDOFF_PROVIDER_BUNDLE_DIRECTORY = join(tmpdir(), 'happier-session-handoff-provider-bundles');
 const ARTIFACT_MAGIC = Buffer.from('HAPPIER_SESSION_HANDOFF_BUNDLE_V2\n', 'utf8');
 const ARTIFACT_LENGTH_BYTES = 8;
 export const SESSION_HANDOFF_BUNDLE_CHUNK_BYTES = 1024 * 1024;
@@ -273,26 +269,6 @@ export async function writeSessionHandoffAgentBundleArtifact(params: Readonly<{
 }>): ReturnType<SessionHandoffArtifactWriter> {
   return await publishSessionHandoffAgentBundleArtifact(params.filePath,
     target => writeSessionHandoffAgentBundleArtifactContents({ ...params, write: bytes => target.writeFile(bytes) }));
-}
-
-export async function createSessionHandoffAgentBundlePayloadSource(
-  agentBundle: SessionHandoffAgentBundle,
-  onProgress?: (progress: Readonly<{ currentBytes: number; totalBytes: number }>) => void,
-): Promise<TransferPayloadSource> {
-  await mkdir(SESSION_HANDOFF_PROVIDER_BUNDLE_DIRECTORY, { recursive: true });
-  const filePath = join(SESSION_HANDOFF_PROVIDER_BUNDLE_DIRECTORY, `provider-bundle-${randomUUID()}.bin`);
-  const artifact = await writeSessionHandoffAgentBundleArtifact({
-    agentBundle,
-    filePath,
-    ...(onProgress ? { onProgress } : {}),
-  });
-  return createFileTransferPayloadSource({
-    filePath,
-    ...artifact,
-    dispose: async () => {
-      await rm(filePath, { force: true }).catch(() => undefined);
-    },
-  });
 }
 
 async function readExactly(file: Awaited<ReturnType<typeof open>>, length: number, position: number): Promise<Buffer> {

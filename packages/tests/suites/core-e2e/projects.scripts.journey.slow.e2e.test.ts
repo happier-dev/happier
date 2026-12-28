@@ -7,7 +7,8 @@ import tweetnacl from 'tweetnacl';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceStoredContentV1, sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -130,7 +131,7 @@ it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued 
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
         content: { v: 1, name: 'Finite Script input', kind: 'token', value: secretValue }, randomBytes }),
       keyEnvelopes: [{ recipientAccountId: readAccountIdFromToken(account.auth.token),
-        ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+        ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
           recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) }],
     }));
     const reference = { ref: formatSharedSavedSecretRefV1(resourceId), revision: secret.revision };

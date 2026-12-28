@@ -29,7 +29,7 @@ import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, pro
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { machineInstallationDataKeyContextV1, openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, serializeSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1,
     sealSessionSharedDisplayEnvelopeV1Sync, sealSessionDataKeyBundleV0, SessionListQueryV1Schema } from '@happier-dev/protocol';
 import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -1628,7 +1628,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             const nonce = randomBytes(12);
             const cipher = createCipheriv('aes-256-gcm', key, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ v: 1 })), cipher.final()]);
-            const metadata = encodeBase64(new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })));
+            const metadata = encodeBase64(new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })));
             const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 material, randomBytes,

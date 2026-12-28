@@ -31,7 +31,7 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exe
 import { createPlatformFailureEnrollmentForHost } from '@/deployments/platformFailureEnrollment';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -1104,7 +1104,7 @@ it.each([...requesterProviderActions.flatMap(action => (['before enabling', 'ena
   const requesterSavedSecrets = { resources: state === 'enabled with an unreadable key' ? [] : ['guest-key', 'unrelated-key'].map(resourceId => {
     const resourceDataKey = randomBytes(32);
     return { resourceId, encryptionMode: 'e2ee' as const,
-      recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
+      recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
         content: { v: 1, kind: 'apiKey', name: resourceId, value: resourceId === 'guest-key' ? keyValue : 'unrelated-value' } }),
       entry: { ref: formatSharedSavedSecretRefV1(resourceId), name: resourceId, source: 'shared_resource' as const, relationship: 'owner' as const,

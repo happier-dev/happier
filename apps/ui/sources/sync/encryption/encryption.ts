@@ -8,7 +8,6 @@ import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workfl
 import { deriveKey } from "@/encryption/deriveKey";
 import {
     AES256Encryption,
-    BoxEncryption,
     SecretBoxEncryption,
     Encryptor,
     Decryptor,

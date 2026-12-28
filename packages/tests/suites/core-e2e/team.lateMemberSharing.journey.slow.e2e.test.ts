@@ -23,7 +23,8 @@ import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1, openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -207,7 +208,7 @@ it('a late Team joiner opens existing encrypted shares; departed members and out
     encryptionMode: 'e2ee', teamGrants: [teamId], storedContent: sealSavedSecretResourceStoredContentV1({
       resourceId: secretId, mode: 'e2ee', resourceDataKey: secretKey, content: secretContent, randomBytes }),
     keyEnvelopes: [owner, departed].map(account => ({ recipientAccountId: accountId(account),
-      ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: secretKey,
+      ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: secretKey,
         recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) })),
   });
   const createdTask = InternalTaskMutationOutputSchema.parse(await act(owner, 'tasks.internal.create', {

@@ -25,7 +25,7 @@ import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
-import { encryptDataKeyForRecipientV0 } from '@/sync/encryption/directShareEncryption';
+import { sealLegacySessionDataKeyEnvelopeFixtureV1 as encryptDataKeyForRecipientV0 } from '@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { t } from '@/text';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';

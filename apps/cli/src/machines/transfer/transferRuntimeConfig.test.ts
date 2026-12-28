@@ -11,15 +11,13 @@ describe('resolveMachineTransferRuntimeConfig', () => {
     delete process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_ENABLED;
     delete process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_PATH;
     delete process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_HTTPS_PORT;
-    delete process.env.HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_TIMEOUT_MS;
   });
 
-  it('reads direct-peer and server-routed runtime env from one canonical resolver', () => {
+  it('reads direct-peer runtime env without retaining server-routed runtime configuration', () => {
     process.env.HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED = 'true';
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_SERVER_ENABLED = 'false';
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT = '46001';
     process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_IDLE_STOP_MS = '1234';
-    process.env.HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_TIMEOUT_MS = '12345';
 
     const resolved = resolveMachineTransferRuntimeConfig();
 
@@ -29,9 +27,7 @@ describe('resolveMachineTransferRuntimeConfig', () => {
       bindPort: 46001,
       idleStopMs: 1234,
     }));
-    expect(resolved.serverRouted).toEqual(expect.objectContaining({
-      timeoutMs: 12345,
-    }));
+    expect(resolved).not.toHaveProperty('serverRouted');
   });
 
   it('keeps direct-peer server disabled when the feature gate is disabled even if the server env is enabled', () => {
@@ -69,8 +65,4 @@ describe('resolveMachineTransferRuntimeConfig', () => {
     });
   });
 
-  it('respects server-routed timeout env overrides above the default within the hard clamp', () => {
-    process.env.HAPPIER_MACHINE_TRANSFER_SERVER_ROUTED_TIMEOUT_MS = '300000';
-    expect(resolveMachineTransferRuntimeConfig().serverRouted.timeoutMs).toBe(300_000);
-  });
 });

@@ -68,10 +68,6 @@ export async function readTransferableSessionKey(params: Readonly<{
     return sharedMetadata ? { envelope, dataKey: key, sharedMetadata } : null;
 }
 
-export async function readTransferableSessionDataKey(params: Parameters<typeof readTransferableSessionKey>[0]): Promise<Uint8Array | null> {
-    return (await readTransferableSessionKey(params))?.dataKey ?? null;
-}
-
 /** Provenance of an envelope that has opened successfully. */
 export function readOpenedSessionKeyAuthorship(envelope: unknown): 'account' | undefined {
     return typeof envelope === 'string' && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_SELF_TAG

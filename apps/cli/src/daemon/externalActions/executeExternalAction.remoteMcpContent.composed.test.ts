@@ -266,7 +266,7 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
           return own && { ...own, serverIdentityId, resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId };
         },
         resolveTarget: async () => ({ kind: 'machine', machineId }),
-        executor: selectedExecutor, resolvePatExecutor: () => selectedExecutor,
+        executor: selectedExecutor,
       }));
       if (request.actionId === folderActionId && signedFolderAction && request.executionAuthorization) {
         const authorization = request.executionAuthorization;

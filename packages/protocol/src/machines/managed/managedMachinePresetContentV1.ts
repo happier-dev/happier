@@ -21,7 +21,6 @@ export { ManagedMachinePresetStoredContentCarrierV1Schema, ManagedMachinePresetL
   type ManagedMachinePresetRecipientProjectionV1 } from './managedMachinePresetContentCarrierV1.js';
 import {
   sealSavedSecretResourceRecipientEnvelopesV1,
-  sealSavedSecretResourceRecipientEnvelopeV1,
   type AccountResourceSealActorV1,
 } from '../../account/settings/savedSecretResourceContentV1.js';
 import { appendSavedSecretReferencePathV1, formatSharedSavedSecretRefV1, parseSavedSecretRefV1,

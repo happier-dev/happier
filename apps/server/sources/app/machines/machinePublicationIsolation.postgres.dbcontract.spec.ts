@@ -6,7 +6,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
-import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -26,7 +26,7 @@ function encryptFixtureContent(value: unknown, dataKey: Uint8Array): Uint8Array 
     const nonce = randomBytes(SESSION_DATA_KEY_NONCE_BYTES);
     const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
     const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(value), 'utf8'), cipher.final()]);
-    return packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() });
+    return packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() });
 }
 
 const LOCKS_ACCOUNT = /FROM "Account"[^]*FOR (?:(?:NO KEY )?UPDATE|KEY SHARE)/;

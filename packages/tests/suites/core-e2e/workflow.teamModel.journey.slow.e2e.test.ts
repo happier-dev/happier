@@ -11,7 +11,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceSummaryV1Schema,
@@ -147,7 +147,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     const displayName = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId),
       value: 'FIN Team Muse', dataKey: labelKey, randomBytes,
       recipients: [{ accountId: ownerId, account: owner }, { accountId: memberId, account: member }].map(({ accountId, account }) => ({ accountId,
-        envelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: labelKey,
+        envelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: labelKey,
           recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(account.auth.accountMachineKey).publicKey, randomBytes }) })) });
     const resource = TeamCredentialResourceSummaryV1Schema.parse(await act(owner, 'teams.credentials.create', {
       teamId, resourceId, displayName, source: source.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },

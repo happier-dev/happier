@@ -1,4 +1,4 @@
-import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, type OwnAccountSealActorV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { shareStatementNamesRecipientV1 } from '@happier-dev/protocol/teams/shareStatementV1';
@@ -6,12 +6,8 @@ import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryp
 import type { TeamMembershipHistoryPreparationResultV1 } from '@happier-dev/protocol/teams/membershipHistoryPreparationV1';
 import type { MembershipSessionDataKeyEnvelopeExceptionsV1, MembershipSessionDataKeyEnvelopeItemV1, MembershipSessionDataKeyEnvelopePageV1, PatchMembershipSessionDataKeyEnvelopesResultV1, PatchMembershipSessionDataKeyEnvelopesV1 } from '@happier-dev/protocol/sessions/encryption/membershipSessionDataKeyEnvelopes';
 
-import {
-    encryptDataKeyForRecipientV0,
-    verifyRecipientContentPublicKeyBinding,
-    SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
-} from './directShareEncryption';
-import { mapAsyncCryptoBatchWithYield, mapCryptoBatchWithYield } from './cryptoBatchYield';
+import { SESSION_DATA_KEY_SEAL_CHUNK_SIZE } from './directShareEncryption';
+import { mapAsyncCryptoBatchWithYield } from './cryptoBatchYield';
 import { openSessionKeyBoundSharedMetadata } from './readTransferableSessionDataKey';
 import type { EncryptionGenerationScopeAuthority, EncryptionScopeInput } from './encryption';
 import { isDataKeyOpeningCancelled } from './dataKeyOpenings';
@@ -122,27 +118,6 @@ type StopReason = Readonly<{
     recipientUnavailableReason?: RecipientUnavailableReason;
 }>;
 
-type VerifiedLegacyTargetBinding = Readonly<{ kind: 'legacy'; contentPublicKeyB64: string }>;
-type VerifiedTargetBinding = VerifiedLegacyTargetBinding | Readonly<{ kind: 'current'; recipient: VerifiedOtherResourceRecipientV1 }>;
-
-/**
- * Verifies the page's target binding through the one canonical recipient-binding verifier, which
- * owns the wire encodings this resource actually uses: `accountSigningPublicKey` is Hex and the
- * content key and signature are canonical Base64. An unverifiable binding stops the operation
- * instead of downgrading to a guess.
- */
-function verifyTargetBinding(
-    contentKey: Extract<MembershipSessionDataKeyEnvelopePageV1, { status: 'ready' }>['contentKey'],
-): VerifiedLegacyTargetBinding | null {
-    if (contentKey.status !== 'available') return null;
-    const verified = verifyRecipientContentPublicKeyBinding({
-        signingPublicKeyHex: contentKey.accountSigningPublicKey,
-        contentPublicKeyB64: contentKey.contentPublicKey,
-        contentPublicKeySigB64: contentKey.contentPublicKeySignature,
-    });
-    return verified ? { kind: 'legacy', contentPublicKeyB64: contentKey.contentPublicKey } : null;
-}
-
 export async function prepareMembershipHistorySessionDataKeyEnvelopes(
     params: PrepareMembershipHistoryParams,
 ): Promise<MembershipHistoryPreparationOutcome> {
@@ -156,7 +131,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
     };
 
     const stop: { reason: StopReason | null } = { reason: null };
-    let binding: VerifiedTargetBinding | null = null;
+    let binding: Awaited<ReturnType<typeof resolveResourceSealRecipientV1>> | null = null;
     let exceptions: MembershipSessionDataKeyEnvelopeExceptionsV1 | null = null;
     const repairRequiredSessions: SessionAddress[] = [];
     const sessionKeyUnprovenSessions: SessionAddress[] = [];
@@ -184,7 +159,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 return { items: [], nextCursor: null };
             }
             // The target binding is verified once per page, not once per Session.
-            let verified: VerifiedTargetBinding | null;
+            let verified: Awaited<ReturnType<typeof resolveResourceSealRecipientV1>> | null;
             {
                 const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
                 const recipient = homeId && page.currentRecipient ? await resolveResourceSealRecipientV1({
@@ -194,7 +169,7 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                     throw error;
                 }) : null;
                 if (!isScopeCurrent()) return { items: [], nextCursor: null };
-                verified = recipient ? { kind: 'current', recipient } : null;
+                verified = recipient;
             }
             if (!verified) {
                 stop.reason = { status: 'invalid_recipient_binding' };
@@ -281,27 +256,13 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 }
                 sealable.push({ sessionId: item.sessionId, dataKey });
             }
-            if (targetBinding.kind === 'current') {
-                const entries = await mapAsyncCryptoBatchWithYield(sealable, async candidate => {
-                    const { recipientAccountId: _recipient, ...entry } = await sealAccountRecipientDataKey({
-                        purpose: 'session', dataKey: candidate.dataKey, randomBytes: getRandomBytes,
-                        recipient: { kind: 'other', recipient: targetBinding.recipient },
-                    });
-                    return { ...entry, sessionId: candidate.sessionId };
-                }, { ...batchOptions, isCurrent: isScopeCurrent });
-                return { entries, failedItemKeys };
-            }
-            const entries = await mapCryptoBatchWithYield(
-                sealable,
-                (candidate) => ({
-                    sessionId: candidate.sessionId,
-                    encryptedDataKey: encryptDataKeyForRecipientV0(
-                        candidate.dataKey,
-                        targetBinding.contentPublicKeyB64,
-                    ),
-                }),
-                batchOptions,
-            );
+            const entries = await mapAsyncCryptoBatchWithYield(sealable, async candidate => {
+                const { recipientAccountId: _recipient, ...entry } = await sealAccountRecipientDataKey({
+                    purpose: 'session', dataKey: candidate.dataKey, randomBytes: getRandomBytes,
+                    recipient: { kind: 'other', recipient: targetBinding },
+                });
+                return { ...entry, sessionId: candidate.sessionId };
+            }, { ...batchOptions, isCurrent: isScopeCurrent });
             return { entries, failedItemKeys };
         },
         commitEntries: async (entries) => {

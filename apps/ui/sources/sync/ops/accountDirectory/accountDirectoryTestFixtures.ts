@@ -14,7 +14,7 @@ import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeE
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
@@ -106,7 +106,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
             stored: sealPrivateLabelV1({
                 mode: 'e2ee', binding: { entity: 'account_directory_home', field: 'label', id: entry.homeServerIdentityId },
                 value: entry.label, dataKey, randomBytes: tweetnacl.randomBytes,
-                recipients: [{ accountId: state.me.accountId, envelope: sealSavedSecretResourceRecipientEnvelopeV1({
+                recipients: [{ accountId: state.me.accountId, envelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({
                     resourceDataKey: dataKey, recipientContentPublicKey: directoryContentPublicKey, randomBytes: tweetnacl.randomBytes,
                 }) }],
             }),

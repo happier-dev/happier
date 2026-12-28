@@ -558,16 +558,12 @@ export async function buildArtifactDirective(params: Readonly<{
             continue;
         }
         const currentRecipient = params.targetAccountRecipient;
-        if (currentRecipient?.recipientAccountId !== params.scope.scope.accountId) {
+        if (!currentRecipient || currentRecipient.recipientAccountId !== params.scope.scope.accountId) {
             throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         }
-        const sealOwnerKey = async (dataKey: Uint8Array, purpose: typeof dataKeyPurpose | 'artifact-provenance') => {
-            if (currentRecipient) return (await sealAccountRecipientDataKey({ dataKey, purpose,
+        const sealOwnerKey = async (dataKey: Uint8Array, purpose: typeof dataKeyPurpose | 'artifact-provenance') =>
+            (await sealAccountRecipientDataKey({ dataKey, purpose,
                 randomBytes: getRandomBytes, recipient: { kind: 'other', recipient: currentRecipient } })).encryptedDataKey;
-            const encryption = requireEncryption(params.targetEncryption, 'target Artifact storage');
-            return encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy',
-                purpose: purpose === 'account-notice' ? 'artifact' : purpose }), 'base64');
-        };
         if (ownership.kind === 'ordinary' && !params.readRecipients) throw new Error('Artifact migration recipient census is unavailable');
         const census = ownership.kind === 'ordinary' ? await params.readRecipients!(row.id) : null;
         assertAccountEncryptionMigrationScopeCurrent(params.scope);

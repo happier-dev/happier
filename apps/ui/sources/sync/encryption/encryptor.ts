@@ -1,12 +1,10 @@
-import { decryptBox, decryptSecretBoxBytes, encryptBox, encryptSecretBox, encryptSecretBoxBytes } from "@/encryption/libsodium";
+import { decryptSecretBoxBytes, encryptSecretBox, encryptSecretBoxBytes } from "@/encryption/libsodium";
 import { encodeBase64, decodeBase64 } from "@/encryption/base64";
-import sodium from '@/encryption/libsodium.lib';
 import { decodeUTF8, encodeUTF8 } from "@/encryption/text";
 import { decryptAESGCMString, encryptAESGCMString } from "@/encryption/aes";
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { frameSessionDataKeyBundleV0, readSessionDataKeyBundle, parseSessionDataKeyValue, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
-import { parseSerializedJsonValue, stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
 import { yieldToEventLoop } from './cryptoBatchYield';
 import {
@@ -263,53 +261,6 @@ export class SecretBoxEncryption implements Encryptor, Decryptor {
                 const results: Uint8Array[] = [];
                 for (const item of data) {
                     results.push(encryptSecretBox(item, this.secretKey));
-                }
-                return results;
-            },
-        );
-    }
-}
-
-export class BoxEncryption implements Encryptor, Decryptor {
-    private readonly privateKey: Uint8Array;
-    private readonly publicKey: Uint8Array;
-
-    constructor(seed: Uint8Array) {
-        // Use the seed to generate a proper keypair
-        const keypair = sodium.crypto_box_seed_keypair(seed);
-        this.privateKey = keypair.privateKey;
-        this.publicKey = keypair.publicKey;
-    }
-
-    async encrypt(data: any[]): Promise<Uint8Array[]> {
-        return syncPerformanceTelemetry.measure(
-            'sync.encryption.crypto.box.encrypt',
-            { items: data.length },
-            () => {
-                // Process as batch, not Promise.all - more efficient
-                const results: Uint8Array[] = [];
-                for (const item of data) {
-                    results.push(encryptBox(encodeUTF8(stringifySerializedJsonValue(item)), this.publicKey));
-                }
-                return results;
-            },
-        );
-    }
-
-    async decrypt(data: Uint8Array[], _options: DecryptOptions = {}): Promise<(any | null)[]> {
-        return syncPerformanceTelemetry.measure(
-            'sync.encryption.crypto.box.decrypt',
-            { items: data.length },
-            () => {
-                // Process as batch, not Promise.all - more efficient
-                const results: (any | null)[] = [];
-                for (const item of data) {
-                    let decrypted = decryptBox(item, this.privateKey);
-                    if (!decrypted) {
-                        results.push(null);
-                        continue;
-                    }
-                    results.push(parseSerializedJsonValue(decodeUTF8(decrypted)));
                 }
                 return results;
             },

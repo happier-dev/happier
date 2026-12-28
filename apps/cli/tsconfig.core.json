@@ -2243,7 +2243,6 @@
     "src/machines/transfer/preparedFilesystemTransferClient.ts",
     "src/machines/transfer/preparedFilesystemTransferScope.ts",
     "src/machines/transfer/receiveAcquiredFileUpload.ts",
-    "src/machines/transfer/serverRoutedTransferPolicy.ts",
     "src/machines/transfer/serverRoutedTransport.ts",
     "src/machines/transfer/tailscaleTransferServeLifecycle.ts",
     "src/machines/transfer/transferPayloadFileSink.ts",

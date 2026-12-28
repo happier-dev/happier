@@ -123,7 +123,7 @@ import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } f
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
-import { packSessionDataKeyBundleV0, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { buildWorkspaceSyncDestinationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -780,7 +780,7 @@ describe("external Action execution authorization", () => {
                     externalActionMachineRequestPrivateKey: key.secretKey, isInstallationCurrent: () => true,
                     resolveEncryption, verifyExecutionAuthorization: verifyRoot,
                     resolveTarget: async args => args.target?.kind === 'machine' && args.target.machineId === receiver.id ? target : null,
-                    executor, resolvePatExecutor: () => executor }));
+                    executor }));
                 client = connect({ endpoint: address, token: formatAccountApiTokenCredentialV1({ bearer: full.token,
                     wrappingSecret: encodeProtocolBase64(wrappingSecret, 'base64url'), accountId: account.id, serverIdentityId: homeId,
                     contentPublicKey, accountXWingPublicKey }) });
@@ -12020,7 +12020,7 @@ describe("external Action execution authorization", () => {
             const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
-                metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))),
+                metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))),
                 dataEncryptionKey: Uint8Array.from(machineKey.dataEncryptionKey) } });
         }
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -12135,7 +12135,7 @@ describe("external Action execution authorization", () => {
             const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
-                metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))),
+                metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))),
                 dataEncryptionKey: Uint8Array.from(machineKey.dataEncryptionKey) } });
         }
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true, lastActiveAt: new Date(),
@@ -16534,7 +16534,7 @@ describe("external Action execution authorization", () => {
             const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
-                metadata: encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })),
+                metadata: encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })),
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey) } });
         }
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
@@ -16812,7 +16812,7 @@ describe("external Action execution authorization", () => {
             const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
-                metadata: encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })),
+                metadata: encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })),
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey) } });
         }
         const source = fixture.machine;
@@ -20122,7 +20122,7 @@ describe("external Action execution authorization", () => {
         const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
         await db.machine.update({ where: { id: fixture.machine.id }, data: {
-            metadata: encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })),
+            metadata: encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })),
             dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
         } });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}' } });
@@ -20274,7 +20274,7 @@ describe("external Action execution authorization", () => {
                 verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
                     privateKey: fixture.keyPair.secretKey, installationId, serverHttpBaseUrl: address }),
                 resolveTarget: async args => args.target?.kind === 'machine' && args.target.machineId === machineId ? target : null,
-                executor, resolvePatExecutor: () => executor,
+                executor,
             }));
             const profileFor = (ask: boolean) => ({ name: 'Artifact writer', unlistedDefault: 'off' as const, actions: {
                 [actionId]: { enabled: true, approvalRequiredSurfaces: ask ? ['mcp' as const] : [] },
@@ -20919,7 +20919,7 @@ describe("external Action execution authorization", () => {
         const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
         await db.machine.update({ where: { id: fixture.machine.id }, data: {
-            metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))),
+            metadata: encodeBase64(Uint8Array.from(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))),
             dataEncryptionKey: Uint8Array.from(machineKey.dataEncryptionKey) } });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { ...material, publicKey: contentPublicKey } };
@@ -22475,7 +22475,7 @@ describe("external Action execution authorization", () => {
             const cipher = createCipheriv('aes-256-gcm', machineKey.encryptionKey, nonce);
             const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(decodePlainMachineStoredContent(fixture.machine.metadata))), cipher.final()]);
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
-                metadata: encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() })),
+                metadata: encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() })),
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
             } });
             expect(await resolveMachineAccess({ actorAccountId: fixture.account.id, machineId: fixture.machine.id }))

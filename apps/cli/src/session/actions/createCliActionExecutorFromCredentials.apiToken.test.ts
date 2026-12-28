@@ -1407,12 +1407,6 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
           result: { sessions: [], nextCursor: null, hasNext: false },
         }),
       },
-      resolvePatExecutor: () => ({
-        execute: async () => ({
-          ok: true as const,
-          result: { sessions: [], nextCursor: null, hasNext: false },
-        }),
-      }),
       resolveTarget: async ({ target, currentMachineId }) => {
         receivedTargets.push(target);
         return target ?? { kind: 'machine', machineId: currentMachineId };
@@ -1839,7 +1833,6 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       currentServerId: 'server-selected',
       verifyPat,
       executor: { execute },
-      resolvePatExecutor: () => ({ execute }),
       resolveTarget: async ({ target }) => target ?? null,
     });
     const address = await app.listen({ host: '127.0.0.1', port: 0 });

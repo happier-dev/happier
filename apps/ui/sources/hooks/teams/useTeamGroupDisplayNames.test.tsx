@@ -1,6 +1,6 @@
 import tweetnacl from 'tweetnacl';
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderHook, standardCleanup, teamGroupFixture } from '@/dev/testkit';
@@ -13,7 +13,7 @@ await import('@/sync/ops/actions/actionAccountContext');
 
 const dataKey = new Uint8Array(32).fill(17);
 const randomBytes = (length: number) => new Uint8Array(length).fill(23);
-const recipientEnvelope = sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey: dataKey,
+const recipientEnvelope = sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey: dataKey,
     recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(19)).publicKey,
     randomBytes,
 });

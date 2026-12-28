@@ -1020,20 +1020,6 @@ async function waitForAuthentication(
     return null;
 }
 
-export function decryptWithEphemeralKey(encryptedBundle: Uint8Array, recipientSecretKey: Uint8Array): Uint8Array | null {
-    // Extract components from bundle: ephemeral public key (32 bytes) + nonce (24 bytes) + encrypted data
-    const ephemeralPublicKey = encryptedBundle.slice(0, 32);
-    const nonce = encryptedBundle.slice(32, 32 + tweetnacl.box.nonceLength);
-    const encrypted = encryptedBundle.slice(32 + tweetnacl.box.nonceLength);
-
-    const decrypted = tweetnacl.box.open(encrypted, nonce, ephemeralPublicKey, recipientSecretKey);
-    if (!decrypted) {
-        return null;
-    }
-
-    return decrypted;
-}
-
 export async function ensureMachineIdForCredentials(
     credentials: StoredCredentials,
     opts?: { forceNew?: boolean; initialMachineId?: string },

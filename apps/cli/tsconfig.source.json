@@ -262,7 +262,6 @@
     "src/machines/setup/effectInternalDaemonUser.ts",
     "src/machines/transfer/admittedTransferTcpProxy.testkit.ts",
     "src/machines/transfer/approvedTransferCustody.testkit.ts",
-    "src/machines/transfer/transferPayloadCodec.ts",
     "src/machines/transfer/transferRouteCache.ts",
     "src/machines/transfer/types.ts",
     "src/mcp/bridges/happierMcpStdioBridge.ts",

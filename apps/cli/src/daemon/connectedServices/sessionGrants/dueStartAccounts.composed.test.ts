@@ -7,7 +7,8 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } 
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -100,7 +101,7 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
     return { status: 200, data: { resources: searchParams.getAll('resourceIds').map(resourceId => {
       asked.push(resourceId);
       const resourceDataKey = new Uint8Array(randomBytes(32));
-      return { resourceId, encryptionMode: 'e2ee', recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
+      return { resourceId, encryptionMode: 'e2ee', recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
         // A Home that names its own key as the copy it may read.
         storedContent: { ...sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes, content: { v: 1, kind: 'apiKey', name: resourceId, value: key } }),
           homeCopy: { consent: { service: 'always_on', purpose: 'cloud_session' }, value: 'key-of-the-home' } },

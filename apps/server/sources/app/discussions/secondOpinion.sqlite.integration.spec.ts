@@ -37,7 +37,7 @@ import { putSessionAccessGrantInTx } from '@/app/session/access/sessionAccessGra
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, parseSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { packSessionDataKeyBundle, readSessionDataKeyBundleV0, serializeSessionDataKeyValue, parseSessionDataKeyValue } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSecondOpinionSourceFixture, discussionSecondOpinionSecurityContracts } from './secondOpinionSecurity.testkit';
@@ -340,7 +340,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const cipher = createCipheriv('aes-256-gcm', key, nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ text: 'Private encrypted answer' }), 'utf8'), cipher.final()]);
         await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: encodeBase64(
-            new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
+            new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
         const reviewer = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
             session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
@@ -526,7 +526,7 @@ describe('Second opinion source admission (SQLite)', () => {
         const cipher = createCipheriv('aes-256-gcm', randomBytes(32), nonce);
         const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue({ text: 'Private encrypted answer' }), 'utf8'), cipher.final()]);
         await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: encodeBase64(
-            new Uint8Array(packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
+            new Uint8Array(packSessionDataKeyBundle({ version: 0, nonce, ciphertext, authTag: cipher.getAuthTag() }))) } } });
         const granted = await inTx(tx => putSessionAccessGrantInTx(tx, {
             authentication, actorAccountId: owner.id, sessionId: source.id,
             subject: { kind: 'account', accountId: reader.id },

@@ -7,7 +7,8 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { DiscussionCreateResultV1Schema, DiscussionListResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
@@ -103,15 +104,15 @@ describe('Team setup F: credential and conversation discovery', () => {
         encryptionMode: 'e2ee', teamGrants: shared ? [teamId] : [], groupGrants: scope !== 'private' ? [groupId] : [],
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
           content: { v: 1, name: displayName, kind: 'token', value: 'F_RESOURCE_SECRET_SENTINEL' }, randomBytes }),
-        keyEnvelopes: [{ recipientAccountId: writerId, ...sealSavedSecretResourceRecipientEnvelopeV1({
+        keyEnvelopes: [{ recipientAccountId: writerId, ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({
           resourceDataKey, recipientContentPublicKey: contentPublicKey(writer), randomBytes,
-        }) }, ...(shared ? [{ recipientAccountId: authorId, ...sealSavedSecretResourceRecipientEnvelopeV1({
+        }) }, ...(shared ? [{ recipientAccountId: authorId, ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({
           resourceDataKey, recipientContentPublicKey: contentPublicKey(author), randomBytes,
         }) }] : []), ...(scope !== 'private' ? [{ recipientAccountId: groupReaderId,
-          ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+          ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
             recipientContentPublicKey: contentPublicKey(groupReader), randomBytes }),
         }] : []), ...(shared ? [{ recipientAccountId: teamOnlyReaderId,
-          ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+          ...sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
             recipientContentPublicKey: contentPublicKey(teamOnlyReader), randomBytes }),
         }] : [])],
       });

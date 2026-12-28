@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { AccountSettingsSchema, FeaturesResponseSchema, ProviderSettingsV1Schema, SessionModelSelectionV1Schema,
   formatSharedSavedSecretRefV1, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -327,7 +328,7 @@ it.each([
       ).publicKey;
       const resourceDataKey = randomBytes(32);
       encryptedResource = { resourceId, encryptionMode: 'e2ee',
-        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
+        recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey,
           recipientContentPublicKey, randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Model load', value: secretValue } }),

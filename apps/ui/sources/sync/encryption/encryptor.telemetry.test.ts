@@ -4,7 +4,7 @@ import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetr
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeUTF8 } from '@/encryption/text';
 import {
-    packSessionDataKeyBundleV0,
+    packSessionDataKeyBundle,
     SESSION_DATA_KEY_NONCE_BYTES,
     SESSION_DATA_KEY_TAG_BYTES} from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import {
@@ -480,7 +480,8 @@ describe('encryptor telemetry', () => {
     it('records AES bridge serialization when native dispatch falls back', async () => {
         const key = new Uint8Array(32).fill(16);
         // The OS cipher is stubbed, but fallback still admits a real v0 frame.
-        const encryptedItem = packSessionDataKeyBundleV0({
+        const encryptedItem = packSessionDataKeyBundle({
+            version: 0,
             nonce: new Uint8Array(SESSION_DATA_KEY_NONCE_BYTES),
             ciphertext: encodeUTF8('ciphertext'),
             authTag: new Uint8Array(SESSION_DATA_KEY_TAG_BYTES),
@@ -581,7 +582,8 @@ describe('encryptor telemetry', () => {
         const encryptedItems = ['one', 'two', 'three', 'four'].map((label) => {
             // The cipher boundary is stubbed for scheduling, but its payload
             // still carries the real nonce/tag framing admitted by the owner.
-            return packSessionDataKeyBundleV0({
+            return packSessionDataKeyBundle({
+                version: 0,
                 nonce: new Uint8Array(SESSION_DATA_KEY_NONCE_BYTES),
                 ciphertext: encodeUTF8(label),
                 authTag: new Uint8Array(SESSION_DATA_KEY_TAG_BYTES),

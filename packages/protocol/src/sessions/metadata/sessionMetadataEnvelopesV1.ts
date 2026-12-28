@@ -136,18 +136,6 @@ export function openSessionOwnerMetadataV1(params: Readonly<{
   return opened.ok ? opened.ownerMetadata : null;
 }
 
-/** Nullable compatibility reader for callers that only consume successfully opened metadata. */
-export function createSessionOwnerMetadataOpenerV1(
-  material: AccountScopedContentCryptoMaterial,
-  predecessorHistory?: RecoverySelectedResealHistory,
-): (ciphertext: string) => SessionOwnerMetadataV1 | null {
-  const open = createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory);
-  return ciphertext => {
-    const opened = open(ciphertext);
-    return opened.ok ? opened.ownerMetadata : null;
-  };
-}
-
 /** Opens owner metadata using one key derivation for this reader's finite batch. */
 export function createSessionOwnerMetadataResultOpenerV1(
   material: AccountScopedContentCryptoMaterial,

@@ -30,7 +30,8 @@ import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/conn
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1 } from '@happier-dev/protocol/testing/savedSecretResourceRecipientEnvelopeFixture';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -474,7 +475,7 @@ describe('CLI workflow trigger Account codec', () => {
       if (!ownKey) return { resources: [] };
       const resourceDataKey = new Uint8Array(32).fill(41);
       return { resources: [{ resourceId: 'mine-key', encryptionMode: 'e2ee',
-        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
+        recipientEnvelope: sealLegacySavedSecretResourceRecipientEnvelopeFixtureV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'mine-key', mode: 'e2ee', resourceDataKey, randomBytes: sealing.randomBytes,
           content: { v: 1, kind: 'apiKey', name: 'Mine', value: ownKey.value } }),
         entry: { ref: formatSharedSavedSecretRefV1('mine-key'), name: 'Mine', source: 'shared_resource',

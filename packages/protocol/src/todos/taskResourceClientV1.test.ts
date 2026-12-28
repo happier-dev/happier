@@ -10,7 +10,7 @@ import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCu
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../crypto/xWingDraft11.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
-import { packSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
+import { packSessionDataKeyBundle, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
@@ -38,7 +38,7 @@ async function recipient(accountId: string) {
 }
 async function seal(value: unknown, key: Uint8Array): Promise<string> {
   const nonce = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, nonce);
-  return encodeBase64(packSessionDataKeyBundleV0({ nonce, ciphertext: Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]), authTag: cipher.getAuthTag() }));
+  return encodeBase64(packSessionDataKeyBundle({ version: 0, nonce, ciphertext: Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]), authTag: cipher.getAuthTag() }));
 }
 async function open(ciphertext: string, key: Uint8Array): Promise<unknown> {
   const parsed = readSessionDataKeyBundleV0(decodeBase64(ciphertext));

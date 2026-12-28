@@ -115,10 +115,6 @@ function owner() {
       mode: 'plain', ctx: null,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
     }).executor,
-    resolvePatExecutor: () => createCliActionExecutorHarness({ token: 'test-boundary-token', sessionId: '',
-      mode: 'plain', ctx: null,
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
-    }).executor,
   };
 }
 
@@ -833,7 +829,7 @@ describe('private external Action origins with the real CLI executor', () => {
     });
     registerDaemonExternalActionRoute(ingress, { ...owner(), executor,
       currentServerId: 'home-profile-routing-id', currentServerHttpBaseUrl: homeUrl,
-      resolvePatExecutor: () => executor, currentMachineId: target.machineId,
+      currentMachineId: target.machineId,
       mintExecutionAuthorization: async ({ actionId, envelope }) => {
         const authorization = executionAuthorization(actionId, envelope, 'session-list-authorization');
         authorizedRequestId = authorization.binding.requestId;
@@ -985,7 +981,7 @@ describe('private external Action origins with the real CLI executor', () => {
       const envelope = await runWithServerHttpBaseUrl('http://unrelated-home.test', async () => {
         if (origin === 'http') {
           registerDaemonExternalActionRoute(ingress, { ...host,
-            resolvePatExecutor: () => host.executor, currentMachineId: target.machineId,
+            currentMachineId: target.machineId,
             mintExecutionAuthorization: async () => ({ ok: true, authorization: poolAuthorization }),
             verifyPat: async () => ({ ...principal, ok: true, expiresAt: null }) });
           const response = await ingress.inject({ method: 'POST', url: '/v1/actions/machines.pools.update', payload: request,

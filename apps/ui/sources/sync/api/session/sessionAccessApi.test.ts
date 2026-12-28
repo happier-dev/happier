@@ -92,7 +92,7 @@ describe('Session access exact Account transport', () => {
     it('opens an exact transferable Session key on the interactive worker for sharing', async () => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { createFakeCryptoWorker } = await import('@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker');
-        const { readTransferableSessionDataKey } = await import('@/sync/encryption/readTransferableSessionDataKey');
+        const { readTransferableSessionKey } = await import('@/sync/encryption/readTransferableSessionDataKey');
         const { encodeBase64 } = await import('@/encryption/base64');
         const encryption = await Encryption.create(new Uint8Array(32).fill(87));
         const expected = new Uint8Array(32).fill(88);
@@ -107,7 +107,8 @@ describe('Session access exact Account transport', () => {
                 return worker.decryptDataKeyEnvelopeV1(request);
             },
         }, routing: { mode: 'auto', minPayloadBytes: 0 } });
-        await expect(readTransferableSessionDataKey({ encryption, session })).resolves.toEqual(expected);
+        const opened = await readTransferableSessionKey({ encryption, session });
+        expect(opened?.dataKey).toEqual(expected);
         expect(openings).toEqual([{ workClass: 'interactive', count: 1 }]);
     });
     it.each([true, false])('presents only a confirmed rollback without replaying the physical mutation (strict=%s)', async (strict) => {
@@ -428,7 +429,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const [{ openEncryptedDataKeyEnvelopeV1}, { signAccountContentKeyBindingV1}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/crypto/accountContentKeyBindingV1')]);
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -665,7 +666,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         // A Saved Secret, Workflow or Machine key this Account can open, named as the Session's.
         const foreignResourceKey = new Uint8Array(32).fill(0x5a);
@@ -726,7 +727,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -787,7 +788,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const sessionDataKey = new Uint8Array(32).fill(14);
         const cipher = new AES256Encryption(sessionDataKey);
         const metadata = encodeBase64((await cipher.encrypt([{ v: 1 }]))[0]!, 'base64');
@@ -853,7 +854,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const sessionDataKey = new Uint8Array(32).fill(15);
         const cipher = new AES256Encryption(sessionDataKey);
         const metadata = encodeBase64((await cipher.encrypt([{ v: 1,
@@ -896,7 +897,7 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { executeSessionAccessHttpAction } = await import('./sessionAccessApi');
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { shareStatementAdmitsAudienceAccountV1 } = await import('@happier-dev/protocol/teams/shareStatementV1');
         const { SessionSharedMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
         const sessionDataKey = new Uint8Array(32).fill(16);
@@ -977,7 +978,7 @@ describe('Session access exact Account transport', () => {
         const { createSessionAccessClient } = await import('./sessionAccessApi');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { encodeHex } = await import('@/encryption/hex');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(14);
         const callerEnvelope = encryptDataKeyForRecipientV0(
@@ -1041,11 +1042,11 @@ describe('Session access exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { Encryption } = await import('@/sync/encryption/encryption');
         const secureRandom = await import('@/platform/cryptoRandom');
-        const directShare = await import('@/sync/encryption/directShareEncryption');
+        const directShare = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
         const { signAccountContentKeyBindingV1} = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
         const sessionDataKey = new Uint8Array(32).fill(11); // opens the fixture's shared metadata
-        const callerEnvelope = directShare.encryptDataKeyForRecipientV0(
+        const callerEnvelope = directShare.sealLegacySessionDataKeyEnvelopeFixtureV1(
             sessionDataKey,
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
         );
@@ -1208,7 +1209,7 @@ describe('Session access exact Account transport', () => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const callerEnvelope = encryptDataKeyForRecipientV0(
             new Uint8Array(32).fill(11),
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'),
@@ -1416,7 +1417,7 @@ describe('Session access exact Account transport', () => {
         const { Modal } = await import('@/modal');
         vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         const env = await setup({ accountEncryption: mode });
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { encodeBase64 } = await import('@/encryption/base64');
         const callerEnvelope = encryptDataKeyForRecipientV0(new Uint8Array(32).fill(11),
             encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64'));

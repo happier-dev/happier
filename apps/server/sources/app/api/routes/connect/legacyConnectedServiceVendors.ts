@@ -56,11 +56,3 @@ export function collectLegacyConnectedServiceVendorKeysFromRows(
 export const LEGACY_CONNECTED_SERVICE_VENDOR_KEYS = collectLegacyConnectedServiceVendorKeys(
     AGENTS_CORE as Readonly<Record<string, LegacyConnectedServiceVendorCore>>,
 );
-
-const LEGACY_CONNECTED_SERVICE_VENDOR_KEY_SET = new Set(LEGACY_CONNECTED_SERVICE_VENDOR_KEYS);
-
-export function isLegacyConnectedServiceVendorKey(
-    vendor: string,
-): vendor is ConnectedServiceCloudVendorKey {
-    return LEGACY_CONNECTED_SERVICE_VENDOR_KEY_SET.has(vendor as ConnectedServiceCloudVendorKey);
-}

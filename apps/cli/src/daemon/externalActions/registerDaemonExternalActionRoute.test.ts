@@ -137,7 +137,6 @@ async function createApp(overrides: Partial<Parameters<typeof registerDaemonExte
     currentServerId: 'server-local',
     verifyPat: verifier(),
     executor: executor(),
-    resolvePatExecutor: () => overrides.executor ?? executor(),
     resolveTarget: resolveTarget(),
     ...overrides,
   });
@@ -656,7 +655,6 @@ describe('registerDaemonExternalActionRoute', () => {
       currentServerId: 'server-local',
       verifyPat,
       executor: { execute },
-      resolvePatExecutor: () => ({ execute }),
       resolveTarget: resolveTarget(),
     });
     await app.ready();
@@ -766,7 +764,6 @@ describe('registerDaemonExternalActionRoute', () => {
       currentServerId: 'server-local',
       verifyPat: verifier(),
       executor: { execute },
-      resolvePatExecutor: () => ({ execute }),
       resolveTarget: resolveTarget(),
     });
     await app.ready();

@@ -129,7 +129,7 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
         verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
           privateKey: installation.secretKey, installationId, serverHttpBaseUrl: address }),
         resolveEncryption, resolveTarget: async () => ({ kind: 'machine', machineId }),
-        executor, resolvePatExecutor: () => executor,
+        executor,
       }));
       acknowledge(result.kind === 'response' ? { kind: 'response', body: new TextEncoder().encode(result.prepared.body) } : result);
     });

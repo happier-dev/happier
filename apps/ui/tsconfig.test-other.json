@@ -2498,7 +2498,6 @@
     "sources/sync/encryption/clientCryptoHotPaths.cost.test.ts",
     "sources/sync/encryption/cryptoBatchYield.test.ts",
     "sources/sync/encryption/cryptoGoldenVectors.test.ts",
-    "sources/sync/encryption/directShareEncryption.test.ts",
     "sources/sync/encryption/encryption.automationTemplates.test.ts",
     "sources/sync/encryption/encryption.defaultNativeCryptoWorkerRouting.test.ts",
     "sources/sync/encryption/encryption.initializeMachines.keyUpdate.test.ts",

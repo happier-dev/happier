@@ -132,7 +132,7 @@ describe('Temporary computer Session initial access recovery', () => {
             const { ephemeralRunnerActivationPathV1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
             const { PatchSessionDataKeyEnvelopesV1Schema } = await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes');
             const { encodeBase64 } = await import('@/encryption/base64');
-            const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+            const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
             const { acceptRunnerCreatorActivationBinding, writePreparedRunnerCreatorLaunchCustody } =
                 await import('@/sync/domains/ephemeralRunner/runnerCreatorLaunchCustody');
 
@@ -500,7 +500,7 @@ describe('Session envelope exact Account transport', () => {
     it.each(['missing', 'prepared'] as const)('prepares a real E2EE Session for a %s recipient so it opens the exact Session DEK', async (envelopeState) => {
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
 
@@ -594,7 +594,7 @@ describe('Session envelope exact Account transport', () => {
     ] as const)('seals nothing when a malicious Home serves a %s key as the Session key with %s', async (_resource, _case, plaintext, metadataKey) => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
         // A resource key this manager can open, listed by the Home as this Session's envelope.
         const foreignResourceKey = new Uint8Array(32).fill(0x5a);
@@ -633,7 +633,7 @@ describe('Session envelope exact Account transport', () => {
     ])('gives the key of %s only to the people it names', async (_case, teamShareStatementV1, expected) => {
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
         const sessionDataKey = new Uint8Array(32).fill(23);
         const session = {
@@ -676,7 +676,7 @@ describe('Session envelope exact Account transport', () => {
         await import('@/sync/syncEngine');
         const env = await setup({ accountEncryption: 'e2ee', identifiedHome: true });
         const { encodeBase64, decodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { openEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const { createDataKeyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
@@ -750,7 +750,7 @@ describe('Session envelope exact Account transport', () => {
     it.each(['missing', 'legacy', 'another Session’s'] as const)('keeps %s standalone-key custody unavailable without turns or recipient discovery', async custody => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         if (custody === 'legacy') {
             vi.mocked(env.TokenStorage.getCredentialsForServerUrl).mockImplementation(async url => ({
                 token: env.token(url === 'https://target.example' ? 'target-account' : 'active-account'),
@@ -789,7 +789,7 @@ describe('Session envelope exact Account transport', () => {
         const env = await setup({ accountEncryption: 'e2ee' });
         const { encodeBase64 } = await import('@/encryption/base64');
         const { Encryption } = await import('@/sync/encryption/encryption');
-        const { encryptDataKeyForRecipientV0 } = await import('@/sync/encryption/directShareEncryption');
+        const { sealLegacySessionDataKeyEnvelopeFixtureV1: encryptDataKeyForRecipientV0 } = await import('@happier-dev/protocol/testing/legacySessionDataKeyEnvelopeFixture');
         const { prepareSessionDataKeyEnvelopesForScope } = await import('./sessionDataKeyEnvelopesApi');
 
         const sessionDataKey = new Uint8Array(32).fill(11);

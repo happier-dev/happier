@@ -60,8 +60,3 @@ export function decodeContentValue(frame: Uint8Array, gunzip: ContentGunzip, max
     return { status: 'invalid_payload' };
   }
 }
-
-/** Historical JSON never begins with either binary frame marker. */
-export function decodeLegacyContentValue(bytes: Uint8Array, gunzip: ContentGunzip): ContentValueResult {
-  return bytes[0] === 0 || bytes[0] === 1 ? decodeContentValue(bytes, gunzip) : parseContentValue(bytes);
-}

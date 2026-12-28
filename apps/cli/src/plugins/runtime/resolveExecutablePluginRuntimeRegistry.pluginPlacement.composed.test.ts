@@ -119,7 +119,7 @@ async function fixture(crossMachine = false, captureOrigin = false, providerUrl?
         externalActionApi: { currentServerId: 'placefix-home', currentAccountId: 'placefix-account',
             verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
-            executor, resolvePatExecutor: () => executor },
+            executor },
     });
     app.addHook('preHandler', async request => {
         if (request.url === '/plugins/actions/execute') transportRequests.push(request.body);

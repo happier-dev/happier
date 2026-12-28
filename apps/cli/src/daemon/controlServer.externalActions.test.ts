@@ -41,10 +41,7 @@ function createApp(
     requestShutdown: () => {},
     onHappySessionWebhook: () => {},
     controlToken: 'private-control-token',
-    externalActionApi: {
-      ...externalActionApi,
-      resolvePatExecutor: () => externalActionApi.executor,
-    },
+    externalActionApi,
     ...(options.enablePluginActionRoute
       ? {
           pluginChangeService: {

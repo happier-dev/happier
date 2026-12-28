@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { createDirectPeerTransferApp, createDirectPeerTransferRegistry, requestDirectPeerTransferToFile } from '../../../machines/transfer/directPeerTransport';
-import { createSessionHandoffAgentBundlePayloadSource } from '../../../session/handoff/agentBundle/file';
+import { createFileTransferPayloadSource } from '../../../machines/transfer/transferPayloadSource';
+import { writeSessionHandoffAgentBundleArtifact } from '../../../session/handoff/agentBundle/file';
 
 // A handoff's bytes only travel over a connection both computers were admitted to.
 const envelope = { format: 'finite_manifest_v1', admission: { homeId: 'home', accountId: 'account', grantId: 'handoff-grant' } } as const;
@@ -14,7 +15,11 @@ describe('prepared HTTP transfer recovery for handoff bytes', () => {
     'lets the prepared HTTP transport own %s with a real encrypted payload', async mode => {
       const directory = await mkdtemp(join(tmpdir(), 'happier-handoff-retry-'));
       const destinationPath = join(directory, 'bundle');
-      const payloadSource = await createSessionHandoffAgentBundlePayloadSource({ agentId: 'claude', remoteSessionId: 'retry-session' });
+      const sourcePath = join(directory, 'source');
+      const artifact = await writeSessionHandoffAgentBundleArtifact({
+        agentBundle: { agentId: 'claude', remoteSessionId: 'retry-session' }, filePath: sourcePath,
+      });
+      const payloadSource = createFileTransferPayloadSource({ filePath: sourcePath, ...artifact });
       const { sizeBytes, manifestHash } = payloadSource;
       if (sizeBytes === undefined || manifestHash === undefined) throw new Error('Agent bundle payload must publish size and manifest hash');
       const transferId = 'handoff-retry';
