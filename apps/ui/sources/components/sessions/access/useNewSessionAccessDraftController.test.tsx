@@ -181,6 +181,15 @@ describe('useNewSessionAccessDraftController', () => {
         expect(latest.model.grants.map((row) => row.principal.displayName)).toEqual(['Alice Second', 'Bob Second']);
     });
 
+    it('leaves the typed search to the sheet when a person is added', async () => {
+        let latest: Controller | null = null;
+        await renderScreen(<Probe initial={{ grants: [] }} availability="available" onReady={(controller) => { latest = controller; }} />);
+        await act(async () => { latest!.actions.setQuery('alice'); });
+        await act(async () => { latest!.actions.addPrincipal({ kind: 'account', accountId: 'off-page-alice' }); });
+        expect(latest!.model.grants).toHaveLength(1);
+        expect(latest!.query.read()).toBe('alice');
+    });
+
     it('keeps restored selected Accounts distinguishable without a directory search', async () => {
         let latest: Controller | null = null;
         await renderScreen(<Probe initial={{ grants: [

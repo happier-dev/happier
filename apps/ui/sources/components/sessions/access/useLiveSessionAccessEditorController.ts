@@ -341,11 +341,6 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             }
         })();
     },[availability,client,currentRecipientsView,holdForApproval,input.scope.accountId,input.scope.serverId,input.sessionId,isScopeCurrent,lifetime,loadRecipientPage,openHeldApproval,scopeKey]);
-    /**
-     * @param adds True only for the action that turned a searched-for candidate into a
-     *   grant row. That action, and only that one, consumed the typed query; editing a
-     *   live row must not rebuild the candidate list the person is reading.
-     */
     // PA-L2: "Reachable layout-0 Sessions migrate through the canonical owner/tuple
     // CAS before sharing or other non-owner projection." The host supplies the
     // Session's persisted layout from the projection it already holds; an unknown
@@ -396,7 +391,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     },[currentLayoutMigration?.phase,migrateHistoricalLayout,openHeldApproval]);
     /** The one tail for a committed set/remove, whether it answered directly or through its approval. */
     const settleCommittedMutation=React.useCallback(async(
-        key:string,mutation:SessionGrantMutationV1|null,adds:boolean,
+        key:string,mutation:SessionGrantMutationV1|null,
         result:SetSessionAccessGrantResponseV1|RemoveSessionAccessGrantResponseV1,
     )=>{
         const snapshot=stateRef.current.scopeKey===scopeKey?stateRef.current.snapshot:null;
@@ -416,7 +411,6 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         if(!lifetime.current||currentScope.current!==scopeKey)return;
         dispatch({type:'operation',scopeKey,key,operation:{kind:'idle'}});
         dispatch({type:'confirm',scopeKey,key:null});
-        if(adds)setQuery('');
         if(mutation&&historicalLayoutPendingRef.current){
             historicalLayoutPendingRef.current=false;
             setLayoutMigration({scopeKey,phase:'migrated'});
@@ -455,7 +449,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         // this exact set/remove intent; a mismatching row keeps the retryable error.
         if(issue.retryable)await refresh();
     },[input.scope.serverId,refresh,scopeKey,shareSignInOrigin]);
-    const mutate=React.useCallback(async(subject:PrincipalRefV1,mutation:SessionGrantMutationV1|null,adds=false)=>{
+    const mutate=React.useCallback(async(subject:PrincipalRefV1,mutation:SessionGrantMutationV1|null)=>{
         if (!lifetime.current || currentScope.current!==scopeKey) return;
         const snapshot=stateRef.current.scopeKey===scopeKey?stateRef.current.snapshot:null;
         if (!snapshot?.effectiveAccess.capabilities.manageAccess) return;
@@ -471,7 +465,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         try {
             const result=mutation?await client.set(mutation):await client.remove(subject);
             if(!lifetime.current||currentScope.current!==scopeKey)return;
-            await settleCommittedMutation(key,mutation,adds,result);
+            await settleCommittedMutation(key,mutation,result);
         }catch(error){
             if(!lifetime.current||currentScope.current!==scopeKey)return;
             if(error instanceof SessionAccessApprovalPendingError){
@@ -483,7 +477,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                     mutation?{sessionId:input.sessionId,...mutation}:{sessionId:input.sessionId,subject},
                     {
                         isCurrent:isScopeCurrent,
-                        onSucceeded:(value)=>settleCommittedMutation(key,mutation,adds,value),
+                        onSucceeded:(value)=>settleCommittedMutation(key,mutation,value),
                         onFailed:(issue)=>{if(issue)void settleFailedMutation(key,mutation,subject,issue);},
                     },approvalKey);
                 return;
@@ -763,7 +757,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
         loadMore:(kind)=>directory.loadMore(kind),
         retryMutation,
         addPrincipal:(subject)=>{
-            void mutate(subject,sessionAccessGrantMutation(subject,{accessLevel:'view',canApprovePermissions:false}),true);
+            void mutate(subject,sessionAccessGrantMutation(subject,{accessLevel:'view',canApprovePermissions:false}));
         },
         setAccessLevel:(subject,level)=>{
             const row=stateRef.current.snapshot?.grants.find(row=>sessionAccessSubjectKey(row.grant.subject)===sessionAccessSubjectKey(subject));

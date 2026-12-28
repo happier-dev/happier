@@ -1309,7 +1309,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         }
     });
 
-    it('clears the typed search only after an add, never under a level change', async () => {
+    it('leaves the typed search to the sheet, after an add as after a level change', async () => {
         const home = await setupHome({ sharing: true, encrypted: true });
         home.state.granted = true;
         home.state.envelopePages.push({ summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 }, items: [] });
@@ -1325,27 +1325,13 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
         // reading must not be rebuilt under the pointer.
         expect(controller().query.read()).toBe('ada');
 
-        const operationBeforeAdd = controller().model.grants[0]?.operation;
+        // The sheet ends a search it was used for, and keeps the words and the loaded people while browsing.
+        const lists = () => home.paths.filter((path) => path === '/v2/sessions/access-grants/list').length;
+        const reads = lists();
         await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: RECIPIENT_ID }); });
-        try {
-            await vi.waitFor(() => expect(controller().query.read()).toBe(''));
-        } catch {
-            const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
-            const { readSessionSnapshotForAuthority, SessionSnapshotReadError } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
-            const { serverFetch } = await import('@/sync/http/client');
-            const snapshotProbe = await runWithServerRequestAuthorityForServerAccountScope({
-                scope: { serverId: home.profile.id, accountId: MANAGER.accountId }, activeRequest: serverFetch,
-            }, (authority) => readSessionSnapshotForAuthority({ authority, sessionId: SESSION_ID })).then(
-                (snapshot) => ({ ok: true, sessionId: snapshot.session.id }),
-                (error: unknown) => ({ ok: false, errorClass: error instanceof Error ? error.name : typeof error,
-                    ...(error instanceof SessionSnapshotReadError ? { errorCode: error.errorCode, httpStatus: error.httpStatus }
-                        : error instanceof Error ? { message: error.message } : {}) }),
-            );
-            expect(controller().query.read(), JSON.stringify({
-                operationBeforeAdd, snapshotProbe, grants: controller().model.grants,
-                issue: controller().model.content.issue, paths: home.paths,
-            })).toBe('');
-        }
+        await vi.waitFor(() => expect(lists()).toBeGreaterThan(reads));
+        await vi.waitFor(() => expect(controller().model.grants[0]).toMatchObject({ level: { value: 'view' }, operation: { kind: 'idle' } }));
+        expect(controller().query.read()).toBe('ada');
     });
 
     it('keeps a changed level saving until the list shows it, also when the Home wake reads the list again meanwhile', async () => {

@@ -513,7 +513,6 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             // primary-Team required floor is composed only by the reviewed
             // context transition below from that Team's server projection.
             replace(subject, sessionAccessGrantMutation(subject, { accessLevel: 'view', canApprovePermissions: false }));
-            setQuery('');
         },
         setAccessLevel: (subject, level) => {
             const existing = grantsRef.current.find((grant) => sessionAccessSubjectKey(grant.subject) === sessionAccessSubjectKey(subject));
