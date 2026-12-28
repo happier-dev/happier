@@ -94,6 +94,10 @@ import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-d
 import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
 import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
+import { POSTHOG_PLUGIN_ID, POSTHOG_SOURCE_CONTRIBUTION_ID } from "../../../../../packages/plugins/posthog/src/posthogContracts";
+import { buildPosthogEntryLocator } from "../../../../../packages/plugins/posthog/src/source/identity";
+import { POSTHOG_ENTRY_KIND } from "../../../../../packages/plugins/posthog/src/source/map/entrySnapshot";
+import { normalizePosthogApiOrigin } from "../../../../../packages/plugins/posthog/src/connect/origin";
 import { SENTRY_CONTRIBUTION_ID, SENTRY_ENTRY_KIND_ID, SENTRY_PLUGIN_ID } from "../../../../../packages/plugins/sentry/src/sentryContracts";
 
 import { eventRouter } from "@/app/events/eventRouter";
@@ -3725,6 +3729,8 @@ describe("Automation Event admission", () => {
     });
 
     it.each([
+        { source: "PostHog", kind: "issue-transition", mode: "plain", incumbent: "busy Session" },
+        { source: "PostHog", kind: "issue-transition", mode: "e2ee", incumbent: "busy Session" },
         { source: "Sentry", kind: "issue-transition", mode: "plain", incumbent: "busy Session" },
         { source: "Sentry", kind: "issue-transition", mode: "e2ee", incumbent: "busy Session" },
         { source: "Sentry", kind: "issue-transition", mode: "plain", incumbent: "running first Run" },
@@ -3741,7 +3747,31 @@ describe("Automation Event admission", () => {
             const occurredAt = "2024-08-10T00:00:00.000Z";
             const receivedAtMs = Date.parse(occurredAt) + 1_000;
             const repository = { id: 77, full_name: "acme/widgets" };
+            const isIssueTransition = source === "Sentry" || source === "PostHog";
             const normalize = (number: number, providerDeliveryId: string, phase?: "updated" | "resolved") => {
+                if (source === "PostHog") {
+                    const origin = normalizePosthogApiOrigin("https://us.posthog.com");
+                    if (!origin.ok) throw new Error("Expected a valid PostHog origin");
+                    const locator = buildPosthogEntryLocator(
+                        origin.origin,
+                        "00000000-0000-4000-8000-000000000077",
+                        `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`,
+                    );
+                    if (!locator.ok) throw new Error("Expected a valid PostHog issue locator");
+                    return {
+                        eventRef: { pluginId: POSTHOG_PLUGIN_ID, localId: kind },
+                        occurrenceId: providerDeliveryId,
+                        occurredAtMs: Date.parse(occurredAt),
+                        payload: TriageIssueTransitionV1Schema.parse({
+                            ...sentryIssueTransition(String(number), phase),
+                            issueRef: buildTriageEntryRouteSegmentV1({
+                                source: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_SOURCE_CONTRIBUTION_ID },
+                                kindId: POSTHOG_ENTRY_KIND,
+                                ...locator.value,
+                            }),
+                        }),
+                    };
+                }
                 if (source === "Sentry") return {
                     eventRef: SENTRY_TEST_EVENT_REF,
                     occurrenceId: providerDeliveryId,
@@ -3777,8 +3807,8 @@ describe("Automation Event admission", () => {
                 return automationEvent;
             };
             const { eventRef } = normalize(11, "incumbent");
-            const sourceInstanceId = source === "Sentry" ? SENTRY_TEST_SOURCE_INSTANCE_ID : undefined;
-            const payloadSchema = source === "Sentry" ? TriageIssueTransitionV1Schema.jsonSchema : catalog?.payloadSchema;
+            const sourceInstanceId = isIssueTransition ? SENTRY_TEST_SOURCE_INSTANCE_ID : undefined;
+            const payloadSchema = isIssueTransition ? TriageIssueTransitionV1Schema.jsonSchema : catalog?.payloadSchema;
             await seed({ eventRef, payloadSchema, sourceInstanceId });
             const e2ee = mode === "e2ee"
                 ? (await configureE2eeEventAutomation({ eventRef, sourceInstanceId,
@@ -3951,7 +3981,7 @@ describe("Automation Event admission", () => {
             await expect(admit(source === "generic" ? 13 : 12, source === "generic" ? "second" : "first"))
                 .resolves.toMatchObject({ results: [{ kind: "rejoined", runId: replay.runId }] });
 
-            if (source === "Sentry") {
+            if (isIssueTransition) {
                 const [resolved] = (await admit(12, "first-item-resolved", "resolved")).results;
                 const [reopened] = (await admit(12, "first-item-reopened")).results;
                 if (resolved?.kind !== "admitted" || reopened?.kind !== "admitted") {

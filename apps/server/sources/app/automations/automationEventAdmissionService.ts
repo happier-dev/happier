@@ -264,8 +264,11 @@ type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
     select: typeof currentEventAdmissionTriggerSelect;
 }>;
 
-function isSentryIssueTransitionEvent(eventRef: AutomationPluginEventOccurrenceEvidenceV1["eventRef"]): boolean {
-    return eventRef.pluginId === "happier.sentry" && eventRef.localId === "issue-transition";
+function isIssueTransitionEvent(event: CurrentAutomationEventContributionV1): boolean {
+    // The shared issue observer publishes one occurrence per transition. Exact
+    // redeliveries already rejoin before overlap, even when the payload is private.
+    return event.id === "issue-transition"
+        && event.automation.source.supportedObservationTransports.includes("checkpointedPull");
 }
 
 function resolveEventOverlapPolicy(
@@ -1015,7 +1018,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const distinctOccurrence = isSentryIssueTransitionEvent(params.hostEvidence.eventRef);
+        const distinctOccurrence = isIssueTransitionEvent(event);
         const settledCandidates = candidates.map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
             const overlap = resolveWorkflowOverlapAdmissionV1({
@@ -1920,7 +1923,7 @@ export async function admitAutomationEventV1(
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const distinctOccurrence = isSentryIssueTransitionEvent(input.eventRef);
+        const distinctOccurrence = isIssueTransitionEvent(event);
         const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
         for (const candidate of candidates) {
             const overlap = resolveWorkflowOverlapAdmissionV1({
