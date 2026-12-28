@@ -291,12 +291,12 @@ export function EnvironmentVariableCard({
                 </Text>
             )}
         </View>
-    ) : (Boolean(effectiveSourceRequirement?.useSecretVault) ? (
+    ) : (onPickDefaultSecretForSourceVar ? (
         <Pressable
             testID={testIDPrefix ? `${testIDPrefix}-secret` : undefined}
             accessibilityRole="button"
             accessibilityLabel={t('profiles.environmentVariables.card.defaultSecretLabel')}
-            onPress={() => onPickDefaultSecretForSourceVar?.(requirementVarName)}
+            onPress={() => onPickDefaultSecretForSourceVar(requirementVarName)}
             style={({ pressed }) => ({ opacity: pressed ? motionTokens.press.opacitySubtle : 1 })}
         >
             <View style={styles.valueRowContent}>

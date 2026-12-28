@@ -57,6 +57,7 @@ export type SlimProfileEditFormProps = Readonly<{
     /** The Account and Home whose Agents, Machines and Crews the choices come from. */
     scope: ServerAccountScope | null;
     teamId?: string;
+    createsTeamPreset?: boolean;
     folderChanged?: boolean;
     /** The Preset a composer draft came from: a value still as that Preset has it says so. */
     sourcePresetName?: string;
@@ -81,7 +82,7 @@ export type SlimProfileEditFormProps = Readonly<{
 
 /** A Preset on one screen: what it starts as, then the same choices the composer and a Custom agent offer. */
 export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
-    const { scope, onNameChange, onDirtyChange, onSave } = props;
+    const { scope, createsTeamPreset, onNameChange, onDirtyChange, onSave } = props;
     const serverId = scope?.serverId ?? null;
     // The fields and their admitted revision share one baseline. A refreshed row
     // cannot authorize overwriting another editor's change with this draft.
@@ -161,19 +162,23 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         }
         const opened = baseline.current;
         const base = options?.ontoCurrent ? currentProfile : opened.profile;
-        const result = buildSlimProfileSave(base, options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft,
-            Date.now, reservedEnvironmentVariableNames);
+        const authoredDraft = options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft;
+        const result = buildSlimProfileSave(base, createsTeamPreset ? {
+            ...authoredDraft,
+            extraEnvironmentVariables: authoredDraft.extraEnvironmentVariables.filter(({ name, value }) =>
+                value !== '' || !requirements.sourceRequirementsByName[name.trim().toUpperCase()]),
+        } : authoredDraft, Date.now, reservedEnvironmentVariableNames);
         if (result.status === 'error') {
             Modal.alert(t('common.error'), result.field === 'name' ? t('profiles.nameRequired') : result.message);
             return false;
         }
         const keepsBindings = options?.ontoCurrent && bindingSnapshot === opened.bindings;
-        return onSave(result.profile, keepsBindings ? undefined : secretBindings, profile => {
+        return onSave(result.profile, createsTeamPreset || keepsBindings ? undefined : secretBindings, profile => {
             baseline.current = { profile, edited, draft, bindings: bindingSnapshot };
             return latestEdit.current !== edited;
         });
-    }, [bindingSnapshot, currentProfile, draft, edited, notifySaveUnavailable, onSave,
-        readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
+    }, [bindingSnapshot, createsTeamPreset, currentProfile, draft, edited, notifySaveUnavailable, onSave,
+        readPrivateSecretBindingsForSave, requirements.sourceRequirementsByName, reservedEnvironmentVariableNames]);
 
     const readOnly = props.readOnlyContent != null;
     React.useEffect(() => {
@@ -277,7 +282,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 sourceRequirementsByName={requirements.sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={requirements.getDefaultSecretNameForSourceVar}
-                onPickDefaultSecretForSourceVar={requirements.openDefaultSecretModalForSourceVar}
+                onPickDefaultSecretForSourceVar={createsTeamPreset ? undefined : requirements.openDefaultSecretModalForSourceVar}
                 allowSourceRequirements
             />
 

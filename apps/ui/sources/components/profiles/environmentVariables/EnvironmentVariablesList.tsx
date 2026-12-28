@@ -42,7 +42,7 @@ export interface EnvironmentVariablesListProps {
         next: { required: boolean; useSecretVault: boolean } | null
     ) => void;
     getDefaultSecretNameForSourceVar: (sourceVarName: string, secretId?: string | null) => string | null;
-    onPickDefaultSecretForSourceVar: (sourceVarName: string, selection?: ProfileSecretPickerSelection) => void;
+    onPickDefaultSecretForSourceVar?: (sourceVarName: string, selection?: ProfileSecretPickerSelection) => void;
     onAddVariable: (addition: EnvironmentVariableAddition) => void;
     beforeProfileSaveRef?: React.Ref<() => boolean>;
     allowSourceRequirements?: boolean;
@@ -235,12 +235,12 @@ export function EnvironmentVariablesList({
             requirement: draftRequirement ? {
                 ...draftRequirement,
                 name: newRequirementName,
-                ...(newSecretId !== undefined ? { secretId: newSecretId } : {}),
+                ...(onPickDefaultSecretForSourceVar && newSecretId !== undefined ? { secretId: newSecretId } : {}),
             } : null,
         });
 
         resetAddDraft();
-    }, [draftRequirement, environmentVariables, newRequirementName, newSecretId, newVariable, onAddVariable, resetAddDraft]);
+    }, [draftRequirement, environmentVariables, newRequirementName, newSecretId, newVariable, onAddVariable, onPickDefaultSecretForSourceVar, resetAddDraft]);
 
     // Creation and existing rows share sensitivity, documentation and preview decisions.
     const getCardProps = (envVar: EnvironmentVariable, index: number) => {
@@ -272,7 +272,7 @@ export function EnvironmentVariablesList({
             secretOverride: envVar.isSecret, autoSecret, isForcedSensitive: forcedSecret,
             sourceRequirement: sourceRequirementsByName[requirementVarName] ?? null,
             onUpdateSourceRequirement,
-            defaultSecretNameForSourceVar: getDefaultSecretNameForSourceVar(requirementVarName),
+            defaultSecretNameForSourceVar: onPickDefaultSecretForSourceVar ? getDefaultSecretNameForSourceVar(requirementVarName) : null,
             onPickDefaultSecretForSourceVar,
             onUpdateSecretOverride: handleUpdateSecretOverride,
             onUpdate: handleUpdateVariable, onDelete: handleDeleteVariable, onDuplicate: handleDuplicateVariable,
@@ -305,15 +305,17 @@ export function EnvironmentVariablesList({
                     onPress={() => { if (isAddExpanded) resetAddDraft(); else setIsAddExpanded(true); }}
                 /> : undefined}
             >
-                {standaloneRequirements.map(({ name, requirement }) => (
-                    <Item
+                {standaloneRequirements.map(({ name, requirement }) => {
+                    const pickDefault = requirement.useSecretVault ? onPickDefaultSecretForSourceVar : undefined;
+                    return <Item
                         key={`requirement:${name}`}
-                        testID={requirement.useSecretVault ? `profile-requirement-secret-${name}` : undefined}
+                        testID={pickDefault ? `profile-requirement-secret-${name}` : undefined}
                         title={name}
-                        subtitle={requirement.useSecretVault ? t('profiles.environmentVariables.card.defaultSecretLabel')
+                        subtitle={pickDefault ? t('profiles.environmentVariables.card.defaultSecretLabel')
+                            : requirement.useSecretVault ? t('profiles.environmentVariables.card.requirementUseVaultLabel')
                             : requirement.required ? t('profiles.environmentVariables.card.requirementRequiredLabel') : undefined}
-                        detail={requirement.useSecretVault ? getDefaultSecretNameForSourceVar(name) ?? t('secrets.noneTitle') : undefined}
-                        onPress={requirement.useSecretVault ? () => onPickDefaultSecretForSourceVar(name) : undefined}
+                        detail={pickDefault ? getDefaultSecretNameForSourceVar(name) ?? t('secrets.noneTitle') : undefined}
+                        onPress={pickDefault ? () => pickDefault(name) : undefined}
                         rightElementOutsidePressable
                         rightElement={<RoundButton
                             size="small"
@@ -323,8 +325,8 @@ export function EnvironmentVariablesList({
                             accessibilityLabel={`${t('common.remove')} · ${name}`}
                             onPress={() => onUpdateSourceRequirement(name, null)}
                         />}
-                    />
-                ))}
+                    />;
+                })}
             {environmentVariables.length > 0 && (
                 <View>
                     {environmentVariables.map((envVar, index) => {
@@ -366,11 +368,12 @@ export function EnvironmentVariablesList({
                             setNewRequirement(requirement);
                             if (!requirement?.useSecretVault) setNewSecretId(null);
                         }}
-                        defaultSecretNameForSourceVar={getDefaultSecretNameForSourceVar(newRequirementName, newSecretId)}
-                        onPickDefaultSecretForSourceVar={(name) => onPickDefaultSecretForSourceVar(name, {
+                        defaultSecretNameForSourceVar={onPickDefaultSecretForSourceVar
+                            ? getDefaultSecretNameForSourceVar(newRequirementName, newSecretId) : null}
+                        onPickDefaultSecretForSourceVar={onPickDefaultSecretForSourceVar ? (name) => onPickDefaultSecretForSourceVar(name, {
                             secretId: newSecretId,
                             onSelect: setNewSecretId,
-                        })}
+                        }) : undefined}
                         onUpdate={(_index, value) => setNewVariable(current => ({ ...current, value }))}
                         onUpdateSecretOverride={(_index, isSecret) => setNewVariable(current => ({ ...current, isSecret }))}
                         onDelete={undefined}

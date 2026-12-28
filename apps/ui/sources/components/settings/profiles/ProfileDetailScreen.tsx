@@ -409,6 +409,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         });
     }, [accountScope, artifactRevision, credentialLifetime, discardEditorDraft, draftId, profile.artifactId, profile.id, rowRevision]);
 
+    const teamDraftOwner = isDraft && profile.profileRecordRevision === undefined && !profile.artifactId ? createOwner : undefined;
     const handleSave = React.useCallback(async (next: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
         acknowledge?: AcknowledgePresetSave): Promise<boolean> => {
         const lifetime = credentialLifetime ?? captureActiveServerAccountScopeLifetime();
@@ -421,7 +422,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         setSaveRefusal(null);
         savesInFlight.current += 1;
         try {
-            const owner = isDraft && next.profileRecordRevision === undefined && !next.artifactId ? createOwner : undefined;
+            const owner = teamDraftOwner;
             const body = owner && isLaunchProfileV2(next) ? await prepareTeamArtifactDraft({
                 body: next, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
                 parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value),
@@ -458,7 +459,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             setSaveGeneration((generation) => generation + 1);
         }
         return true;
-    }, [accountScope, createOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, setIsDirty, teamReturnHref]);
+    }, [accountScope, teamDraftOwner, credentialLifetime, isDraft, leaveTo, mountedRef, navigation, props.fromDraftId, props.returnToComposerHost, router, saveLaunchProfile, props.draftSecretBindings, props.legacyCloneSource, setIsDirty, teamReturnHref]);
 
     const requestDecision = React.useCallback(() => promptLaunchProfileUnsavedChanges(profile), [profile]);
     const saveEditor = React.useCallback(async () => removed ? false : await saveRef.current?.() ?? false, [removed]);
@@ -669,6 +670,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             machineId={null}
             scope={accountScope}
             teamId={createOwner?.teamId ?? (storedOwner?.kind === 'team' ? storedOwner.teamId : undefined)}
+            createsTeamPreset={teamDraftOwner !== undefined}
             sourcePresetName={props.sourcePresetName}
             onSave={handleSave}
             onCancel={cancel}

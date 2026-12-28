@@ -717,7 +717,7 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => save.acknowledge());
     });
 
-    it('saves a named Preset directly for the Team selected in the draft', async () => {
+    it('saves a named requirement for the Team selected in the draft without a private default', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
         const createOwners: unknown[] = [];
@@ -725,6 +725,15 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave({ teams: true, artifacts });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        await screen.pressByTestIdAsync('profile-environment-add');
+        await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'DEPLOY_TOKEN'));
+        await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
+        await screen.pressByTestIdAsync('profile-environment-add-secret');
+        const picker = vi.mocked(Modal.show).mock.lastCall?.[0].props as {
+            onSetDefaultSecretId: (ref: string | null) => void;
+        };
+        await act(async () => picker.onSetDefaultSecretId('happier:shared-secret:v1:release-token'));
+        await screen.pressByTestIdAsync('profile-environment-add-save');
         await screen.pressByTestIdAsync('settings.profiles.draft.owner.trigger');
         await vi.waitFor(() => expect(screen.findHostByTestId(`settings.profiles.draft.owner:${team.id}`)).not.toBeNull());
         await screen.pressByTestIdAsync(`settings.profiles.draft.owner:${team.id}`);
@@ -732,7 +741,12 @@ describe('Profile editor acknowledged save', () => {
             expect(screen.findHostByTestId(`settings.profiles.draft.owner:${team.id}`)).toBeNull();
             expect(screen.getTextContent()).toContain(team.name);
         });
-        await act(async () => {});
+        expect(screen.findByTestId('profile-requirement-secret-DEPLOY_TOKEN')).toBeNull();
+        await screen.pressByTestIdAsync('profile-environment-add');
+        await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'OTHER_TOKEN'));
+        await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
+        expect(screen.findByTestId('profile-environment-add-secret')).toBeNull();
+        await screen.pressByTestIdAsync('profile-environment-add-cancel');
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');
         const saveButton = screen.findByType(PageHeader).props.primaryAction;
         expect(saveButton?.disabled).toBe(false);
@@ -743,8 +757,16 @@ describe('Profile editor acknowledged save', () => {
         await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalled());
         const created = artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'))
             .filter(body => body?.kind === LAUNCH_PROFILE_ARTIFACT_KIND_V1);
-        expect(created).toEqual([expect.objectContaining({ profile: expect.objectContaining({ name: 'Release setup' }) })]);
+        expect(created).toEqual([expect.objectContaining({
+            profile: expect.objectContaining({
+                name: 'Release setup', envVarRequirements: [{ name: 'DEPLOY_TOKEN', kind: 'secret', required: true }],
+            }),
+            secretBindings: {},
+        })]);
         expect(save.writtenId()).toBeNull();
+        await refreshProfileCatalog(save.scope);
+        const reopened = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: created[0].profile.id }} />);
+        await vi.waitFor(() => expect(reopened.findByTestId('profile-requirement-secret-DEPLOY_TOKEN'), reopened.getTextContent()).not.toBeNull());
     });
 
     it('returns to the Team Presets after canceling or saving a Team-origin draft on its Home', async () => {

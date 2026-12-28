@@ -6,7 +6,7 @@ import { ProfileEditForm, type ProfileEditFormProps } from './ProfileEditForm';
 import { SlimProfileEditForm, type AcknowledgePresetSave, type SlimProfileEditFormProps } from './SlimProfileEditForm';
 
 export type LaunchProfileEditFormProps = Omit<ProfileEditFormProps, 'profile' | 'onSave' | 'header'>
-    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId'> & Readonly<{
+    & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId' | 'createsTeamPreset'> & Readonly<{
     profile: AiLaunchProfile;
     onSave: (profile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
         acknowledge?: AcknowledgePresetSave) => boolean | Promise<boolean>;
@@ -19,6 +19,6 @@ export function LaunchProfileEditForm(props: LaunchProfileEditFormProps) {
         const { machineId: _machineId, sourcePreservingClone: _sourcePreservingClone, ...presetProps } = props;
         return <SlimProfileEditForm {...presetProps} profile={props.profile} />;
     }
-    const { scope: _scope, folderChanged: _folderChanged, sourcePresetName: _sourcePresetName, teamId: _teamId, renderHeader, ...legacyProps } = props;
+    const { scope: _scope, folderChanged: _folderChanged, sourcePresetName: _sourcePresetName, teamId: _teamId, createsTeamPreset: _createsTeamPreset, renderHeader, ...legacyProps } = props;
     return <ProfileEditForm {...legacyProps} header={renderHeader?.(null)} profile={props.profile} onSave={props.onSave} />;
 }
