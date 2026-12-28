@@ -19440,7 +19440,7 @@ const providerNonSecretHeaderTranslations = { pl: 'Nagłówki bez poufnych danyc
 
 const providerProbePathsTranslations = { pl: 'Ścieżki listy modeli (opcjonalne, po jednej w wierszu)' } as const;
 
-const providerLocalAuthoringTranslations = { pl: { enableAfterSaving: 'Włącz tego dostawcę', enableOnCurrentMachine: 'Po zapisaniu włącz tylko na tej maszynie', enableAccountWide: 'Włącz po zapisaniu', localAddressTitle: 'Adres lokalny', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Włącz osobno na każdej maszynie. ${machine} użyje ${endpoint}.` } } as const;
+const providerLocalAuthoringTranslations = { pl: { endpointSaved: 'Zapisano punkt końcowy', enableAfterSaving: 'Włącz tego dostawcę', enableOnCurrentMachine: 'Po zapisaniu włącz tylko na tej maszynie', enableAccountWide: 'Włącz po zapisaniu', localAddressTitle: 'Adres lokalny', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Włącz osobno na każdej maszynie. ${machine} użyje ${endpoint}.` } } as const;
 
 const providerAuthoringReviewTranslations = { pl: { destinationReview: 'Miejsce docelowe połączenia', destinationLoading: 'Ustalanie dokładnego miejsca docelowego w daemonie…', destinationSelection: 'Wybierz miejsce docelowe', destinationSelectionDescription: 'Sprawdź dokładny adres przed połączeniem.', destinationScope: 'Zakres miejsca docelowego', destinationMachine: 'Ta maszyna', destinationAccount: 'Konto' } } as const;
 

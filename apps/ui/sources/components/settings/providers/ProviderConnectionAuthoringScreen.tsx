@@ -7,6 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { areProviderContributionKeysEqualV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { findLocalProviderAddress, turnOnWhereLocalAddressCounts } from '@/providers/connection/enableMutation';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
 import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderContributionAuthoringPreviewV1 } from '@happier-dev/protocol/rpc';
@@ -69,6 +70,7 @@ import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
+const SAVE_ENABLE_KEY = 'save:enable';
 
 function isInvalidEnteredProviderAddress(value: string) {
     return value.trim() !== '' && !ProviderEndpointUrlSyntaxSchema.safeParse(value).success;
@@ -251,6 +253,9 @@ export function useProviderConnectionEditor(
         initiatingLifetime: accountAddressAvailable ? undefined : null,
         refresh: refreshConnections,
     });
+    const mountedRef = useMountedRef();
+    const savedEndpointEnableFailed = mutation.errorKey === SAVE_ENABLE_KEY;
+    const savedEndpointEnablePending = mutation.isPending(SAVE_ENABLE_KEY);
     const connectionId = React.useRef(props.edit?.connectionId ?? `pc_${randomUUID()}`).current;
     const [draft, setDraft] = React.useState<CustomProviderDraft>(() => props.edit?.initialDraft ?? createCustomProviderDraft('openai-responses'));
     const [secretId, setSecretId] = React.useState<string | null>(null);
@@ -692,7 +697,9 @@ export function useProviderConnectionEditor(
         }
         return { contributionSecretId, contextWindowTokens, manualModels, template };
     }, [authoringPreview, contribution?.credential, draft, draftRequiresApiKey, effectiveSecretId, invalidAddress, managed, managedCanCreate, props.contributionKey, props.edit]);
-    const canSave = React.useCallback(() => canValidateDraft() && validateDraft(false) !== null, [canValidateDraft, validateDraft]);
+    const saveBlocked = savedEndpointEnableFailed || savedEndpointEnablePending;
+    const canSave = React.useCallback(() => !saveBlocked && canValidateDraft() && validateDraft(false) !== null,
+        [canValidateDraft, saveBlocked, validateDraft]);
 
     const executeSave = React.useCallback(async (signal: AbortSignal): Promise<boolean> => {
         if (!canValidateDraft() || signal.aborted) return false;
@@ -718,11 +725,16 @@ export function useProviderConnectionEditor(
                     ...(template!.name !== props.edit.initialDraft.name ? { displayName: template!.name } : {}),
                 }, 'save');
                 if (!accountStillCurrent() || signal.aborted || result?.status !== 'success' || result.action !== 'update') return false;
-                await turnOnWhereLocalAddressCounts({ run: mutation.run, machineId, saved: result.connection,
-                    previousAddresses: draftAddresses(props.edit.initialDraft) });
-                if (!accountStillCurrent() || signal.aborted) return false;
-                openSavedConnection(connectionId);
-                return true;
+                return await turnOnWhereLocalAddressCounts({
+                    run: mutation.run,
+                    machineId,
+                    saved: result.connection,
+                    previousAddresses: draftAddresses(props.edit.initialDraft),
+                    key: SAVE_ENABLE_KEY,
+                    onSuccess: () => {
+                        if (mountedRef.current && !signal.aborted) openSavedConnection(connectionId);
+                    },
+                });
             }
             let savedConnectionId: string | null;
             if (managedDeployment && managedChoice?.status === 'selected') {
@@ -766,10 +778,11 @@ export function useProviderConnectionEditor(
             if (accountStillCurrent() && !signal.aborted) setLocalError('provider_connection_invalid');
         }
         return false;
-    }, [accountStillCurrent, authoringPreview, canValidateDraft, connectionId, connectionName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
+    }, [accountStillCurrent, authoringPreview, canValidateDraft, connectionId, connectionName, contributionEndpointOverrides, draft.manualReasoningEffortLevels, draftRequiresApiKey, enableAfterSaving, machineId, managedChoice, managedDeployment, mountedRef, mutation, openSavedConnection, props.contributionKey, props.edit, validateDraft]);
     const save = React.useCallback((): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
         if (saveOperation.current?.promise) return saveOperation.current.promise;
+        if (saveBlocked) return Promise.resolve(false);
         const operation = { promise: null as Promise<boolean> | null, controller: new AbortController() };
         saveOperation.current = operation;
         setSaveInProgress(true);
@@ -779,7 +792,7 @@ export function useProviderConnectionEditor(
             setSaveInProgress(false);
         });
         return operation.promise;
-    }, [accountStillCurrent, executeSave]);
+    }, [accountStillCurrent, executeSave, saveBlocked]);
 
     const chooseAuthoringCandidate = React.useCallback((candidateId: string) => {
         const candidate = currentDescription?.discoveryCandidates.find((entry) => entry.candidateId === candidateId);
@@ -907,8 +920,9 @@ export function useProviderConnectionEditor(
     React.useEffect(() => hosted ? undefined : () => publishProviderDraftTitle(''), [hosted, publishProviderDraftTitle]);
     const retryMutation = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent() || !mutation.retry) return;
-        await save();
-    }, [accountStillCurrent, mutation.retry, save]);
+        if (savedEndpointEnableFailed) await mutation.retry();
+        else await save();
+    }, [accountStillCurrent, mutation.retry, save, savedEndpointEnableFailed]);
 
     return { dirtyRef: isDirtyRef, discard: discardAuthoringDraft, canSave, save, render };
 
@@ -1065,7 +1079,9 @@ export function useProviderConnectionEditor(
                 contextWindowError,
                 draftHasProbe,
                 probeState,
-                savePending: saveInProgress,
+                savePending: saveInProgress || savedEndpointEnablePending,
+                savedEndpointEnableFailed,
+                savedEndpointEnablePending,
                 pendingApproval,
                 error: displayError,
                 errorRetry: displayErrorRetry,
@@ -1114,7 +1130,7 @@ export function useProviderConnectionEditor(
                     if (accountStillCurrent()) setEnableAfterSaving(enable);
                 },
                 onPickSecret: pickSecret,
-                onReviewConnection: reviewConnectionDraft,
+                onReviewConnection: savedEndpointEnableFailed ? () => openSavedConnection(connectionId) : reviewConnectionDraft,
                 onReviewCurrentState: reviewCurrentState,
                 onTest: () => { void testDraft(); },
                 onSave: () => { void save(); },

@@ -19288,7 +19288,7 @@ const providerNonSecretHeaderTranslations = { zhHans: '非机密请求标头' } 
 
 const providerProbePathsTranslations = { zhHans: '模型列表路径（可选，每行一个）' } as const;
 
-const providerLocalAuthoringTranslations = { zhHans: { enableAfterSaving: '启用此提供商', enableOnCurrentMachine: '保存后仅在此机器上启用', enableAccountWide: '保存后启用', localAddressTitle: '本地地址', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `请在每台机器上分别启用。${machine} 将使用 ${endpoint}。` } } as const;
+const providerLocalAuthoringTranslations = { zhHans: { endpointSaved: '端点已保存', enableAfterSaving: '启用此提供商', enableOnCurrentMachine: '保存后仅在此机器上启用', enableAccountWide: '保存后启用', localAddressTitle: '本地地址', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `请在每台机器上分别启用。${machine} 将使用 ${endpoint}。` } } as const;
 
 const providerAuthoringReviewTranslations = { zhHans: { destinationReview: '连接目标', destinationLoading: '守护进程正在解析确切目标…', destinationSelection: '选择目标', destinationSelectionDescription: '连接前请核对确切地址。', destinationScope: '目标范围', destinationMachine: '此机器', destinationAccount: '账户' } } as const;
 

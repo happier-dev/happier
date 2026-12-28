@@ -19309,7 +19309,7 @@ const providerNonSecretHeaderTranslations = { zhHant: '非機密要求標頭' } 
 
 const providerProbePathsTranslations = { zhHant: '模型清單路徑（選用，每行一個）' } as const;
 
-const providerLocalAuthoringTranslations = { zhHant: { enableAfterSaving: '啟用此供應商', enableOnCurrentMachine: '儲存後僅在此機器上啟用', enableAccountWide: '儲存後啟用', localAddressTitle: '本機位址', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `請在每台機器上分別啟用。${machine} 將使用 ${endpoint}。` } } as const;
+const providerLocalAuthoringTranslations = { zhHant: { endpointSaved: '端點已儲存', enableAfterSaving: '啟用此供應商', enableOnCurrentMachine: '儲存後僅在此機器上啟用', enableAccountWide: '儲存後啟用', localAddressTitle: '本機位址', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `請在每台機器上分別啟用。${machine} 將使用 ${endpoint}。` } } as const;
 
 const providerAuthoringReviewTranslations = { zhHant: { destinationReview: '連線目標', destinationLoading: '守護程式正在解析確切目標…', destinationSelection: '選擇目標', destinationSelectionDescription: '連線前請核對確切位址。', destinationScope: '目標範圍', destinationMachine: '此機器', destinationAccount: '帳戶' } } as const;
 

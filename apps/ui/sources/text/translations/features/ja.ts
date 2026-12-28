@@ -19348,7 +19348,7 @@ const providerNonSecretHeaderTranslations = { ja: 'シークレットではな�
 
 const providerProbePathsTranslations = { ja: 'モデル一覧のパス（任意、1 行に 1 つ）' } as const;
 
-const providerLocalAuthoringTranslations = { ja: { enableAfterSaving: 'このプロバイダーを有効化', enableOnCurrentMachine: '保存後、このマシンでのみ有効化', enableAccountWide: '保存後に有効化', localAddressTitle: 'ローカルアドレス', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `マシンごとに有効化してください。${machine} は ${endpoint} を使用します。` } } as const;
+const providerLocalAuthoringTranslations = { ja: { endpointSaved: 'エンドポイントを保存しました', enableAfterSaving: 'このプロバイダーを有効化', enableOnCurrentMachine: '保存後、このマシンでのみ有効化', enableAccountWide: '保存後に有効化', localAddressTitle: 'ローカルアドレス', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `マシンごとに有効化してください。${machine} は ${endpoint} を使用します。` } } as const;
 
 const providerAuthoringReviewTranslations = { ja: { destinationReview: '接続先', destinationLoading: 'デーモンで正確な接続先を解決しています…', destinationSelection: '接続先を選択', destinationSelectionDescription: '接続する前に正確なアドレスを確認してください。', destinationScope: '接続先の範囲', destinationMachine: 'このマシン', destinationAccount: 'アカウント' } } as const;
 

@@ -19412,7 +19412,7 @@ const providerNonSecretHeaderTranslations = { it: 'Intestazioni non segrete' } a
 
 const providerProbePathsTranslations = { it: 'Percorsi elenco modelli (facoltativi, uno per riga)' } as const;
 
-const providerLocalAuthoringTranslations = { it: { enableAfterSaving: 'Abilita questo provider', enableOnCurrentMachine: 'Abilita solo su questa macchina dopo il salvataggio', enableAccountWide: 'Abilita dopo il salvataggio', localAddressTitle: 'Indirizzo locale', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Abilita separatamente su ogni macchina. ${machine} userà ${endpoint}.` } } as const;
+const providerLocalAuthoringTranslations = { it: { endpointSaved: 'Endpoint salvato', enableAfterSaving: 'Abilita questo provider', enableOnCurrentMachine: 'Abilita solo su questa macchina dopo il salvataggio', enableAccountWide: 'Abilita dopo il salvataggio', localAddressTitle: 'Indirizzo locale', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Abilita separatamente su ogni macchina. ${machine} userà ${endpoint}.` } } as const;
 
 const providerAuthoringReviewTranslations = { it: { destinationReview: 'Destinazione della connessione', destinationLoading: 'Risoluzione della destinazione esatta nel daemon…', destinationSelection: 'Scegli una destinazione', destinationSelectionDescription: 'Controlla l’indirizzo esatto prima di connetterti.', destinationScope: 'Ambito della destinazione', destinationMachine: 'Questa macchina', destinationAccount: 'Account' } } as const;
 

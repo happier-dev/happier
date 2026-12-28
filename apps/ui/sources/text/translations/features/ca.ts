@@ -19425,7 +19425,7 @@ const providerNonSecretHeaderTranslations = { ca: 'Capçaleres no secretes' } as
 
 const providerProbePathsTranslations = { ca: 'Camins de llista de models (opcionals, un per línia)' } as const;
 
-const providerLocalAuthoringTranslations = { ca: { enableAfterSaving: 'Activa aquest proveïdor', enableOnCurrentMachine: 'Activa només en aquesta màquina després de desar', enableAccountWide: 'Activa després de desar', localAddressTitle: 'Adreça local', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Activa-la per separat a cada màquina. ${machine} utilitzarà ${endpoint}.` } } as const;
+const providerLocalAuthoringTranslations = { ca: { endpointSaved: 'Punt de connexió desat', enableAfterSaving: 'Activa aquest proveïdor', enableOnCurrentMachine: 'Activa només en aquesta màquina després de desar', enableAccountWide: 'Activa després de desar', localAddressTitle: 'Adreça local', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Activa-la per separat a cada màquina. ${machine} utilitzarà ${endpoint}.` } } as const;
 
 const providerAuthoringReviewTranslations = { ca: { destinationReview: 'Destinació de la connexió', destinationLoading: 'S’està resolent la destinació exacta al daemon…', destinationSelection: 'Tria una destinació', destinationSelectionDescription: 'Revisa l’adreça exacta abans de connectar.', destinationScope: 'Àmbit de la destinació', destinationMachine: 'Aquesta màquina', destinationAccount: 'Compte' } } as const;
 

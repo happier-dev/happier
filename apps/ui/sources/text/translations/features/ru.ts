@@ -19451,7 +19451,7 @@ const providerNonSecretHeaderTranslations = { ru: 'Несекретные заг
 
 const providerProbePathsTranslations = { ru: 'Пути к списку моделей (необязательно, по одному в строке)' } as const;
 
-const providerLocalAuthoringTranslations = { ru: { enableAfterSaving: 'Включить этого провайдера', enableOnCurrentMachine: 'После сохранения включить только на этой машине', enableAccountWide: 'Включить после сохранения', localAddressTitle: 'Локальный адрес', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Включайте отдельно на каждой машине. ${machine} будет использовать ${endpoint}.` } } as const;
+const providerLocalAuthoringTranslations = { ru: { endpointSaved: 'Конечная точка сохранена', enableAfterSaving: 'Включить этого провайдера', enableOnCurrentMachine: 'После сохранения включить только на этой машине', enableAccountWide: 'Включить после сохранения', localAddressTitle: 'Локальный адрес', localAddressDescription: ({ machine, endpoint }: { machine: string; endpoint: string }) => `Включайте отдельно на каждой машине. ${machine} будет использовать ${endpoint}.` } } as const;
 
 const providerAuthoringReviewTranslations = { ru: { destinationReview: 'Назначение подключения', destinationLoading: 'Демон определяет точное назначение…', destinationSelection: 'Выберите назначение', destinationSelectionDescription: 'Проверьте точный адрес перед подключением.', destinationScope: 'Область назначения', destinationMachine: 'Эта машина', destinationAccount: 'Учётная запись' } } as const;
 

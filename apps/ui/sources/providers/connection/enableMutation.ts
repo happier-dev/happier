@@ -25,12 +25,20 @@ export async function turnOnWhereLocalAddressCounts(input: Readonly<{
     machineId: string | null;
     previousAddresses: readonly (string | null)[];
     saved: Pick<DaemonProviderConnectionViewV1, 'connectionId' | 'endpoints' | 'grants'>;
-}>): Promise<void> {
+    key?: string;
+    onSuccess?: () => void;
+}>): Promise<boolean> {
     const { saved, machineId } = input;
     if (!machineId || saved.grants.accountState !== 'valid' || saved.grants.enabledMachineIds.includes(machineId)
-        || findLocalProviderAddress(input.previousAddresses) || !findLocalProviderAddress(saved.endpoints.map(endpoint => endpoint.baseUrl))) return;
-    await input.run(buildProviderConnectionEnableMutation({ connectionId: saved.connectionId, enabled: true, access: 'machine', machineId }),
-        `machine:${machineId}`, { confirmed: true });
+        || findLocalProviderAddress(input.previousAddresses) || !findLocalProviderAddress(saved.endpoints.map(endpoint => endpoint.baseUrl))) {
+        input.onSuccess?.();
+        return true;
+    }
+    const result = await input.run(
+        buildProviderConnectionEnableMutation({ connectionId: saved.connectionId, enabled: true, access: 'machine', machineId }),
+        input.key ?? `machine:${machineId}`, { confirmed: true, onSuccess: input.onSuccess },
+    );
+    return result?.status === 'success';
 }
 
 /** Connection-wide disable clears all grants; enabling explicitly admits Account access. */

@@ -45,6 +45,8 @@ export type CustomProviderAuthoringViewModel = Readonly<{
     editing?: boolean;
     probeState: 'idle' | 'probing' | 'success' | 'notSupported';
     savePending: boolean;
+    savedEndpointEnableFailed?: boolean;
+    savedEndpointEnablePending?: boolean;
     /** Save is waiting for its approval: say so and offer the approval, instead of a spinner. */
     pendingApproval?: Readonly<{ onOpen: () => void }> | null;
     error: ProviderErrorV1 | string | null;
@@ -89,7 +91,8 @@ export function CustomProviderAuthoringView(props: Readonly<{
     const { draft } = model;
     const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
-    const saveBlocked = !model.editing && draft.requiresApiKey && !model.savedSecretSelectionEnabled;
+    const saveBlocked = model.savedEndpointEnableFailed
+        || !model.editing && draft.requiresApiKey && !model.savedSecretSelectionEnabled;
     // A failed test shows once, with its recovery, in the problem section below the header.
     const probeResult = model.probeError || model.editing
         ? null
@@ -144,6 +147,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     <ProviderErrorItems
                         presentation="line"
                         error={model.error}
+                        subject={model.savedEndpointEnableFailed ? t('settingsProviders.authoring.endpointSaved') : undefined}
                         retry={model.errorRetry}
                         reviewConnection={actions.onReviewConnection}
                         reviewCurrentState={actions.onReviewCurrentState}
@@ -178,6 +182,12 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 />
             ) : null}
 
+            {model.savedEndpointEnableFailed || model.savedEndpointEnablePending ? null : renderForm()}
+        </AddDialogEditorPage>
+    );
+
+    function renderForm(): React.ReactElement {
+        return (<>
             {model.probeError ? (
                 <ItemGroup>
                     {/* The Test's answer is a status row in the form, beside what it tested, not a page-sized card. */}
@@ -345,8 +355,8 @@ export function CustomProviderAuthoringView(props: Readonly<{
                     />
                 </ItemGroup>
             ) : null}
-        </AddDialogEditorPage>
-    );
+        </>);
+    }
 }
 
 /** The custom endpoint's key, typed where it is asked for, as on a catalog provider (PA1). */

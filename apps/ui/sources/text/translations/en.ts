@@ -7675,6 +7675,7 @@ const enSettingsProviders = {
     enableAfterSaving: 'Enable this provider',
     enableOnCurrentMachine: 'Enable only on this machine after saving',
     enableAccountWide: 'Enable after saving',
+    endpointSaved: 'Endpoint saved',
     localAddressTitle: 'Local address',
     localAddressDescription: ({
       machine,

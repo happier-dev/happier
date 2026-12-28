@@ -2578,7 +2578,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('asks on which Machine a saved address counts once it turns local, and turns it on there with the save', async () => {
+    it('retries enabling a saved local address on its Machine without updating the template again', async () => {
         const connectionId = ProviderConnectionIdSchema.parse('pc_moved');
         let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1,
             id: connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
@@ -2608,10 +2608,28 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(notice()?.props.subtitle)
             .toBe('settingsProviders.authoring.localAddressDescription(machine=Mac,endpoint=http://127.0.0.1:1234/v1)');
         expect(screen.findByType(MachineAdministrationContextBar).props.selection.selectedTarget?.machineId).toBe('machine-a');
-        await React.act(async () => { await screen.findByTestId('settings-provider-authoring-save')?.props.onPress?.(); });
-        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
-            action: 'setEnabled', scope: 'machine', machineId: 'machine-a', connectionId, enabled: true }), connectionId));
+        const enableRequest = expect.objectContaining({
+            action: 'setEnabled', scope: 'machine', machineId: 'machine-a', connectionId, enabled: true,
+        });
+        run.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable', { connectionId }) });
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(enableRequest, connectionId));
         expect(stored.catalog.connections[0]).toMatchObject({ source: { template: { endpointTemplates: [{ baseUrl: 'http://127.0.0.1:1234/v1' }] } } });
+        expect(routerReplace).not.toHaveBeenCalled();
+        expect(stored.writes).toBe(1);
+        expect(screen.findByTestId('provider-error:provider_endpoint_unreachable')).toBeDefined();
+        expect(screen.getTextContent()).toContain('settingsProviders.authoring.endpointSaved');
+        expect(screen.findByTestId('settings-provider-authoring-name')).toBeNull();
+        expect(baseUrl()).toBeUndefined();
+        expect(screen.findByTestId('settings-provider-authoring-advanced')).toBeNull();
+        expect(screen.findByTestId('settings-provider-authoring-save')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('settings-provider-authoring-cancel')?.props.disabled).not.toBe(true);
+        const retry = findProviderRecoveryAction(screen, 'settingsProviders.errors.actions.retry');
+        expect(retry).toBeDefined();
+        await React.act(async () => { await retry!.props.onPress(); });
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining(`/settings/providers/${connectionId}`)));
+        expect(run.mock.calls).toEqual([[enableRequest, connectionId], [enableRequest, connectionId]]);
+        expect(stored.writes).toBe(1);
     });
 
     it('ignores a probe response that completes after the draft changes', async () => {
