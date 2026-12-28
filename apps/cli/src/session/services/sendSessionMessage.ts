@@ -48,7 +48,8 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvid
 import { readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
+import { logger } from '@/ui/logger';
 import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
@@ -2823,6 +2824,7 @@ export async function sendSessionMessage(
       const startFailure = resumeResult.errorDetail
         ?? { kind: 'launch_error' as const, code: refusalCode ?? resumeResult.code, message: resumeResult.message };
       if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
+      let settlementWriteFailed = false;
       if (settleResumeFailure || authorityRefused) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
@@ -2833,6 +2835,11 @@ export async function sendSessionMessage(
               ? { errorDetail: projectPendingDeliveryFailureCauseV1(startFailure) } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           } : { reason: 'session_input_target_unavailable' }),
+        }).catch((error: unknown) => {
+          settlementWriteFailed = true;
+          logger.warnLocalFile('Could not settle Pending input after Session start refusal', {
+            sessionId, localId, httpStatus: readHttpStatus(error),
+          });
         });
       }
       if (informationDelivery) {
@@ -2843,7 +2850,7 @@ export async function sendSessionMessage(
       return {
         ...resumeResult,
         ...(admissionResult ? { admissionResult } : {}),
-        ...(!keepForRetry && (params.wait === true || settleResumeFailure)
+        ...(!settlementWriteFailed && !keepForRetry && (params.wait === true || settleResumeFailure)
           && (spawnRefused || resumeResult.code === 'resume_failed')
           && admissionResult && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
           ? { settlementResult: { status: 'failed' as const, code: 'resume_failed' as const, localId, admissionResult,

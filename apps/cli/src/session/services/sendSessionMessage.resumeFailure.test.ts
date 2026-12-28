@@ -1240,10 +1240,13 @@ it.each([
   { entry: 'continuity-action', description: 'continuity refusal through the Action' },
   { entry: 'action', description: 'runner-owned input through the Action', settlementReply: { status: 409, error: 'delivery-settlement-conflict' } },
   { entry: 'action', description: 'input already removed from Pending through the Action', settlementReply: { status: 404, error: 'not-found' } },
-  { entry: 'service', description: 'unrecognized settlement failure through the service', settlementReply: { status: 409, error: 'pending-mutation-conflict' }, propagateFailure: true },
-  { entry: 'service', description: 'missing Session through the service', settlementReply: { status: 404, error: 'session-not-found' }, propagateFailure: true },
+  { entry: 'service', description: 'unrecognized settlement failure through the service', settlementReply: { status: 409, error: 'pending-mutation-conflict' }, unsettled: true },
+  { entry: 'service', description: 'missing Session through the service', settlementReply: { status: 404, error: 'session-not-found' }, unsettled: true },
+  { entry: 'service', description: 'Home unavailable during settlement through the service', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true },
+  { entry: 'action', description: 'Home unavailable during settlement through the Action', settlementReply: { status: 503, error: 'service-unavailable' }, unsettled: true },
 ] as const)('handles a waiting send startup refusal for $description', async row => {
   const { entry } = row;
+  const unsettled = 'unsettled' in row && row.unsettled;
   const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
   receiverMetadata = { lifecycleState: 'failed' };
@@ -1282,6 +1285,7 @@ it.each([
   sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
   http.post.mockImplementation(async (url: string, body: unknown) => {
     if (url.endsWith(`/v2/sessions/${sessionId}/pending`)) {
+      expect(retainedInput).toBeUndefined();
       retainedInput = body;
       return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
     }
@@ -1316,13 +1320,16 @@ it.each([
     const send = sendSessionMessage({ credentials, idOrPrefix: sessionId,
       message: 'Keep this prompt for recovery', localId, wait: true, timeoutMs: 1000, machineResumeTransport,
     });
-    if ('propagateFailure' in row) await expect(send).rejects.toBe(settlementFailure);
-    else await expect(send).resolves.toMatchObject({ ok: false, code: 'agent_startup_model_reconciliation_failed', errorDetail,
-      admissionResult: { status: 'accepted', localId }, settlementResult: expectedFailure });
+    const outcome = await send;
+    expect(outcome).toMatchObject({ ok: false, code: 'agent_startup_model_reconciliation_failed', errorDetail,
+      admissionResult: { status: 'accepted', localId },
+      ...(unsettled ? { startFailure: errorDetail } : { settlementResult: expectedFailure }) });
+    if (unsettled) expect(outcome).not.toHaveProperty('settlementResult');
   } else {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
       mode: 'plain', ctx: null, machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: machineResumeTransport },
       machineAdmissionTransport: async request => {
+        expect(retainedInput).toBeUndefined();
         retainedInput = request;
         return { status: 'accepted', localId: request.localId };
       } });
@@ -1332,7 +1339,9 @@ it.each([
     }, { surface: 'ui', authority: 'present_user' });
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) throw new Error(outcome.error);
-    expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(expectedFailure);
+    expect(SessionMessageSendResultV1Schema.parse(outcome.result)).toEqual(
+      unsettled ? { status: 'accepted', localId, startFailure: errorDetail } : expectedFailure,
+    );
   }
   expect(handledSettlementRequest).toBe(true);
   expect(retainedInput).toMatchObject({ localId, content: { t: 'plain', v: {
