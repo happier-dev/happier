@@ -1,3 +1,6 @@
+import { PLUGIN as MARITIME } from '@happier-dev/plugins-machine-maritime';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { guestCliExecutable } from './enrollmentPayload.testkit';
 import { createLinuxGuestEnvironment } from '../../../../../packages/plugin-sdk/src/testing/linuxGuestEnvironment';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -946,19 +949,38 @@ describe('runManagedMachineEnrollment', () => {
     expect(commands[0]).toContain("HAPPIER_HOME_DIR='/persistent/home/.happier'");
     expect(commands[0]).toContain('uname -s; uname -m;');
   });
-  it('resolves the native startup namespace once when the provider declares only the startup mode', async () => {
+  it('uses the ordinary Maritime sandbox home when enrollment configures native boot', async () => {
+    const kit = await createPluginTestkit({ manifest: MARITIME.manifest, module: MARITIME, services: {
+      connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }) },
+      http: { request: async request => ({
+        status: 200, finalUrl: request.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ id: 'guest', name: 'happier-ordinary-user', state: 'running',
+          forEndUser: true, dataPlaneUrl: 'https://api-guest.sb.mtm.sh/v1', secret: 'sandbox-token' })),
+      }) },
+    } });
     const commands: string[] = [];
-    await expect(runManagedMachineEnrollment({ correlation, homeCorrelation: correlation, target,
-      carrier: { ...carrier, daemonStartup: 'native-process' } }, {
-      readCurrentManagedRow: async () => ({ ...machine, enrolledMachineId: 'ordinary-machine',
-        enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } }),
-      native: { exec: async ({ command }) => {
-        commands.push(command);
-        return { status: 0, stdout: command.includes('uname -s') ? 'Linux\nx86_64\n/native/home\n' : '', stderr: '' };
-      }, putFile: async () => { throw new Error('Must reuse the installed native guest'); } },
-    })).resolves.toEqual({ machineId: 'ordinary-machine' });
-    expect(commands.filter(command => command.includes('uname -s'))).toHaveLength(1);
-    expect(commands.at(-1)).toContain(`"$HOME"/'.happier/bin/happier' 'daemon' 'start-sync'`);
+    try {
+      const maritimeResource = ManagedResourceV1Schema.parse({
+        contributionRef: { pluginId: MARITIME.manifest.id, localId: 'maritime-sandbox' }, schemaVersion: 1,
+        value: { sandboxId: 'guest', name: 'happier-ordinary-user' },
+      });
+      const bootCarrier = ManagedBootstrapCarrierV1Schema.parse(await kit.invokeAction('sandbox-bootstrap',
+        { resource: maritimeResource.value }, { surface: 'plugin' }));
+      const admitted = { ...correlation, resource: maritimeResource };
+      await expect(runManagedMachineEnrollment({ correlation: admitted, homeCorrelation: admitted, target,
+        carrier: bootCarrier }, {
+        readCurrentManagedRow: async () => ({ ...machine, resource: maritimeResource,
+          launch: { ...machine.launch, provider: maritimeResource.contributionRef }, enrolledMachineId: 'ordinary-machine',
+          enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } }),
+        native: { exec: async ({ command }) => {
+          commands.push(command);
+          if (command.startsWith('uname')) return { status: 0, stdout: 'Linux\nx86_64\n/home/user\n', stderr: '' };
+          return { status: command.includes("HAPPIER_HOME_DIR='/home/user/.happier'") ? 0 : 13, stdout: '', stderr: '' };
+        }, putFile: async () => { throw new Error('Must reuse the installed native guest'); } },
+      })).resolves.toEqual({ machineId: 'ordinary-machine' });
+      expect(commands.filter(command => command.startsWith('uname'))).toHaveLength(1);
+      expect(commands.at(-1)).toContain(`"$HOME"/'.happier/bin/happier' 'daemon' 'start-sync'`);
+    } finally { await kit.dispose(); }
   });
   it('refuses retired enrollment without sending a private payload to the guest', async () => {
     let nativeCalls = 0;

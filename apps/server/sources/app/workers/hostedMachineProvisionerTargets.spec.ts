@@ -8,10 +8,12 @@ import { join } from 'node:path';
 import * as undici from 'undici/index.js';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
     readHostedMachineNetworkPolicy, readHostedMachineProvisionerSizes, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
-import { createManagedMachineProviderEffectContext, openManagedMachineProviderEffectHost } from './hostedMachineProviderEffectHost';
+import { createManagedMachineProviderEffectContext, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 
 describe('hosted machine provisioner discovery', () => {
     it('fails bundle startup when a bundled provider has malformed or missing hosted package metadata', async () => {
@@ -312,5 +314,74 @@ describe('Maritime preparation through hosted HTTP', () => {
             server.closeAllConnections();
             await new Promise<void>(resolve => server.close(() => resolve()));
         }
+    });
+});
+
+describe('Maritime ordinary-user hosted startup', () => {
+    it.each(['prepared', 'cold'] as const)('uses the guest home from its %s image', async image => {
+        const target = hostedMachineProvisionerTargets['happier.machine.maritime/maritime-sandbox'];
+        const { PLUGIN: plugin } = await target.load();
+        const signal = new AbortController().signal;
+        const preparedBinary = '/opt/happier/cli-dev/current/happier';
+        const installedBinary = '/home/user/.happier/cli-dev/current/happier';
+        const launch = { name: 'Sandbox', provider: { pluginId: target.pluginId, localId: target.localId }, schemaVersion: 1,
+            choices: { from: 'base', vcpu: 1, memoryMib: 1024, diskGib: 5 } };
+        let acquiredFrom: string | undefined;
+        let installed = false;
+        const native = {
+            id: 'guest', name: 'happier-ordinary-user', state: 'running', forEndUser: true,
+            dataPlaneUrl: 'https://api-guest.sb.mtm.sh/v1', secret: 'sandbox-token',
+        };
+        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey;
+        const facts = JSON.stringify({ installationId: 'native-installation', installationEd25519Pk: encodeBase64(key, 'base64url'),
+            installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') });
+        const command = (stdout: string, exitCode = 0) => Response.json({
+            state: 'exited', exitCode, stdout, stderr: '', truncated: false,
+        });
+        const fetchProvider: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/cli.tar.gz') return new Response('archive');
+            if (url.pathname === '/v1/sandboxes' && init?.method === 'POST') {
+                acquiredFrom = (await new Response(init.body).json()).from;
+                return Response.json(native);
+            }
+            if (url.pathname === '/v1/sandboxes/guest') return Response.json(native);
+            if (url.pathname === '/v1/files') return new Response(null, { status: 204 });
+            if (url.pathname !== '/v1/commands') throw new Error('Unexpected simulated provider request: ' + url.pathname);
+            const { cmd } = await new Response(init?.body).json() as { cmd: string[] };
+            if (cmd[0] === 'chmod') return command('');
+            const shell = (cmd[2] ?? '').replaceAll("'\\''", "'");
+            const shellAnswer = (stdout: string, exitCode = 0) => command(JSON.stringify({
+                exitCode, stdoutBase64: encodeBase64(Buffer.from(stdout)), stderrBase64: '',
+            }));
+            if (shell.includes('uname -s; uname -m;') && !shell.includes('/opt/happier/.happier')) {
+                return shellAnswer('Linux\nx86_64\n/home/user\n');
+            }
+            // The ordinary user can read the baked binary but can create state only under its own home.
+            if (!shell.includes("HAPPIER_HOME_DIR='/home/user/.happier'")) return shellAnswer('', 13);
+            const stage = shell.match(/(\/home\/user\/[^'\s]+)\/bootstrap-upload\.XXXXXXXX/u);
+            if (stage && !shell.includes('sha256')) return shellAnswer(stage[1] + '/bootstrap-upload.one\nversions_absent\n');
+            if (shell.includes('installation-public-key')) {
+                const expected = acquiredFrom === 'prepared-image' ? preparedBinary : installed ? installedBinary : '';
+                return expected && shell.replaceAll("'", '').includes(expected) ? shellAnswer(facts) : shellAnswer('', 127);
+            }
+            if (shell.includes('/home/user/.happier/cli-dev/current')) installed = true;
+            return shellAnswer('');
+        };
+        const execution = image === 'prepared' ? { launch: { ...launch, choices: { ...launch.choices, from: 'prepared-image' } },
+            binaryPath: preparedBinary } : undefined;
+        const result = await runManagedMachineProviderSandboxProvision({
+            ...target, ...readHostedMachineNetworkPolicy(target, plugin), plugin, signal, fetch: fetchProvider,
+            managedId: 'ordinary-user', choices: launch.choices, retention: { kind: 'until-delete' },
+            reportResult: async () => {},
+            bindMaterializer: () => async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer account-key' } }),
+            guest: { preset: { v: 1, name: 'Sandbox', launch, ...(execution ? { preparationExecution: execution } : {}) },
+                guestCli: { source: 'home-payload', line: '0.3', channel: 'publicdev',
+                    payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/cli.tar.gz' }] },
+                readHomeUrl: async () => 'https://home.example.test' },
+        });
+        expect(result.installationPublicKey).toEqual(key);
+        expect(acquiredFrom).toBe(image === 'prepared' ? 'prepared-image' : 'base');
+        expect(installed).toBe(image === 'cold');
     });
 });

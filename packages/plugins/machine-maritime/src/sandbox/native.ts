@@ -6,7 +6,7 @@ import { isMachineProvisionerCreateRefusal, quoteMachineProvisionerShellArgument
   type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { MaritimeNativeError, projectMaritimeNativeFailure } from '../machine/nativeFailure.js';
 import { readMaritimeShellOutput } from '../machine/shellOutput.js';
-import { SANDBOX_BILLING, SANDBOX_CONTRIBUTION, SANDBOX_HOME, SANDBOX_ROLES, SANDBOX_RECONCILIATION, sandboxReference,
+import { SANDBOX_BILLING, SANDBOX_CONTRIBUTION, SANDBOX_ROLES, SANDBOX_RECONCILIATION, sandboxReference,
   type SandboxLaunch, type SandboxOperation, type SandboxResource } from './schemas.js';
 
 const text = defineProtocolString({ minLength: 1 });
@@ -120,8 +120,8 @@ export function createMaritimeSandboxClient(request: typeof fetch, signal: Abort
   }
   async function bootstrap(resource: SandboxResource): Promise<MachineProvisionerBootstrapCarrierV1> {
     await requireGuest(resource);
-    return { kind: 'native', transport: { contributionRef: SANDBOX_CONTRIBUTION, schemaVersion: 1 }, guestHome: {
-      homeDir: SANDBOX_HOME, happyHomeDir: SANDBOX_HOME + '/.happier', daemonStartup: 'native-process' } };
+    return { kind: 'native', transport: { contributionRef: SANDBOX_CONTRIBUTION, schemaVersion: 1 },
+      daemonStartup: 'native-process' };
   }
   return { api, json, read, create, run, upload, remove, bootstrap, recover, destroy,
     async acquire(launch: SandboxLaunch, managedId: string): Promise<Acquisition> {
