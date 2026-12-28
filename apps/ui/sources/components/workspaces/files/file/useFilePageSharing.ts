@@ -18,7 +18,7 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
     const openSaveFileAsArtifactDialog = useOpenSaveFileAsArtifactDialog();
     const context = useFilePageShareContext(input);
     const publicationWorkspace = artifactPublicationWorkspaceFromScope(input.scope);
-    return useWorkspaceFileShareActions({
+    const actions = useWorkspaceFileShareActions({
         workspaceScope: input.scope, path: input.filePath, actionScope: input.accountScope,
         linkInput: context.linkInput, composer: context.composer, homeDir: context.homeDir,
         machineReachable: input.machineReachable, unavailableReason: input.unavailableReason, cachedContent: input.cachedContent,
@@ -36,4 +36,5 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
             });
         } : undefined,
     });
+    return { ...actions, linkTarget: context.linkTarget };
 }

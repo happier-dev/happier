@@ -358,9 +358,13 @@ To leave Happier with a file:
 Artifact previews share the file-preview budget, including the browser's 50 MB
 whole-file buffering budget.
 
-Markdown file previews and workspace README cards render standalone workspace
-images relative to the Markdown file. Remote images stay unloaded until you
-choose Load for that document; Happier remembers that choice on this device.
+Markdown file previews and workspace README cards open relative file links from
+the folder containing the Markdown file. A link with a line reference such as
+`#L7` opens the target file at that line.
+
+Standalone workspace images also resolve relative to the Markdown file. Remote
+images stay unloaded until you choose Load for that document. Happier remembers
+that choice on this device.
 Inline images retain their alt text. Opening a rendered image uses the document's
 image gallery in the Media stage. A large text file can be read in slices rather
 than requiring a full-file preview.

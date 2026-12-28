@@ -256,7 +256,7 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
                 onOpenInCode={props.onOpenInCode ? () => props.onOpenInCode?.(location) : null}
             />
         ) : readmePath ? (
-            <CodeReadmeCard testID={`${testID}-readme`} scope={props.scope} path={readmePath} onEdit={props.onEditFile} reloadToken={directoryRevision} />
+            <CodeReadmeCard testID={`${testID}-readme`} scope={props.scope} fileLinkTarget={props.fileLinkTarget} path={readmePath} onEdit={props.onEditFile} reloadToken={directoryRevision} />
         ) : null}
         {historyFreshness}
     </>;

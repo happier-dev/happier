@@ -14,6 +14,7 @@ import { CODE_GUTTER_METRICS, resolveCodeEditorLineNumberDigits } from '@/compon
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import type { CodeLineDiagnosticRange } from '@/components/ui/code/view/CodeLineRow';
 import type { DiffViewerHunks } from '@/components/ui/code/diff/diffViewerTypes';
+import type { WorkspaceFileTarget } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import type { MarkdownSourceRange, MarkdownSourceRangeAction } from '@/components/markdown/MarkdownView';
 import { WorkspaceMarkdownView } from '@/components/markdown/WorkspaceMarkdownView';
@@ -79,6 +80,7 @@ type FileContentPanelProps = {
     displayMode: FileDisplayMode;
     sessionId: string;
     workspaceScope?: WorkspaceScopeBase | null;
+    fileLinkTarget?: WorkspaceFileTarget | null;
     filePath: string;
     previousFilePath?: string;
     diffContent: string | null;
@@ -236,6 +238,7 @@ function FileContentPanelInner({
     displayMode,
     sessionId: _sessionId,
     workspaceScope,
+    fileLinkTarget,
     filePath,
     previousFilePath,
     diffContent,
@@ -812,6 +815,7 @@ function FileContentPanelInner({
                         >
                             <WorkspaceMarkdownView
                                 scope={workspaceScope}
+                                fileLinkTarget={fileLinkTarget}
                                 filePath={filePath}
                                 testID="file-markdown-preview"
                                 markdown={fileContent}

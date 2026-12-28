@@ -1814,6 +1814,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                     <FileContentPanel
                         readingMemory={displayMode === 'diff' ? undefined : readingMemory}
                         workspaceScope={scope}
+                        fileLinkTarget={evidenceOnly ? undefined : share.linkTarget}
                         find={find}
                         liveMoment={displayMode === 'file' ? liveMoment : null}
                         agentPresence={agentPresence}
