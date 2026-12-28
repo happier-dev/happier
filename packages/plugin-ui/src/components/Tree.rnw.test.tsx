@@ -113,6 +113,21 @@ describe('Tree', () => {
     expect(selection.getSnapshot().selectedKeys.has('docs')).toBe(false);
     act(() => row('docs/second').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     expect(selection.getSnapshot().count).toBe(0);
+    const press = (key: string) => act(() => document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    ));
+    act(() => row('docs/guide').focus());
+    press(' ');
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide']);
+    press('ArrowDown');
+    press('ArrowDown');
+    expect(document.activeElement).toBe(row('docs/second'));
+    press('Enter');
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide', 'docs/second']);
+    expect(activated).toEqual(['docs']);
+    press('Escape');
+    press('Enter');
+    expect(activated).toEqual(['docs', 'docs/second']);
     view.unmount();
   });
   it('starts a flat tree\'s rows with their marks: with no branch to disclose there is no disclosure column (owner 11-11 Artifacts 02)', () => {
@@ -366,6 +381,30 @@ describe('Tree', () => {
       ...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]'),
     ]).toEqual([row('docs')]);
     view.unmount();
+  });
+
+  it('keeps a visible empty-folder row out of keyboard focus', () => {
+    const empty = { ...items[1]!, key: 'docs/empty', title: 'Empty', disabled: true };
+    const { view, row } = mount([items[0]!, empty, items[2]!]);
+    try {
+      const folder = row('docs');
+      const next = row('src');
+      const press = (key: string) => act(() => document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      ));
+      expect(row(empty.key).textContent).toContain('Empty');
+      act(() => folder.focus());
+      press('ArrowRight');
+      expect(document.activeElement).toBe(folder);
+      expect(folder.tabIndex).toBe(0);
+      press('ArrowDown');
+      expect(document.activeElement).toBe(next);
+      expect(next.tabIndex).toBe(0);
+      press('ArrowUp');
+      expect(document.activeElement).toBe(folder);
+    } finally {
+      view.unmount();
+    }
   });
 
   it('keeps disclosure separate from activation', async () => {
