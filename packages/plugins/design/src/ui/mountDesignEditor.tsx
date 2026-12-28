@@ -456,6 +456,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const presence = createDesignPresenceStore();
   const observationLifetime = new AbortController();
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
+  function listenOnEditorWindow(event: 'online' | 'focus', callback: () => void) {
+    const target = input.element.ownerDocument.defaultView;
+    if (!target || observationSignal.aborted) return;
+    target.addEventListener(event, callback);
+    observationSignal.addEventListener('abort', () => target.removeEventListener(event, callback), { once: true });
+  }
   let actionResults: Awaited<ReturnType<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>> | undefined;
   type ResolutionCapabilities = Pick<ReturnType<typeof DiscussionDetailsResultV1Schema.parse>['discussion']['capabilities'], 'archive' | 'restore'>;
   type Discussion = {
@@ -4120,7 +4126,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }).catch(() => undefined);
   }
   if (artifact && !input.readOnly && !input.frozenPreview) {
-    input.element.ownerDocument.defaultView?.addEventListener('online', retryWhenReachable, { signal: observationSignal });
+    listenOnEditorWindow('online', retryWhenReachable);
   }
   if (artifact && !input.frozenPreview && (!input.retainSavedRevision || input.refinement) && input.watchRevision) {
     void input.watchRevision(artifact.ref.artifactId, revision => {
@@ -4154,7 +4160,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         initialProposal = applyProposalResult(input.initialProposalResult);
         const discussion = initialProposal && discussions.get(initialProposal.discussion.discussionId);
         if (discussion) reportInitialProposalDisposition(discussion);
-        if (initialProposal) input.element.ownerDocument.defaultView?.addEventListener('focus', refreshInitialProposal, { signal: observationSignal });
+        if (initialProposal) listenOnEditorWindow('focus', refreshInitialProposal);
         render();
       } catch (error) {
         input.onStatus(errorMessage(error, say('plugins.design.ui.theDesignProposalCouldNot', 'The Design proposal could not be opened.')));
