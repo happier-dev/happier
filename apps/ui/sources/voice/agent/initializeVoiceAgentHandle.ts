@@ -745,22 +745,23 @@ async function initializeVoiceAgentHandleWithAccount(
                 || !matchesTranscriptEpoch(retained.transcript?.epoch)
                 || !hasPersistentTranscript(retained));
 
-            let matchingRuns: ExecutionRunPublicState[] = [];
+            const matchingRuns: ExecutionRunPublicState[] = [];
+            const retiredRunIds: string[] = retireRetained && retained ? [retained.runId] : [];
             if (listRuns && backend === 'daemon' && runMetadataSessionId && resolvedBackendTarget) {
                 const listed = await sessionExecutionRunList(rpcSessionId, {}, runOptions);
                 if (!('runs' in listed)) throw createRpcCallError(listed);
-                matchingRuns = listed.runs
-                    .filter((run) =>
-                        run.intent === 'voice_agent'
-                        && run.status === 'running'
-                        && matchesTranscriptEpoch(run.transcript?.epoch)
-                        && (!retireRetained || run.runId !== retainedId)
-                        && doesRunMatchResolvedBackendTarget(run),
-                    )
-                    .sort((left, right) => {
-                        if (right.startedAtMs !== left.startedAtMs) return right.startedAtMs - left.startedAtMs;
-                        return left.runId.localeCompare(right.runId);
-                    });
+                for (const run of listed.runs) {
+                    if (run.intent !== 'voice_agent' || run.status !== 'running' || (retireRetained && run.runId === retainedId)) continue;
+                    if ((run.transcript?.epoch ?? 0) < transcriptEpoch) {
+                        retiredRunIds.push(run.runId);
+                    } else if (matchesTranscriptEpoch(run.transcript?.epoch) && doesRunMatchResolvedBackendTarget(run)) {
+                        matchingRuns.push(run);
+                    }
+                }
+                matchingRuns.sort((left, right) => {
+                    if (right.startedAtMs !== left.startedAtMs) return right.startedAtMs - left.startedAtMs;
+                    return left.runId.localeCompare(right.runId);
+                });
             }
 
             const candidate = matchingRuns[0];
@@ -774,13 +775,9 @@ async function initializeVoiceAgentHandleWithAccount(
             );
 
             // Resolve every required read before changing the binding or stopping any Run.
-            if (retireRetained && retained) {
-                await sessionExecutionRunStop(rpcSessionId, { runId: retained.runId }, runOptions).catch(() => {});
-            }
-            if (retireAdopted) {
-                for (const matchingRun of matchingRuns) {
-                    await sessionExecutionRunStop(rpcSessionId, { runId: matchingRun.runId }, runOptions).catch(() => {});
-                }
+            const duplicates = retireAdopted ? matchingRuns : adopted ? matchingRuns.slice(1) : [];
+            for (const runId of retiredRunIds.concat(duplicates.map(run => run.runId))) {
+                await sessionExecutionRunStop(rpcSessionId, { runId }, runOptions).catch(() => {});
             }
             if (retireRetained || retireAdopted || (candidate && !adopted && candidate.runId === existingRunId)) {
                 await clearCurrentRun();
@@ -794,10 +791,6 @@ async function initializeVoiceAgentHandleWithAccount(
             const adoptedResumeHandle = adopted.resumeHandle ?? candidate.resumeHandle ?? null;
             startResumeHandle = shouldUseProviderResume() ? adoptedResumeHandle : null;
             await persistCurrentRunMetadata(candidate.runId, adoptedResumeHandle);
-
-            for (const duplicateRun of matchingRuns.slice(1)) {
-                await sessionExecutionRunStop(rpcSessionId, { runId: duplicateRun.runId }, runOptions).catch(() => {});
-            }
         };
 
         const buildStartParams = (overrides?: Partial<Pick<VoiceAgentStartParams, 'existingRunId' | 'resumeWhenInactive' | 'resumeHandle'>>) =>

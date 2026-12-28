@@ -763,7 +763,11 @@ describe('initializeVoiceAgentHandle', () => {
                 const unloaded = read === 'Forget with unloaded history' || read === 'Forget with Remember off';
                 const oldRun = { ...run, resumeHandle: readyStartReceipt.resumeHandle,
                     status: unloaded ? 'running' as const : 'succeeded' as const };
-                sessionExecutionRunList.mockResolvedValue({ runs: unloaded ? [oldRun] : [] });
+                sessionExecutionRunList.mockResolvedValue({ runs: unloaded ? [
+                    oldRun,
+                    { ...oldRun, runId: 'other-intent', intent: 'review', transcript: undefined },
+                    { ...oldRun, runId: 'newer-period', transcript: { persistenceMode: 'persistent', epoch: 2 } },
+                ] : [] });
                 sessionExecutionRunGet.mockResolvedValue({ run: oldRun });
                 if (unloaded) {
                     voiceSessionBindingStore.getState().unbind(carrierId);
@@ -790,6 +794,10 @@ describe('initializeVoiceAgentHandle', () => {
                 const reopened = await initialize();
                 expect(reopened.rpcSessionId).toBe(carrierId);
                 if (forgetting) {
+                    if (unloaded) {
+                        expect(sessionExecutionRunStop).toHaveBeenCalledExactlyOnceWith(carrierId, { runId: run.runId });
+                        expect(sessionExecutionRunStop.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+                    }
                     expect(ensuredRuns).toEqual([]);
                     expect(reopened.voiceAgentId).toBe('voice-after-forget');
                     expect(admittedStart().resumeHandle).toBeUndefined();

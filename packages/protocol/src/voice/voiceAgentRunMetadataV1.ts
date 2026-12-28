@@ -144,6 +144,7 @@ export type BuildVoiceAgentRunMetadataV1Params = Readonly<{
 /**
  * Build a canonical metadata envelope from a backend target. Derives `backendId`,
  * stamps the canonical transcript contract version, and never emits `streamId`.
+ * An older conversation period cannot displace the current Run pointer.
  * Returns null when `runId` is empty.
  */
 export function buildVoiceAgentRunMetadataV1(
@@ -162,6 +163,7 @@ export function buildVoiceAgentRunMetadataV1(
       : undefined;
   const previous = params.previous;
   const transcriptEpoch = params.transcriptEpoch ?? (previous?.runId === runId ? previous.transcriptEpoch : undefined);
+  if (previous && (transcriptEpoch ?? 0) < (previous.transcriptEpoch ?? 0)) return previous;
   const next: VoiceAgentRunMetadataV1 = {
     v: 1,
     runId,

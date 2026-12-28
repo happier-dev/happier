@@ -744,7 +744,9 @@ describe('VoiceExecutionTransport (persistence)', () => {
 
     await controller.sendTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello');
 
-    expect(daemonRunStop).not.toHaveBeenCalled();
+    expect(daemonRunStop.mock.calls).toEqual(epoch === 0 ? [] : [
+      ['sys_voice', { runId: 'run_legacy' }, { scope: { serverId: homeId, accountId: 'account-a' } }],
+    ]);
     expect(daemonStart).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sys_voice',

@@ -132,6 +132,8 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   const transcriptEpoch = Number.isFinite(params.transcriptEpoch) && params.transcriptEpoch >= 0
     ? Math.floor(params.transcriptEpoch)
     : 0;
+  // A rolling synopsis records its end sequence, so it can still include earlier periods.
+  const canReuseStoredSynopsis = params.wantSynopsisText && transcriptEpoch === 0;
 
   let bestSynopsis: { synopsis: string; updatedAtMs: number; seqTo: number } | null = null;
   const dialog: HappierReplayDialogItem[] = [];
@@ -142,7 +144,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
 
   for (const row of decryptedRows.sort((left, right) => left.seq - right.seq)) {
     const happier = row.meta && typeof row.meta === 'object' ? (row.meta as any).happier : null;
-    if (happier?.kind === 'session_synopsis.v1') {
+    if (canReuseStoredSynopsis && happier?.kind === 'session_synopsis.v1') {
       const parsedSynopsis = SessionSynopsisV1Schema.safeParse(happier.payload);
       if (parsedSynopsis.success) {
         const candidate = parsedSynopsis.data;
@@ -197,7 +199,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   }
 
   dialog.sort((left, right) => left.createdAt - right.createdAt);
-  const synopsisFromSystemRecord = params.wantSynopsisText && dialog.length > 0
+  const synopsisFromSystemRecord = canReuseStoredSynopsis && dialog.length > 0
     ? await tryHydrateSynopsisFromSystemRecord({
         credentials: params.credentials,
         sessionId: params.previousSessionId,

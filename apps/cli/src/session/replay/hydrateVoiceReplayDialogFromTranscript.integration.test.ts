@@ -275,13 +275,13 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     return { token: 't', encryption: { type: 'legacy' as const, secret } };
   }
 
-  async function serveAndHydrate(params: Parameters<typeof serveVoiceReplaySource>[0]) {
+  async function serveAndHydrate(params: Parameters<typeof serveVoiceReplaySource>[0] & { transcriptEpoch?: number }) {
     const credentials = await serveVoiceReplaySource(params);
     const { hydrateVoiceReplayDialogFromTranscript } = await import('./hydrateVoiceReplayDialogFromTranscript');
     return hydrateVoiceReplayDialogFromTranscript({
       credentials,
       previousSessionId: params.sessionId,
-      transcriptEpoch: 7,
+      transcriptEpoch: params.transcriptEpoch ?? 7,
       limit: 50,
       wantSynopsisText: true,
     });
@@ -440,11 +440,13 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
   it('prefers the latest memory synopsis system record over legacy transcript synopsis artifacts', async () => {
     const result = await serveAndHydrate({
       sessionId: 'sess_voice_synopsis_system_record',
+      transcriptEpoch: 0,
       systemRecordSynopsis: 'SYSTEM_RECORD_SYNOPSIS',
       rows: [
         createVoiceTurnRow({
           seq: 1,
           createdAt: 1000,
+          epoch: 0,
           role: 'user',
           transcriptText: { type: 'text', text: 'old user turn' },
           turnRole: 'user',
@@ -470,13 +472,13 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
       sessionId,
       encryptionMode,
       sourceAgent,
-      rows: [createVoiceTurnRow({
-        seq: 1,
-        createdAt: 1000,
-        role: 'user',
-        transcriptText: { type: 'text', text: 'Continue the plan' },
-        turnRole: 'user',
-      })],
+      rows: [
+        createVoiceTurnRow({ seq: 1, createdAt: 1000, epoch: 0, role: 'user', turnRole: 'user',
+          transcriptText: { type: 'text', text: 'Private old plan' } }),
+        createLegacySynopsisRow({ seq: 2, updatedAtMs: 2000, synopsis: 'Private old summary' }),
+        createVoiceTurnRow({ seq: 3, createdAt: 3000, role: 'user', turnRole: 'user',
+          transcriptText: { type: 'text', text: 'Continue the plan' } }),
+      ],
     });
     const { resolveReplaySeedDraft } = await import('./resolveReplaySeedDraft');
     const started: unknown[] = [];
@@ -503,17 +505,19 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
 
     expect(result).toMatchObject({ status: 'seeded', summaryText: 'Continue the plan' });
     expect(started).toEqual([expect.objectContaining({ modelSelection: sourceModel })]);
+    expect(JSON.stringify(started)).toContain('Continue the plan');
+    expect(JSON.stringify(started)).not.toContain('Private old');
   });
 
   it.each([
     { strategy: 'recent_messages', epoch: 7, reads: 0, expected: { status: 'seeded', summaryText: null } },
     { strategy: 'summary_plus_recent', epoch: 8, reads: 0, expected: { status: 'no_source_dialog' } },
-    { strategy: 'summary_plus_recent', epoch: 7, reads: 1, expected: { status: 'seeded', summaryText: 'Stored summary' } },
+    { strategy: 'summary_plus_recent', epoch: 0, reads: 1, expected: { status: 'seeded', summaryText: 'Stored summary' } },
   ] as const)('reads the stored summary $reads times for $strategy of conversation $epoch', async ({ strategy, epoch, reads, expected }) => {
     let requests = 0;
     const credentials = await serveVoiceReplaySource({
       sessionId: 'voice-stored-summary', systemRecordSynopsis: 'Stored summary', onSystemRecordRequest: () => { requests += 1; },
-      rows: [createVoiceTurnRow({ seq: 1, createdAt: 1000, role: 'user', turnRole: 'user',
+      rows: [createVoiceTurnRow({ seq: 1, createdAt: 1000, epoch: epoch === 0 ? 0 : 7, role: 'user', turnRole: 'user',
         transcriptText: { type: 'text', text: 'Continue the plan' } })],
     });
     const { resolveReplaySeedDraft } = await import('./resolveReplaySeedDraft');
@@ -524,11 +528,38 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     expect(requests).toBe(reads);
   });
 
+  it.each(['system record', 'legacy transcript'] as const)('leaves forgotten words out of a Voice replay with a stored %s summary', async source => {
+    const sessionId = 'voice-forgotten-summary';
+    let systemRecordReads = 0;
+    const credentials = await serveVoiceReplaySource({
+      sessionId,
+      ...(source === 'system record' ? { systemRecordSynopsis: 'Private old summary' } : {}),
+      onSystemRecordRequest: () => { systemRecordReads += 1; },
+      rows: [
+        createVoiceTurnRow({ seq: 1, createdAt: 1000, epoch: 0, role: 'user', turnRole: 'user',
+          transcriptText: { type: 'text', text: 'Private old turn' } }),
+        ...(source === 'legacy transcript' ? [createLegacySynopsisRow({ seq: 2, updatedAtMs: 2000, synopsis: 'Private old summary' })] : []),
+        createVoiceTurnRow({ seq: 3, createdAt: 3000, epoch: 7, role: 'user', turnRole: 'user',
+          transcriptText: { type: 'text', text: 'Current conversation' } }),
+      ],
+    });
+    const { resolveReplaySeedDraft } = await import('./resolveReplaySeedDraft');
+    const draft = await resolveReplaySeedDraft({
+      credentials, cwd: '/tmp', strategy: 'summary_plus_recent', recentMessagesCount: 2, maxSeedChars: 4_000, candidateLimit: 50,
+      source: { kind: 'voice_session.v1', previousSessionId: sessionId, transcriptEpoch: 7 },
+    });
+    expect(draft).toMatchObject({ status: 'seeded', summaryText: null,
+      dialog: [{ role: 'User', text: 'Current conversation' }], seedDraft: expect.stringContaining('Current conversation') });
+    if (draft.status === 'seeded') expect(draft.seedDraft).not.toContain('Private old');
+    expect(systemRecordReads).toBe(0);
+  });
+
   it('falls back to transcript synopsis when optional memory synopsis lookup is unauthorized', async () => {
     let systemRecordRequests = 0;
 
     const result = await serveAndHydrate({
       sessionId: 'sess_voice_synopsis_unauthorized',
+      transcriptEpoch: 0,
       systemRecordStatus: 401,
       onSystemRecordRequest: () => {
         systemRecordRequests += 1;
@@ -537,6 +568,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
         createVoiceTurnRow({
           seq: 1,
           createdAt: 1000,
+          epoch: 0,
           role: 'user',
           transcriptText: { type: 'text', text: 'old user turn' },
           turnRole: 'user',
