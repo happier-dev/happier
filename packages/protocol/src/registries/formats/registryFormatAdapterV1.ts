@@ -4,10 +4,15 @@ import type { RegistryItemV1, RegistrySkillItemV1, RegistryContentRefV1, Registr
 import type { RegistryFetchErrorV1, RegistryListPageV1, RegistrySourceStatusV1, RegistryContributionFamilyV1 } from '../registryListV1.js';
 export type RegistryHttpResultV1<T> = Readonly<{ ok: true; value: T; fetchedAt: number }>
   | Readonly<{ ok: false; status: Exclude<RegistrySourceStatusV1, {state:'ok'}>; routeMissing?: true }>;
+export type RegistryHttpReadOptionsV1 = Readonly<{
+  source?: RegistrySourceV1;
+  /** An independently addressed repository may require access of its own. */
+  marketplaceChild?: true;
+}>;
 export type RegistryHttpV1 = Readonly<{
-  getJson(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<unknown>>;
-  getText(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<string>>;
-  getBytes(url: string, opts?: { source?: RegistrySourceV1 }): Promise<RegistryHttpResultV1<Uint8Array>>;
+  getJson(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<unknown>>;
+  getText(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<string>>;
+  getBytes(url: string, opts?: RegistryHttpReadOptionsV1): Promise<RegistryHttpResultV1<Uint8Array>>;
   /** Form-encoded POST for upstream RPCs; preserves GET result/error/freshness semantics. */
   postForm?: (url: string, body: string, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<string>>;
   postJson?: (url: string, body: object, opts?: { source?: RegistrySourceV1 }) => Promise<RegistryHttpResultV1<unknown>>;

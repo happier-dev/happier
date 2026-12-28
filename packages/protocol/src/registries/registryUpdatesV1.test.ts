@@ -569,12 +569,12 @@ describe('registry upstream content observations', () => {
     }
   });
 
-  it('resolves a marketplace plugin branch while retaining the catalog token receiver', async () => {
+  it('resolves a marketplace plugin branch without forwarding the catalog token', async () => {
     const market: RegistrySourceDescriptorV1 = { ...source, url: 'https://github.com/a/catalog', format: 'claude-marketplace', path: undefined, ref: 'catalog-main' };
-    const calls: { url: string; credentialUrl?: string }[] = [];
+    const calls: { url: string; credentialUrl?: string; hasToken: boolean }[] = [];
     const unused = async (): Promise<never> => { throw new Error('Unexpected HTTP request'); };
     const http: RegistryHttpV1 = { getJson: async (url, opts) => {
-      calls.push({ url, credentialUrl: opts?.source?.url });
+      calls.push({ url, credentialUrl: opts?.source?.url, hasToken: !!opts?.source?.token });
       return { ok: true, fetchedAt: 1, value: url.endsWith('/marketplace.json')
         ? { plugins: [{ name: 'remote', source: { source: 'github', repo: 'a/skills', ref: 'stable' } }] }
         : url.endsWith('/plugin.json') ? {} : url.includes('/commits/') ? { sha: commit }
@@ -588,7 +588,10 @@ describe('registry upstream content observations', () => {
     expect((await checkRegistryUpstreamV1({ http }, { sources: [market], items: [{ key: 'skill', provenance }] })).get('skill')).toMatchObject({ state: 'current' });
     expect(calls.map(call => call.url)).toEqual(['https://raw.githubusercontent.com/a/catalog/catalog-main/.claude-plugin/marketplace.json',
       'https://api.github.com/repos/a/skills/commits/stable']);
-    expect(calls.every(call => call.credentialUrl === market.url)).toBe(true);
+    expect(calls.map(({ credentialUrl, hasToken }) => ({ credentialUrl, hasToken }))).toEqual([
+      { credentialUrl: market.url, hasToken: true },
+      { credentialUrl: 'https://github.com/a/skills', hasToken: false },
+    ]);
   });
 
   it.each([{ plugins: 'invalid envelope' }, { plugins: [{ name: 'remote' }] }])('keeps malformed marketplace declarations unchecked rather than removed', async body => {

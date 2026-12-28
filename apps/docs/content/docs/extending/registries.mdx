@@ -30,7 +30,12 @@ uses the Account list rather than a selected Machine's private source file.
 For a new Git source, use a credential-free HTTPS repository URL. Git sources
 are scanned for `SKILL.md` bundles. `skills.sh` uses its public search/featured
 surface. Claude marketplace catalogs expose their skills, not their hooks,
-commands, Agents or MCP servers.
+commands, Agents or MCP servers. A saved catalog token stays with the catalog
+URL or its GitHub repository. Public plugin repositories elsewhere open with
+public access. A private plugin repository elsewhere can still ask for its own
+access. On web and native, the App uses a connected machine if a marketplace
+Skill needs Git support outside the App. If a machine is needed, the App shows
+that in the registry picker.
 
 Read an item's details before adding it. Skills are installed into the library
 at the reviewed commit with their supporting files and executable modes.

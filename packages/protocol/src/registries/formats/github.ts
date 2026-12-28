@@ -10,6 +10,16 @@ export function readGitHubRepositoryV1(url: string): Readonly<{ owner: string; r
   return match ? { owner: match[1]!, repo: match[2]!, url: `https://github.com/${match[1]}/${match[2]}`,
     ...(match[3]?{ref:decodeURIComponent(match[3]),path:decodeURIComponent(match[4]??'').replace(/\/+$/,'').replace(/(?:^|\/)SKILL\.md$/,'')}: {}) } : null;
 }
+export function readRegistryGitHubRepositoryV1(source: Pick<RegistrySourceV1, 'format' | 'url'>): ReturnType<typeof readGitHubRepositoryV1> {
+  const repository = readGitHubRepositoryV1(source.url);
+  if (repository || source.format !== 'claude-marketplace') return repository;
+  const url = new URL(source.url);
+  if (url.hostname !== 'raw.githubusercontent.com' || !url.pathname.endsWith('/marketplace.json')) return null;
+  const raw = /^\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url.pathname);
+  return raw ? { owner: raw[1]!, repo: raw[2]!, url: `https://github.com/${raw[1]}/${raw[2]}`,
+    ref: decodeURIComponent(raw[3]!), path: decodeURIComponent(raw[4]!) } : null;
+}
+
 /** The destinations a repository credential may address over GitHub HTTP. */
 export function isGitHubRegistryRepositoryRequestV1(
   target: URL,

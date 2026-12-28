@@ -122,7 +122,9 @@ computer. The native App reads a GitHub source with an explicitly saved token
 directly. The web App uses a computer for that source. `registryFetchPlanV1` owns
 placement. The App sends the saved GitHub token only to that repository's paths
 on `api.github.com` and `raw.githubusercontent.com` and refuses redirects from
-those requests.
+those requests. A Claude marketplace keeps its saved access on the catalog
+URL or, for GitHub, the catalog’s own repository. Plugin repositories elsewhere
+are read anonymously and report their own access refusal.
 
 Registry reads for another Account take their custody from the SCM owner
 (`selectScmRequesterCustody`). Their Git runs through the host
@@ -388,14 +390,18 @@ executes the one placement decision in
 [`registryFetchPlanV1.ts`](../packages/protocol/src/registries/registryFetchPlanV1.ts).
 Clients read public GitHub skills over HTTPS and HTTP plugin catalogs directly.
 Web `skills.sh` uses a daemon; non-GitHub Git and retained predecessor SSH/Git/local
-paths use a daemon on both web and native clients. A plugin source placed on a daemon selects one of its proven
+paths use a daemon on both web and native clients. On web and native, a Claude
+marketplace Skill list or read uses that same Machine path when a child
+repository needs Git support outside the App. The request keeps the opened
+marketplace source and captured Account. A plugin source placed on a daemon selects one of its proven
 suppliers through the shared reachability owner, not an unrelated administration
 target. Explicit retry may try a supplier even when its reachability observation
 is stale or unavailable.
 
 Format adapters share parsing and listing rules between clients and daemon
 revalidation. A failed source has its own typed status; healthy pages remain
-usable. Only transport failures trigger the prescribed fallback. Programming
+usable. The placement plan controls fallback on transport failures and typed
+source statuses that call for Machine access. Programming
 errors and cancellation are not rewritten as network unavailability. Rate-limit
 reset times come from upstream headers. `rate_limited.retryAt` is optional:
 without reset evidence the source still reports a rate limit and offers manual

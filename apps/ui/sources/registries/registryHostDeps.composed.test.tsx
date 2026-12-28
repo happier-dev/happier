@@ -54,7 +54,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 });
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
-    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillRead: undefined as unknown, themeRead: undefined as unknown }));
+    petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillList: undefined as undefined | readonly unknown[], skillRead: undefined as unknown, themeRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 // Machine RPC leaves this process; source ownership, supplier selection and REACH stay real.
@@ -65,6 +65,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         const input = RegistryFetchRequestV1Schema.parse(request.payload);
         if ('kind' in input && input.kind === 'pet' && transport.petFetch) return transport.petFetch(input);
         if (input.op === 'link') return { op: 'error', status: { state: 'unreachable' } };
+        if (input.op === 'list' && input.kind === 'skill' && transport.skillList) return { op: 'list', page: {
+            sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, items: transport.skillList, nextCursor: null,
+        } };
         if (input.op === 'read' && input.kind === 'skill' && transport.skillRead) return { op: 'read', item: transport.skillRead };
         if (input.op === 'read' && input.kind === 'theme' && transport.themeRead) return { op: 'read', item: transport.themeRead };
         if (input.op === 'read' && input.kind === 'browserExtension') return { op: 'read', item: {
@@ -1767,6 +1770,106 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     await detail.unmount();
     await sourceList.unmount();
 }
+
+it.each(['web', 'ios'])('Skills browsing on %s asks the captured Home Machine once for a marketplace child', async platform => {
+    transport.platform = platform;
+    const source: RegistrySourceV1 = { id: 'outside-market', title: 'Outside market', format: 'claude-marketplace', kinds: ['skill'],
+        url: 'https://catalog.example.test/marketplace.json', enabled: true, addedAt: 0 };
+    const publicSource: RegistrySourceV1 = { ...source, id: 'public-market', title: 'Public market',
+        url: 'https://catalog.example.test/public/marketplace.json' };
+    const catalog = createPromptLibraryCatalogBoundary({ records: [
+        { key: 'registry-sources', value: { v: 2, sources: [source, publicSource], disabledSourceIds: [] } },
+    ] });
+    const machineId = 'outside-market-machine', accountId = `outside-market-${platform}`;
+    const serverIdentityId = `srv_outside_market_${platform}`;
+    const row = createPlainMachineRowFixture({ id: machineId, accountId });
+    const installedPreviews: unknown[] = [];
+    let machinePublished = false;
+    const homes = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://outside-market-${platform}.example.test`,
+        accountId, serverIdentityId, currentAccount: true }], route: async request => {
+        const response = await catalog.handle(request.path, { method: request.method, headers: request.headers });
+        if (response) return response;
+        if (request.path === '/v1/machines') return Response.json(machinePublished ? [row] : []);
+        if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
+            return createMachineReadBatchResponseFixture(request.body, id => machinePublished && id === machineId ? row : null);
+        }
+        if (request.path !== '/v1/actions/skills.install') return undefined;
+        installedPreviews.push({ accountId: request.accountId, envelope: request.body });
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
+        return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'skills.install', requestId: envelope.requestId, execution: { ok: true, result: { items: [] } },
+        }));
+    } });
+    onTestFinished(async () => {
+        transport.skillList = undefined; transport.skillRead = undefined; transport.platform = 'web';
+        await standardCleanup(); await homes.dispose();
+    });
+    await setServerProfileIdentityForUrl(homes.homes.home!.serverUrl, serverIdentityId);
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const account = await captureLazyActionAccountContext(homes.homes.home!.id);
+    onTestFinished(() => account.dispose());
+    const previous = storage.getState();
+    onTestFinished(() => storage.setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+        machineListStatusByServerId: previous.machineListStatusByServerId }));
+    await storage.getState().activateSettingsScope({ serverId: account.serverId, accountId });
+    storage.getState().applySettingsForScope({ serverId: account.serverId, accountId }, storage.getState().settings, 1);
+    const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), ...heldBy(account.accountId) });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, []);
+    const repo = 'https://git.example.test/acme/plugin.git';
+    const skill = createPromptRegistrySkillFixture({ sourceId: source.id, itemId: 'external/review', title: 'Review',
+        files: [{ path: 'SKILL.md', content: '---\nname: review\ndescription: Review\n---\n' }] }).item;
+    transport.skillRead = { ...skill, payload: { ...skill.payload, skill: { ...skill.payload.skill, ref: { ...skill.payload.skill.ref, repo } } } };
+    transport.skillList = [skill.summary, { sourceId: source.id, kind: 'skill', itemId: 'public/review', title: 'Public review' }];
+    setRuntimeFetch(async (url, init) => {
+        const address = new URL(String(url));
+        if (address.origin === new URL(homes.homes.home!.serverUrl).origin) return homes.fetch(url, init);
+        if (address.href === source.url || address.href === publicSource.url) return Response.json({ plugins: [
+            ...(address.href === source.url ? [{ name: 'external', source: { source: 'url', url: repo } }] : []),
+            { name: 'public', source: { source: 'github', repo: 'acme/public' } },
+        ] });
+        expect(['https://api.github.com', 'https://raw.githubusercontent.com']).toContain(address.origin);
+        if (address.pathname.endsWith('/plugin.json')) return new Response(null, { status: 404 });
+        if (address.pathname.endsWith('/SKILL.md')) return new Response('---\nname: public\ndescription: Public review\n---\n');
+        return Response.json(address.pathname.includes('/commits/') ? { sha: '1'.repeat(40) } : { sha: '2'.repeat(40),
+            tree: [{ path: 'review', mode: '040000', type: 'tree', sha: '4'.repeat(40) }, { path: 'review/SKILL.md', mode: '100644', type: 'blob', sha: '3'.repeat(40), size: 10 }] });
+    });
+    transport.calls.length = 0;
+    const { SkillAddModal } = await import('@/components/settings/skills/add/openSkillAddModal');
+    const { CapabilityAddModalBody } = await import('@/components/capabilities/add/CapabilityAddModal');
+    const screen = await renderScreen(<SkillAddModal onClose={() => {}} params={{ sourceId: source.id, query: 'review' }} />);
+    const catalogView = () => screen.findByType(CapabilityAddModalBody).props.config.catalog;
+    await waitForHomeGovernance(() => expect(catalogView().sourceFailures.map((failure: { status: { state: string } }) =>
+        failure.status.state)).toEqual(['needs_machine']));
+    expect(transport.calls).toHaveLength(0);
+    await act(async () => {
+        machinePublished = true;
+        await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
+    });
+    const collection = () => screen.find(node => node.props.testID === 'skills.add:collection' && typeof node.props.model?.actions?.open === 'function');
+    const selected = `${source.id}|external/review`;
+    await waitForHomeGovernance(() => expect(collection().props.model.keys).toEqual([selected, `${source.id}|public/review`]));
+    expect(catalogView().sourceFailures).toEqual([]);
+    await act(async () => collection().props.model.actions.open(selected));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(repo));
+    const direct = await renderScreen(<SkillAddModal onClose={() => {}} params={{ sourceId: publicSource.id, query: 'review' }} />);
+    const directCollection = () => direct.find(node => node.props.testID === 'skills.add:collection' && typeof node.props.model?.actions?.open === 'function');
+    const directlyReadable = `${publicSource.id}|public/review`;
+    await waitForHomeGovernance(() => expect(directCollection().props.model.keys).toContain(directlyReadable));
+    await act(async () => directCollection().props.model.actions.open(directlyReadable));
+    await waitForHomeGovernance(() => expect(direct.getTextContent()).toContain('Public review'));
+    await waitForHomeGovernance(() => expect(installedPreviews).toMatchObject([{ accountId, envelope: {
+        target: { kind: 'machine', machineId }, input: { dryRun: true,
+            source: { kind: 'registry', sourceId: source.id, itemId: 'external/review', version: skill.summary.version } },
+    } }]));
+    expect(transport.calls.map(({ machineId, serverId, accountId, method, payload }) => ({ machineId, serverId, accountId, method, payload })))
+        .toEqual(expect.arrayContaining([
+            { machineId: machine.id, serverId: account.serverId, accountId: account.accountId, method: 'daemon.registries.fetch',
+                payload: { op: 'list', kind: 'skill', sourceId: source.id, query: 'review' } },
+            { machineId: machine.id, serverId: account.serverId, accountId: account.accountId, method: 'daemon.registries.fetch',
+                payload: { op: 'read', kind: 'skill', sourceId: source.id, itemId: 'external/review', version: skill.summary.version } },
+        ]));
+    expect(transport.calls).toHaveLength(2);
+});
 
 it('routes native non-GitHub Git through the captured Account Machine transport while keeping public GitHub direct', async () => {
     transport.platform = 'ios';

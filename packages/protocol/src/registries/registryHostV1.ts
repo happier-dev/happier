@@ -10,7 +10,7 @@ import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
 import { githubRegistryAdapterV1,createGitHubRegistryOperationV1,readGitHubRepositoryV1 } from './formats/github.js';
 import { detectHappierCatalogV1 } from './formats/happierCatalog.js';
 import { detectDesignMdGitHubSourceV1 } from './formats/designMd.js';
-import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarketplace.js';
+import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdapterV1, marketplaceRepositoryAccessV1 } from './formats/claudeMarketplace.js';
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
@@ -50,10 +50,10 @@ type RegistryHostCommonDepsV1=Readonly<{
   admitSource?:(source:RegistrySourceDescriptorV1)=>Promise<RegistryFetchContextV1>;
   readThemeUpdateItems?: () => Promise<readonly Readonly<{ key: string; provenance: RegistryProvenanceV1 }>[]>;
   mutateSources?:(mutation:RegistrySourcesMutationV1)=>Promise<RegistrySourcesMutationResultV1>;
-  /** Carry an eligible GitHub fallback to the enclosing Skill Action before any write. */
-  githubSkillAction?:true;
+  /** Carry an eligible fallback to the enclosing Skill Action before any write. */
+  skillMachineFallback?: 'github' | 'enclosing';
   /** The daemon transport adapter admits its wire response before returning it. */
-  daemonFetch?:(request:RegistryFetchRequestV1)=>Promise<RegistryFetchResponseV1>;
+  daemonFetch?:(request:RegistryFetchRequestV1, source?: RegistrySourceDescriptorV1)=>Promise<RegistryFetchResponseV1>;
   readPluginBotTemplates?: RegistryBotTemplateReaderV1;
   /** Uses the existing Account-scoped template.preview Action carrier. */
   readBotTemplateOnDaemon?:(pointer:RegistryItemPointerV1,contributionId:string)=>Promise<ResolvedBotTemplateReleaseV1>;
@@ -164,36 +164,40 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
   const http = wrapHttp(deps.http);
   const withAppCatalog = wrapAppCatalog(deps.withAppCatalog ?? (deps.host === 'node' ? undefined : createAppCatalogIndexReadsV1()));
   const ctx: RegistryFetchContextV1 = { http, signal: deps.signal, sha256Bytes: deps.sha256Bytes, git: deps.git, packageContent: deps.packageContent, withAppCatalog };
-  const viaDaemon = async (request: RegistryFetchRequestV1): Promise<RegistryFetchResponseV1> => {
+  const viaDaemon = async (request: RegistryFetchRequestV1, source?: RegistrySourceDescriptorV1): Promise<RegistryFetchResponseV1> => {
     const fetch = deps.daemonFetch;
     return fetch
-      ? transport(() => fetch(request))
+      ? transport(() => fetch(request, source))
       : { op: 'error', status: { state: 'needs_machine' } };
   };
   const withFetchPlacement = async <T>(source: RegistrySourceDescriptorV1,
-    intent: Pick<Parameters<typeof resolveRegistryFetchPlanV1>[0], 'op' | 'themeContent'>,
+    intent: Pick<Parameters<typeof resolveRegistryFetchPlanV1>[0], 'op' | 'kind' | 'themeContent'>,
     read: (placement: 'direct' | 'daemon') => Promise<T>,
     readStatus?: (response: T) => RegistrySourceStatusV1 | null): Promise<T> => {
     const placements = resolveRegistryFetchPlanV1({ host: deps.host, adapter: adapterFor(source), source, ...intent });
     const github = isUserGitHubRegistrySourceV1(source);
     for (const [index, placement] of placements.entries()) {
       const hasFallback = placement === 'direct' && index + 1 < placements.length;
-      const isAnonymousGitHubRefusal = (status: RegistrySourceStatusV1): status is Extract<RegistrySourceStatusV1, { state: 'github_account_required' }> => hasFallback && github
-        && status.state === 'github_account_required';
+      const canMoveToMachine = (status: RegistrySourceStatusV1): status is Extract<RegistrySourceStatusV1, { state: 'github_account_required' | 'needs_machine' }> =>
+        hasFallback && (status.state === 'needs_machine' || github && status.state === 'github_account_required');
       let fallbackStatus: RegistrySkillMachineFallbackV1['status'];
       try {
         const response = await read(placement);
         const status = readStatus?.(response);
-        if (!status || !isAnonymousGitHubRefusal(status)) return response;
+        if (!status || !canMoveToMachine(status)) return response;
         fallbackStatus = status;
       } catch (error) {
-        if (hasFallback && (deps.host === 'web' || ('token' in source && source.token)) && error instanceof RegistryTransportFailureV1) {
+        if (hasFallback && (deps.host === 'web' || source.format === 'claude-marketplace' || ('token' in source && source.token))
+          && error instanceof RegistryTransportFailureV1) {
           fallbackStatus = { state: 'unreachable' };
-        } else if (error instanceof RegistryFetchErrorV1 && isAnonymousGitHubRefusal(error.status)) {
+        } else if (error instanceof RegistryFetchErrorV1 && canMoveToMachine(error.status)) {
           fallbackStatus = error.status;
         } else throw error;
       }
-      if (github && deps.githubSkillAction) throw new RegistrySkillMachineFallbackV1(fallbackStatus);
+      const useEnclosingAction = source.format === 'claude-marketplace'
+        ? readStatus !== undefined && deps.skillMachineFallback === 'enclosing'
+        : github && deps.skillMachineFallback !== undefined;
+      if (useEnclosingAction) throw new RegistrySkillMachineFallbackV1(fallbackStatus);
     }
     throw new RegistryFetchErrorV1({ state: 'unreachable' });
   };
@@ -248,7 +252,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
           const response = admitRegistryFetchResponseV1(await viaDaemon({ op: 'read', sourceId: source.id,
             kind: request.kind, itemId: request.itemId, ...(request.version === undefined ? {} : { version: request.version }),
             ...(request.op === 'read' && request.themeContent ? { themeContent: request.themeContent } : {}),
-            ...('appMappingCorrection' in request && request.appMappingCorrection ? { appMappingCorrection: request.appMappingCorrection } : {}) }));
+            ...('appMappingCorrection' in request && request.appMappingCorrection ? { appMappingCorrection: request.appMappingCorrection } : {}) }, source));
           if (response.op !== 'read') throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok'
             ? response.status : { state: 'invalid_source' });
           return response.item;
@@ -286,14 +290,18 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       const target: RegistrySourceDescriptorV1 = { ...source, format: 'git', kinds: ['skill'], url: item.payload.skill.ref.repo,
         path: item.payload.skill.ref.path, ref: item.payload.skill.ref.commit };
       const placement = resolveRegistryFetchPlanV1({ host: deps.host, adapter: githubRegistryAdapterV1, source: target, op: 'files' });
-      if (placement[0] === 'daemon') return RegistryFetchResponseV1Schema.parse(await viaDaemon(request));
+      if (placement[0] === 'daemon') return RegistryFetchResponseV1Schema.parse(await viaDaemon(request, source));
       const files = await fetchFiles(item.payload.skill, target, operationCtx);
       return { op: 'files', files: files.map(file => ({ path: file.path, unixMode: file.unixMode, contentBase64: encodeBase64(file.bytes) })) };
     }
-    const files=await fetchFiles(item.payload.skill,source,operationCtx);
+    const fileSource = source.format === 'claude-marketplace' ? marketplaceRepositoryAccessV1(source, {
+      id: source.id, title: source.title, kinds: source.kinds, enabled: source.enabled, addedAt: source.addedAt,
+      format: 'git', url: item.payload.skill.ref.repo,
+    }) : source;
+    const files=await fetchFiles(item.payload.skill,fileSource,operationCtx);
     return {op:'files',files:files.map(file=>({path:file.path,unixMode:file.unixMode,contentBase64:encodeBase64(file.bytes)}))};
   };
-  const fetchFiles=async(skill:RegistrySkillSourceV1,source:RegistryRemoteSourceDescriptorV1, operationCtx = ctx):Promise<readonly RegistrySkillFileBytesV1[]>=>{
+  const fetchFiles=async(skill:RegistrySkillSourceV1,source:RegistrySourceV1, operationCtx = ctx):Promise<readonly RegistrySkillFileBytesV1[]>=>{
     if (skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     if(!readGitHubRepositoryV1(skill.ref.repo) && operationCtx.git) {
       return operationCtx.git.files(skill,source);
@@ -327,11 +335,11 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       const appTemplateHints = request.op === 'read' && request.kind === 'app' && !('packageContent' in source)
         ? readBuiltInRegistryAppTemplateHintsV1(source, request.itemId) : undefined;
       const fetchSelected = (operationCtx: RegistryFetchContextV1) => withFetchPlacement(source, {
-        op: request.op, ...(request.op === 'read' && request.themeContent ? { themeContent: request.themeContent } : {}),
+        op: request.op, kind: request.kind, ...(request.op === 'read' && request.themeContent ? { themeContent: request.themeContent } : {}),
       }, async placement => {
         const response = placement === 'direct'
           ? await direct(request, source, { ...operationCtx, appTemplateHints })
-          : await viaDaemon(request);
+          : await viaDaemon(request, source);
         if (placement === 'direct' && response.op === 'read' && response.item.payload.kind === 'asset') return response;
         const admitted = admitRegistryFetchResponseV1(response);
         return admitted.op === 'read' ? { ...admitted, item: applyRegistryAppTemplateHintsV1(admitted.item, appTemplateHints) } : admitted;
@@ -470,36 +478,41 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     const github = createGitHubRegistryOperationV1();
     const adapter = source.format === 'git' ? github : source.format === 'claude-marketplace'
       ? createClaudeMarketplaceRegistryAdapterV1(github) : adapterFor(source);
-    const placements = resolveRegistryFetchPlanV1({ host: deps.host, adapter, source, op: request.op === 'link' ? 'list' : 'files' });
+    const placementIntent = { op: request.op === 'link' ? 'list' : 'files', kind: 'skill' } as const;
+    const readLink = async (placement: 'direct' | 'daemon'): Promise<RegistryFetchResponseV1> => {
+      if (placement === 'daemon') {
+        return RegistryFetchResponseV1Schema.parse(await viaDaemon(request));
+      }
+      if (request.op === 'link') {
+        if (source.format === 'skills-sh' && new URL(normalized).pathname.replace(/\/$/, '') !== '') {
+          const item = await adapter.read(operationCtx, {
+            source: { ...source, url: new URL(normalized).origin }, kind: 'skill', itemId: new URL(normalized).pathname.slice(1),
+          });
+          return RegistryFetchResponseV1Schema.parse({ op: 'link', items: [item] });
+        }
+        const page = await adapter.list(operationCtx, { source, kind: 'skill' });
+        if (page.status.state !== 'ok') throw new RegistryFetchErrorV1(page.status);
+        const items = await Promise.all(page.items.filter(item => !item.problem).map(item => adapter.read(operationCtx, {
+          source, kind: 'skill', itemId: item.itemId, version: item.version,
+        })));
+        return RegistryFetchResponseV1Schema.parse({ op: 'link', items });
+      }
+      if (request.ref.kind !== 'gitTree' || request.version !== request.ref.commit) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      const item = await adapter.read(operationCtx, { source, kind: 'skill', itemId: '', version: request.version });
+      if (item.payload.kind !== 'skill' || item.payload.skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      if (item.payload.skill.ref.treeSha !== request.ref.treeSha) throw new Error('registry_tree_sha_mismatch');
+      if (item.summary.problem) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      return {
+        op: 'files', files: (await fetchFiles(item.payload.skill, source, operationCtx)).map(file => ({
+          path: file.path, unixMode: file.unixMode, contentBase64: encodeBase64(file.bytes),
+        })),
+      };
+    };
+    if (source.format === 'claude-marketplace') return withFetchPlacement(source, placementIntent, readLink);
+    const placements = resolveRegistryFetchPlanV1({ host: deps.host, adapter, source, ...placementIntent });
     for (const [index, placement] of placements.entries()) {
       try {
-        if (placement === 'daemon') {
-          return RegistryFetchResponseV1Schema.parse(await viaDaemon(request));
-        }
-        if (request.op === 'link') {
-          if (source.format === 'skills-sh' && new URL(normalized).pathname.replace(/\/$/, '') !== '') {
-            const item = await adapter.read(operationCtx, {
-              source: { ...source, url: new URL(normalized).origin }, kind: 'skill', itemId: new URL(normalized).pathname.slice(1),
-            });
-            return RegistryFetchResponseV1Schema.parse({ op: 'link', items: [item] });
-          }
-          const page = await adapter.list(operationCtx, { source, kind: 'skill' });
-          if (page.status.state !== 'ok') throw new RegistryFetchErrorV1(page.status);
-          const items = await Promise.all(page.items.filter(item => !item.problem).map(item => adapter.read(operationCtx, {
-            source, kind: 'skill', itemId: item.itemId, version: item.version,
-          })));
-          return RegistryFetchResponseV1Schema.parse({ op: 'link', items });
-        }
-        if (request.ref.kind !== 'gitTree' || request.version !== request.ref.commit) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        const item = await adapter.read(operationCtx, { source, kind: 'skill', itemId: '', version: request.version });
-        if (item.payload.kind !== 'skill' || item.payload.skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        if (item.payload.skill.ref.treeSha !== request.ref.treeSha) throw new Error('registry_tree_sha_mismatch');
-        if (item.summary.problem) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-        return {
-          op: 'files', files: (await fetchFiles(item.payload.skill, source, operationCtx)).map(file => ({
-            path: file.path, unixMode: file.unixMode, contentBase64: encodeBase64(file.bytes),
-          })),
-        };
+        return await readLink(placement);
       } catch (error) {
         if (error instanceof RegistryTransportFailureV1 && placement === 'direct' && index + 1 < placements.length) {
           continue;
@@ -770,7 +783,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
                     // Resolve only listing metadata on the carrier. Installed face IDs and bodies stay in the Account library.
                     const itemIds = new Set(installed.map(item => item.itemId));
                     return new Map<string, RegistryContentRefV1 | RegistryFetchErrorV1>(await Promise.all([...itemIds].map(async itemId => {
-                      const response = await viaDaemon({ op: 'read', sourceId: source.id, kind: 'theme', itemId }).catch(error => {
+                      const response = await viaDaemon({ op: 'read', sourceId: source.id, kind: 'theme', itemId }, source).catch(error => {
                         deps.signal?.throwIfAborted();
                         if (error instanceof RegistryTransportFailureV1) {
                           return { op: 'error' as const, status: { state: 'unreachable' as const } };

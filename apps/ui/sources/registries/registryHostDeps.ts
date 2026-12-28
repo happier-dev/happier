@@ -237,7 +237,7 @@ const readLatestInApp: NonNullable<Parameters<typeof checkRegistryAppUpdatesV1>[
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
-        githubSkillAction?: true; debounceRegistryQuery?: true;
+        skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback']; debounceRegistryQuery?: true;
         onReadSources?: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources'] }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
@@ -305,7 +305,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
             sha256Bytes: bytes => digest('SHA-256', bytes),
             withAppCatalog: memo.appCatalogIndexes,
-            http, readSources, githubSkillAction: options?.githubSkillAction,
+            http, readSources, skillMachineFallback: options?.skillMachineFallback,
             admitSource,
             readThemeUpdateItems: async () => {
                 const { sync } = await import('@/sync/sync');
@@ -402,12 +402,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 memo.pendingReads.invalidate(memo);
                 return created;
             },
-            daemonFetch: async request => {
+            daemonFetch: async (request, source) => {
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                const [sources, { machineRpcWithServerScope }] = await Promise.all([
-                    readSources(), import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc'),
-                ]);
-                const source = 'sourceId' in request ? sources.find(source => source.id === request.sourceId) : null;
                 // A built-in catalog has no token and is not the person's own source, so it never takes the Action path below.
                 const machineId = carrierForSource(source, true);
                 if (!machineId) return { op: 'error', status: { state: 'needs_machine' } };
@@ -455,6 +451,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     ? createMachineRpcReadAdmission([method, account.serverId, account.accountId, machineId,
                         registrySourceRevision([source]), request])
                     : undefined;
+                const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
                 const response = await withActionAccountRequestSignal(account, readSignal, signal => machineRpcWithServerScope<unknown, RegistryFetchRequestV1>({ machineId,
                     serverId: account.serverId, accountId: account.accountId, preferScoped: true, method, payload: request,
                     authorization: context.rpcSessionAuthorization, signal, operationTimeoutMs: null, readAdmission,
@@ -627,7 +624,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
 }
 
 export async function createUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
-    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; githubSkillAction?: true }>) {
+    context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback'] }>) {
     return (await composeUiRegistryHostV1(account, port, context, options)).host;
 }
 

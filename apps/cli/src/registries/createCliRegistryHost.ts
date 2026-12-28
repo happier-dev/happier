@@ -187,7 +187,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
     if (!input.cacheOperationReads) return rawHttp;
     const inflightBytes = new Map<string, Promise<RegistryHttpResultV1<Uint8Array>>>();
     const getBytes: RegistryHttpV1['getBytes'] = (url, opts) => {
-      const key = JSON.stringify([url, opts?.source?.id ?? null]);
+      const key = JSON.stringify([url, opts?.source?.id ?? null, opts?.marketplaceChild]);
       let pending = inflightBytes.get(key);
       if (!pending) {
         pending = rawHttp.getBytes(url, opts).then(result => {
