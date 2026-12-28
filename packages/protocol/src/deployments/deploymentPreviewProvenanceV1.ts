@@ -44,12 +44,34 @@ export function isOwnServerPreviewTargetV1(link: Pick<DeploymentTargetLinkHeader
   return link.source.kind === 'host' && link.source.id === 'own-server' && link.targetKind === 'ownServer';
 }
 
-export function isReadyDeploymentPreviewDomainV1(
-    domain: Pick<DeploymentDomainHeaderV1, 'environmentId' | 'targetLinkId' | 'state' | 'deletedAtMs'>,
-    link: Pick<DeploymentTargetLinkHeaderV1, 'id' | 'environmentId'>,
-): boolean {
+type PreviewDomain = Pick<DeploymentDomainHeaderV1, 'environmentId' | 'targetLinkId' | 'state' | 'deletedAtMs'>;
+type PreviewLink = Pick<DeploymentTargetLinkHeaderV1, 'id' | 'environmentId'>;
+type PreviewDomainState = 'ready' | 'pending' | 'failed' | 'domainless';
+
+function belongsToPreviewLink(domain: PreviewDomain, link: PreviewLink): boolean {
     return domain.environmentId === link.environmentId && domain.targetLinkId === link.id
-        && domain.state === 'active' && domain.deletedAtMs === undefined;
+        && domain.deletedAtMs === undefined;
+}
+
+export function isReadyDeploymentPreviewDomainV1(domain: PreviewDomain, link: PreviewLink): boolean {
+    return domain.state === 'active' && belongsToPreviewLink(domain, link);
+}
+
+/** A serving Domain wins; a failure is final only when every attached Domain has failed. */
+export function projectDeploymentPreviewDomainStateV1(
+    domains: readonly PreviewDomain[],
+    link: PreviewLink,
+    previous: PreviewDomainState = 'domainless',
+): PreviewDomainState {
+    if (previous === 'ready') return previous;
+    let state: PreviewDomainState = previous;
+    for (const domain of domains) {
+        if (!belongsToPreviewLink(domain, link)) continue;
+        if (domain.state === 'active') return 'ready';
+        if (domain.state !== 'failed') state = 'pending';
+        else if (state === 'domainless') state = 'failed';
+    }
+    return state;
 }
 
 export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>,
@@ -63,14 +85,15 @@ export function projectDeploymentPreviewStateV1(deployment: Pick<DeploymentRecei
 /** The current deployment facts which can produce a repository commit status. */
 export function projectDeploymentPreviewPublicationStatusV1(
   deployment: Pick<DeploymentReceiptHeaderV1, 'operation' | 'state'>,
-  targetUrl: string | null, domainless?: true,
+  targetUrl: string | null, domainless?: true, domainFailed?: true,
 ): 'pending' | 'ready' | 'failed' | 'removed' | null {
   const state = projectDeploymentPreviewStateV1(deployment, targetUrl, domainless);
   if (state === 'outcome_unknown') return null;
-  const deployed = deploymentSettledReceiptStateV1(deployment.state) === 'succeeded';
   if (state !== 'deploying') return state;
-  return deployment.operation !== 'teardown'
-    && (deploymentInProgressStates().includes(deployment.state) || deployed) ? 'pending' : null;
+  if (deployment.operation === 'teardown') return null;
+  const deployed = deploymentSettledReceiptStateV1(deployment.state) === 'succeeded';
+  if (deployed && domainFailed) return 'failed';
+  return deployed || deploymentInProgressStates().includes(deployment.state) ? 'pending' : null;
 }
 
 export function applyDeploymentPreviewHeadV1(preview: Readonly<{

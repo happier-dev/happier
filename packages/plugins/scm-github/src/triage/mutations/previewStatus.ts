@@ -19,7 +19,7 @@ type StatusRead = Readonly<{ ok: true; status: Status | null }> | Readonly<{ ok:
 type StatusDispatch = Readonly<{ kind: 'sent'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; failure: TriageSourceFailureV1 }>;
 type Publication = Pick<GithubPullRequestPreviewStatusInputV1,
-  'serverId' | 'environmentId' | 'templateEnvironmentId' | 'targetLinkId' | 'deploymentId' | 'expectedHeadSha' | 'status' | 'targetUrl'>;
+  'serverId' | 'environmentId' | 'templateEnvironmentId' | 'targetLinkId' | 'deploymentId' | 'expectedHeadSha' | 'status' | 'targetUrl'> & Readonly<{ domainFailed?: true | undefined }>;
 
 function record(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -48,6 +48,7 @@ const FACTS = {
 } as const;
 
 function publicationFact(input: Publication) {
+  if (input.status === 'failed' && input.domainFailed) return { state: 'failure', description: 'Preview address failed' };
   return input.status === 'ready' && input.targetUrl === null
     ? { state: 'success', description: 'Preview deployed' }
     : FACTS[input.status];

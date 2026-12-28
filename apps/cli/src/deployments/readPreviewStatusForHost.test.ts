@@ -259,6 +259,28 @@ describe('readDeploymentPreviewStatusForHost runtime facts', () => {
         expect(projectDeploymentPreviewPublicationStatusV1(result.deployment, result.previewStatus.targetUrl, result.previewStatus.domainless)).toBe('pending');
     });
 
+    it('reports the retained address failure for a successful preview deployment', async () => {
+        const detail = makeReceiptDetail();
+        if (!detail.ok) throw new Error('Expected ok receipt');
+        const result = await readDeploymentPreviewStatusForHost(
+            { serverId: 'srv-1', deploymentId: 'dep-1', environmentId: 'env-preview' }, detail, context,
+            {
+                readEnvironment: async () => makeOpenedEnvironment(),
+                open: async () => makeReceiptArtifact(),
+                listDomains: async () => ({
+                    ok: true as const, environmentId: 'env-preview', revision: 1, nextCursor: null,
+                    domains: [
+                        { v: 1, id: 'preview-domain', environmentId: 'env-preview', targetLinkId: 'link-preview',
+                            revision: 1, state: 'failed', createdByAccountId: 'acct-1', createdAtMs: 1, updatedAtMs: 1, ...ARTIFACT_REF },
+                    ],
+                }),
+                assertCurrent: async () => undefined,
+            } as never,
+        );
+        expect(result).toMatchObject({ ok: true, deployment: { state: 'succeeded' },
+            previewStatus: { deployedSha: SHA, targetUrl: null, domainFailed: true } });
+    });
+
     it('keeps a preview pending while only its database runs', async () => {
         const detail = makeReceiptDetail();
         if (!detail.ok) throw new Error('Expected ok receipt');

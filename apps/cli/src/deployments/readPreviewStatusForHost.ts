@@ -14,7 +14,7 @@ import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protoco
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewDomainStateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost, type readRetainedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
@@ -187,11 +187,12 @@ export async function readDeploymentPreviewStatusForHost(
 
     let targetUrl: string | null = null;
     let domainless = false;
+    let domainFailed = false;
     if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
         if (link.activeDeploymentId !== receipt.id) return detail;
         // Without its app there is no address to publish, so the preview stays pending.
         const servesApp = !startsOnlyPreviewDatabase(receipt);
-        domainless = servesApp;
+        let domainState: ReturnType<typeof projectDeploymentPreviewDomainStateV1> = 'domainless';
         let cursor: string | undefined;
         if (servesApp) do {
             const raw = await host.listDomains(environment.id, cursor);
@@ -199,23 +200,26 @@ export async function readDeploymentPreviewStatusForHost(
             const page = DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(raw);
             if (!page.ok) return page;
             for (const domain of page.domains) {
-                if (domain.environmentId !== link.environmentId || domain.targetLinkId !== link.id || !isLiveDeploymentContentRowV1(domain)) continue;
-                domainless = false;
-                if (!isReadyDeploymentPreviewDomainV1(domain, link)) continue;
+                if (!isLiveDeploymentContentRowV1(domain) || !isReadyDeploymentPreviewDomainV1(domain, link)) continue;
                 const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));
                 if (opened.ok) targetUrl = readDeploymentDomainServingUrlV1(opened.content);
                 if (targetUrl !== null) break;
             }
+            if (targetUrl === null) domainState = projectDeploymentPreviewDomainStateV1(page.domains, link, domainState);
             cursor = page.nextCursor ?? undefined;
         } while (targetUrl === null && cursor !== undefined);
-        // A missing address is the choice of the template, or a domain that was refused or isn't there yet.
-        if (domainless) domainless = !(await host.readEnvironment(preview.templateEnvironmentId)).content.previewTemplate?.domain;
+        if (targetUrl === null) {
+            domainFailed = domainState === 'failed';
+            if (servesApp && domainState === 'domainless') {
+                domainless = !(await host.readEnvironment(preview.templateEnvironmentId)).content.previewTemplate?.domain;
+            }
+        }
     }
     const runtimeFacts = projectPreviewRuntimeFacts(link, receiptContent);
     return DeploymentReceiptGetResultV1Schema.parse({ ...detail, previewStatus: {
         templateEnvironmentId: preview.templateEnvironmentId, runtimeTargetLinkId: preview.runtimeTargetLinkId,
         repository: preview.repository, pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
         deployedSha: sourceIntent.sha, targetUrl, ...(domainless ? { domainless: true } : {}),
-        ...runtimeFacts,
+        ...(domainFailed ? { domainFailed: true } : {}), ...runtimeFacts,
     } });
 }

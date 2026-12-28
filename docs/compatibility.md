@@ -4915,6 +4915,12 @@ publication share receipt/provenance/Domain readiness rather than accepting a
 caller-owned URL. The canonical GET binder encodes the structured repository
 selector as JSON; the Home route decodes it before strict input validation.
 
+The Account host adds optional `previewStatus.domainFailed` to the existing
+receipt projection for an attached Domain failure. Omission keeps the existing
+status behavior. Earlier strict development readers reject the additional field,
+so match the CLI, Protocol, SDK and plugin under the unpublished 0.3 direct cut.
+This adds no stored field, wire epoch or 0.2 deployment predecessor.
+
 The preview read for the same pull request head retains `outcome_unknown` from
 an unsettled receipt. It has no GitHub commit publication status and can still
 show an earlier live preview. The additional read result requires matching

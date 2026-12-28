@@ -333,6 +333,7 @@ export { isStrictPluginJsonValue } from './strictJsonValue.js';
 export { parseSavedSecretRefV1 } from './deployment.js';
 export { pluginJsonValuesEqual } from './protocolFacade.js';
 export { previousGrowthGscWindow } from './growth.js';
+export { projectDeploymentPreviewDomainStateV1 } from './deployment.js';
 export { projectDeploymentPreviewPublicationStatusV1 } from './deployment.js';
 export { projectDeploymentPreviewStateV1 } from './deployment.js';
 export { projectNativeJsonValueForTransport } from './strictJsonValue.js';

@@ -405,6 +405,32 @@ describe('GitHub preview-status registered Action', () => {
     expect(readRecordedJsonBody(sent[0]!)).toMatchObject({ state, description, target_url: null });
   });
 
+  it('publishes the address failure and recovery on the same successful preview receipt', async () => {
+    const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'pending' });
+    const input = {
+      v: 1, serverId: 'srv_preview', environmentId: 'preview-child', deploymentId: 'preview-teardown',
+      templateEnvironmentId: 'preview-template',
+      sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: '4210',
+        owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, nameWithOwner: REPOSITORY_KEY } },
+    };
+    const publish = () => invokeRegisteredGithubMutation('github/pull-request/preview-status', input, stub);
+    await publish();
+    expect(stub.completedPublication()).toMatchObject({ state: 'pending', description: 'Preview deployment pending', target_url: null });
+    stub.setDomainState('failed');
+    await publish();
+    expect.soft(stub.completedPublication()).toMatchObject({ state: 'failure', description: 'Preview address failed', target_url: null });
+    expect(await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview',
+    }, stub)).toMatchObject({ kind: 'preview', previews: [{ publication: { kind: 'current' } }] });
+    await expect(invoke({ ...previewStatusInput(), status: 'failed' }, stub))
+      .resolves.toMatchObject({ kind: 'applied', publication: { status: 'failed' } });
+    stub.setDomainState('active');
+    await publish();
+    expect.soft(stub.completedPublication()).toMatchObject({ state: 'success', description: 'Preview ready', target_url: 'https://pr-1284.example.test/' });
+    const writes = stub.requests.filter(request => request.method === 'POST');
+    expect(writes.map(request => new URL(request.url).pathname)).toEqual(Array(3).fill(`${REPOSITORY_PATH}/statuses/${OBSERVED_HEAD}`));
+  });
+
   it('refuses a pending status when the settled successful receipt already has its serving Domain', async () => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active' });
     expect(await invoke({ ...previewStatusInput(), status: 'pending' }, stub)).toMatchObject({ kind: 'refused', reason: 'preview_context_changed' });

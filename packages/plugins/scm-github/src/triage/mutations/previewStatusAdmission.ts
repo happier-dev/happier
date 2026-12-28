@@ -34,7 +34,8 @@ type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: 
   machineId?: string; health?: 'healthy' | 'unhealthy'; services?: readonly string[]; }>) & Pick<Environment, 'controller'>;
 
 export function readGithubPreviewPublicationStatus(preview: Extract<PreviewDeployment, { kind: 'deployment' }>): Request['status'] | null {
-  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, preview.provenance.domainless);
+  const { domainless, domainFailed } = preview.provenance;
+  return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, domainless, domainFailed);
 }
 
 export function classifyGithubPreviewReadFailure(fallbackCode: string, requestId?: string, cause?: unknown): TriageSourceFailureV1 {
@@ -215,6 +216,6 @@ async function publishAdmittedPreview(request: Pick<Request, 'serverId' | 'envir
   if (request.targetUrl !== null && request.targetUrl !== preview.targetUrl) return { kind: 'refused', reason: 'preview_url_unavailable' };
   return publishGithubPullRequestPreviewStatus({ ...request, targetUrl: request.status === 'ready' ? preview.targetUrl : null,
     localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId,
-    pullRequestId: preview.provenance.pullRequestId },
+    pullRequestId: preview.provenance.pullRequestId, domainFailed: preview.provenance.domainFailed },
   { client: admitted.client, now: Date.now, signal: admitted.signal });
 }

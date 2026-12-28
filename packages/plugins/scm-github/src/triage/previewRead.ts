@@ -77,7 +77,8 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
           // The commit can serve the PR even when GitHub's exact revision cannot be offered for a status write.
           if (publicationInput.success) {
             const observed = await readGithubPullRequestPreviewPublication({ ...publicationInput.data,
-              localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId }, dependencies);
+              localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId,
+              domainFailed: preview.provenance.domainFailed }, dependencies);
             publication = observed.kind === 'current' ? observed : { ...observed, input: publicationInput.data };
           }
         }
