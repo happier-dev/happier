@@ -20,6 +20,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
     & Partial<ReturnType<typeof useRouter>> & {
         /** Read whether this destination still owns navigation in the focused tab. */
         isFocusedDestination?: (ref: DestinationRef) => boolean;
+        /** Commit params only while this tab still addresses the expected destination. */
+        setCurrentParams?: (ref: DestinationRef, values: Readonly<Record<string, string>>) => void;
         /** Automatic route selection, distinct from an explicit replacement chosen by the user. */
         redirect?: ReturnType<typeof useRouter>['replace'];
         /** Open another destination without retiring the caller's mounted draft. */

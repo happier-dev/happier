@@ -140,7 +140,6 @@ export function DestinationInstanceHost(props: Readonly<{
         ...(props.navigation ? { navigation: props.navigation } : {}),
         ...(props.stackOwned ? { stackOwned: true as const } : {}),
     }), [focused, isFocused, props.navigation, props.pathname, props.ref, props.stackOwned, props.tabId, props.visible]);
-    const qualify = props.navigation?.replace;
     // A tab switch moves only focus and visibility: they reach readers through the contexts above, so the
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
@@ -153,8 +152,8 @@ export function DestinationInstanceHost(props: Readonly<{
         ) : props.children;
         // Outside the scope, so an unclear Home starts neither the page nor its Board. It stays once the Home is
         // known, so the page below it does too.
-        const scoped = sessionId !== null && qualify ? (
-            <HostedSessionRouteQualification params={props.ref.params} pathname={props.pathname} replace={qualify}>
+        const scoped = sessionId !== null && props.navigation ? (
+            <HostedSessionRouteQualification destination={props.ref} pathname={props.pathname} navigation={props.navigation}>
                 {scope}
             </HostedSessionRouteQualification>
         ) : scope;
@@ -165,8 +164,8 @@ export function DestinationInstanceHost(props: Readonly<{
             </DestinationNavigationChrome>
         );
         return <DestinationContentRegion>{content}</DestinationContentRegion>;
-    }, [baseOptions, props.children, props.navigation, props.pathname, props.phone, props.ref.params, props.stackOwned, props.tabId,
-        qualify, sessionId, sessionServerId]);
+    }, [baseOptions, props.children, props.navigation, props.pathname, props.phone, props.ref, props.stackOwned,
+        props.tabId, sessionId, sessionServerId]);
     return <DestinationInstanceContext.Provider value={value}>
         <PluginSurfaceFocusEligibilityProvider active={value.focused} presentationActive={value.visible} currentUiContextActive={value.focused}>
             {body}

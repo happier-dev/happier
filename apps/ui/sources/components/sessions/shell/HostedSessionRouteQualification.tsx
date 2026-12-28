@@ -3,7 +3,8 @@ import * as React from 'react';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useSessionRouteQualification, type SessionRouteQualification } from '@/hooks/session/useSessionRouteQualification';
-import { useDestinationFocus, useDestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
+import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { useDestinationFocus, useDestinationNavigation, useDestinationVisibility, type DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 
 // The shell loads with every page; the chooser and its navigation load only for an unclear link.
 const LazySessionInvalidLinkFallback = retryableLazy<NonNullable<React.ComponentProps<typeof import('@/components/sessions/shell/SessionInvalidLinkFallback')['SessionInvalidLinkFallback']>>>(
@@ -18,14 +19,23 @@ function HostedSessionHomeQuestion(props: Readonly<{ pathname: string; question:
     return <LazySessionInvalidLinkFallback {...props.question} />;
 }
 
-/** Focus is read here, so neither the chrome around this leaf nor the page beside it renders on a tab switch. */
-function QualifyFocusedDestination(props: Readonly<{ href: QualifiedHref; replace: (href: QualifiedHref) => void }>): null {
+/** Keep presentation reads in the pending leaf so they do not render the mounted page or its chrome. */
+function QualifyDestination({ destination, href, navigation, serverId }: Readonly<{
+    destination: DestinationRef;
+    href: QualifiedHref;
+    navigation: DestinationNavigation;
+    serverId: string;
+}>): null {
+    const visible = useDestinationVisibility();
     const focused = useDestinationFocus();
     const isFocused = useDestinationNavigation()?.isFocused;
-    const { href, replace } = props;
     React.useEffect(() => {
-        if (focused && isFocused?.()) replace(href);
-    }, [focused, href, isFocused, replace]);
+        if (navigation.setCurrentParams) {
+            if (visible) navigation.setCurrentParams(destination, { serverId });
+        } else if (focused && isFocused?.()) {
+            navigation.replace(href);
+        }
+    }, [destination, focused, href, isFocused, navigation, serverId, visible]);
     return null;
 }
 
@@ -35,17 +45,18 @@ function QualifyFocusedDestination(props: Readonly<{ href: QualifiedHref; replac
  * carry the right Home. Without a sole known Home the page waits for the person to choose one.
  */
 export function HostedSessionRouteQualification(props: Readonly<{
-    params: Readonly<Record<string, string>>;
+    destination: DestinationRef;
     pathname: string;
-    replace: (href: QualifiedHref) => void;
+    navigation: DestinationNavigation;
     children: React.ReactNode;
 }>): React.ReactNode {
-    const { homeQuestion, awaitingHome, qualifiedHref } = useSessionRouteQualification({
-        params: props.params, pathname: props.pathname, enabled: true,
+    const { homeQuestion, awaitingHome, qualifiedHref, resolvedServerId } = useSessionRouteQualification({
+        params: props.destination.params, pathname: props.pathname, enabled: true,
     });
     if (homeQuestion) {
         return <React.Suspense fallback={null}><HostedSessionHomeQuestion pathname={props.pathname} question={homeQuestion} /></React.Suspense>;
     }
-    if (qualifiedHref) return <QualifyFocusedDestination href={qualifiedHref} replace={props.replace} />;
+    if (qualifiedHref && resolvedServerId !== null) return <QualifyDestination destination={props.destination}
+        href={qualifiedHref} navigation={props.navigation} serverId={resolvedServerId} />;
     return awaitingHome ? null : props.children;
 }

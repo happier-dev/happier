@@ -813,6 +813,11 @@ export function WorkspaceProvider(props: Readonly<{
                 return state.groups[state.focusedGroupId]?.activeTabId === tabId
                     && target !== undefined && sameDestinationRef(target, ref);
             },
+            setCurrentParams: (ref, values) => {
+                if (!isCurrentUiOwner()) return;
+                const current = latest.current.owner.getState().tabs[tabId]?.target;
+                if (current && sameDestinationRef(current, ref)) runtime.adapter.setParams(tabId, values);
+            },
             retainCurrent,
             push: (href) => navigate(href, false),
             pushRetainingCurrent: (href) => {
