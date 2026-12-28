@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, mapDesignSvgPresentationAttributes, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -354,14 +354,16 @@ function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string
     if (param && param.endsWith(oldSuffix)) {
         layer.attributes[designParameterAttribute] = remapBinding(param);
     }
+    const remapValue = (value: string) => renameDesignCssVariables(value, token =>
+        token.startsWith(designParameterTokenPrefix) ? remapBinding(token, designParameterTokenPrefix.length) : token);
+    layer.attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes, remapValue);
     const styles: Record<string, string> = {};
     let changed = false;
     for (const [name, rawValue] of Object.entries(layer.styles)) {
         const nextName = name.startsWith(designParameterTokenPrefix) && name.endsWith(oldSuffix)
             ? remapBinding(name, designParameterTokenPrefix.length)
             : name;
-        const nextValue = renameDesignCssVariables(rawValue, token =>
-            token.startsWith(designParameterTokenPrefix) ? remapBinding(token, designParameterTokenPrefix.length) : token);
+        const nextValue = remapValue(rawValue);
         if (nextName !== name || nextValue !== rawValue) changed = true;
         styles[nextName] = nextValue;
     }
@@ -384,9 +386,10 @@ function remapFrameParameter(frame: DesignFrameV1, from: string, to: string): De
     for (const [id, layer] of Object.entries(nodes)) {
         if (layer.kind !== 'element') continue;
         const styles = remapStyles(layer.styles);
-        const attributes = layer.attributes[designParameterAttribute] === from
+        const bindings = layer.attributes[designParameterAttribute] === from
             ? { ...layer.attributes, [designParameterAttribute]: to }
             : layer.attributes;
+        const attributes = mapDesignSvgPresentationAttributes(layer.namespace, bindings, remapCss);
         if (attributes === layer.attributes && styles === layer.styles) continue;
         if (nodes === frame.layerTree.nodes) nodes = { ...nodes };
         nodes[id] = { ...layer, attributes, styles };

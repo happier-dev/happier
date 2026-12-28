@@ -258,7 +258,7 @@ it('remaps placement parameter bindings, base identities, and work parameters ac
 });
 
 it('gives each placement its own colour however the component writes the token', () => {
-    const tree = importDesignHtml('<section style="background:var( --sc-brand , #f00);border-color:var(--sc-other, var(--sc-brand));color:var(--sc-brand-soft)"><p>Card</p></section>');
+    const tree = importDesignHtml('<section style="background:var( --sc-brand , #f00);border-color:var(--sc-other, var(--sc-brand));color:var(--sc-brand-soft)"><p>Card</p><svg><path d="M1 1L4 4" fill="var(--sc-brand)" stroke="var(--sc-brand, #f00)"/></svg></section>');
     const block = { id: 'card', title: 'Card', revision: 1, layerTree: tree,
         parameters: [{ key: 'brand', kind: 'color' as const, label: 'Brand', token: '--sc-brand' }] };
     let seq = 0;
@@ -270,6 +270,8 @@ it('gives each placement its own colour however the component writes the token',
         const token = 'token' in field ? field.token! : '';
         expect(root.styles).toMatchObject({ background: `var( ${token} , #f00)`, 'border-color': `var(--sc-other, var(${token}))`,
             color: 'var(--sc-brand-soft)' });
+        const path = Object.values(placed.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'path');
+        expect.soft(path).toMatchObject({ attributes: { fill: `var(${token})`, stroke: `var(${token}, #f00)` } });
         return token;
     });
     expect(first).not.toBe(second);

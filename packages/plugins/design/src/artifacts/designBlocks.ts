@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import valueParser from 'postcss-value-parser';
 import { z } from 'zod/v4';
-import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, designSvgPresentationAttributes, renameDesignCssVariables,
+import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, mapDesignSvgPresentationAttributes, renameDesignCssVariables,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
@@ -97,10 +97,7 @@ export function projectDesignBlockLayer(work: DesignWorkV1, frame: DesignFrameV1
     const nodes = Object.fromEntries(Object.entries(tree.nodes).map(([id, layer]) => {
         if (layer.kind !== 'element') return [id, layer];
         const styles = Object.fromEntries(Object.entries(layer.styles).map(([name, value]) => [name, withFallbacks(value)]));
-        const attributes = layer.namespace === 'svg'
-            ? Object.fromEntries(Object.entries(layer.attributes).map(([name, value]) =>
-                [name, designSvgPresentationAttributes.has(name) ? withFallbacks(value) : value]))
-            : layer.attributes;
+        const attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes, withFallbacks);
         return [id, { ...layer, attributes, styles: roots.has(id) ? { ...defaults, ...styles } : styles }];
     }));
     return { ...tree, nodes };
@@ -205,6 +202,8 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
         };
         layer.styles = Object.fromEntries(Object.entries(layer.styles)
             .map(([name, value]) => [read(name), renameDesignCssVariables(value, read)]));
+        layer.attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes,
+            value => renameDesignCssVariables(value, read));
     }
     const base = JSON.stringify({ tree, sourceIds });
     const layerTree = stampDesignBlockProvenance(tree, { systemId, blockId: block.id, revision: block.revision });
@@ -273,7 +272,8 @@ export function releaseDesignBlockInstance(tree: DesignLayerTreeV1, parameters: 
         if (id === rootId) {
             for (const [name, value] of Object.entries(placed.styles)) if (placement(name)) styles[name] = value;
         }
-        return [id, { ...layer, attributes, styles }];
+        return [id, { ...layer, styles, attributes: mapDesignSvgPresentationAttributes(layer.namespace, attributes,
+            value => renameDesignCssVariables(value, unscopeToken)) }];
     }));
     const ids = Object.keys(nodes);
     return {

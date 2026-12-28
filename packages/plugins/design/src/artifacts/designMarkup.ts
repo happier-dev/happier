@@ -210,6 +210,21 @@ function readDesignCssDeclarations(source: string, reportDropped?: () => void): 
     return parsed.success ? parsed.data : undefined;
 }
 
+export function mapDesignSvgPresentationAttributes(
+    namespace: string, attributes: Record<string, string>, map: (value: string) => string,
+): Record<string, string> {
+    if (namespace !== 'svg') return attributes;
+    let mapped = attributes;
+    for (const [name, value] of Object.entries(attributes)) {
+        if (!designSvgPresentationAttributes.has(name)) continue;
+        const next = map(value);
+        if (next === value) continue;
+        if (mapped === attributes) mapped = { ...attributes };
+        mapped[name] = next;
+    }
+    return mapped;
+}
+
 /** Renames the custom properties a value reads through `var()`, inside fallbacks too, and keeps everything else as written. */
 export function renameDesignCssVariables(source: string, rename: (name: string) => string): string {
     if (!source.includes('var(')) return source;
