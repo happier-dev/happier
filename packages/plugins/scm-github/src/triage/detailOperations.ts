@@ -68,6 +68,7 @@ import {
 import { toTriageFailure, toTriageFacts } from './mapping/protocol.js';
 import { readGithubIssue, readGithubPullRequest, type GithubPullRequestReadV1 } from './get.js';
 import { mapGithubMergeability } from './mapping/state.js';
+import { GITHUB_COMPARE_FILE_CEILING_V1 } from './detail/routes.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { readGithubPullRequestChecks } from './checks.js';
 import { readGithubCheckOutcomeV1, readGithubMergeCheckOutcomeV1 } from './checkOutcome.js';
@@ -614,9 +615,9 @@ export async function listGithubChangedFiles(
     if (!comparison.ok) return unavailable(toTriageFailure(comparison.failure));
     const { beforeOid, files } = comparison.value;
     if (!Array.isArray(files)) return unavailable({ class: 'unsupportedContract', code: 'github_comparison_files_unavailable' });
-    const page = projectGithubChangedFileRows(files, GITHUB_DETAIL_BOUNDS_V1, true);
+    const page = projectGithubChangedFileRows(files, GITHUB_DETAIL_BOUNDS_V1, true, GITHUB_COMPARE_FILE_CEILING_V1);
     // Compare returns at most 300 files. A full provider page cannot attest that no files were omitted.
-    const providerLimitReached = files.length >= 300;
+    const providerLimitReached = files.length >= GITHUB_COMPARE_FILE_CEILING_V1;
     const reasons = [
       ...(providerLimitReached ? ['provider_file_limit'] : []),
       ...(page.omittedRowCount || page.projectionTruncated ? ['omitted_rows'] : []),

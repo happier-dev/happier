@@ -991,6 +991,35 @@ describe('GitHub changed-files plane', () => {
     expect(stub.materializations.every((read) => read.account.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
   });
 
+  it.each([101, 300])('returns all %s pinned Compare files and marks the provider ceiling incomplete', async (count) => {
+    const patch = '@@ -1 +1 @@\n-old\n+new';
+    const files = Array.from({ length: count }, (_, index) => ({
+      ...githubChangedFile({ filename: `file-${index}.ts` }), additions: 1, deletions: 1, changes: 2, patch,
+    }));
+    const stub = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/pulls/1284')) return jsonResponse({ ...GITHUB_PULL_REQUEST_RESPONSE, changed_files: count });
+      if (path.endsWith(`/compare/${BASE_SHA}...${HEAD_SHA}`)) {
+        return jsonResponse({ base_commit: { sha: BASE_SHA }, merge_base_commit: { sha: 'c'.repeat(40) }, files });
+      }
+      return undefined;
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: stub.context.services.http, connectedAccounts: stub.context.services.connectedAccounts,
+    } });
+    try {
+      const result = GithubChangedFilesResultV1Schema.parse(await plugin.invokeAction(
+        GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles, planeInput({ comparison: { baseOid: BASE_SHA, headOid: HEAD_SHA } }),
+      ));
+      if (result.kind !== 'changedFiles') throw new Error('Expected the pinned comparison inventory');
+      expect(result.rows).toHaveLength(count);
+      expect(result.rows.at(-1)).toMatchObject({ path: `file-${count - 1}.ts`, evidence: { state: 'available', patch } });
+      expect(result.comparison).toMatchObject({ inventory: count === 300 ? 'incomplete' : 'complete',
+        reasons: count === 300 ? ['provider_file_limit'] : [] });
+      expect(result.continuation).toBeUndefined();
+    } finally { await plugin.dispose(); }
+  });
+
   it('returns the pinned PR patches after the native base and head move and refuses unrelated endpoints', async () => {
     const patch = '@@ -1 +1 @@\n-admitted old\n+admitted new';
     const currentBase = 'a'.repeat(40);
