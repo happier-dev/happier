@@ -33,6 +33,7 @@ import { inTx } from "@/storage/inTx";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import { createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { resetDiagnosticsFlagsForTests } from '@/app/home/settings/authDiagnosticsFlag';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
 import { logger } from '@/utils/logging/log';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from "@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1";
@@ -56,8 +57,14 @@ describe("session update handler on SQLite", () => {
             initFiles: false,
         });
     }, 120_000);
-    beforeEach(() => harness.resetEnv());
-    afterAll(async () => await harness.close());
+    beforeEach(() => {
+        harness.resetEnv();
+        resetDiagnosticsFlagsForTests();
+    });
+    afterAll(async () => {
+        resetDiagnosticsFlagsForTests();
+        await harness.close();
+    });
 
     it("publishes released legacy partial changes through the current-view owner and keeps equal state silent", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });

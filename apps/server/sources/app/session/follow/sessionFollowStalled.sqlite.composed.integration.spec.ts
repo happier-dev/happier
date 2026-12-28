@@ -1907,14 +1907,17 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             readingRoutes = true;
             await routesGate;
         };
-        const listsBefore = original.requests.filter(request => request.url.endsWith('/follows/sessions')).length;
+        const countRecoveryLists = () => original.requests.filter(request => {
+            const url = new URL(request.url, 'http://localhost');
+            return url.pathname.endsWith('/follows/sessions') && url.searchParams.get('projection') === 'recovery';
+        }).length;
+        const listsBefore = countRecoveryLists();
         const newestRecovery = original.dispatchReceiverPending();
         let olderRecovery: Promise<unknown> | undefined;
         try {
             await vi.waitFor(() => expect(readingRoutes).toBe(true));
             olderRecovery = original.dispatchReceiverPending(olderObservations);
-            await vi.waitFor(() => expect(original.requests.filter(request => request.url.endsWith('/follows/sessions')).length)
-                .toBe(listsBefore + 2));
+            await vi.waitFor(() => expect(countRecoveryLists()).toBe(listsBefore + 2));
         } finally {
             releaseRoutes();
             await Promise.all([newestRecovery, olderRecovery]);
