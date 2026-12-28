@@ -27,7 +27,7 @@ import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import type { PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
-import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient } from "./revenueCatClient";
+import { createRevenueCatClient, readRevenueCatSupporterRefund, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
@@ -160,8 +160,10 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerSupporterPerkRoutes(app, env);
     registerSupporterGitHubStart(app, env);
 
-    const reconcile: BillingReconcile = async (ref, request, transferFrom) =>
-        await reconcileBillingForRef(ref, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }, transferFrom);
+    const reconcile: BillingReconcile = async (ref, request, { transferFrom, supporterRefund } = {}) =>
+        await reconcileBillingForRef(ref, {
+            polar, revenueCat, supporterRefund, env: deps.env ?? await readRequestHomeEnv(request),
+        }, transferFrom);
 
     registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
         try {
@@ -242,9 +244,12 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     });
 }
 
-type BillingReconcile = (ref: string, request: object, transferFrom?: readonly string[]) => Promise<unknown>;
+type BillingReconcile = (ref: string, request: object, options?: Readonly<{
+    transferFrom?: readonly string[];
+    supporterRefund?: RevenueCatSupporterRefund;
+}>) => Promise<unknown>;
 
-/** RevenueCat sends a configured Authorization header. Its events only identify records to re-read. */
+/** RevenueCat sends a configured Authorization header with the event. */
 function registerRevenueCatWebhookRoute(
     app: Fastify, authorization: string, reconcile: BillingReconcile,
     deps: Readonly<{ polar: PolarClient | null; revenueCat: RevenueCatClient | null; env?: NodeJS.ProcessEnv }>,
@@ -264,12 +269,12 @@ function registerRevenueCatWebhookRoute(
                 const destinations = [...new Set(transferred_to?.filter(isBillingRef))];
                 const [destination] = destinations;
                 if (destination && destinations.length === 1) {
-                    await reconcile(destination, request, sources);
+                    await reconcile(destination, request, { transferFrom: sources });
                 } else {
                     await Promise.all([...new Set([...sources, ...destinations])].map((ref) => reconcile(ref, request)));
                 }
             } else if (type !== "TEST" && app_user_id) {
-                await reconcile(app_user_id, request);
+                await reconcile(app_user_id, request, { supporterRefund: readRevenueCatSupporterRefund(parsed.data.event) });
                 const env = deps.env ?? await readRequestHomeEnv(request);
                 const effect = await recordRevenueCatEvent(parsed.data.event, env);
                 if (effect?.kind === 'revoke') {

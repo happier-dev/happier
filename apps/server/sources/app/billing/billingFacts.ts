@@ -4,7 +4,7 @@ import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
 import type { PolarSubscription } from "./polarClient";
-import { awaitsStoreRenewal, type RevenueCatSubscriber } from "./revenueCatClient";
+import { awaitsStoreRenewal, type RevenueCatSubscriber, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import type { SubscriberTerm } from "./subscriberIntake";
 import { latestDate, type PaidSubscriptionFacts } from "./subscriberPeriods";
 
@@ -55,6 +55,7 @@ export function pickAccountBillingPlan(
 export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planOrder: readonly string[]): DerivedBillingFacts {
     const support = facts.map(({ supporter }) => supporter);
     const earned = support.some((item) => item.earned);
+    const revocations = support.filter((item) => item.revoked);
     const dates = support.flatMap(({ firstPurchaseAt }) => firstPurchaseAt ? [firstPurchaseAt.getTime()] : []);
     const recurringDates = support.flatMap(({ latestRecurringPurchaseAt }) =>
         latestRecurringPurchaseAt ? [latestRecurringPurchaseAt.getTime()] : []);
@@ -62,7 +63,9 @@ export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planO
         plan: pickBillingPlan(facts.flatMap(({ plan }) => plan ? [plan] : []), planOrder),
         supporter: {
             earned,
-            revoked: !earned && support.some((item) => item.revoked),
+            revoked: !earned && revocations.length > 0,
+            ...(!earned && revocations.length > 0 && revocations.every((item) => item.revokesExistingOnly)
+                ? { revokesExistingOnly: true as const } : {}),
             recurringActive: support.some((item) => item.recurringActive),
             kind: support.find((item) => item.earned && item.kind === "supporter_monthly")?.kind
                 ?? support.find((item) => item.earned && item.kind === "supporter_once")?.kind
@@ -135,6 +138,26 @@ export function readStoreCoverageEnd(subscription: RevenueCatSubscriber['subscri
     return !subscription.is_sandbox && grace && expiry && grace > expiry ? grace : expiry;
 }
 
+function findRevenueCatSupporterRefundPurchase(
+    purchases: RevenueCatSubscriber["non_subscriptions"][string], refund: RevenueCatSupporterRefund,
+): number {
+    let dateMatch = -1;
+    for (const [index, purchase] of purchases.entries()) {
+        if (purchase.store !== refund.store || purchase.is_sandbox !== refund.sandbox) continue;
+        if (purchase.store_transaction_id != null) {
+            if (String(purchase.store_transaction_id) === refund.transactionId) return index;
+            continue;
+        }
+        // v1 can omit the store transaction ID and return a purchase date with second precision.
+        if (refund.purchasedAtMs === undefined) continue;
+        const expected = purchase.purchase_date.includes(".")
+            ? refund.purchasedAtMs : Math.floor(refund.purchasedAtMs / 1000) * 1000;
+        if (Date.parse(purchase.purchase_date) === expected && (dateMatch === -1 || purchase.refunded_at)) dateMatch = index;
+    }
+    // A single notice accounts for at most one purchase, even when timestamps collide.
+    return dateMatch;
+}
+
 /**
  * Entitlement ids identify Happier products. Only production purchases earn a permanent number.
  * `sandboxEarnsSupporter` is the operator's exception for named test accounts, so the whole
@@ -142,7 +165,7 @@ export function readStoreCoverageEnd(subscription: RevenueCatSubscriber['subscri
  */
 export function deriveRevenueCatFacts(
     subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
-    options: Readonly<{ sandboxEarnsSupporter?: boolean }> = {},
+    options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefund?: RevenueCatSupporterRefund }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
     paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
@@ -156,16 +179,23 @@ export function deriveRevenueCatFacts(
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
-    for (const [kind, entitlement] of Object.entries(subscriber?.entitlements ?? {})) {
+    const notice = options.supporterRefund;
+    const refund = notice && (sandboxEarns || !notice.sandbox) && !subscriber?.subscriptions[notice.productId] ? notice : undefined;
+    const entitlements = Object.entries(subscriber?.entitlements ?? {});
+    if (refund && subscriber?.entitlements.supporter?.product_identifier !== refund.productId) {
+        entitlements.push(["supporter", { product_identifier: refund.productId }]);
+    }
+    for (const [kind, entitlement] of entitlements) {
         const plan = plans.find(({ id }) => id === kind);
         if (!plan && kind !== "supporter") continue;
         const subscription = subscriber?.subscriptions[entitlement.product_identifier];
         // The native standalone Supporter offer is a one-time purchase.
         if (plan && (!subscription || !isMonthlyRevenueCatPlanProduct(plan, subscription.store, entitlement.product_identifier))) continue;
         const qualifies = qualifiesForSupporterPack(kind, planOrder);
-        const purchases = kind === "supporter"
-            ? (subscriber?.non_subscriptions[entitlement.product_identifier] ?? []).filter(item => sandboxEarns || !item.is_sandbox)
-            : [];
+        const supporterRefund = kind === "supporter" && refund?.productId === entitlement.product_identifier ? refund : undefined;
+        const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
+        const refundedIndex = supporterRefund ? findRevenueCatSupporterRefundPurchase(listedPurchases, supporterRefund) : -1;
+        const purchases = listedPurchases.filter((item, index) => index !== refundedIndex && (sandboxEarns || !item.is_sandbox));
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
@@ -198,11 +228,13 @@ export function deriveRevenueCatFacts(
                     firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
             }
         }
+        const snapshotRevoked = Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at);
         facts.push({
             plan: live ? candidate : null,
             supporter: {
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
-                revoked: Boolean(productionSubscription?.refunded_at) || purchases.some((item) => item.refunded_at),
+                revoked: snapshotRevoked || Boolean(supporterRefund),
+                ...(supporterRefund && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
                 recurringActive: live && productionSubscription !== null,
                 kind: plan ? "plan" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,

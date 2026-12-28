@@ -2666,9 +2666,165 @@ describe("RevenueCat billing on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("settles a detached store purchase and preserves its number when restore transfers it to another code", async () => {
-        const from = randomUUID().replaceAll("-", "");
-        const to = randomUUID().replaceAll("-", "");
+    it.each([
+        { store: "APP_STORE", readback: "omitted", keep: false },
+        { store: "PLAY_STORE", readback: "omitted", keep: false },
+        { store: "APP_STORE", readback: "independent", keep: true },
+        { store: "PLAY_STORE", readback: "independent", keep: true },
+        { store: "APP_STORE", readback: "still listed", keep: false },
+        { store: "PLAY_STORE", readback: "both listed", keep: true },
+        { store: "PLAY_STORE", readback: "both listed at the same second", keep: true },
+    ])("settles a one-time $store refund with $readback purchases", async ({ store, readback, keep }) => {
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = "supporter-once";
+        const transactionId = randomUUID();
+        const nextTransactionId = randomUUID();
+        const purchasedAt = new Date(Math.floor((Date.now() - DAY_MS) / 1000) * 1000 + 123);
+        const hasStoreIds = readback === "both listed";
+        const sameSecond = readback === "both listed at the same second";
+        const bothListed = hasStoreIds || sameSecond;
+        const first = {
+            id: "first-purchase",
+            store_transaction_id: hasStoreIds ? transactionId : undefined,
+            purchase_date: readback === "still listed" || sameSecond ? purchasedAt.toISOString().replace(".123Z", "Z") : purchasedAt.toISOString(),
+            store: store.toLowerCase(),
+            is_sandbox: false,
+        };
+        const second = {
+            ...first,
+            id: "second-purchase",
+            store_transaction_id: hasStoreIds ? nextTransactionId : undefined,
+            purchase_date: bothListed ? first.purchase_date : new Date(purchasedAt.getTime() + 10_000).toISOString(),
+        };
+        const subscriber = (purchases: readonly typeof first[]) => ({
+            entitlements: purchases.length ? { supporter: { product_identifier: product } } : {},
+            subscriptions: {},
+            non_subscriptions: purchases.length ? { [product]: purchases } : {},
+        });
+        let snapshot = subscriber([first]);
+        let subscriberReads = 0;
+        const env = { ...BASE_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: async (input) => {
+            expect(new URL(String(input)).pathname).toBe(`/v1/subscribers/${accountId}`);
+            subscriberReads += 1;
+            return Response.json({ subscriber: snapshot });
+        } });
+        const notice = {
+            app_user_id: accountId, environment: "PRODUCTION", entitlement_ids: ["supporter"], expiration_at_ms: null,
+            product_id: product, transaction_id: transactionId, store, purchased_at_ms: purchasedAt.getTime(),
+            event_timestamp_ms: Date.now(), currency: "USD", price_in_purchased_currency: 10,
+        };
+        const webhook = async (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH, status = 200) =>
+            expect((await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                headers: { authorization }, payload: { event } })).statusCode).toBe(status);
+        const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+            select: { number: true, revokedAt: true } });
+        try {
+            await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE" });
+            const { number } = await record();
+            expect(number).toEqual(expect.any(Number));
+
+            if (readback === "independent" || bothListed) {
+                snapshot = subscriber([second]);
+                await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE",
+                    transaction_id: nextTransactionId, purchased_at_ms: Date.parse(second.purchase_date) });
+            }
+            snapshot = subscriber(readback === "independent" ? [second] : bothListed ? [first, second]
+                : readback === "still listed" ? [first] : []);
+            const refund = { ...notice, id: randomUUID(), type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                price_in_purchased_currency: -10 };
+            await webhook(refund, "invalid", 403);
+            await webhook({ ...refund, cancel_reason: "UNSUBSCRIBE" });
+            await webhook({ ...refund, entitlement_ids: null });
+            await webhook({ ...refund, expiration_at_ms: Date.now() + DAY_MS });
+            await webhook({ ...refund, environment: "SANDBOX" });
+            expect(await record()).toEqual({ number, revokedAt: null });
+
+            const before = subscriberReads;
+            await webhook(refund);
+            expect(subscriberReads - before).toBe(1);
+            const settled = await record();
+            expect(settled).toEqual({ number, revokedAt: keep ? null : expect.any(Date) });
+            await webhook(refund);
+            expect(await record()).toEqual(settled);
+            if (!keep) {
+                snapshot = subscriber([]);
+                await webhook({ ...notice, type: "PRODUCT_CHANGE" });
+                expect(await record()).toEqual(settled);
+                if (store === "APP_STORE") {
+                    snapshot = subscriber([first]);
+                    await webhook({ ...notice, id: randomUUID(), type: "REFUND_REVERSED" });
+                    expect(await record()).toEqual({ number, revokedAt: null });
+                }
+            }
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["Polar purchase", "sponsorship", "store subscription", "sandbox exception"] as const)(
+        "combines a one-time refund with a %s", async (independent) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID() } });
+            const product = "supporter-once";
+            const purchasedAt = new Date(Date.now() - DAY_MS);
+            const sandbox = independent === "sandbox exception";
+            const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "fixture", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+                HAPPIER_BILLING__SANDBOX_SUPPORTER_REFS: sandbox ? accountId : "" };
+            const polar = createFakePolar();
+            let purchased = true;
+            const app = createAuthenticatedTestApp();
+            billingRoutes(app, { env, fetchImpl: async (input, init) => {
+                if (new URL(String(input)).hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+                const subscriptionProduct = PLUS.prices[0].storeProductId;
+                const subscription = !purchased && independent === "store subscription";
+                return Response.json({ subscriber: {
+                    entitlements: purchased ? { supporter: { product_identifier: product } }
+                        : subscription ? { plus: { product_identifier: subscriptionProduct } } : {},
+                    subscriptions: subscription ? { [subscriptionProduct]: { purchase_date: purchasedAt.toISOString(),
+                        store: "app_store", is_sandbox: false, expires_date: new Date(Date.now() + DAY_MS).toISOString() } } : {},
+                    non_subscriptions: purchased ? { [product]: [{ id: "one-time-purchase", purchase_date: purchasedAt.toISOString(),
+                        store: "app_store", is_sandbox: sandbox }] } : {},
+                } });
+            } });
+            const notice = {
+                app_user_id: accountId, environment: sandbox ? "SANDBOX" : "PRODUCTION", entitlement_ids: ["supporter"],
+                expiration_at_ms: null, product_id: product, store: "APP_STORE", transaction_id: randomUUID(),
+                purchased_at_ms: purchasedAt.getTime(), event_timestamp_ms: Date.now(), currency: "USD",
+            };
+            const webhook = (event: Record<string, unknown>) => app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event } });
+            const record = () => db.supporterRecord.findUniqueOrThrow({ where: { accountId },
+                select: { number: true, revokedAt: true } });
+            try {
+                expect((await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE",
+                    price_in_purchased_currency: 10 })).statusCode).toBe(200);
+                const { number } = await record();
+                expect(number).toEqual(expect.any(Number));
+                if (independent === "Polar purchase") polar.state.orders.push(order(accountId, "supporter", "paid"));
+                if (independent === "sponsorship") {
+                    await db.supporterRecord.update({ where: { accountId }, data: { kind: "github_sponsor" } });
+                }
+                purchased = false;
+                expect((await webhook({ ...notice, id: randomUUID(), type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT",
+                    price_in_purchased_currency: -10 })).statusCode).toBe(200);
+                expect(await record()).toEqual({ number, revokedAt: sandbox ? expect.any(Date) : null });
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
+    it.each(["code", "Account"] as const)("preserves the number after transfer to another %s and ignores refunds for the former ref", async (destination) => {
+        const from = destination === "code"
+            ? randomUUID().replaceAll("-", "")
+            : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
+        const to = destination === "code"
+            ? randomUUID().replaceAll("-", "")
+            : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
+        const formerRef = destination === "code" ? { code: from } : { accountId: from };
+        const currentRef = destination === "code" ? { code: to } : { accountId: to };
+        const record = (where: typeof formerRef) => db.supporterRecord.findUnique({ where, select: { number: true, revokedAt: true } });
         const product = "supporter-once-10";
         const purchaseDate = new Date(Date.now() - DAY_MS).toISOString();
         const subscriber = {
@@ -2691,22 +2847,28 @@ describe("RevenueCat billing on SQLite", () => {
                 method: "POST", url: "/v1/billing/revenuecat",
                 headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event },
             });
-            const lookup = (code: string) => app.inject({ method: "POST", url: "/v1/supporter/lookup", payload: { code } });
             const initial = await webhook({ type: "NON_RENEWING_PURCHASE", app_user_id: from, environment: "PRODUCTION" });
             expect(initial.statusCode, initial.body).toBe(200);
-            const original = await lookup(from);
-            expect(original.statusCode, original.body).toBe(200);
-            expect(original.json()).toMatchObject({ number: expect.any(Number), kind: "supporter_once", revokedAt: null });
-            expect((await lookup(to)).statusCode).toBe(404);
+            const original = await record(formerRef);
+            expect(original).toEqual({ number: expect.any(Number), revokedAt: null });
+            expect(await record(currentRef)).toBeNull();
 
             currentStoreIdentity = to;
             const transfer = { type: "TRANSFER", transferred_from: [from], transferred_to: [to], environment: "PRODUCTION" };
             expect((await webhook(transfer)).statusCode).toBe(200);
             expect((await webhook(transfer)).statusCode).toBe(200);
-            expect((await lookup(from)).statusCode).toBe(404);
-            const restored = await lookup(to);
-            expect(restored.statusCode, restored.body).toBe(200);
-            expect(restored.json()).toEqual(original.json());
+            expect(await record(formerRef)).toBeNull();
+            expect(await record(currentRef)).toEqual(original);
+            const refund = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT", entitlement_ids: ["supporter"],
+                expiration_at_ms: null, environment: "PRODUCTION", store: "PLAY_STORE", product_id: product,
+                transaction_id: randomUUID(), purchased_at_ms: Date.parse(purchaseDate) };
+            expect((await webhook({ ...refund, app_user_id: from })).statusCode).toBe(200);
+            expect(await record(formerRef)).toBeNull();
+            expect(await record(currentRef)).toEqual(original);
+
+            currentStoreIdentity = "";
+            expect((await webhook({ ...refund, app_user_id: to })).statusCode).toBe(200);
+            expect(await record(currentRef)).toEqual({ number: original?.number, revokedAt: expect.any(Date) });
         } finally {
             await app.close();
         }

@@ -23,7 +23,9 @@ const responseSchema = z.object({
             original_purchase_date: z.nullish(date),
             period_type: z.nullish(z.string()),
         })),
-        non_subscriptions: z.record(z.string(), z.array(purchase)),
+        non_subscriptions: z.record(z.string(), z.array(z.extend(purchase, {
+            store_transaction_id: z.nullish(z.union([z.string(), z.number()])),
+        }))),
     }),
 });
 
@@ -67,7 +69,7 @@ export function readRevenueCatErasureStoreCancellations(subscriber: RevenueCatSu
     return [...stores].sort().map(store => ({ store, url: STORE_CANCELLATION_URLS[store] }));
 }
 
-/** Authenticated webhook facts retained for provider-identified money movements. */
+/** Fields from authenticated webhooks consumed by billing reconciliation and the revenue ledger. */
 export const RevenueCatWebhookEventSchema = z.object({
     id: z.optional(z.string()),
     type: z.string(),
@@ -81,6 +83,8 @@ export const RevenueCatWebhookEventSchema = z.object({
     tax_percentage: z.nullish(z.number()),
     commission_percentage: z.nullish(z.number()),
     cancel_reason: z.nullish(z.string()),
+    entitlement_ids: z.nullish(z.array(z.string())),
+    expiration_at_ms: z.nullish(z.number()),
     purchased_at_ms: z.optional(z.number()),
     event_timestamp_ms: z.optional(z.number()),
     environment: z.optional(z.string()),
@@ -90,6 +94,31 @@ export const RevenueCatWebhookEventSchema = z.object({
     is_family_share: z.optional(z.boolean()),
 });
 export type RevenueCatWebhookEvent = z.infer<typeof RevenueCatWebhookEventSchema>;
+export type RevenueCatSupporterRefund = Readonly<{
+    productId: string;
+    transactionId: string;
+    store: string;
+    sandbox: boolean;
+    purchasedAtMs: number | undefined;
+}>;
+
+export function isRevenueCatRefund(event: RevenueCatWebhookEvent): boolean {
+    return event.type === "CANCELLATION" && event.cancel_reason === "CUSTOMER_SUPPORT";
+}
+
+export function readRevenueCatSupporterRefund(event: RevenueCatWebhookEvent): RevenueCatSupporterRefund | undefined {
+    if (!isRevenueCatRefund(event) || event.expiration_at_ms !== null || !event.entitlement_ids?.includes("supporter")
+        || !event.product_id || !event.transaction_id || !event.store
+        || (event.environment !== "PRODUCTION" && event.environment !== "SANDBOX")) return undefined;
+    return {
+        productId: event.product_id,
+        transactionId: event.transaction_id,
+        store: event.store.toLowerCase(),
+        sandbox: event.environment === "SANDBOX",
+        purchasedAtMs: event.purchased_at_ms,
+    };
+}
+
 export type RevenueCatClient = Readonly<{
     readSubscriber(ref: string): Promise<RevenueCatSubscriber | null>;
     deferPlaySubscription?(ref: string, productId: string, expiryMs: number): Promise<RevenueCatSubscriber>;

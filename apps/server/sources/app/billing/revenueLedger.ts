@@ -12,7 +12,7 @@ import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, reco
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
-import type { RevenueCatWebhookEvent } from './revenueCatClient';
+import { isRevenueCatRefund, type RevenueCatWebhookEvent } from './revenueCatClient';
 import { hasYearlyPlusProductTag, productKind } from './polarProductFacts';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
@@ -501,7 +501,7 @@ export async function recordRevenueCatEvent(
     if (!id || !transactionId || !currency || typeof price !== 'number' || !Number.isFinite(price)
         || !Number.isSafeInteger(Math.round(price * 100))) return;
     const isPurchase = event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE';
-    const isRefund = event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT';
+    const isRefund = isRevenueCatRefund(event);
     const isReversal = event.type === 'REFUND_REVERSED';
     if (!isPurchase && !isRefund && !isReversal) return;
     const purchaseTime = verifiedMillis(event.purchased_at_ms);

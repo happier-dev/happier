@@ -24,7 +24,7 @@ import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { findAccountPolarCheckoutOrder, isPolarOrderOfCustomer, provePolarCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { isMonthlySubscription, readLiveBackupVaultTier, readPolarAccountPlanFacts, resolvePolarBillingProductKind } from './polarProductFacts';
 import { applySupporterPurchaseFactsInTx, isSupporterCode, shouldClearSupporterRingAfterGrantLossInTx, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
-import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
+import type { RevenueCatClient, RevenueCatSubscriber, RevenueCatSupporterRefund } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import {
     earnCustomerReferralRewardInTx,
@@ -83,6 +83,7 @@ export async function applyConfirmedPolarAddOnResizeInTx(tx: Tx, input: Readonly
 type ReconcileBillingDeps = Readonly<{
     polar?: PolarClient | null;
     revenueCat?: RevenueCatClient | null;
+    supporterRefund?: RevenueCatSupporterRefund;
     env: NodeJS.ProcessEnv;
     now?: () => Date;
     paidCheckout?: PaidPolarCheckout;
@@ -412,6 +413,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const polar = deriveBillingFacts({ subscriptions, orders, plans });
         const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
             sandboxEarnsSupporter: readSandboxSupporterRefs(deps.env).has(id),
+            supporterRefund: id === refs[0] ? deps.supporterRefund : undefined,
         });
         const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
         const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;

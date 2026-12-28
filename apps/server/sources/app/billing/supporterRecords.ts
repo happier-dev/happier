@@ -127,6 +127,8 @@ export type SupporterPurchaseFacts = Readonly<{
     earned: boolean;
     /** At least one refunded purchase and no paid purchase left. */
     revoked: boolean;
+    /** A cancellation notice may refer to a purchase whose number has already moved. */
+    revokesExistingOnly?: true;
     recurringActive: boolean;
     kind: SupporterKindV1;
     /** When support started, from the provider's earliest purchase. */
@@ -152,6 +154,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         ? await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } })
         : await tx.supporterRecord.findUnique({ where: { code: params.code ?? "" }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     const { facts } = params;
+    if (facts.revokesExistingOnly && existing?.number == null) return { changed: false, revokedNow: false };
     // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
     const purchased = facts.earned || facts.revoked;
     if (!existing && !purchased) return { changed: false, revokedNow: false };
