@@ -22,6 +22,8 @@ const WebDiv: React.ElementType<{
     dangerouslySetInnerHTML?: { __html: string };
 }> = 'div';
 
+let nextMermaidRenderId = 0;
+
 function getViewerDiagram(svg: string) {
     const template = document.createElement('template');
     template.innerHTML = svg;
@@ -71,7 +73,7 @@ export const MermaidRenderer = React.memo((props: {
                     startOnLoad: false,
                     theme: 'dark',
                 });
-                const { svg } = await mermaid.render(`mermaid-${Date.now()}`, props.content);
+                const { svg } = await mermaid.render(`mermaid-${++nextMermaidRenderId}`, props.content);
                 if (isMounted) {
                     setRenderState({
                         content: props.content,

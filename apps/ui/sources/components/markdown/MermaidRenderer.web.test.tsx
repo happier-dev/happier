@@ -48,6 +48,32 @@ describe('MermaidRenderer web boundary', () => {
         }
     });
 
+    it('gives simultaneous previews distinct SVG and style selectors', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1200);
+        mermaidMocks.render.mockImplementation(async (id: string) => ({
+            svg: `<svg id="${id}"><style>#${id}{color:red}</style><text>Preview</text></svg>`,
+        }));
+        try {
+            const screen = await renderScreen(<>
+                <MermaidRenderer content="graph TD; A-->B" />
+                <MermaidRenderer content="graph TD; C-->D" />
+            </>);
+            try {
+                await flushHookEffects({ cycles: 8, turns: 8 });
+                const svgs = screen.findAll(node => node.type === 'div' && typeof node.props.dangerouslySetInnerHTML?.__html === 'string')
+                    .map(node => node.props.dangerouslySetInnerHTML.__html as string);
+                const ids = svgs.map(svg => /id="([^"]+)"/.exec(svg)?.[1]);
+                expect(ids).toHaveLength(2);
+                expect(new Set(ids).size).toBe(2);
+                svgs.forEach((svg, index) => expect(svg).toContain(`#${ids[index]}{`));
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('opens the selected sanitized diagram in the fullscreen stage', async () => {
         mermaidMocks.render.mockResolvedValue({
             svg: '<svg viewBox="0 0 640 120" onclick="evil()"><text>Wide diagram</text></svg>',
