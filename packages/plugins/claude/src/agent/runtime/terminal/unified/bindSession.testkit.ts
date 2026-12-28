@@ -299,10 +299,6 @@ export async function bindClaudeUnifiedTerminalSession(params: Readonly<{
       runtimeMetadata: null,
       initialMetadata,
     }),
-    initialWorkflowActivityHeadline: initialMetadata?.sessionWorkflowActivityHeadlineV1,
-    // Its agent-scoped half. Both keys are written in one metadata update, and only this one names
-    // the agents a killed process left running — without it crash recovery is count-only.
-    initialAgentActivityHeadline: initialMetadata?.sessionAgentActivityHeadlineV1,
     knownProviderSession: explicitResumeBinding
       ?? resolveKnownClaudeTranscriptBinding({
         directory,

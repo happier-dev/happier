@@ -575,7 +575,15 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       backendId: 'claude',
       agentId: 'claude',
       getCurrentClaudeSessionId: () => 'claude-session-1',
-      initialWorkflowActivityHeadline: {
+      startupReconcileGraceMs: 0,
+      debounceMs: 60_000,
+      writeSystemRecord: async (request) => {
+        systemRecordCalls.push(request);
+      },
+      publishHeadlines: async () => {},
+    });
+    runtime.scheduleStartupReconciliation({
+      workflow: {
         v: 1,
         backendId: 'claude',
         updatedAt: 1000,
@@ -602,12 +610,6 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
           completedAgents: 0,
         }],
       },
-      startupReconcileGraceMs: 0,
-      debounceMs: 60_000,
-      writeSystemRecord: async (request) => {
-        systemRecordCalls.push(request);
-      },
-      publishHeadlines: async () => {},
     });
 
     runtime.observeTranscriptMessage(workflowToolUse({ id: 'toolu_stale', name: 'Stale workflow' }), {
@@ -640,7 +642,15 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       backendId: 'claude',
       agentId: 'claude',
       getCurrentClaudeSessionId: () => 'claude-session-1',
-      initialWorkflowActivityHeadline: {
+      startupReconcileGraceMs: 0,
+      debounceMs: 60_000,
+      writeSystemRecord: async (request) => {
+        systemRecordCalls.push(request);
+      },
+      publishHeadlines: async () => {},
+    });
+    runtime.scheduleStartupReconciliation({
+      workflow: {
         v: 1,
         backendId: 'claude',
         updatedAt: 1000,
@@ -657,7 +667,7 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
           completedAgents: 0,
         }],
       },
-      initialAgentActivityHeadline: {
+      agentActivity: {
         v: 1,
         backendId: 'claude',
         updatedAt: 1000,
@@ -682,12 +692,6 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
           },
         ],
       },
-      startupReconcileGraceMs: 0,
-      debounceMs: 60_000,
-      writeSystemRecord: async (request) => {
-        systemRecordCalls.push(request);
-      },
-      publishHeadlines: async () => {},
     });
 
     await waitForCondition(() => systemRecordCalls.length > 0);
@@ -710,7 +714,12 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       const runtime = createClaudeUnifiedWorkflowRuntime({
         backendId: 'claude', agentId: 'claude',
         getCurrentClaudeSessionId: () => 'claude-session-1',
-        initialWorkflowActivityHeadline: {
+        startupReconcileGraceMs: 0, debounceMs: 60_000,
+        writeSystemRecord: async (request) => { systemRecordCalls.push(request); },
+        publishHeadlines: async () => {},
+      });
+      runtime.scheduleStartupReconciliation({
+        workflow: {
           v: 1, backendId: 'claude', updatedAt: 1000, activeRuns: [],
           recentRuns: status === 'aged-out' ? [] : [{
             runId: 'wf_finished', title: 'Finished workflow', status,
@@ -718,7 +727,7 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
             recordRevision: '4', recordUpdatedAt: 1000, totalAgents: 2, completedAgents: 1,
           }],
         },
-        initialAgentActivityHeadline: {
+        agentActivity: {
           v: 1, backendId: 'claude', updatedAt: 1000,
           activeEntries: [{
             entryId: 'workflow_agent:wf_finished:workflow-agent%3A1', kind: 'workflow_agent',
@@ -730,9 +739,6 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
             status: 'succeeded', updatedAt: 1000, runId: 'wf_finished',
           }],
         },
-        startupReconcileGraceMs: 0, debounceMs: 60_000,
-        writeSystemRecord: async (request) => { systemRecordCalls.push(request); },
-        publishHeadlines: async () => {},
       });
       try {
         await waitForCondition(() => systemRecordCalls.length > 0);
@@ -767,7 +773,22 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
       backendId: 'claude',
       agentId: 'claude',
       getCurrentClaudeSessionId: () => 'claude-session-1',
-      initialWorkflowActivityHeadline: {
+      startupReconcileGraceMs: 0,
+      debounceMs: 5,
+      writeSystemRecord: async () => {},
+      publishHeadlines: async (bundle) => {
+        metadataAttempts += 1;
+        if (metadataAttempts === 1) {
+          throw new Error('startup headline unavailable');
+        }
+        metadata = applyHeadlines(metadata, bundle);
+      },
+      logError: (message, error) => {
+        loggedErrors.push({ message, error });
+      },
+    });
+    runtime.scheduleStartupReconciliation({
+      workflow: {
         v: 1,
         backendId: 'claude',
         updatedAt: 1000,
@@ -783,19 +804,6 @@ describe('createClaudeUnifiedWorkflowRuntime live bind', () => {
           totalAgents: 5,
           completedAgents: 2,
         }],
-      },
-      startupReconcileGraceMs: 0,
-      debounceMs: 5,
-      writeSystemRecord: async () => {},
-      publishHeadlines: async (bundle) => {
-        metadataAttempts += 1;
-        if (metadataAttempts === 1) {
-          throw new Error('startup headline unavailable');
-        }
-        metadata = applyHeadlines(metadata, bundle);
-      },
-      logError: (message, error) => {
-        loggedErrors.push({ message, error });
       },
     });
 

@@ -621,6 +621,7 @@ export function createPluginContextFixture(
     sessionWriteAgentState?: unknown;
     sessionWriteStateField?: unknown;
     sessionPublishWorkflowHeadline?: unknown;
+    sessionInitialWorkflowHeadlines?: AgentSessionHostServices['workflowActivity']['initialHeadlines'];
     sessionWriteSystemRecord?: unknown;
     sessionReadSystemRecord?: unknown;
     publishSessionEvent?: unknown;
@@ -660,6 +661,7 @@ export function createPluginContextFixture(
     ...(extras?.sessionWriteAgentState ? { writeAgentState: extras.sessionWriteAgentState } : {}),
     writeStateField: extras?.sessionWriteStateField ?? vi.fn(async () => undefined),
     workflowActivity: {
+      ...(extras?.sessionInitialWorkflowHeadlines ? { initialHeadlines: extras.sessionInitialWorkflowHeadlines } : {}),
       publishHeadlines: extras?.sessionPublishWorkflowHeadline ?? vi.fn(async () => undefined),
     },
     writeSystemRecord: extras?.sessionWriteSystemRecord ?? vi.fn(async () => undefined),

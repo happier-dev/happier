@@ -194,16 +194,6 @@ export function createClaudeUnifiedWorkflowRuntime(params: Readonly<{
   publishHeadlines: ClaudeWorkflowHeadlinePublisher;
   /** Optional host transcript file follower, used for Claude Workflow sidecar journals. */
   fileFollow?: Pick<AgentTranscriptFileFollowService, 'follow'>;
-  /** Persisted headline from the session snapshot that created this fresh runtime. */
-  initialWorkflowActivityHeadline?: unknown;
-  /**
-   * The agent-scoped half of that same persisted pointer.
-   *
-   * Both keys are written in one metadata update, so they can never disagree about what exists. Only
-   * this one names the agents: the workflow headline carries counts, and a crash-residue run
-   * reconciled from counts alone can put no agent back on the roster.
-   */
-  initialAgentActivityHeadline?: unknown;
   /** Feed exact Workflow membership changes into the runtime's existing provider-activity ledger. */
   onProviderTaskActivity?: (activity: ClaudeProviderTaskActivity) => Promise<void> | void;
   /** Grace for transcript replay to re-observe a genuinely resumed persisted run. */
@@ -432,13 +422,6 @@ export function createClaudeUnifiedWorkflowRuntime(params: Readonly<{
       }, graceMs);
       startupReconcileTimer.unref?.();
     }
-  }
-
-  if (params.initialWorkflowActivityHeadline !== undefined || params.initialAgentActivityHeadline !== undefined) {
-    scheduleStartupReconciliation({
-      workflow: params.initialWorkflowActivityHeadline,
-      agentActivity: params.initialAgentActivityHeadline,
-    });
   }
 
   return {

@@ -443,10 +443,6 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   workspaceWrites?: 'allow' | 'deny';
   nativeSandbox?: 'on' | 'off';
   responseLocations?: ReturnType<typeof resolveClaudeUnifiedTerminalResponseLocations>;
-  /** Persisted workflow headline from the session snapshot that created this runtime. */
-  initialWorkflowActivityHeadline?: unknown;
-  /** Its agent-scoped half, written in the same metadata update — the only one that names agents. */
-  initialAgentActivityHeadline?: unknown;
   knownProviderSession?: Readonly<{
     providerSessionId: string;
     transcriptPath: string;
@@ -875,8 +871,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
       await params.ctx.sessions.current.workflowActivity.publishHeadlines(bundle);
     },
     fileFollow: params.ctx.agentRuntime.transcripts.fileFollow,
-    initialWorkflowActivityHeadline: params.initialWorkflowActivityHeadline,
-    initialAgentActivityHeadline: params.initialAgentActivityHeadline,
     onProviderTaskActivity: (activity) => {
       applyClaudeProviderTaskActivity({
         activity,
