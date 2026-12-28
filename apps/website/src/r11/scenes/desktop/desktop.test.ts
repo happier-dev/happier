@@ -47,3 +47,15 @@ it('keeps each Bot’s own draft when its window switches or goes back to the ta
     expect(section.querySelector('[data-win-pane="docked"]')!.textContent).toContain('Ship it to staging');
     expect(own.inert).toBe(true);
 });
+
+it('asks the next question once the first is answered, and all of them again when you want', () => {
+    vi.useFakeTimers();
+    const opening = document.querySelector<HTMLElement>('.ed-hero__scene')!;
+    desktop.hero.mount(opening);
+    opening.querySelector<HTMLButtonElement>('.dk-wing--word')!.click();
+    opening.querySelector<HTMLButtonElement>('[data-label="Allow once"]')!.click();
+    vi.advanceTimersByTime(1200);
+    expect(opening.querySelector<HTMLElement>('.dk-ask')!.dataset.ask).toBe('scout');
+    opening.querySelector<HTMLButtonElement>('.scn__again')!.click();
+    expect(opening.querySelector<HTMLElement>('.dk-ask')!.dataset.ask).toBe('deploy');
+});

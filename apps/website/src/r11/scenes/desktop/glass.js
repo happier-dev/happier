@@ -1,8 +1,9 @@
 // A window on your wallpaper at sunset, as wide as the page. Pick a theme and the window takes its colours; glass lets the evening
 // through, and the sun goes by behind it. The colours are the app's own palettes; Harbor stands in for a theme file of your editor.
+import { composer, head, icon, mark } from '../../engines/aui.js';
 import { STILL, timeline } from '../scene.js';
 import { facts } from '../markup.js';
-import { IC, esc, svg16 } from './faces.js';
+import { esc, svg16 } from './faces.js';
 
 const TH_THEMES = [
   {
@@ -47,11 +48,11 @@ const TH_TINTS = [
   { id: 'medium', label: 'Medium' },
   { id: 'strong', label: 'Strong' },
 ];
-const TH_SESSIONS = [
-  { name: 'Fix the auth redirect loop', meta: 'web-app', state: 'done', on: true },
-  { name: 'Webhook retry tests', meta: 'backend-server', state: 'run' },
-  { name: 'Add the events index', meta: 'analytics', state: 'ask' },
-  { name: 'Release notes', meta: 'docs', state: 'idle' },
+/** My work, as the app groups it: [group, its sessions]. */
+const TH_WORK = [
+  ['Needs you', [{ agent: 'codex', name: 'Add the events index', end: '<i class="dk-th__ask"></i>' }]],
+  ['Working', [{ agent: 'claude', name: 'Webhook retry tests', end: '<i class="dk-th__ring"></i>' }]],
+  ['Sessions', [{ agent: 'claude', name: 'Fix the auth redirect loop', end: '2m', on: true }, { agent: 'opencode', name: 'Release notes', end: '1h' }]],
 ];
 
 const thVars = (th) =>
@@ -77,10 +78,7 @@ function themesHTML() {
     (x, i) =>
       `<button type="button" role="radio" class="dk-seg__btn" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-th-tint="${x.id}">${esc(x.label)}</button>`,
   ).join('');
-  const rows = TH_SESSIONS.map(
-    (s) =>
-      `<span class="dk-th__row${s.on ? ' is-on' : ''}"><i class="dk-th__st dk-th__st--${s.state}"></i><span><b>${esc(s.name)}</b><small>${esc(s.meta)}</small></span></span>`,
-  ).join('');
+  const rows = TH_WORK.map(([group, sessions]) => `<span class="dk-th__label">${group} ${sessions.length}${icon('chevD', 11)}</span>${sessions.map((s) => `<span class="dk-th__row${s.on ? ' is-on' : ''}">${mark(s.agent, 15)}<b>${esc(s.name)}</b><small>${s.end}</small></span>`).join('')}`).join('');
   const first = TH_THEMES[0];
   return `<div class="dk-th" data-dk-th>
   ${wallpaper}
@@ -89,15 +87,15 @@ function themesHTML() {
       <div class="dk-th__app" aria-hidden="true">
         <div class="dk-th__top"><span class="dk-tls"><i></i><i></i><i></i></span><span class="dk-th__crumb">web-app<i>/</i><b>Fix the auth redirect loop</b></span></div>
         <div class="dk-th__body">
-          <div class="dk-th__side"><span class="dk-th__label">Sessions</span>${rows}</div>
-          <div class="dk-th__main">
+          <div class="dk-th__side"><span class="dk-th__my"><b>My work</b>${icon('search', 16)}${icon('more', 16)}</span>${rows}</div>
+          <div class="dk-th__main">${head({ mark: 'm:claude', title: 'Fix the auth redirect loop', sub: 'web-app · studio-mac' })}
             <div class="dk-th__feed">
               <p class="dk-th__msg dk-th__msg--you">The login page loops after a refresh. Can you fix it?</p>
               <p class="dk-th__msg">The guard redirects before the session is restored. Here’s the fix:</p>
               <div class="dk-th__card"><div class="dk-th__card-h"><b>sessionGuard.ts</b><span><em class="dk-th__add">+2</em><em class="dk-th__del">−1</em></span></div><pre class="dk-th__code"><span class="dk-th__ln"><span class="k">const</span> session = <span class="k">await</span> <span class="f">restore</span>(req);</span><span class="dk-th__ln dk-th__ln--del">if (!session.token) <span class="k">return</span> <span class="f">redirect</span>(<span class="s">'/login'</span>);</span><span class="dk-th__ln dk-th__ln--add">if (!session.restored) <span class="k">return</span> <span class="f">waitForRestore</span>(req);</span><span class="dk-th__ln dk-th__ln--add">if (!<span class="f">verify</span>(session.token)) <span class="k">return</span> <span class="f">redirect</span>(<span class="s">'/login'</span>);</span></pre></div>
               <p class="dk-th__msg"><span class="dk-th__chip"><i></i>Tests passed · 18 of 18</span></p>
             </div>
-            <div class="dk-th__comp"><span>Reply to Claude…</span><i>${IC.send}</i></div>
+            ${composer({ chips: [{ g: 'm:claude', label: 'Claude' }, { g: 'shield', label: 'Ask first' }] })}
           </div>
         </div>
       </div>

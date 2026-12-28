@@ -194,8 +194,8 @@ export const screenHTML = (dock, behind, bar) => `<div class="dk-scr" data-dk-sc
 </div>`;
 
 /** Makes one screen's notch work. `cap` is how tall its list may open, 'first' for just the first
- *  question (a small screen; the rest is a scroll away); `onUse` runs the first time somebody touches it. */
-export function mountNotch(root, { dock = 'top', shared = share(), cap = Infinity, onUse = () => {}, onAnswer = () => {} } = {}) {
+ *  question (a small screen; the rest is a scroll away); `width` is how wide it opens; `onUse` runs the first time somebody touches it. */
+export function mountNotch(root, { dock = 'top', shared = share(), cap = Infinity, width = OPEN_WIDTH, onUse = () => {}, onAnswer = () => {} } = {}) {
   const scr = root.querySelector('[data-dk-scr]');
   const is = root.querySelector('[data-dk-is]');
   const swin = root.querySelector('[data-dk-swin]');
@@ -344,7 +344,7 @@ export function mountNotch(root, { dock = 'top', shared = share(), cap = Infinit
     const panelIn = is.querySelector('[data-panel-in]');
     if (!row) return;
     const mbH = THICKNESS;
-    const panelW = Math.min(OPEN_WIDTH, sw - 24);
+    const panelW = Math.min(width, sw - 24);
     const rowW = row.offsetWidth;
     const rowH = row.offsetHeight;
     let W;
@@ -540,9 +540,11 @@ export function mountNotch(root, { dock = 'top', shared = share(), cap = Infinit
     const ar = anchor.getBoundingClientRect();
     menu.innerHTML = `<button type="button" role="menuitem" data-act="window" data-id="${id}">${IC.out}<span>Open in a window</span></button><button type="button" role="menuitem" data-act="conv-open" data-id="${id}">${IC.overlay}<span>Open in the overlay</span></button>`;
     menu.hidden = false;
+    // A screen can be drawn smaller than its own pixels; the menu is placed in those.
+    const k = sr.width / scr.offsetWidth || 1;
     const mw = menu.offsetWidth;
-    menu.style.left = `${Math.round(Math.min(Math.max(8, ar.left - sr.left), sr.width - mw - 8))}px`;
-    menu.style.top = `${Math.round(ar.bottom - sr.top + 6)}px`;
+    menu.style.left = `${Math.round(Math.min(Math.max(8, (ar.left - sr.left) / k), sr.width / k - mw - 8))}px`;
+    menu.style.top = `${Math.round((ar.bottom - sr.top) / k + 6)}px`;
     menu.querySelector('button')?.focus({ preventScroll: true });
   }
   function closeMenu() {
@@ -683,7 +685,8 @@ export function mountNotch(root, { dock = 'top', shared = share(), cap = Infinit
   for (const kind of ['pointerdown', 'keydown', 'contextmenu']) root.addEventListener(kind, () => onUse(), { once: true });
   shared.draws.push(render);
   render();
-  return { open: (open) => { if (open !== S.open && !S.win) setOpen(open); } };
+  // Opened from outside, it doesn't close because the pointer has just left it.
+  return { open: (open) => { window.clearTimeout(leaveTimer); S.leaveArmed = false; if (open !== S.open && !S.win) setOpen(open); } };
 }
 
 /** The waiting time counts on while somebody is asked, on every screen at once. */

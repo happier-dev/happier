@@ -25,7 +25,7 @@ export const html = `<div class="dsk"><ul class="dsk__row">${PLACES.map((p) => `
 
 export function mount(host) {
   const el = host.querySelector('.dsk'), places = [...el.querySelectorAll('.dsk__c')], shared = share(); let used = STILL, turn = -1;
-  const notches = places.map((place, i) => mountNotch(place, { dock: PLACES[i].id, shared, cap: 'first', onUse: () => { used = true; } }));
+  const notches = places.map((place, i) => mountNotch(place, { dock: PLACES[i].id, shared, cap: 'first', width: 300, onUse: () => { used = true; } }));
   countWaits(shared, places);
   // Six seconds a turn: open for four, then the next one.
   timeline({ el: el.querySelector('.dsk__row'), len: 18, frame(t) { if (used) return; const at = Math.floor(t / 6), now = t % 6 > 1 && t % 6 < 5 ? at : -1; if (now === turn) return; turn = now; notches.forEach((n, i) => n.open(i === now)); } });
