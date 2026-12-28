@@ -465,6 +465,33 @@ it('goes back to where the person started when they keep the key a provider sign
     asked.mockRestore();
 });
 
+it('offers exact Home recovery when the provider callback POST loses its connection', async () => {
+    const serverUrl = 'https://oauth-offline-home.example.test';
+    const home = await adoptHomeProfile({
+        descriptor: { serverUrl, canonicalServerUrl: serverUrl, displayName: 'Offline Home', homeServerIdentityId: 'srv_oauth_offline_home' },
+        source: 'manual', preserveUserLabel: true,
+    });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl, serverId: home.id };
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'github', proof: 'one-time-proof', returnTo: '/restore', ...target,
+    }, target)).toBe(true);
+    boundary.request.mockImplementation(async (_origin: string, path: string) => {
+        if (path === '/v1/auth/external/github/finalize-keyless') throw new TypeError('Failed to fetch');
+        return Response.json({ error: 'not_found' }, { status: 404 });
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(boundary.request).toHaveBeenCalledWith(
+        serverUrl, '/v1/auth/external/github/finalize-keyless', expect.objectContaining({ method: 'POST' }),
+    ));
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+    await screen.pressByTestIdAsync('unauth-shell-back-chevron');
+    expect(router.replace).toHaveBeenCalledWith({
+        pathname: '/server', params: { recoveryProfile: home.id, recoveryReturnTo: '/restore' },
+    });
+});
+
 it('finishes a provider reset at the address the person kept for that Home', async () => {
     const { home, keptAddress, asked } = await adoptHomeAtKeptAddress();
     boundary.params.accountMode = '';

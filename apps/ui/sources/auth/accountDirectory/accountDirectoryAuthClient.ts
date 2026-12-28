@@ -111,6 +111,7 @@ export type AccountDirectoryOAuthExchangeInput = Readonly<{
     pendingKey: string;
     mode: string | null;
     pending: PendingAccountDirectoryAuth | null;
+    username?: string;
     termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION };
     /** Non-secret presentation boundary: cancellation is no longer clean once credential persistence starts. */
     onCredentialCommitStarted?: () => void;
@@ -837,6 +838,7 @@ export const accountDirectoryAuthClient = {
                     response = await finalizeKeyedExternalOAuth({
                         providerId: input.providerId,
                         pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}),
+                            ...(input.username ? { username: input.username } : {}),
                             ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) },
                         secret,
                         expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },

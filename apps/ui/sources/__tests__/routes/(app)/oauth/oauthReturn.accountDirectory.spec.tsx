@@ -61,6 +61,56 @@ describe('Account Directory callback route contraction', () => {
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
     });
 
+    it.each(['finish', 'cancel'] as const)('can %s keyed signup after a username conflict', async (action) => {
+        const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+        const target = { endpoint: endpointUrl, serverIdentityId };
+        const attempt = (await TokenStorage.getPendingAccountDirectoryAuth(target))!;
+        expect(await TokenStorage.setPendingAccountDirectoryAuth({
+            ...attempt, proof: undefined, mode: 'keyed', secret: Buffer.alloc(32, 7).toString('base64url'),
+        })).toBe(true);
+        navigation.params = { ...navigation.params, status: 'username_required', login: 'taken-name', reason: 'login_taken', mode: 'keyed' };
+        const submitted: Array<{ pending: string; username?: string }> = [];
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (path === '/v1/auth/challenge') {
+                return Response.json({
+                    challengeId: `challenge-${submitted.length}`, nonce: 'nonce',
+                    audience: { origin: canonicalServerUrl, serverIdentityId },
+                    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                });
+            }
+            if (path.endsWith('/github/finalize')) {
+                const body = JSON.parse(String(init?.body));
+                submitted.push(body);
+                if (!body.username) return Response.json({ error: 'username-required' }, { status: 400 });
+                if (body.username === 'also-taken') return Response.json({ error: 'username-taken' }, { status: 409 });
+                return Response.json({ token: fixture.directoryToken });
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(screen!.findByTestId('oauth-username-input')?.props.value).toBe('taken-name'));
+        await act(async () => screen!.findByTestId('oauth-username-input')!.props.onChangeText('also-taken'));
+        await screen.pressByTestIdAsync('oauth-username-save');
+        await vi.waitFor(() => expect(submitted).toMatchObject([{ pending: 'server-pending', username: 'also-taken' }]));
+        await vi.waitFor(() => expect(screen!.getTextContent()).toContain(t('friends.username.taken')));
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ createdAt: attempt.createdAt, mode: 'keyed' });
+        if (action === 'cancel') {
+            await screen.pressByTestIdAsync('oauth-username-cancel');
+            await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith('/setup/wizard'));
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+            return;
+        }
+        await act(async () => screen!.findByTestId('oauth-username-input')!.props.onChangeText('available-name'));
+        await screen.pressByTestIdAsync('oauth-username-save');
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard' })));
+        expect(submitted).toMatchObject([
+            { pending: 'server-pending', username: 'also-taken' },
+            { pending: 'server-pending', username: 'available-name' },
+        ]);
+        expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: fixture.directoryToken });
+    });
+
     it('selects exact callback custody when the same provider has another pending service journey', async () => {
         await TokenStorage.setPendingAccountDirectoryAuth({
             endpoint: 'https://accounts-other.example.test', serverIdentityId: 'srv_accounts_other',

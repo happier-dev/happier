@@ -34,6 +34,8 @@ import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     createServerFetchAtEndpoint,
+    readHomeTransportFailure,
+    ServerFetchWriteTimeoutError,
     serverFetch,
 } from '@/sync/http/client';
 import { isSessionSharingSupported } from '@/sync/api/capabilities/sessionSharingSupport';
@@ -330,6 +332,7 @@ function OAuthProviderReturnBody() {
     const [termsRequiredMode, setTermsRequiredMode] = React.useState<'plain' | 'e2ee' | null>(null);
     const [termsAccepted, setTermsAccepted] = React.useState(false);
     const [termsProblem, setTermsProblem] = React.useState(false);
+    const [directoryUsername, setDirectoryUsername] = React.useState<{ pendingKey: string; value: string } | null>(null);
     const [directoryTermsRequired, setDirectoryTermsRequired] = React.useState(false);
     const [directoryTermsAccepted, setDirectoryTermsAccepted] = React.useState(false);
     const [accountDirectoryJourney, setAccountDirectoryJourney] =
@@ -365,7 +368,8 @@ function OAuthProviderReturnBody() {
         intent: 'signup' | 'reset' | null;
         accountContinuation?: AccountHomeAuthenticationContinuation;
         teamContinuation?: NonNullable<PendingExternalAuth['teamContinuation']>;
-        continuationCustody?: Readonly<{ pending: PendingExternalAuth; signal: AbortSignal }>;
+        continuationCustody?: PendingExternalAuth;
+        signal: AbortSignal;
         returnTo: string;
         serverUrl?: string;
         serverId?: string;
@@ -418,11 +422,11 @@ function OAuthProviderReturnBody() {
     const returnHomeAuthenticationRequired = React.useCallback(async (ctx: NonNullable<typeof pendingAuthContextRef.current>) => {
         if (!ctx.accountContinuation || !ctx.continuationCustody) return false;
         const custody = ctx.continuationCustody;
-        if (custody.signal.aborted || !await TokenStorage.isPendingExternalAuthContinuationCurrent(custody.pending)) return true;
+        if (ctx.signal.aborted || !await TokenStorage.isPendingExternalAuthContinuationCurrent(custody)) return true;
         const destination = createAccountServiceReturn(ctx.accountContinuation);
         if (!destination) return true;
-        await TokenStorage.clearPendingExternalAuth({ serverUrl: custody.pending.serverUrl!, serverId: custody.pending.serverId });
-        if (custody.signal.aborted) return true;
+        await TokenStorage.clearPendingExternalAuth({ serverUrl: custody.serverUrl!, serverId: custody.serverId });
+        if (ctx.signal.aborted) return true;
         if (!await TokenStorage.recordAccountDirectoryOAuthReturn({ ...ctx.accountContinuation,
             homeAuthenticationFailure: { homeServerIdentityId: ctx.accountContinuation.homeServerIdentityId, code: 'restore_required' },
         }, { expectedCredentialTokenDigest: ctx.accountContinuation.credentialTokenDigest })) return true;
@@ -441,11 +445,11 @@ function OAuthProviderReturnBody() {
         const promise = (async () => {
             setBusy(true);
             let closeTransport = async () => {};
-            let continuationPending = ctx.continuationCustody?.pending;
-            const ownsContinuation = async () => (!ctx.accountContinuation && !ctx.teamContinuation && ctx.intent !== 'reset') || Boolean(
-                continuationPending && ctx.continuationCustody && !ctx.continuationCustody.signal.aborted
-                && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending),
-            );
+            let continuationPending = ctx.continuationCustody;
+            const { signal } = ctx;
+            const ownsSavedContinuation = async () => (!ctx.accountContinuation && !ctx.teamContinuation && ctx.intent !== 'reset')
+                || Boolean(continuationPending && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending) && !signal.aborted);
+            const ownsContinuation = async () => !signal.aborted && await ownsSavedContinuation() && !signal.aborted;
             // A Team-scoped attempt fails back to the exact Home-qualified Team
             // page it started from; only an ordinary Home attempt falls to the root.
             const failureReturnTo = ctx.teamContinuation ? ctx.returnTo : '/';
@@ -458,7 +462,9 @@ function OAuthProviderReturnBody() {
                 } : {});
             };
             const showFinalizeFailure = async (presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>) => {
+                if (!await ownsContinuation()) return;
                 await clearTeamContinuationCustody();
+                if (signal.aborted) return;
                 pendingAuthContextRef.current = null;
                 const home = !ctx.teamContinuation && !ctx.accountContinuation && ctx.intent !== 'signup' && ctx.serverId
                     ? getServerProfileById(ctx.serverId)
@@ -545,7 +551,6 @@ function OAuthProviderReturnBody() {
                     })
                     : serverFetch;
 
-                const signal = ctx.continuationCustody?.signal;
                 // What follows carries the provider's one-time code and proof. Another machine may have this address by
                 // now, so it is asked first; an Account Service return was asked when its transport was acquired.
                 if (base && !ctx.accountContinuation && !acquired?.transport.homeCarrier) {
@@ -686,7 +691,8 @@ function OAuthProviderReturnBody() {
                             return result;
                         },
                         onCompleted: async () => {
-                            if (!await ownsContinuation()) return;
+                            // The sign-in is saved; signing in may itself have replaced this page, and the person still needs their way on.
+                            if (!await ownsSavedContinuation()) return;
                             // Sync enrolls after applying the active Home's credentials.
                             // An Account Directory continuation can link a Home without activating it.
                             if (json.accountCreated === true && pqEnrollmentHome) {
@@ -775,6 +781,10 @@ function OAuthProviderReturnBody() {
                 }
 
                 await showFinalizeFailure(describeHomeOAuthFinalizeFailure(err, response.status, ctx.serverUrl));
+            } catch (error) {
+                if (signal.aborted) return;
+                if (!readHomeTransportFailure(error) && !(error instanceof ServerFetchWriteTimeoutError)) throw error;
+                await showFinalizeFailure(describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }));
             } finally {
                 await closeTransport();
                 setBusy(false);
@@ -785,17 +795,25 @@ function OAuthProviderReturnBody() {
     }, [auth, replaceAdmitted, router, returnHomeAuthenticationRequired]);
 
     const submitUsername = React.useCallback(() => {
-        const ctx = pendingAuthContextRef.current;
-        if (!ctx) {
-            router.replace('/');
-            return;
-        }
+        if (busy) return;
         const nextUsername = usernameValue.trim();
         if (!nextUsername) {
             setUsernameHint(t('friends.username.invalid'));
             return;
         }
 
+        const directoryAttempt = accountDirectoryAttemptRef.current;
+        if (directoryAttempt?.pending?.mode === 'keyed') {
+            if (directoryAttempt.controller.signal.aborted) return;
+            setUsernameHint(null);
+            setDirectoryUsername({ pendingKey: resolvedPending, value: nextUsername });
+            return;
+        }
+        const ctx = pendingAuthContextRef.current;
+        if (!ctx) {
+            router.replace('/');
+            return;
+        }
         const nextCtx = { ...ctx, username: nextUsername };
         pendingAuthContextRef.current = nextCtx;
         setUsernameHint(null);
@@ -844,7 +862,7 @@ function OAuthProviderReturnBody() {
         }
 
         finalizeAuth({ mode: nextCtx.secret ? 'e2ee' : 'plain' });
-    }, [finalizeAuth, router, usernameValue]);
+    }, [busy, finalizeAuth, resolvedPending, router, usernameValue]);
 
     const cancelUsername = React.useCallback(() => {
         fireAndForget((async () => {
@@ -1148,6 +1166,14 @@ function OAuthProviderReturnBody() {
                         return;
                     }
 
+                    const username = directoryUsername?.pendingKey === resolvedPending ? directoryUsername.value : undefined;
+                    if (pendingDirectoryAuth?.mode === 'keyed' && status === 'username_required' && username === undefined) {
+                        if (disposed || controller.signal.aborted) return;
+                        setUsernameHint(reasonFromParams === 'invalid_login' ? t('friends.username.invalid') : t('friends.username.taken'));
+                        setUsernameValue(loginFromParams ?? '');
+                        return;
+                    }
+
                     const result = await accountDirectoryAuthClient.exchangeOAuth({
                         providerId,
                         purpose: resolvedPurpose ?? pendingDirectoryAuth?.purpose ?? null,
@@ -1164,6 +1190,7 @@ function OAuthProviderReturnBody() {
                         pendingKey: resolvedPending,
                         mode: resolvedMode,
                         pending: pendingDirectoryAuth,
+                        username,
                         ...(directoryTermsAccepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         onCredentialCommitStarted: () => {
                             accountDirectoryCredentialCommitStartedRef.current = true;
@@ -1242,6 +1269,12 @@ function OAuthProviderReturnBody() {
                             });
                             return;
                         }
+                    }
+
+                    if (pendingDirectoryAuth?.mode === 'keyed' && result.kind === 'failed'
+                        && (result.code === 'username-required' || result.code === 'invalid-username' || result.code === 'username-taken')) {
+                        setUsernameHint(mapFinalizeErrorToMessage(result.code));
+                        return;
                     }
 
                     // A failed or tampered continuation is single-use from the
@@ -1624,8 +1657,9 @@ function OAuthProviderReturnBody() {
                         intent: (state.intent as any) ?? null,
                         ...(state.accountContinuation ? { accountContinuation: state.accountContinuation } : {}),
                         ...(state.teamContinuation ? { teamContinuation: state.teamContinuation } : {}),
+                        signal: controller.signal,
                         ...(state.accountContinuation || state.teamContinuation || state.intent === 'reset'
-                            ? { continuationCustody: { pending: state, signal: controller.signal } }
+                            ? { continuationCustody: state }
                             : {}),
                         returnTo,
                         serverUrl: state.serverUrl,
@@ -1894,6 +1928,7 @@ function OAuthProviderReturnBody() {
         resolvedCanonicalServerUrl,
         resolvedDirectoryReturn,
         directoryTermsAccepted,
+        directoryUsername,
         auth.login,
         auth.loginWithCredentials,
         resolvedFlow === 'auth' ? '' : homeAccountCredentialScope(
@@ -2047,7 +2082,7 @@ function OAuthProviderReturnBody() {
                 size="normal"
                 display="inverted"
                 title={t('common.cancel')}
-                onPress={cancelUsername}
+                onPress={resolvedDirectoryReturn || persistedAccountDirectoryReturn ? cancelAccountDirectoryJourney : cancelUsername}
             />
         </View>
     ) : busy ? (
@@ -2121,6 +2156,19 @@ function OAuthProviderReturnBody() {
                 await wait.cancel();
                 router.replace(admitInternalRouteHref(returnTo));
             }} />;
+        }
+        if (usernameHint !== null) {
+            return (
+                <AuthRouteStepFrame
+                    testID="oauth-return-wizard"
+                    mark={<StepMark iconName={oauthProviderIconName(resolvedProviderId, accountDirectoryAttemptRef.current?.pending?.presentation)} />}
+                    title={wizardTitle}
+                    subtitle={wizardSubtitle}
+                    onBack={cancelAccountDirectoryJourney}
+                >
+                    {body}
+                </AuthRouteStepFrame>
+            );
         }
         const canCancel = visibleAccountDirectoryJourney.kind === 'progress'
             && visibleAccountDirectoryJourney.stage === 'signing_in'
