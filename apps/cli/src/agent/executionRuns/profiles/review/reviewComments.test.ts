@@ -416,6 +416,47 @@ describe('canonical review Run comments', () => {
       .toMatchObject([{ source: 'diffSide', selectedLines: ['captured first'] }, { source: 'diffSide', selectedLines: ['captured second'] }]);
   }));
 
+  it('keeps a person’s decision when a tool rewords a uniquely keyed finding', async () => {
+    const saved: ReviewCommentV1[] = [];
+    const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string, input: unknown) => {
+      if (actionId === 'reviews.comments.list') return { items: saved, cursor: null };
+      expect(actionId).toBe('reviews.comments.reply');
+      const parent = saved.find(comment => comment.id === (input as { parentCommentId: string }).parentCommentId)!;
+      return { parent, comment: { ...parent, id: 'tool-reworded-reply', parentCommentId: parent.id } };
+    }, { createBatch: async (items: readonly { input: unknown }[]) => items.map(({ input }) => {
+      const request = ReviewCommentCreateRequestV1Schema.parse(input);
+      const existing = saved.find(comment => comment.findingIdentity === request.findingIdentity);
+      if (existing) return { ok: true as const, replayed: false, comment: existing };
+      const comment: ReviewCommentV1 = { ...commentForCreate(input), appearances: request.appearance ? [request.appearance] : [] };
+      saved.push(comment);
+      return { ok: true as const, replayed: false, comment };
+    }) });
+    const owner = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute });
+    const report = async (roundOrdinal: number, entries: readonly { id: string; title: string; key?: string }[], reviewerId = 'claude') =>
+      owner.materialize({ run: { ...run(), intentInput: { reviewReviewerId: reviewerId } },
+        reviewedFingerprint: null, review: { reviewId: 'review-1', roundOrdinal },
+        findings: entries.map(({ id, title, key }) => ({ ...findings[0]!, id, title, summary: title, toolFindingKey: key })),
+      });
+    const key = 'clawpatch:settings:correctness:2f91';
+    const original = await report(1, [{ id: 'original', title: 'The first wording', key }, { id: 'legacy', title: 'Unkeyed' }]);
+    expect(original.commentIds).toEqual(['comment-original', 'comment-legacy']);
+    saved[0] = { ...saved[0]!, state: 'resolved', transitions: [{
+      transitionId: 'person-fixed', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+      transitionedBy: { kind: 'user', userId: 'account-1' },
+    }] };
+    const reworded = await report(2, [{ id: 'new-words', title: 'Different words', key }, { id: 'legacy-again', title: 'Unkeyed' }]);
+    expect(reworded).toMatchObject({ status: 'materialized', comments: [
+      { comment: { id: 'comment-original', state: 'resolved' } }, { comment: { id: 'comment-legacy' } },
+    ] });
+    expect((await report(3, [{ id: 'other-reviewer', title: 'Other reviewer', key }], 'other')).commentIds)
+      .toEqual(['comment-other-reviewer']);
+    expect((await report(4, [{ id: 'duplicate-a', title: 'First occurrence', key },
+      { id: 'duplicate-b', title: 'Second occurrence', key }])).commentIds)
+      .toEqual(['comment-duplicate-a', 'comment-duplicate-b']);
+    expect((await report(5, [{ id: 'ambiguous', title: 'Ambiguous occurrence', key }])).commentIds)
+      .toEqual(['comment-ambiguous']);
+  });
+
   it('keeps a finding found again in other words when its reply or its reopening is refused, and says which words were lost', async () => {
     const saved = (id: string): ReviewCommentV1 => ({ ...commentForCreate({ workspace, runId: 'older-run', findingId: id, findingIdentity: id.repeat(64),
       finding: { id, title: `Earlier ${id}`, summary: 'As first written.', severity: 'high', category: 'correctness', filePath: 'a.ts', startLine: 1 },

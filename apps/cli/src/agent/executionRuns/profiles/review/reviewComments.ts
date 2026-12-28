@@ -245,30 +245,63 @@ export function createReviewRunCommentService(deps: Readonly<{
         clientMutationId: `review-answer:${run.runId}:${parent.id}` }, { principal: { actor } });
     }));
   };
-  /**
-   * The findings a reviewer says it found again, by the comment that holds each one. Its own exact words win over a name.
-   * Only this Review's own findings in the same file count, each for one reported finding; everything else is new.
-   */
-  const readFoundAgain = async (execute: ReviewCommentActionExecutor, reviewId: string,
+  /** Match an unambiguous tool occurrence before consulting the reviewer's words or its earlier comment reference. */
+  const readFoundAgain = async (execute: ReviewCommentActionExecutor, review: ReviewRoundBindingV1, reviewerId: string,
     findings: readonly ReviewFinding[]): Promise<ReadonlyMap<ReviewFinding, FoundAgain>> => {
     const foundAgain = new Map<ReviewFinding, FoundAgain>();
-    if (!findings.some(finding => finding.earlierFindingId)) return foundAgain;
+    const roundKeys = new Map<string, ReviewFinding | null>();
+    if (review.roundOrdinal > 1) {
+      for (const finding of findings) {
+        if (!finding.toolFindingKey) continue;
+        const key = createReviewFindingIdentityV1({ toolFindingKey: finding.toolFindingKey });
+        roundKeys.set(key, roundKeys.has(key) ? null : finding);
+      }
+    }
+    if (![...roundKeys.values()].some(Boolean) && !findings.some(finding => finding.earlierFindingId)) return foundAgain;
     const listed = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await execute('reviews.comments.list', {
-      reviewId, includeHistory: true, allPages: true,
+      reviewId: review.reviewId, includeHistory: true, allPages: true,
     })).items;
+    const earlier = new Map<string, ReviewCommentV1>();
+    const earlierKeys = new Map<string, ReviewCommentV1 | null>();
+    const lastReplies = new Map<string, ReviewCommentV1>();
     const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding)]));
     const reported = new Set(exact.values());
-    const known = new Set(listed.flatMap(({ findingIdentity }) => findingIdentity && reported.has(findingIdentity) ? [findingIdentity] : []));
-    const earlier = new Map(listed.map(comment => [comment.id, comment]));
-    for (const finding of findings) {
-      const comment = finding.earlierFindingId ? earlier.get(finding.earlierFindingId) : undefined;
-      if (!comment?.findingIdentity || comment.parentCommentId || comment.tombstone || known.has(comment.findingIdentity)
-        || known.has(exact.get(finding)!)
-        || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
-      const lastReply = listed.filter(reply => reply.parentCommentId === comment.id && readReviewFindingFoundAgainReasonV1(reply))
-        .reduce<ReviewCommentV1 | undefined>((last, reply) => last && last.createdAt > reply.createdAt ? last : reply, undefined);
-      foundAgain.set(finding, { identity: comment.findingIdentity, ...(lastReply ? { lastReply } : {}) });
+    const known = new Set<string>();
+    for (const comment of listed) {
+      if (comment.parentCommentId) {
+        const previous = lastReplies.get(comment.parentCommentId);
+        if ((!previous || previous.createdAt <= comment.createdAt) && readReviewFindingFoundAgainReasonV1(comment)) {
+          lastReplies.set(comment.parentCommentId, comment);
+        }
+        continue;
+      }
+      if (!comment.findingIdentity || comment.tombstone) continue;
+      earlier.set(comment.id, comment);
+      if (reported.has(comment.findingIdentity)) known.add(comment.findingIdentity);
+      if (comment.finding?.toolFindingKey && comment.appearances?.some(appearance =>
+        appearance.reviewerId === reviewerId && appearance.roundOrdinal < review.roundOrdinal)) {
+        const key = createReviewFindingIdentityV1({ toolFindingKey: comment.finding.toolFindingKey });
+        earlierKeys.set(key, earlierKeys.has(key) ? null : comment);
+      }
+    }
+    const match = (finding: ReviewFinding, comment: ReviewCommentV1) => {
+      const lastReply = lastReplies.get(comment.id);
+      foundAgain.set(finding, { identity: comment.findingIdentity!, ...(lastReply ? { lastReply } : {}) });
       earlier.delete(comment.id);
+    };
+    for (const [key, finding] of roundKeys) {
+      const comment = earlierKeys.get(key);
+      if (!finding || !comment?.findingIdentity) continue;
+      const ownExact = exact.get(finding);
+      // A second, differently reported occurrence still owns its existing exact match.
+      if (ownExact !== comment.findingIdentity && !reported.has(comment.findingIdentity)) match(finding, comment);
+    }
+    for (const finding of findings) {
+      if (foundAgain.has(finding) || !finding.earlierFindingId) continue;
+      const comment = earlier.get(finding.earlierFindingId);
+      if (!comment?.findingIdentity || known.has(comment.findingIdentity) || known.has(exact.get(finding)!)
+        || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
+      match(finding, comment);
     }
     return foundAgain;
   };
@@ -453,10 +486,12 @@ export function createReviewRunCommentService(deps: Readonly<{
           // A missing link never costs the finding.
           ? await readRangePullRequestUrl(params.run, review.reviewId, params.readCapturedComparisonPage).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
-      const foundAgain = review ? await readFoundAgain(execute, review.reviewId, params.findings).catch(error => {
+      const foundAgain = review && reviewerId ? await readFoundAgain(execute, review, reviewerId, params.findings).catch(error => {
         const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
         for (const finding of params.findings) {
-          if (finding.earlierFindingId) failures.push({ findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) });
+          if (finding.earlierFindingId || finding.toolFindingKey) {
+            failures.push({ findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) });
+          }
         }
         return undefined;
       }) : undefined;

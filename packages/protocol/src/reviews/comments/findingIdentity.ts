@@ -97,11 +97,14 @@ export function normalizeReviewFindingPathV1(path: string | undefined): string {
 }
 
 /** One semantic finding across review rounds and engines, independent of line/file changes. */
-export function createReviewFindingIdentityV1(input: Readonly<{
+export function createReviewFindingIdentityV1(input: Readonly<{ toolFindingKey: string } | {
   path?: string;
   title: string;
   fingerprint: ReviewCommentFingerprintV1;
 }>): ReviewFindingIdentityV1 {
+  if ('toolFindingKey' in input) {
+    return computeCanonicalDomainSeparatedHexDigest('happier.reviewToolFindingIdentity.v1', [input.toolFindingKey]);
+  }
   return computeCanonicalDomainSeparatedHexDigest('happier.reviewFindingIdentity.v1', [
     normalizeReviewFindingPathV1(input.path),
     input.fingerprint.ruleId ?? normalizeReviewFindingTextV1(input.title),
