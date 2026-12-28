@@ -28,6 +28,7 @@ await loadSyncSingletonForTests();
 const { getStorage, useSessionPendingMessages } = await import('@/sync/domains/state/storage');
 const { createTranscriptFindModel } = await import('./find/useTranscriptFind');
 const { MessageView } = await import('./MessageView');
+const { ChatList } = await import('./ChatList');
 const { ToolCallsGroupUnitToolRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitToolRow');
 const { ToolCallsGroupUnitHeaderRowWithSessionCommon } = await import('./toolCalls/units/ToolCallsGroupUnitHeaderRow');
 const { ToolCallsGroupViewWithSessionCommon } = await import('./turns/toolCalls/ToolCallsGroupView');
@@ -46,6 +47,47 @@ beforeEach(async () => { environment = await restoreServerAccountForTest({ serve
 afterEach(async () => { standardCleanup(); await environment.dispose(); });
 
 describe('MessageView tool Find identity', () => {
+    it('highlights a completed Read in hidden tool steps while the other turn stays hidden', async () => {
+        const sessionId = 'find-hidden-tools';
+        const serverId = environment.home.id;
+        const session = createSessionFixture({ id: sessionId, serverId });
+        const read = (id: string, seq: number, path: string): ToolCallMessage => ({
+            kind: 'tool-call', id, realID: id, localId: null, seq, createdAt: seq, children: [],
+            tool: makeToolCall({ id, name: 'Read', state: 'completed', input: { file_path: path }, result: 'contents' }),
+        });
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'hidden-first-prompt', localId: null, seq: 1, createdAt: 1, text: 'Read the first file' },
+            read('hidden-first-read', 2, '/workspace/first-file.txt'),
+            { kind: 'user-text', id: 'hidden-second-prompt', localId: null, seq: 3, createdAt: 3, text: 'Read the second file' },
+            read('hidden-second-read', 4, '/workspace/unique-find-file.txt'),
+        ];
+        const store = getStorage();
+        store.getState().applySessions([session]);
+        store.setState(state => ({
+            settings: { ...state.settings, transcriptToolCalls: 'hidden', toolViewTimelineChromeMode: 'activity_feed' },
+            sessionMessages: { ...state.sessionMessages, [sessionId]: createSessionMessagesFixture({
+                messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+                isLoaded: true,
+            }) },
+        }));
+
+        const screen = await renderScreen(<AppPaneProvider>
+            <AppSessionTranscriptSourceProvider sessionId={sessionId} serverId={serverId}>
+                <ChatList session={session} sessionSurfaceKey="find-hidden-tools" />
+            </AppSessionTranscriptSourceProvider>
+        </AppPaneProvider>);
+        try {
+            const { model } = screen.findByType(TranscriptFindSurface).props;
+            const shownTools = () => screen.findAllByType(ToolCallsGroupUnitToolRowWithSessionCommon).map(row => row.props.message.id);
+            expect(shownTools()).toEqual([]);
+            await act(async () => { model.open(); model.setQuery('unique-find-file.txt'); });
+            expect(model.getOverview()).toMatchObject({ messageIds: ['hidden-second-read'], currentMessageId: 'hidden-second-read' });
+            await vi.waitFor(() => expect(shownTools()).toEqual(['hidden-second-read']));
+            expect(screen.findHostByTestId('find-match-current')).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps actionable requests and produced results visible in a Hidden transcript and reveals only one turn', async () => {
         getStorage().setState(state => ({ settings: { ...state.settings,
             transcriptToolCalls: 'shown', transcriptGroupingMode: 'linear',

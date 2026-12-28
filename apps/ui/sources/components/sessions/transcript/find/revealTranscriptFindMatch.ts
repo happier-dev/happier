@@ -19,6 +19,7 @@ export async function revealTranscriptFindMatch(match: TranscriptFindMatch, inpu
     setThinkingExpanded(messageId: string, expanded: boolean): void;
     /** Opens the plan step holding the match (`by_plan_step`). */
     setPlanStepExpanded?(stepId: string, expanded: boolean): void;
+    showToolSteps?(turnId: string): void;
     waitForVisualUpdate(): Promise<void>;
     jumpToTarget(target: TranscriptJumpTarget, options: Readonly<{ signal: AbortSignal; align?: TranscriptViewportJumpAlignment; preferTargetWindow?: boolean; landingCue?: boolean }>): Promise<TranscriptJumpResult>;
     /** The top band the open Find capsule covers (D10 `findClearanceRef`). */
@@ -28,7 +29,7 @@ export async function revealTranscriptFindMatch(match: TranscriptFindMatch, inpu
 }>, context: Readonly<{ signal: AbortSignal }>) {
     if (context.signal.aborted) return;
     expandTranscriptToolCallGroupsForMessage(match.messageId, input.items, input.setToolCallsGroupExpanded,
-        input.setPlanStepExpanded);
+        input.setPlanStepExpanded, input.showToolSteps);
     if (match.message.kind === 'agent-text' && match.message.isThinking) input.setThinkingExpanded(match.messageId, true);
     await input.waitForVisualUpdate();
     if (context.signal.aborted) return;

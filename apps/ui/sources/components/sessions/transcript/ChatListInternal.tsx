@@ -716,6 +716,12 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         recordLocalTranscriptInteractionIntent,
         prepareLocalHeightChange,
     });
+    const showHiddenToolSteps = React.useMemo(() => {
+        if (props.toolChromeCommon.toolCalls !== 'hidden') return undefined;
+        return (turnId: string) => {
+            if (!shownToolStepsTurnIds.has(turnId)) showToolSteps(turnId);
+        };
+    }, [props.toolChromeCommon.toolCalls, shownToolStepsTurnIds, showToolSteps]);
     const onViewportChangeRef = React.useRef(props.onViewportChange);
     useCommittedTranscriptRef(onViewportChangeRef, props.onViewportChange);
     const stampViewportAnchorForEmit = React.useCallback((
@@ -1059,6 +1065,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         jumpToTarget: (target, context) => jumpToTranscriptTarget(target, { preferTargetWindow: true, signal: context.signal }),
         reveal: (match, context) => revealTranscriptFindMatch(match, {
             items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
+            showToolSteps: showHiddenToolSteps,
             waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
             readClearancePx: () => findClearanceRef.current, placeAgainOnceDrawn: Platform.OS !== 'web',
         }, context),
@@ -1881,12 +1888,9 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             getTranscriptDisclosureItems(),
             setToolCallsGroupExpanded,
             setPlanStepExpanded,
-            props.toolChromeCommon.toolCalls === 'hidden'
-                ? turnId => { if (!shownToolStepsTurnIds.has(turnId)) showToolSteps(turnId); }
-                : undefined,
+            showHiddenToolSteps,
         );
-    }, [getTranscriptDisclosureItems, props.toolChromeCommon.toolCalls, setPlanStepExpanded,
-        setToolCallsGroupExpanded, shownToolStepsTurnIds, showToolSteps]);
+    }, [getTranscriptDisclosureItems, setPlanStepExpanded, setToolCallsGroupExpanded, showHiddenToolSteps]);
     const jumpHost = useTranscriptJumpHost({
         activeTargetWindowTargetRef,
         applyExplicitJumpTakeoverApplyEffects,
