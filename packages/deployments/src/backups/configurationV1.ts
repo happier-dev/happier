@@ -65,12 +65,22 @@ export async function readDeploymentDataOutsideBackupV1(content: Pick<Deployment
     sources: DeploymentBackupConfigurationV1['sources']): Promise<DeploymentDataOutsideBackupV1> {
     const data = content.template?.data ?? [];
     const copied = new Set(sources.map(source => source.service));
-    const databases = data.map(row => row.service).filter(service => !copied.has(service));
-    // A database is named once, by its service, and its dump stands for the volume beneath it.
-    const named = new Set([...databases, ...sources.flatMap(source => source.kind === 'dump' ? [source.service] : [])]);
+    const dumps = new Set(sources.flatMap(source => source.kind === 'dump' ? [source.service] : []));
     const seen = new Set(sources.flatMap(source => source.kind === 'volume' ? [source.volume] : []));
+    const catalogVolumes = content.template?.volumes ?? [];
+    const databases = data.map(row => row.service).filter(service => {
+        if (dumps.has(service)) return false;
+        const mounts = catalogVolumes.filter(volume => volume.service === service);
+        return mounts.length ? mounts.some(volume => !seen.has(volume.id)) : !copied.has(service);
+    });
+    // The database label stands for its catalog mounts. Other mounts on that service are independent.
+    const named = new Set([...databases, ...dumps]);
     const volumes = (await readDefinitionVolumes(content)).filter(({ service, volume }) => {
-        if (named.has(service) || seen.has(volume)) return false;
+        if (seen.has(volume)) return false;
+        if (named.has(service)) {
+            const mounts = catalogVolumes.filter(entry => entry.service === service);
+            if (!mounts.length || mounts.some(entry => entry.id === volume)) return false;
+        }
         seen.add(volume);
         return true;
     });
