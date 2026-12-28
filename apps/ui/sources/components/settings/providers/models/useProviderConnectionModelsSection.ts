@@ -493,8 +493,13 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             return false;
         }
         const exceedsReplyAllowance = reportedReplyAllowance !== undefined && allowance > reportedReplyAllowance;
-        const editorCannotUseAllowance = usesEditorOutputAllowance && generationDescriptor !== undefined
-            && !isFileEditorAiSuggestionModel(projectProviderModelGenerationSettings(generationDescriptor, { maxTokens: allowance }));
+        const projectedEditorModel = generationDescriptor && usesEditorOutputAllowance
+            ? projectProviderModelGenerationSettings(generationDescriptor, { maxTokens: allowance })
+            : null;
+        const editorCannotUseAllowance = projectedEditorModel && (
+            (projectedEditorModel.inlineCompletion && !isFileEditorAiSuggestionModel(projectedEditorModel, 'inline'))
+            || (projectedEditorModel.nextEdit && !isFileEditorAiSuggestionModel(projectedEditorModel, 'nextEdit'))
+        );
         if (exceedsReplyAllowance || editorCannotUseAllowance) {
             setEditorError(t('settingsProviders.models.outputAllowanceTooLarge'));
             return false;

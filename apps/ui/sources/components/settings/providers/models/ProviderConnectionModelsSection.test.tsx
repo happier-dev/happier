@@ -6,6 +6,7 @@ import { parseCloudflareAccountCatalog } from '../../../../../../../packages/plu
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { OLLAMA_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/ollama/src/provider/contribution';
 import { parseDeepSeekModels } from '../../../../../../../packages/plugins/deepseek/src/provider/models';
 import type { ProviderManualModelV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -738,6 +739,30 @@ describe('ProviderConnectionModelsSection', () => {
             await openAllowanceEditor(screen);
             expect(screen.findByType(FieldTextInput).props.value).toBe('');
             expect(screen.findByTestId('provider-model-generation-clear')).toBeNull();
+        });
+
+        it('checks and reopens the allowance for the contributed next-edit model', async () => {
+            const descriptor = OLLAMA_PROVIDER_CONTRIBUTION.catalog.staticModels.find(model => 'nextEdit' in model);
+            if (!descriptor) throw new Error('Expected the contributed next-edit model');
+            const screen = await renderWithEditorModel({
+                ...editorModel, id: descriptor.id, name: descriptor.name, descriptor,
+            });
+            await openAllowanceEditor(screen, descriptor.id);
+            await typeAllowance(screen, String(descriptor.contextWindowTokens + 1));
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(sectionState(screen).editorError).toEqual(expect.any(String));
+            expect(stored.writes).toBe(0);
+
+            await typeAllowance(screen, '512');
+            await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+            expect(stored.catalog.connections[0].modelSettings?.[descriptor.id]).toEqual({ maxTokens: 512 });
+
+            await screen.unmount();
+            const reopened = await renderWithEditorModel({
+                ...editorModel, id: descriptor.id, name: descriptor.name, descriptor,
+            });
+            await openAllowanceEditor(reopened, descriptor.id);
+            expect(reopened.findByType(FieldTextInput).props.value).toBe('512');
         });
 
         it('shows a reported DeepSeek reply ceiling without treating it as an editor allowance', async () => {
