@@ -29,7 +29,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
-import { decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, isDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { prepareArtifactBlobCandidate, storeArtifactBlobCandidate, prepareArtifactBlobWrite, admitArtifactBlobWriteInTx, completeArtifactBlobCandidateCustodyInTx, discardArtifactBlobCandidate, cleanupArtifactOrphanBlobs, captureArtifactOrphanBlobsInTx, cleanupArtifactOrphanBlobsAfterCommit, cleanupRejectedArtifactBlobUploads, artifactBlobRejectedUploadReuseKey, type PreparedArtifactBlobWrite, type ArtifactBlobWriteInput } from './artifactBlobService';
@@ -1988,14 +1988,6 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             ...(params.header ? { header: { bytes: openedCurrent.header, version: current.headerVersion } } : {}),
             ...(params.body ? { body: { bytes: openedCurrent.body!, version: current.bodyVersion } } : {}),
         };
-    }
-    if (currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 &&
-        (params.authentication?.authority !== 'present_user' || params.authentication.sessionRuntimePrincipal
-            || params.authentication.contentDisclosureSessionId || params.authentication.apiTokenGrant)) {
-        const facts = await artifactGrantStorageAdapter.readAccessFactsInTx(tx, params.artifactId);
-        const sharedWithTeam = owner.kind === 'team' || publication.publicationGrants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
-            || !!facts && (facts.teamGrants.length !== 0 || facts.groupGrants.length !== 0);
-        if (sharedWithTeam) return { ok: false, error: 'artifact_access_forbidden' };
     }
     const headerMismatch = (params.header && current.headerVersion !== params.header.expectedVersion)
         || (params.expectedHeaderVersion !== undefined && current.headerVersion !== params.expectedHeaderVersion)

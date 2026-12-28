@@ -61,7 +61,7 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('uses the verified requester when replacing a shared Team Design Blob', async () => {
+    it('replaces a shared Team Design Blob for an Agent of its editor', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Design' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
@@ -73,8 +73,7 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         })).toMatchObject({ ok: true });
         await db.artifactGrant.create({ data: { artifactId, principalKind: 'team', teamId: team.id,
             accessLevel: 'edit', createdByAccountId: account.id } });
-        let authority: 'account_automation' | 'present_user' = 'account_automation';
-        const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = authority; } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => account.id, { authenticate: request => { request.authAuthority = 'account_automation'; } });
         artifactsRoutes(app);
         const blobId = randomUUID();
         const body = encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } });
@@ -90,9 +89,6 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         };
         try {
             expect(await list('/v1/artifacts?includeBinaryBodyPresence=true')).not.toHaveProperty('hasBinaryBody');
-            expect(await upload()).toMatchObject({ statusCode: 403 });
-            expect(await db.artifactBlob.count({ where: { id: blobId } })).toBe(0);
-            authority = 'present_user';
             const response = await upload();
             expect(response.statusCode, response.body).toBe(200);
             expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))

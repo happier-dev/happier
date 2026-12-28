@@ -823,7 +823,7 @@ describe("Artifact document grants (real SQLite)", () => {
     });
 
 
-    it('preserves point refusals for deployment and Team-shared Design Work hints', async () => {
+    it('answers a hint alone and in a batch alike for deployments and Team-shared Design Works', async () => {
         const deploymentKind = DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1;
         const designKind = 'v1:other:design_work.v1';
         const { owner, ids: [deployment, design] } = await encryptedHintArtifacts([deploymentKind, designKind]);
@@ -836,7 +836,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const automation = { ...human, 'x-test-auth-token-kind': 'terminal' };
             const cases = [
                 { headers: human, artifactId: deployment, kind: 'v1:other:unknown.v1', status: 400, error: 'Invalid parameters' },
-                { headers: automation, artifactId: design, kind: designKind, status: 403, error: 'artifact_access_forbidden' },
+                { headers: automation, artifactId: design, kind: designKind, status: 200 },
                 { headers: human, artifactId: design, kind: designKind, status: 200 },
             ];
             for (const { headers, artifactId, kind, status, error } of cases) {

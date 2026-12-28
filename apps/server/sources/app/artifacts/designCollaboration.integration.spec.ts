@@ -362,22 +362,8 @@ describe("Design collaboration", () => {
         return { artifactId, actorUserId: owner.id };
     }
 
-    it("refuses a raw automation write to Team DesignWork while admitting a person", async () => {
-        const work = await createTeamDesignWork();
-        const person = createPresentUserSessionAccessAuthentication();
-        const write = {
-            ...work, writerAuthTokenKind: "account",
-            body: { expectedVersion: 1, bytes: bytes({ body: "replacement" }) },
-        };
-        expect(await updateArtifact({ ...write, authentication: { ...person, authority: "account_automation" } }))
-            .toEqual({ ok: false, error: "artifact_access_forbidden" });
-        expect(await updateArtifact({ ...write, authentication: person })).toMatchObject({
-            ok: true, didWrite: true, body: { version: 2 },
-        });
-    });
-
     it.each(['direct', 'personal Team share', 'Team-owned'] as const)(
-        "preserves the editing member's credential for an active Studio content save (%s)", async sharing => {
+        "saves what the editing member may change, in Studio or through their Agent (%s)", async sharing => {
             const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
             const team = await db.team.create({ data: { name: 'Design Team', memberships: { create: [
                 { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
@@ -425,15 +411,13 @@ describe("Design collaboration", () => {
                 const initial = await read();
                 expect(initial).toMatchObject({ access: 'edit', bodyVersion: 1 });
                 expect(hasResourceAccessLevelV1(initial.access, 'edit')).toBe(true);
-                if (sharing !== 'direct') {
-                    const autonomous = await save(1, false);
-                    expect(autonomous.statusCode, autonomous.body).toBe(403);
-                    expect(autonomous.json()).toEqual({ error: 'artifact_access_forbidden' });
-                }
-                const saved = await save(1, true);
+                const byAgent = await save(1, false);
+                expect(byAgent.statusCode, byAgent.body).toBe(200);
+                expect(byAgent.json()).toMatchObject({ success: true, bodyVersion: 2 });
+                const saved = await save(2, true);
                 expect(saved.statusCode, saved.body).toBe(200);
-                expect(saved.json()).toMatchObject({ success: true, bodyVersion: 2 });
-                expect(await read()).toMatchObject({ body: content, bodyVersion: 2, access: 'edit',
+                expect(saved.json()).toMatchObject({ success: true, bodyVersion: 3 });
+                expect(await read()).toMatchObject({ body: content, bodyVersion: 3, access: 'edit',
                     ...ownerProjection });
 
                 const deniedStatus = teamOwner ? 403 : 404;
@@ -447,16 +431,18 @@ describe("Design collaboration", () => {
                 expect(await inTx(tx => moveArtifactToSharedFolderInTx(tx, { ...memberActor, artifactId, folderId: folder.value.id })))
                     .toEqual({ ok: false, error: 'artifact_folder_access_forbidden' });
                 const transfer = await app.inject({ method: 'POST', url, headers,
-                    payload: { body: content, expectedBodyVersion: 2, owner: { kind: 'account', accountId: member.id } } });
+                    payload: { body: content, expectedBodyVersion: 3, owner: { kind: 'account', accountId: member.id } } });
                 expect(transfer.statusCode, transfer.body).toBe(400);
 
                 await grant('view');
                 const viewed = await read();
-                expect(viewed).toMatchObject({ access: 'view', bodyVersion: 2 });
+                expect(viewed).toMatchObject({ access: 'view', bodyVersion: 3 });
                 expect(hasResourceAccessLevelV1(viewed.access, 'edit')).toBe(false);
-                const denied = await save(2, true);
-                expect(denied.statusCode, denied.body).toBe(deniedStatus);
-                expect(await read()).toMatchObject({ body: content, bodyVersion: 2, ...ownerProjection });
+                for (const mounted of [true, false]) {
+                    const denied = await save(3, mounted);
+                    expect(denied.statusCode, denied.body).toBe(deniedStatus);
+                }
+                expect(await read()).toMatchObject({ body: content, bodyVersion: 3, ...ownerProjection });
             }, { authentication: 'real' });
         },
     );
@@ -501,23 +487,23 @@ describe("Design collaboration", () => {
             .toMatchObject({ headerVersion: 1, bodyVersion: 2, dataEncryptionKey: stored.dataEncryptionKey });
     });
 
-    it("admits a present person's Team DesignWork socket update and refuses automation", async () => {
+    it("saves a Team DesignWork over the socket for a person and for their Agent", async () => {
         const work = await createTeamDesignWork();
         const payload = { artifactId: work.artifactId,
-            body: { data: encodePlainArtifactStoredContent({ body: "socket edit" }), expectedVersion: 1 } };
-        async function send(authAuthority: "present_user" | "account_automation") {
+            body: { data: encodePlainArtifactStoredContent({ body: "socket edit" }) } };
+        async function send(authAuthority: "present_user" | "account_automation", expectedVersion: number) {
             const socket = createAuthenticatedFakeSocket({
                 data: { userId: work.actorUserId, clientType: "user-scoped", authTokenKind: "account", authAuthority },
             });
             artifactUpdateHandler(work.actorUserId, socket as unknown as Parameters<typeof artifactUpdateHandler>[1]);
             const ack = vi.fn();
-            await getSocketHandler(socket, "artifact-update")(payload, ack);
+            await getSocketHandler(socket, "artifact-update")({ ...payload, body: { ...payload.body, expectedVersion } }, ack);
             return ack.mock.lastCall?.[0];
         }
 
-        expect(await send("account_automation")).toEqual({ result: "error", error: "artifact_access_forbidden" });
-        expect(await send("present_user")).toEqual({ result: "success", body: { version: 2, data: payload.body.data } });
-        expect(await db.artifact.findUnique({ where: { id: work.artifactId } })).toMatchObject({ bodyVersion: 2 });
+        expect(await send("account_automation", 1)).toEqual({ result: "success", body: { version: 2, data: payload.body.data } });
+        expect(await send("present_user", 2)).toEqual({ result: "success", body: { version: 3, data: payload.body.data } });
+        expect(await db.artifact.findUnique({ where: { id: work.artifactId } })).toMatchObject({ bodyVersion: 3 });
     });
 
     it.each(['first message', 'reply'] as const)('commits an exact visual proposal from a %s and its replacement Blob as one edit', async (placement) => {
