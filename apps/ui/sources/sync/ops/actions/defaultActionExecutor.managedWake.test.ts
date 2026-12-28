@@ -183,6 +183,7 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
     const sendAfterWake = mode === 'send-after-wake';
     const outageSend = mode === 'send-after-outage' || mode === 'send-still-offline';
     const deliverSend = warmSend || sendAfterWake || outageSend;
+    const outageMessage = 'Send after the link returns';
     let machine = ManagedMachineV1Schema.parse({ id: 'managed-guest', homeId, custodianAccountId: 'owner',
         controller: { machineId: 'controller', installationId: 'installation' },
         enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
@@ -215,7 +216,30 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
     let serverId: string;
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: `https://wake-${mode}.test`,
         serverIdentityId: homeId, accountId: 'owner', currentAccount: true,
-        settings: { actionsSettingsV1: settings } }], route: request => {
+        settings: { actionsSettingsV1: settings } }], route: async request => {
+        if (outageSend && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
+            const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+            return Response.json({
+                features: {},
+                capabilities: { session: { pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION } } },
+            });
+        }
+        if (outageSend && request.method === 'POST' && request.path === '/v2/sessions/requested-session/pending') {
+            const { StrictSessionStoredMessageContentEnvelopeSchema } = await import('@happier-dev/protocol/sessions/messages/sessionStoredMessageContent');
+            const localId = 'test-send';
+            const requestedAction = { v: 1, kind: 'steer_if_active' } as const;
+            expect(request.body).toMatchObject({ localId, requestedAction });
+            if (!request.body || typeof request.body !== 'object' || !('content' in request.body)) {
+                throw new Error('Pending request must carry the message content');
+            }
+            const content = StrictSessionStoredMessageContentEnvelopeSchema.parse(request.body.content);
+            expect(content).toMatchObject({ t: 'plain', v: { role: 'user', content: { type: 'text', text: outageMessage } } });
+            sendTrace.push('pending');
+            return Response.json({ didWrite: true, requestedAction, pending: {
+                localId, requestedAction, content, status: 'queued', deliveryStatus: { status: 'queued' },
+                position: 0, createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null, authorAccountId: 'owner', accountActor: null,
+            }, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 });
+        }
         if (request.path === '/v1/machines') {
             inventoryRequests.push(request.path);
             return Response.json([deliveryGuest]);
@@ -306,15 +330,15 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
             offline = mode === 'send-still-offline';
             probes = 0;
             const result = await executor.execute('session.message.send', {
-                sessionId: 'requested-session', message: 'Send after the link returns', reply: 'none', localId: 'test-send',
+                sessionId: 'requested-session', message: outageMessage, reply: 'none', localId: 'test-send',
             }, { surface: 'ui', serverId, expectedAccountId: 'owner', actionRequestId: 'send-after-outage',
                 externalActionTarget: { kind: 'session', sessionId: 'requested-session' } });
             if (offline) {
                 expect(result).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
                 expect(sendTrace).toEqual([]);
             } else {
-                expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'test-send' } });
-                expect(sendTrace).toEqual(['detail:1', 'send']);
+                expect(result, JSON.stringify({ result, sendTrace })).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'test-send' } });
+                expect(sendTrace).toEqual(['detail:1', 'detail:1', 'pending']);
             }
             expect(probes).toBe(1);
             return;
@@ -356,8 +380,8 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
             ? [] : [{ homeId, managedId: machine.id }]);
         // Work that runs on the Machine waits for that Machine's own row; accepted input leaves placement to the Home.
         const placedByHome = send && mode !== 'person-send-now' && !sendAfterWake;
-        expect(inventoryRequests).toEqual(mode === 'passive' ? []
-            : placedByHome ? ['/v1/machines'] : ['/v1/machines', '/v1/machines/read-batch']);
+        expect(inventoryRequests).toEqual(mode === 'passive' || placedByHome ? []
+            : ['/v1/machines', '/v1/machines/read-batch']);
         if (mode === 'person-send-now') {
             if (prepared.kind !== 'ready') throw new Error('expected_ready_send');
             const result = await prepared.invocation.run();
