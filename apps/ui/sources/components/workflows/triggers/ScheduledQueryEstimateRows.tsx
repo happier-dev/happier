@@ -16,6 +16,7 @@ import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflo
 import { listWorkflowMetricSeriesSeasonalities, readWorkflowPaidWorkAction } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -138,17 +139,23 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
     const boundLifetime = useWorkflowAccountLifetime(props.accountLifetime);
     const activeLifetime = useActiveServerAccountScopeLifetime(boundLifetime === undefined);
     const accountLifetime = boundLifetime === undefined ? activeLifetime : boundLifetime;
-    const { children } = useWorkflowFlowChildren(definition ?? null, definition !== undefined, accountLifetime);
+    const { children, problem, retry } = useWorkflowFlowChildren(definition ?? null, definition !== undefined, accountLifetime);
+    const childReadFailed = problem !== null;
     const rows = React.useMemo(() => definition ? [
         ...readScheduledQueryEstimates(definition, null, props.machineId),
-        ...Object.entries(children).flatMap(([sourceKey, child]) => readScheduledQueryEstimates(child, sourceKey, props.machineId)),
-    ] : [], [children, definition, props.machineId]);
-    if (rows.length === 0) return null;
+        ...(childReadFailed ? [] : Object.entries(children).flatMap(([sourceKey, child]) => readScheduledQueryEstimates(child, sourceKey, props.machineId))),
+    ] : [], [childReadFailed, children, definition, props.machineId]);
+    if (rows.length === 0 && problem === null) return null;
     return (
         <ItemGroup header="none" surface="none">
             {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, row.actionId, props.machineId, row.authored])}
                 testID={`${props.testIDPrefix}-trigger-query-estimate${rows.length === 1 ? '' : ':' + row.id}`}
                 name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
+            {problem === null ? null : <Item
+                testID={`${props.testIDPrefix}-trigger-query-estimate-child-error`} mode="info"
+                title={problem.message} accessibilityRole="alert" webRole="alert"
+                rightElement={<RoundButton size="small" onPress={retry} title={t('common.retry')}
+                    testID={`${props.testIDPrefix}-trigger-query-estimate-child-retry`} />} />}
         </ItemGroup>
     );
 }

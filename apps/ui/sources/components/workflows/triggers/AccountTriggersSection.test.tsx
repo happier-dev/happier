@@ -4091,7 +4091,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['body', 'alwaysAtEnd', 'onRunFailure', 'child', 'runtime input'] as const)(
+    it.each(['body', 'alwaysAtEnd', 'onRunFailure', 'child', 'runtime input', 'child first read failure', 'child refresh failure'] as const)(
         'estimates a saved query from an ordinary Workflow schedule (%s)', async location => {
             const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
             const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -4108,7 +4108,7 @@ describe('Board digest sheet over the Account trigger owner', () => {
                 const query = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
                 expect(query.pricing).toEqual({ kind: 'estimate' });
                 return { ok: true, operation: 'statement.run', results: [],
-                    cost: { estimatedUsd: query.savedQuery.revision === 1 ? 0.75 : 1.25, estimatedBytesAccuracy: 'upper_bound' } };
+                    cost: { estimatedUsd: ({ 1: 0.75, 2: 1.25, 3: 2 } as Record<number, number>)[query.savedQuery.revision], estimatedBytesAccuracy: 'upper_bound' } };
             });
             await answerExternalActionAccountForHome(home, serverId, { machineId: project.machineId,
                 actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'optional',
@@ -4168,13 +4168,17 @@ describe('Board digest sheet over the Account trigger owner', () => {
             const definitionId = '12000000-0000-4000-8000-000000000001';
             const child = (revision: number) => ({ version: 1, blocks: [query(revision)] });
             const metadata = { title: 'Read weekly orders' };
-            const created = location === 'child' ? await createWorkflowDefinition({
+            const childFailure = location === 'child first read failure' || location === 'child refresh failure';
+            const created = location === 'child' || childFailure ? await createWorkflowDefinition({
                 definitionId, definition: child(1), metadata,
             }) : null;
             const definition: Definition = {
                 defaults: {},
                 blocks: location === 'body' || location === 'runtime input' ? [query(1)]
-                    : location === 'child' ? [{ kind: 'workflow', id: 'child', workflowRef: definitionId, input: {} }] : [],
+                    : created ? [
+                        ...(location === 'child refresh failure' ? [{ ...query(3), id: 'root-query', name: 'Root query' } as const] : []),
+                        { kind: 'workflow', id: 'child', workflowRef: definitionId, input: {} },
+                    ] : [],
                 ...(location === 'alwaysAtEnd' || location === 'onRunFailure' ? { [location]: [query(1)] } : {}),
             };
             function Editor() {
@@ -4219,6 +4223,73 @@ describe('Board digest sheet over the Account trigger owner', () => {
                     expect(screen.getTextContent()).toContain(t('workflows.triggers.editor.queryEstimateUnavailable'));
                     expect(execute).not.toHaveBeenCalled();
                 } finally { await screen.unmount(); }
+                return;
+            }
+            if (childFailure && created) {
+                const artifactPath = `/v1/artifacts/${definitionId}`;
+                const artifacts = home.artifacts(serverId);
+                const response = createDeferred<void>();
+                const readStarted = vi.fn();
+                let refusing = true;
+                const firstRead = location === 'child first read failure';
+                home.answer(serverId, `GET ${artifactPath}`, { select: async (_input, request) => {
+                    const stored = artifacts.read(definitionId)!;
+                    if (refusing && (firstRead || stored.bodyVersion !== created.revision.bodyVersion)) {
+                        readStarted();
+                        await response.promise;
+                        return { status: 404, body: { error: 'Artifact not found' } };
+                    }
+                    const result = await artifacts.handle(artifactPath, request.init)!;
+                    return { status: result.status, body: await result.json() };
+                } });
+                const screen = await open();
+                const retry = `${row}-child-retry`;
+                const childRow = firstRead ? row : `${row}:${JSON.stringify([definitionId, 'query'])}`;
+                const rootPrice = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(2, 'USD') });
+                const oldPrice = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(0.75, 'USD') });
+                try {
+                    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                    if (!firstRead) {
+                        await waitForHomeGovernance(() => expect(screen.findByTestId(childRow)?.props.disabled).toBe(false));
+                        await screen.pressByTestIdAsync(childRow);
+                        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(oldPrice));
+                        await screen.pressByTestIdAsync(`${row}:root-query`);
+                        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(rootPrice));
+                        await updateWorkflowDefinition({ definitionId, expectedRevision: created.revision, definition: child(2), metadata });
+                        await act(async () => { publishHomeAccountChange(serverId, [definitionId], {
+                            changeKinds: ['artifact'], changedWorkflowDefinitionIds: [definitionId],
+                        }); });
+                    }
+                    await waitForHomeGovernance(() => expect(readStarted).toHaveBeenCalled());
+                    expect(screen.findByTestId(retry)).toBeNull();
+                    if (firstRead) expect(screen.findByTestId(childRow)).toBeNull();
+                    await act(async () => { response.resolve(); });
+                    await waitForHomeGovernance(() => {
+                        expect(Boolean(screen.findByTestId(childRow))).toBe(false);
+                        expect(screen.getTextContent()).not.toContain(oldPrice);
+                        expect(screen.findByTestId(retry)).not.toBeNull();
+                    });
+                    if (!firstRead) {
+                        expect(screen.findByTestId(row)?.props.disabled).toBe(false);
+                        expect(screen.getTextContent()).toContain(rootPrice);
+                    }
+                    expect(execute).toHaveBeenCalledTimes(firstRead ? 0 : 2);
+
+                    refusing = false;
+                    await screen.pressByTestIdAsync(retry);
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(childRow)?.props.disabled).toBe(false));
+                    expect(screen.findByTestId(retry)).toBeNull();
+                    await screen.pressByTestIdAsync(childRow);
+                    const revision = firstRead ? 1 : 2;
+                    await waitForHomeGovernance(() => expect(execute.mock.lastCall?.[0]).toMatchObject({
+                        input: { savedQuery: savedQuery(revision), pricing: { kind: 'estimate' } },
+                    }));
+                    const price = t('workflows.triggers.editor.queryEstimateUpperBound', { amount: formatUsageCost(firstRead ? 0.75 : 1.25, 'USD') });
+                    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(price));
+                } finally {
+                    response.resolve();
+                    await screen.unmount();
+                }
                 return;
             }
             await assertEstimate(1, 0.75);
