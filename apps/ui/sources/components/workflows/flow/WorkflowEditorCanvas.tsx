@@ -3,7 +3,6 @@ import {
   Platform,
   ScrollView,
   StyleSheet as RNStyleSheet,
-  useWindowDimensions,
   View,
   type ViewStyle,
   type LayoutChangeEvent,
@@ -523,9 +522,13 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
 
   // Zoom lays the map out at the width it will be drawn at, then scales it, so it always fits across
   // and its height is the drawn height: the page scrolls it like any document.
-  const { height: windowHeight } = useWindowDimensions();
+  const [viewportHeight, setViewportHeight] = React.useState<number | null>(null);
   const [width, setWidth] = React.useState<number | null>(null);
   const [mapHeight, setMapHeight] = React.useState<number | null>(null);
+  const onViewportLayout = React.useCallback(
+    (event: LayoutChangeEvent) => setViewportHeight(event.nativeEvent.layout.height),
+    [],
+  );
   const onFrameLayout = React.useCallback(
     (event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width),
     [],
@@ -537,12 +540,16 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const scaled = zoom !== 1 && width !== null;
   const scrollRef = React.useRef<ScrollView | null>(null);
   useCanvasPan(scrollRef);
-  const fit = () =>
-    setZoom(
-      mapHeight === null
-        ? 1
-        : clampZoom(Math.min(1, (windowHeight * zoom) / mapHeight)),
-    );
+  const fit = () => {
+    if (viewportHeight === null || mapHeight === null || mapHeight === 0) {
+      setZoom(1);
+    } else {
+      const availableHeight = viewportHeight - styles.canvasScrollContent.paddingTop - styles.canvasScrollContent.paddingBottom;
+      const fittingSteps = Math.floor(availableHeight / (mapHeight * ZOOM_STEP));
+      setZoom(clampZoom(Math.min(1, fittingSteps * ZOOM_STEP)));
+    }
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  };
 
   const dotGridWebStyle = React.useMemo<ViewStyle | null>(() => {
     if (Platform.OS !== 'web') return null;
@@ -554,7 +561,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   }, [theme.dark]);
 
   return (
-    <View style={[styles.canvas, dotGridWebStyle]} testID={`${testIDPrefix}-canvas-surface`}>
+    <View style={[styles.canvas, dotGridWebStyle]} testID={`${testIDPrefix}-canvas-surface`} onLayout={onViewportLayout}>
       <ScrollView
         ref={scrollRef}
         style={styles.canvasScroll}

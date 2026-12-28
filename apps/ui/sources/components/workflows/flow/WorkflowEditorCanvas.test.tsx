@@ -19,7 +19,9 @@ import { WorkflowFlowView } from './WorkflowFlowView';
 import { projectWorkflowFlow } from './workflowFlowProjection';
 
 vi.mock('react-native', async () =>
-  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => ({ width: 1200, height: 1000, scale: 1, fontScale: 1 }),
+  }),
 );
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
@@ -118,6 +120,36 @@ async function renderCanvas(
 }
 
 describe('workflow canvas authoring', () => {
+  it('fits a tall map to the same viewport after repeated Fit and manual zoom', async () => {
+    const { screen, press } = await renderCanvas(null);
+    const map = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
+      && node.props.children?.type === WorkflowFlowView)[0]!;
+    const frame = screen.root.findAll((node) => typeof node.props.onLayout === 'function'
+      && node.props.children?.props?.children?.type === WorkflowFlowView)[0]!;
+    const viewport = screen.findByTestId('canvas-canvas-surface')!;
+    const layout = (width: number, height: number) => ({ nativeEvent: { layout: { width, height, x: 0, y: 0 } } });
+    await act(async () => {
+      viewport.props.onLayout?.(layout(800, 945));
+      frame.props.onLayout(layout(800, 1300));
+      map.props.onLayout(layout(800, 1300));
+    });
+    const readZoom = () => screen.findByTestId('canvas-zoom')?.props.children;
+    await press('canvas-zoom-fit');
+    const fitted = readZoom();
+    expect(fitted).toBe('workflows.canvas.zoom:{"percent":60}');
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toEqual(fitted);
+    await press('canvas-zoom-in');
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toEqual(fitted);
+    await act(async () => map.props.onLayout(layout(800, 2100)));
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toBe('workflows.canvas.zoom:{"percent":50}');
+    await press('canvas-zoom-fit');
+    expect(readZoom()).toBe('workflows.canvas.zoom:{"percent":50}');
+    await screen.unmount();
+  });
+
   it('shows the configured Agent mark on the authored Canvas step', async () => {
     const configured = { ...definition, defaults: { agentTarget: {
       kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
