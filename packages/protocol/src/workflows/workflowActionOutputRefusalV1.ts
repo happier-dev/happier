@@ -17,7 +17,7 @@ import {
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
-import { readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
+import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
 
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
@@ -113,14 +113,16 @@ export function readWorkflowActionOutputRefusalV1(
     return { code: 'review_output_unavailable' };
   }
   const record = output as Readonly<Record<string, unknown>>;
-  if (record.ok === false && record.cost === undefined && typeof record.code === 'string') {
-    const effect = readWorkflowPaidWorkAction(actionId, input);
-    if (effect?.kind === 'statement' || effect?.kind === 'view' || effect?.kind === 'view_series') {
-      // A statement diagnostic has already passed through the contributed Action's result redactor.
-      const message = effect.kind === 'statement' && record.status === 'failed' && record.cause !== undefined
-        ? projectReturnedDatabaseFailureV1(effect.targetId, effect.input, record)?.error ?? record.reason
-        : record.reason;
-      return { code: record.code, ...(typeof message === 'string' ? { message } : {}) };
+  if (record.ok === false && typeof record.code === 'string') {
+    const invocation = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
+    if (invocation) {
+      const databaseFailure = projectReturnedDatabaseFailureV1(invocation.actionId, invocation.input, record);
+      if (databaseFailure) return { code: databaseFailure.errorCode, message: databaseFailure.error };
+
+      const effect = readWorkflowPaidWorkAction(invocation.actionId, invocation.input);
+      if (record.cost === undefined && (effect?.kind === 'view' || effect?.kind === 'view_series')) {
+        return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+      }
     }
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);

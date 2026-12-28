@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
 
 const id = (letter: string) => letter.repeat(43);
@@ -25,6 +25,27 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
 }
 
 describe('a SQL statement the database refused', () => {
+  it('fails Explain with the engine diagnostic and lets a valid plan complete', () => {
+    const message = 'no such table: missing_table';
+    const output = { ok: false, status: 'failed', code: 'database_engine_error',
+      cause: { source: 'engine', code: 'ERR_SQLITE_ERROR', message } };
+    const input = { mode: 'plan', accessMode: 'read', statement: { sql: 'SELECT * FROM missing_table' } };
+    const invocation = { action: parseQualifiedPluginActionId(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1), input };
+    expect.soft(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, output, input))
+      .toEqual({ code: 'database_engine_error', message });
+    expect.soft(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, output, invocation))
+      .toEqual({ code: 'database_engine_error', message });
+    const plan = { ok: true, operation: 'statement.explain', format: 'text', plan: 'SCAN items', completeness: { complete: true } };
+    expect(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, plan, input)).toBeNull();
+    expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, plan, invocation)).toBeNull();
+  });
+
+  it('fails an edit where the database reports the row changed', () => {
+    expect(readWorkflowActionOutputRefusalV1(DATABASE_EDITS_APPLY_ACTION_ID_V1,
+      { ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 0, reason: 'row_changed' }))
+      .toEqual({ code: 'database_edit_conflict', message: 'row_changed' });
+  });
+
   it('carries the engine diagnostic into the Workflow reason', () => {
     const message = 'relation "missing_table" does not exist';
     const failed = {

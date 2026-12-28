@@ -107,10 +107,11 @@ export function compilePluginJsonSchema(schema: object): PluginJsonSchemaValidat
 /** Projects the most recent AJV validation errors without exposing AJV in the public validator type. */
 export function describePluginJsonSchemaValueIssues(
   validate: PluginJsonSchemaValidator,
+  options?: Readonly<{ focusInputSchema: object }>,
 ): readonly PluginJsonSchemaValueIssue[] {
   // compilePluginJsonSchema returns an AJV callable; its error bag is an implementation boundary.
   const errors = (validate as PluginJsonSchemaValidator & { errors?: readonly ErrorObject[] | null }).errors;
-  return (errors ?? []).map((error) => {
+  const issues = (errors ?? []).map((error) => {
     const property = error.keyword === 'required'
       ? error.params.missingProperty
       : error.keyword === 'additionalProperties'
@@ -120,6 +121,36 @@ export function describePluginJsonSchemaValueIssues(
     return { pointer: `${error.instancePath}${suffix}`, schemaPath: error.schemaPath, keyword: error.keyword,
       message: error.message ?? error.keyword };
   });
+  if (!options) return issues;
+  const rootUnion = errors?.find((error) => error.instancePath === '' && (
+    error.schemaPath === '#/anyOf' || (error.schemaPath === '#/oneOf' && error.params.passingSchemas === null)
+  ));
+  if (!rootUnion) return issues;
+  const branches: unknown = Reflect.get(options.focusInputSchema, rootUnion.keyword);
+  return Array.isArray(branches) ? focusUnionFieldIssues(issues, rootUnion.schemaPath, branches.length) : issues;
+}
+
+function focusUnionFieldIssues(
+  issues: readonly PluginJsonSchemaValueIssue[], unionPath: string, branchCount: number,
+): readonly PluginJsonSchemaValueIssue[] {
+  const branchPrefix = `${unionPath}/`;
+  const branchOf = (issue: PluginJsonSchemaValueIssue) => issue.schemaPath.startsWith(branchPrefix)
+    ? Number(issue.schemaPath.slice(branchPrefix.length).split('/', 1)[0]) : -1;
+  const fieldOf = (issue: PluginJsonSchemaValueIssue) => issue.pointer.split('/', 2)[1] ?? '';
+  // A referenced schema reports at its definition path, outside the union.
+  // Keep those field errors and do not guess which alternative originated them.
+  const referencedFields = issues.filter(issue => issue.schemaPath.startsWith('#/definitions/') || issue.schemaPath.startsWith('#/$defs/'))
+    .map(fieldOf).filter(Boolean);
+  const fieldsByBranch = Array.from({ length: branchCount }, () => new Set(referencedFields));
+  for (const issue of issues) {
+    fieldsByBranch[branchOf(issue)]?.add(fieldOf(issue));
+  }
+  // An alternative that only adds field errors obscures the smaller repair.
+  // Keep incomparable field sets and alternatives with only root-level errors.
+  const discarded = fieldsByBranch.map(fields => fieldsByBranch.some(alternative =>
+    alternative.size > 0 && !alternative.has('') && alternative.size < fields.size
+    && [...alternative].every(field => fields.has(field))));
+  return issues.filter(issue => !discarded[branchOf(issue)]);
 }
 
 /**

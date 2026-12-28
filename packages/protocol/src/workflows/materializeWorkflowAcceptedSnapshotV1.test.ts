@@ -1,5 +1,6 @@
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
+import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { admitAgentStartV1, type AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
@@ -8,6 +9,7 @@ import type { ActionCaller, ActionExecutorContext } from '../actions/executor/ty
 import { resolveActionCurrentSessionScopeFailure } from '../actions/executor/sessionListAccess.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '../actions/actionCatalog.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
+import { databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { getActionSpec, listActionSpecsForSurface } from '../actions/actionSpecs.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../actions/specs/machineVitalsActionIdsV1.js';
 import { resolveActionSurfaceAvailability } from '../actions/actionSurfaceAvailability.js';
@@ -16,6 +18,8 @@ import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { compilePluginJsonSchema } from '../plugins/actions/jsonSchemaValidation.js';
+import { PluginManifestV2LoadSchema } from '../plugins/manifest/load.js';
+import { listWorkflowActionInputIssueFieldsV1 } from './workflowValidationIssueV1.js';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import historicalReviewAndConvergeV1 from './fixtures/historicalReviewAndConvergeV1.json';
@@ -78,6 +82,26 @@ async function finiteContract(actionId: 'projects.script.run' | 'projects.comput
 function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Input> = {}) {
   return materializeWorkflowAcceptedSnapshotV1({ definition, context, admission: { kind: 'user' }, effects: { resolveTargetAvailability: available }, ...overrides });
 }
+
+it('names only Target when Run SQL is given a malformed saved connection', async () => {
+  const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
+  const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+    new URL('../../../../apps/cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url)));
+  const declaration = manifest.contributes.actions.find(action => action.id === databaseActionLocalIdV1(actionId));
+  if (!declaration?.inputSchema || !declaration.resultSchema) throw new Error('Expected the bundled Run SQL contract');
+  const { inputSchema, resultSchema } = declaration;
+  const refused = await materialize({
+    definition: { version: 1, blocks: [{ kind: 'action', id: 'sql', actionId, input: {
+      target: { kind: 'literal', value: { kind: 'connection', ownerAccountId: 'owner', connectionId: 123 } },
+      operation: { kind: 'literal', value: 'statement.run' },
+      mode: { kind: 'literal', value: 'read' },
+      statement: { kind: 'literal', value: { sql: 'SELECT 1' } },
+    } }] },
+    effects: { resolveTargetAvailability: available, readActionContract: async () => ({ inputSchema, outputSchema: resultSchema }) },
+  });
+  if (refused.ok || refused.error.code !== 'invalid_input') throw new Error('Expected invalid Run SQL input');
+  expect(listWorkflowActionInputIssueFieldsV1(refused.error.issues?.map(issue => issue.path) ?? [], 'workflow')).toEqual(['target']);
+});
 
 it.each([
   { name: 'Action engine override', actionId: 'execution.run.start', provider: 'override' },

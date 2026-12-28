@@ -1749,7 +1749,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             sidecar.actionInput = completeActionSchemaConditionalInput(contract.inputSchema, sidecar.actionInput);
           }
           if (!validate(sidecar.actionInput)) return invalidInput(leaf.id,
-            describePluginJsonSchemaValueIssues(validate).map((issue) => ({
+            describePluginJsonSchemaValueIssues(validate, { focusInputSchema: contract.inputSchema }).map((issue) => ({
               code: issue.keyword === 'additionalProperties' ? 'unknown_field' : 'invalid_input', blockId: leaf.id,
               path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
         }
