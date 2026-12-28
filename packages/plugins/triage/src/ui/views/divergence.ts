@@ -91,5 +91,6 @@ export function readTriageSavedViewLensStatusV1(input: Readonly<{
   lens: TriageSavedViewLensV1;
 }>): TriageSavedViewLensStatusV1 {
   if (input.selected === null) return 'unsaved';
-  return sameTriageSavedViewLensV1(input.selected, input.lens) ? 'saved' : 'modified';
+  return (input.selected.view ?? 'list') === input.lens.view
+    && sameTriageSavedViewLensV1(input.selected, input.lens) ? 'saved' : 'modified';
 }

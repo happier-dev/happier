@@ -25,6 +25,7 @@ const STORED_LENS = {
     filters: STORED.filters,
     order: STORED.order,
     smartPolicy: STORED.smartPolicy,
+    view: 'list' as const,
 };
 
 describe('the saved-view lens status', () => {
@@ -63,6 +64,13 @@ describe('the saved-view lens status', () => {
                 smartPolicy: { v: 1, precedence: ['attention', 'activity'] },
             },
         })).toBe('modified');
+    });
+
+    it('marks a Board switch as modified until the saved view also names Board', () => {
+        const lens = { ...STORED_LENS, view: 'board' as const };
+        expect(readTriageSavedViewLensStatusV1({ selected: STORED, lens })).toBe('modified');
+        expect(readTriageSavedViewLensStatusV1({ selected: { ...STORED, view: 'board' }, lens })).toBe('saved');
+        expect(readTriageSavedViewLensStatusV1({ selected: STORED, lens: { ...lens, view: 'list' } })).toBe('saved');
     });
 
     it('compares the settled query stored by the selected view', () => {
