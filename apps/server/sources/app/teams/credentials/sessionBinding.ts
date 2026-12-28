@@ -24,7 +24,7 @@ import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/s
 import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamConnectedAccountSessionGrantEnvelopeV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
@@ -646,6 +646,14 @@ export async function readSessionTeamCredentialBindingsForSlotInTx(
     return input.deliveryModes.flatMap(deliveryMode => rows
         .filter(row => modeBySlotKind.get(row.slotKind) === deliveryMode)
         .map(row => ({ resourceId: row.resourceId, resourceRevision: row.resourceRevision, deliveryMode })));
+}
+
+export async function readSessionProviderModelTeamCredentialBindingsInTx(tx: Tx, sessionId: string) {
+    return readSessionTeamCredentialBindingsForSlotInTx(tx, {
+        sessionId,
+        slot: { kind: "provider_model" },
+        deliveryModes: TEAM_CREDENTIAL_ROUTES_V1,
+    });
 }
 
 /** Only authenticated source-custodian RPC evidence can turn pending into prepared. */
@@ -2072,6 +2080,8 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
     input: Readonly<{
         sessionId: string;
         accountId: string;
+        /** The admitted requester when the Home itself publishes the Turn for this Session. */
+        homeRequesterAccountId?: string;
         resourceId: string;
         /** The detached Run's verified Team context, when it has one. */
         detachedTeamId?: string;
@@ -2086,6 +2096,7 @@ export async function validateExistingSessionTeamCredentialResourceInTx(
     if (!session.ok) return session;
     return validateSessionTeamCredentialResourceForContextInTx(tx, {
         ...input,
+        accountId: input.homeRequesterAccountId ?? input.accountId,
         policy: existingSessionCredentialPolicy(tx, input.sessionId, input.detachedTeamId ?? session.primaryTeamId),
     });
 }

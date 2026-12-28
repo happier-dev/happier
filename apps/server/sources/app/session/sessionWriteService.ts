@@ -150,9 +150,9 @@ import { producesAutomationSessionLifecycleOccurrence } from "@/app/automations/
 import { SESSION_MESSAGE_WRITE_SELECT, SessionMessageRowRevisionRaceError, SessionMessageToolOutputAlreadyExpiredError, updateSessionMessageAtCurrentRevisionInTx } from './sessionMessageRevisionWrite';
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 import { SessionTeamCredentialBindingMetadataPatchV1Schema, type SessionTeamCredentialBindingMetadataPatchV1, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
-    readSessionTeamCredentialBindingsForSlotInTx,
+    readSessionProviderModelTeamCredentialBindingsInTx,
     areSessionTeamCredentialBindingIntentsCurrentInTx,
     validateExistingSessionTeamCredentialResourceInTx,
     writeSessionTeamCredentialBindingsInTx,
@@ -3438,18 +3438,15 @@ function projectTurnBindingRefusal(error: SessionTurnTeamCredentialBindingCurren
 async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
-    actorAccountId: string;
+    publisherAccountId: string;
+    homeRequesterAccountId?: string;
     authentication: SessionAccessAuthentication;
 }>): Promise<Readonly<{
     usageActorAccountId: string | null;
     teamCredentialResourceId: string | null;
     credentialDeliveryMode: TeamCredentialRouteV1 | null;
 }>> {
-    const bindings = await readSessionTeamCredentialBindingsForSlotInTx(params.tx, {
-        sessionId: params.sessionId,
-        slot: { kind: "provider_model" },
-        deliveryModes: TEAM_CREDENTIAL_ROUTES_V1,
-    });
+    const bindings = await readSessionProviderModelTeamCredentialBindingsInTx(params.tx, params.sessionId);
     if (bindings.length > 1) {
         throw new SessionTurnTeamCredentialBindingCurrentnessError("resource_corrupt", {
             stage: "accepted_bindings", bindingCount: bindings.length,
@@ -3465,7 +3462,8 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
     }
     const admission = await validateExistingSessionTeamCredentialResourceInTx(params.tx, {
         sessionId: params.sessionId,
-        accountId: params.actorAccountId,
+        accountId: params.publisherAccountId,
+        homeRequesterAccountId: params.homeRequesterAccountId,
         resourceId: binding.resourceId,
         // The witness names the accepted resource and route; its recorded
         // revision is not a lock. The resource's policy is admitted as it is
@@ -3479,7 +3477,7 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
         });
     }
     return {
-        usageActorAccountId: params.actorAccountId,
+        usageActorAccountId: params.homeRequesterAccountId ?? params.publisherAccountId,
         teamCredentialResourceId: admission.binding.resourceId,
         credentialDeliveryMode: admission.binding.deliveryMode,
     };
@@ -4232,7 +4230,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             teamCredentialWitness = await resolveSessionTurnTeamCredentialWitnessInTx({
                 tx,
                 sessionId: params.turnMutation.sessionId,
-                actorAccountId: turnRequester.accountId,
+                publisherAccountId: params.actorUserId,
+                homeRequesterAccountId: params.principal.kind === "home_publisher" ? turnRequester.accountId : undefined,
                 authentication: turnRequester.authentication,
             });
         }

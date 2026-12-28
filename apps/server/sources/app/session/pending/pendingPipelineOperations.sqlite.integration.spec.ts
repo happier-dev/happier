@@ -3,12 +3,18 @@ import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
+import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
 import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { drainHomeCloudPendingInputs } from '@/app/session/cloud/drainHomeCloudPendingInputs';
+import { enqueueAdmittedHomeCloudInput } from '@/app/session/cloud/enqueueAdmittedHomeCloudInput';
+import { createHomeCloudTurnPort } from '@/app/session/cloud/homeCloudTurnPort';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { inTx } from '@/storage/inTx';
@@ -19,7 +25,7 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
+import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, sendPendingDeliveryAsNew, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -29,7 +35,8 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-pending-pipeline-ops-', initAuth: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID } });
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+                HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
     afterEach(() => { harness.resetEnv(); });
@@ -70,6 +77,175 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
     const count = (operations: readonly string[], predicate: (operation: string) => boolean) => operations.filter(predicate).length;
     const placementRead = (operation: string) => /^(Machine|ManagedMachine|AccessKey)\./.test(operation);
     const sessionRead = (operation: string) => operation.startsWith('Session.find');
+
+    async function bindTeamModel(sessionId: string, mode: 'direct' | 'brokered') {
+        const { team, resource } = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+        if (mode === 'direct') {
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { disclosureCeiling: 'direct_allowed' } });
+        }
+        await db.sessionTeamCredentialBinding.create({ data: {
+            sessionId,
+            slotKind: `provider_model:${mode}`,
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
+            resourceId: resource.id,
+            resourceRevision: resource.revision,
+        } });
+        async function grant(accountId: string) {
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
+            await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: mode } });
+            return (status: 'active' | 'suspended') => db.teamMembership.update({ where: { id: membership.id }, data: { status } });
+        }
+        return { grant, resourceId: resource.id };
+    }
+
+    async function inviteEditor(ownerId: string, sessionId: string) {
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: ownerId,
+            accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
+        return editor.id;
+    }
+
+    function beginMutation(sessionId: string, turnId: string = randomUUID()) {
+        return { v: 1, action: 'begin', sessionId, turnId, mutationId: randomUUID(), observedAt: Date.now() } as const;
+    }
+
+    async function placedTeamInput(mode: 'direct' | 'brokered', encryptionMode: 'plain' | 'e2ee') {
+        const { owner, machine, session } = await placedSession();
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode } });
+        const { grant, resourceId } = await bindTeamModel(session.id, mode);
+        const setOwnerStatus = await grant(owner.id);
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const content = encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'sealed-by-the-sender' } as const
+            : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } } as const;
+        const enqueue = async (localId: string, actorUserId = owner.id, reply?: { mode: 'wait' }) => {
+            expect(await enqueuePendingMessage({ ...context, actorUserId, localId, authentication, content, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'send_now' }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true, didWrite: true });
+        };
+        return {
+            owner, session, context, enqueue, grant, resourceId, setOwnerStatus,
+            begin: (turnId?: string) => applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: beginMutation(session.id, turnId) }),
+            claim: () => materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
+            accept: async (localId: string) => {
+                expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+                    decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+                expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId })).toMatchObject({ ok: true, didResolve: true });
+            },
+        };
+    }
+
+    it.each([
+        ['direct', 'plain'], ['direct', 'e2ee'], ['brokered', 'plain'], ['brokered', 'e2ee'],
+    ] as const)('checks a %s Team binding at the first claim of a %s input', async (mode, encryptionMode) => {
+        const f = await placedTeamInput(mode, encryptionMode);
+        await f.enqueue('handed-out');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'handed-out', providerAction: 'send' } });
+
+        await f.enqueue('withdrawn', f.owner.id, { mode: 'wait' });
+        await f.setOwnerStatus('suspended');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'handed-out', providerAction: 'send' } });
+        await f.accept('handed-out');
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: false, pendingStateChanged: true, pendingCount: 0, pendingBlockedCount: 0 });
+        expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
+            ok: true,
+            pending: [expect.objectContaining({ localId: 'withdrawn', deliveryStatus: expect.objectContaining({
+                status: 'blocked', reason: 'team_access_removed',
+                runtimeIssueV1: expect.objectContaining({ code: 'team_access_removed', source: 'team_credential',
+                    failureCause: expect.objectContaining({ providerErrorCode: 'access_removed' }) }),
+            }) })],
+        });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: 'withdrawn' } } }))
+            .toMatchObject({ providerAction: null,
+                replyProgress: { outcome: { kind: 'failed', runtimeIssueV1: { code: 'team_access_removed' } } } });
+
+        expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+
+        await f.setOwnerStatus('active');
+        const sentAgain = await sendPendingDeliveryAsNew({ ...f.context, authentication, localId: 'withdrawn' });
+        expect(sentAgain).toMatchObject({ ok: true, didWrite: true });
+        if (!sentAgain.ok) throw new Error('Expected Send Again to create a new input');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: sentAgain.newLocalId } });
+    });
+
+    it.each(['direct', 'brokered'] as const)('hands out an invited editor’s input on a Machine with the owner’s %s Team access', async mode => {
+        const f = await placedTeamInput(mode, 'plain');
+        const editorId = await inviteEditor(f.owner.id, f.session.id);
+        expect(await applySessionTurnMutation({ actorUserId: editorId, authentication, mutation: beginMutation(f.session.id) }))
+            .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'session_owner_mismatch' });
+        await f.enqueue('invited-editor', editorId);
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'invited-editor' } });
+        await f.accept('invited-editor');
+        const turnId = randomUUID();
+        expect(await f.begin(turnId)).toMatchObject({ ok: true, didApply: true });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+            .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+    });
+
+    it.each(['direct', 'brokered'] as const)('blocks an invited Team member’s input after the Machine publisher loses %s access', async mode => {
+        const f = await placedTeamInput(mode, 'plain');
+        const editorId = await inviteEditor(f.owner.id, f.session.id);
+        await f.grant(editorId);
+        await f.enqueue('invited-member', editorId);
+        await f.setOwnerStatus('suspended');
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: false, pendingStateChanged: true });
+        expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
+            ok: true, pending: [{ localId: 'invited-member', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
+        });
+        expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+    });
+
+    it.each(['direct', 'brokered'] as const)('uses the admitted requester at claim and begin on Home with a %s Team binding', async mode => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true } });
+        const placement = { kind: 'home', homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: session.id } as const;
+        const publisher = { ...placement, publisherGeneration: 4n };
+        const activeAt = new Date();
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: placement,
+            lastActiveAt: activeAt, publisherGeneration: publisher.publisherGeneration, publisherGenerationLastActiveAt: activeAt } });
+        const { grant, resourceId } = await bindTeamModel(session.id, mode);
+        await grant(owner.id);
+        const removedId = await inviteEditor(owner.id, session.id);
+        const allowedId = await inviteEditor(owner.id, session.id);
+        const setRemovedStatus = await grant(removedId);
+        await grant(allowedId);
+        const removedRequester = { accountId: removedId, requestId: 'request-removed', authentication };
+        const allowedRequester = { accountId: allowedId, requestId: 'request-allowed', authentication };
+        const reportPublicationFailure = (error: unknown) => { throw error; };
+        for (const [localId, requester] of [['removed', removedRequester], ['allowed', allowedRequester]] as const) {
+            expect(await enqueueAdmittedHomeCloudInput({ placement, localId, text: localId, requester, reportPublicationFailure }))
+                .toMatchObject({ ok: true, didWrite: true });
+        }
+        await setRemovedStatus('suspended');
+
+        const target = { actorUserId: owner.id, sessionId: session.id, publisherAuthority: publisher };
+        const dispatched: string[] = [];
+        await drainHomeCloudPendingInputs({
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => 'default',
+            modelRef: 'automatic', reportPublicationFailure,
+            dispatchTurn: async ({ turn, localId }) => {
+                dispatched.push(localId);
+                const mutation = beginMutation(session.id);
+                await createHomeCloudTurnPort(publisher, () => turn.requester).enqueueSessionTurnMutation(mutation);
+                expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
+                    .toMatchObject({ usageActorAccountId: allowedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
+                expect(await resolveAcceptedPendingDelivery({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });
+            },
+        });
+        expect(dispatched).toEqual(['allowed']);
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, authentication })).toMatchObject({
+            ok: true, pending: [{ localId: 'removed', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
+        });
+        expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation: beginMutation(session.id) }))
+            .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+    });
 
     it.each(['provider_rejected_before_acceptance', 'provider_unavailable_before_acceptance'] as const)(
         'clears a claimed automatic Continue on %s and keeps a refused typed input',
@@ -177,6 +353,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // One read of the fenced Session row serves admission, rejoin and the drain decision (the other three are the
         // publisher fence, the activation reconcile and the post-update publication read). RED (HEAD e4edd8f0a7d): 7.
         expect(count(materialized.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(5);
+        expect(count(materialized.operations, operation => operation.startsWith('SessionTeamCredentialBinding.'))).toBeLessThanOrEqual(1);
         // The retained row: one read under the lock that also serves domain validation and the reply check, and
         // one custody carry onto the Message. SQLite's fence locks no rows, so it runs no lock-audience census
         // and reads no row before it. RED: 6, then 3 (HEAD 3ba6310f489).

@@ -52,6 +52,10 @@ import {
 } from "@/app/session/pending/selectPendingProviderInvocation";
 import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/app/session/pending/pendingActivationAuthorization";
 import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
+import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { readSessionProviderModelTeamCredentialBindingsInTx, validateExistingSessionTeamCredentialResourceInTx } from '@/app/teams/credentials/sessionBinding';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { isRetainedPendingContextForPublisherInTx, readPendingFollowWakeCoalescingSource } from './retainedPendingContext';
@@ -164,7 +168,8 @@ async function blockPendingClaimInTx(params: {
     sessionId: string;
     row: Readonly<{ localId: string; updatedAt: Date }>;
     targetExecutionRunId: string | null;
-    reason: "session_input_target_unavailable" | "unknown";
+    reason: "session_input_target_unavailable" | "unknown" | "team_access_removed";
+    runtimeIssueV1?: SessionRuntimeIssueV1;
     deliveryState: null | "delivering";
     noopDeliveryState: PendingMaterializationDeliveryState;
 }): Promise<PendingMaterializationPublications> {
@@ -180,12 +185,14 @@ async function blockPendingClaimInTx(params: {
             targetExecutionRunId: params.targetExecutionRunId,
             status: "queued",
             deliveryState: params.deliveryState,
+            ...(params.deliveryState === null ? { providerAction: null } : {}),
         },
         data: {
             status: blocked.status,
             deliveryState: blocked.deliveryState,
             deliveryBlockedReason: blocked.deliveryBlockedReason,
             discardedReason: blocked.discardedReason,
+            ...(params.runtimeIssueV1 ? { deliveryFailure: projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1) } : {}),
         },
     });
     if (updatedRow.count !== 1) {
@@ -201,6 +208,12 @@ async function blockPendingClaimInTx(params: {
         };
     }
 
+    if (params.runtimeIssueV1) {
+        await settleUnacceptedSessionInputReplyInTx(params.tx, params.sessionId, params.row.localId, 'failed', params.runtimeIssueV1);
+        await reconcilePendingActivationAuthorizationForRemovedRequestInTx({
+            tx: params.tx, sessionId: params.sessionId, requestId: params.row.localId,
+        });
+    }
     const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(params.tx, {
         sessionId: params.sessionId,
         targetExecutionRunId: null,
@@ -231,7 +244,7 @@ async function blockPendingClaimInTx(params: {
         localId: params.row.localId,
         targetExecutionRunId: params.targetExecutionRunId,
         reason: params.reason,
-    }, "Pending claim blocked by existing transcript"));
+    }, "Pending claim blocked"));
     return {
         ok: true,
         didMaterialize: false,
@@ -557,6 +570,7 @@ async function materializePendingTargetInTx(
         where: { id: sessionId },
         select: withSessionContentSelect({
             ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+            primaryTeamId: true,
             encryptionMode: true,
             pendingCount: true,
             pendingBlockedCount: true,
@@ -934,6 +948,33 @@ async function materializePendingTargetInTx(
                         deliveryState: null,
                         noopDeliveryState,
                     });
+                }
+
+                // Detached Runs have their own model selection. A Home publisher uses the admitted requester.
+                if (params.targetExecutionRunId === null) {
+                    const bindings = await readSessionProviderModelTeamCredentialBindingsInTx(tx, sessionId);
+                    if (bindings.length === 1) {
+                        const [binding] = bindings;
+                        const credential = await validateExistingSessionTeamCredentialResourceInTx(tx, {
+                            sessionId,
+                            accountId: sessionBefore.accountId,
+                            homeRequesterAccountId: requester?.accountId,
+                            resourceId: binding.resourceId,
+                            deliveryMode: binding.deliveryMode,
+                        }, { id: sessionId, accountId: sessionBefore.accountId, primaryTeamId: sessionBefore.primaryTeamId });
+                        if (!credential.ok && credential.reason === 'access_removed') {
+                            return await blockPendingClaimInTx({
+                                tx, committedFence, sessionId, row: nextPending, targetExecutionRunId: params.targetExecutionRunId,
+                                reason: 'team_access_removed', deliveryState: null, noopDeliveryState,
+                                runtimeIssueV1: {
+                                    v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential',
+                                    code: 'team_access_removed', occurredAt: Date.now(),
+                                    failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
+                                        providerErrorCode: credential.reason, retryable: false },
+                                },
+                            });
+                        }
+                    }
                 }
 
                 const deliveringFields = pendingDeliveryStatusToPersistence({ status: "delivering" });

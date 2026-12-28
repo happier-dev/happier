@@ -3015,6 +3015,14 @@ and an opaque material reference. The existing Team model and Session policies
 apply to the selection.
 These checks add no idle timer or release retry loop.
 
+In 0.3 development, Home checks access to the Session's accepted Team model
+when it first claims a Pending input. For Sessions running on a Machine, it
+checks the Session's owning Account, including when an invited person sent the
+input. For Sessions running on Home, it checks the admitted requester. If
+access was withdrawn, Pending records `team_access_removed` with its runtime
+issue before handing out the input. Reconnecting can still recover an earlier
+handoff. After access returns, a new input can proceed under the current grant.
+
 In 0.3 development, Home's new-Turn credential-binding refusal retains its code
 and reason through socket and HTTP publication. The CLI publication owner exposes
 that refusal as a typed runtime failure cause. If Home refuses Turn publication
