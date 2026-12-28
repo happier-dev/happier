@@ -14,7 +14,7 @@ export function mount(host) {
   const flat = (x, t, n) => Math.sin(x * 0.0052 + t * 0.8 + n * 2) * 11 * k + Math.sin(x * 0.0121 - t * 1.2 + n) * 5 * k;
   const scene = {
     el, canvas, still: 0,
-    layout(w, h, phone) { W = w; H = h; world = phone ? 960 : W; k = phone ? 0.86 : clamp(W / 1440, 0.62, 1.2); base = H * 0.72; },
+    layout(w, h, phone) { W = w; H = h; world = phone ? 960 : W; k = phone ? 0.86 : clamp(W / 1500, 0.62, 1); base = H * 0.68; },
     frame(c, time) {
       now = time; if (!STILL) { if (!started && time > T.auto) started = time; else if (started && time > started + T.cross + T.rest) { started = 0; lap += 1; scene.restart(); time = 0; taken = 0; } }
       const u = STILL ? (started ? 1 : 0) : started ? clamp((time - started) / T.cross) : 0, crest = -260 * k + u * (world + 520 * k), over = started && u >= 1, tall = started && !over ? 96 * k * Math.min(1, u * 8, (1 - u) * 8) : 0;

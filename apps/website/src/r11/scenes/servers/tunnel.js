@@ -4,7 +4,7 @@ import { STILL, TAU, clamp, ease, hash, isDark, press, run, set } from '../scene
 
 const icon = (name) => `<canvas data-dot-icon="${name}" data-size="34" aria-hidden="true"></canvas>`;
 /** Where each room is, across and down, on a wide screen and on a phone. */
-const ROOMS = [['dev-box', 'Your agents work here', 'agent', [0.13, 0.62], [0.26, 0.42]], ['shop-prod', 'Rye &amp; Co.', 'browser', [0.375, 0.5], [0.74, 0.38]], ['db-primary', 'PostgreSQL, port 5432', 'database', [0.625, 0.67], [0.73, 0.57]], ['home-server', 'Your Home and backups', 'homes', [0.87, 0.54], [0.26, 0.67]]];
+const ROOMS = [['dev-box', 'Your agents work here', 'agent', [0.13, 0.6], [0.26, 0.42]], ['shop-prod', 'Rye &amp; Co.', 'browser', [0.375, 0.5], [0.74, 0.38]], ['db-primary', 'PostgreSQL, port 5432', 'database', [0.625, 0.62], [0.73, 0.57]], ['home-server', 'Your Home and backups', 'homes', [0.87, 0.54], [0.26, 0.67]]];
 const PATHS = [[0, 1], [1, 2], [2, 3], [0, 3]], SURFACE = 0.3, EVERY = 5.2;
 const VISITS = [
   { name: 'A stranger', says: 'Nothing answers. No port is open, not even 22 for SSH.' },

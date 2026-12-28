@@ -5,14 +5,17 @@ import { STILL, clamp, ease, set, timeline, typed } from '../scene.js';
 const ASK = 'A Hetzner server for the shop. Small is fine.', T = { drawn: 3, auto: 8.5, rise: 2.4, again: 12 };
 const STEPS = ['Created in your own Hetzner account', 'Happier runs as its own user, without administrator rights', 'Connected to your Home. SSH is no longer used'];
 const SAYS = { plan: ['Nothing exists until you say yes.', 'shop-prod, as Claude drew it'], no: ['Nothing was created, and nothing is billed.', 'Only a drawing'], ready: ['shop-prod is ready.', 'shop-prod runs here'] };
-const BAYS = Array.from({ length: 9 }, (_, i) => `<g class="nw__bay" style="--i:${i}"><rect x="22" y="${26 + i * 40}" width="256" height="30" rx="5"/>${Array.from({ length: 11 }, (_, n) => `<path d="M${40 + n * 13} ${34 + i * 40}v14"/>`).join('')}<circle cx="226" cy="${41 + i * 40}" r="3.5"/><circle cx="242" cy="${41 + i * 40}" r="3.5"/><circle cx="258" cy="${41 + i * 40}" r="3.5"/></g>`).join('');
+const BAYS = Array.from({ length: 6 }, (_, i) => `<g class="nw__bay" style="--i:${i}"><rect x="22" y="${26 + i * 40}" width="256" height="30" rx="5"/>${Array.from({ length: 11 }, (_, n) => `<path d="M${40 + n * 13} ${34 + i * 40}v14"/>`).join('')}<circle cx="226" cy="${41 + i * 40}" r="3.5"/><circle cx="242" cy="${41 + i * 40}" r="3.5"/><circle cx="258" cy="${41 + i * 40}" r="3.5"/></g>`).join('');
 
-export const html = `<div class="nw" data-s="ready"><div class="nw__l"><p class="nw__q">${ASK}</p>
+/** The servers that already stand there, small, on either side. */
+const beside = (side, tall) => `<div class="nw__a nw__a--${side}" aria-hidden="true">${tall.map((h) => `<i style="--h:${h}px"></i>`).join('')}</div>`;
+
+export const html = `<div class="nw" data-s="ready">${beside('l', [74, 52, 92])}${beside('r', [58, 86, 46])}<div class="nw__l"><p class="nw__q">${ASK}</p>
     <p class="nw__w">${mark('claude')}<b>Claude</b><span>wants to create shop-prod</span></p>
     <div class="nw__b"><button type="button" class="go">Create it</button><button type="button">Not this one</button></div>
     <p class="nw__n" aria-live="polite">${SAYS.ready[0]}</p><ol>${STEPS.map((s) => `<li>${s}</li>`).join('')}</ol></div>
   <div class="nw__s"><p class="nw__t"><b>CX32</b><span>4 vCPU, 8 GB of memory</span></p><p class="nw__h"><b>80 GB</b><span>disk</span></p>
-    <div class="nw__v" aria-hidden="true"><svg class="nw__p" viewBox="0 0 300 400"><rect x="1" y="1" width="298" height="399" rx="16"/>${BAYS}</svg><svg class="nw__r" viewBox="0 0 300 400"><rect class="nw__o" x="0" y="0" width="300" height="420" rx="16"/>${BAYS}</svg></div>
+    <div class="nw__v" aria-hidden="true"><svg class="nw__p" viewBox="0 0 300 280"><rect x="1" y="1" width="298" height="279" rx="16"/>${BAYS}</svg><svg class="nw__r" viewBox="0 0 300 280"><rect class="nw__o" x="0" y="0" width="300" height="300" rx="16"/>${BAYS}</svg></div>
     <p class="nw__e"><b>€7.49</b><span>a month, billed by Hetzner</span></p></div>
   <p class="nw__g"><b>Falkenstein, Germany</b><span>${SAYS.ready[1]}</span></p></div>`;
 

@@ -3,11 +3,11 @@
 import { STILL, TAU, bitmap, clamp, ease, hash, ink, isDark, lerp, press, run, set } from '../scene.js';
 
 const PLACES = [
-  { at: 0.1, name: 'home-server', where: 'Under the stairs', state: 'Healthy', text: 'An old computer with Linux on it. It runs your own Home and keeps the backups.', runs: 'Happier Home · Backups' },
-  { at: 0.295, name: 'dev-box', where: 'DigitalOcean', state: 'Three agents at work', text: 'Your agents live here. They keep going when your laptop is closed.', runs: 'Claude Code · Codex · Antigravity' },
-  { at: 0.5, name: 'shop-prod', where: 'Hetzner', state: 'Healthy', text: 'The shop your customers see. Every change here asks you first.', runs: 'Rye & Co. · Worker · Caddy' },
-  { at: 0.7, name: 'db-primary', where: 'Hetzner', state: 'Healthy', text: 'Only the shop can reach it. Backed up every night.', runs: 'PostgreSQL 17 · Backup at 3:00' },
-  { at: 0.895, name: 'shop-staging', where: 'DigitalOcean', state: 'Healthy', text: 'A copy of the shop, for trying things before they are real.', runs: 'Rye & Co. staging · Previews' },
+  { at: 0.1, name: 'home-server', where: 'You had it already', state: 'Healthy', text: 'The old Linux computer under the stairs. It runs your own Home.', runs: 'Happier Home, and the backups of the others' },
+  { at: 0.295, name: 'dev-box', where: 'Set up by Happier', state: 'Three agents at work', text: 'Your agents live here. They keep going when your laptop is closed.', runs: 'DigitalOcean · Claude Code, Codex, Antigravity' },
+  { at: 0.5, name: 'shop-prod', where: 'Set up by Happier', state: 'Healthy', text: 'The shop your customers see. Every change here asks you first.', runs: 'Hetzner · Rye & Co., worker, Caddy' },
+  { at: 0.7, name: 'db-primary', where: 'You had it already', state: 'Healthy', text: 'It ran before Happier came. Only the shop can reach it.', runs: 'Rented at Hetzner · PostgreSQL 17, backup every night at 3:00' },
+  { at: 0.895, name: 'shop-staging', where: 'Set up by Happier', state: 'Healthy', text: 'A copy of the shop, for trying things before they are real.', runs: 'DigitalOcean · Rye & Co. staging, previews' },
 ];
 const HOME = 0, DEV = 1, PROD = 2, DB = 3, STAGING = 4, LAP = 16, T = { bad: 2.6, go: 3.8, there: 6, found: 8.6, auto: 12 };
 /** One night's trouble: who comes, and what the card says when it starts, while the agent looks, when it knows, and after. */
@@ -76,7 +76,7 @@ export function mount(host) {
   const scene = {
     el, canvas, still: 0, threshold: 0.2,
     async layout(w, h, phone) {
-      W = w; H = h; small = phone; world = phone ? 1080 : W; k = phone ? 0.92 : clamp(W / 1330, 0.58, 1.2); base = phone ? 222 : 318; P = COLOURS[isDark() ? 'dark' : 'light']; shown = -1;
+      W = w; H = h; small = phone; world = phone ? 1080 : W; k = phone ? 0.92 : clamp(W / 1700, 0.58, 0.88); base = phone ? 222 : Math.round(12 + 213 * k); el.style.setProperty('--base', `${base}px`); P = COLOURS[isDark() ? 'dark' : 'light']; shown = -1;
       marks = await Promise.all(AGENTS.map((id, i) => bitmap(id, 72, HUES[isDark() ? 'dark' : 'light'][i])));
     },
     frame(c, time) {

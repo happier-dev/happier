@@ -3,49 +3,51 @@
 // and databases work is the story of Deployments; #ship is the one step they share.
 //
 // Crops are in source px (2880-wide lab frames):
-//   setup-review     content column x 752–2408; Changes rows x 1077–2373 from y 1186; preset card x 752–2408, y 336–1164
-//   services-bad     drawer x 1744–2864 from y 244; log box ends 1527
-//   storage-over     content column x 752–2408; "Easy to get back" ends 1668
-//   updates / add-ready / approvals  content column x 972–2604
+//   setup-review     content column x 752–2408; Changes rows x 1077–2373, y 1186–2048; preset card x 752–2408, y 336–1164
+//   create-card      servers/add-createAgent x 1002–2482, y 302–1572 with the card's internal Action id covered (no internal ids in pictures)
 //   monB-b1          the whole window; the Machines list starts at y 1620
-//   d5d-pr           PR detail x 1166–2606, y 230–1195
-//   inv-rolled       findings + rollback card x 1030–2456, y 778–1570
+//   connect-app      databases/connect-app x 882–2000, y 516–1368, with the example shop's names in place of the capture's test names
+//   home-server      settings column x 1315–2474; "API and network" ends y 1130
 //   machines-settings.hero (r4 real, 2880×1800 addressed) Guard pane x 1444–2240, y 1080–1566
-//   database-workbench (2x) tables + billing-db detail x 782–2864, y 78–1650 · home-server (2x) settings window x 238–2642, y 118–1762
+//   #fleet shows single rows of these frames, at the size the app has.
 
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { journeyHTML, mountJourney, journeyShot, SHIP_STOPS } from '../engines/ship-journey.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as address from '../scenes/servers/address.js';
 import * as doors from '../scenes/servers/doors.js';
 import * as fleetScene from '../scenes/servers/fleet.js';
 import * as key from '../scenes/servers/key.js';
+import * as logs from '../scenes/servers/logs.js';
+import * as presets from '../scenes/servers/presets.js';
+import * as restarts from '../scenes/servers/restarts.js';
 import * as rise from '../scenes/servers/rise.js';
 import * as space from '../scenes/servers/space.js';
+import * as stairs from '../scenes/servers/stairs.js';
 import * as tunnel from '../scenes/servers/tunnel.js';
 import * as wave from '../scenes/servers/wave.js';
+import * as ways from '../scenes/servers/ways.js';
 
 const SETUP = { lab: 'servers/setup-review', size: [2880, 3162] };
 const CREATE = { lab: 'servers/add-createAgent', size: [2880, 1880] };
-// The same frame cut to the session around the approval (source x 1030–2470, y 330–1560), with the card's internal Action id
-// covered by the card's own surface colour (owner rule: no internal ids in images).
-const CREATE_IN_SESSION = { lab: 'servers/add-createAgent-card', size: [1440, 1230] };
+const CREATE_CARD = { r11: 'servers/create-card', size: [1480, 1270] };
 const READY = { lab: 'servers/add-ready', size: [2880, 1880] };
 const APPROVALS = { lab: 'servers/approvals-setting', size: [2880, 2006] };
 const STORAGE = { lab: 'servers/storage-over', size: [2880, 2182] };
 const UPDATES = { lab: 'servers/updates-settings', size: [2880, 1880] };
 const SERVICES = { lab: 'servers/services-bad', size: [2880, 2000] };
-const PR = { lab: 'deployments/d5d-pr', size: [2880, 1880] };
 const ROLLED = { lab: 'monitoring/inv-rolled', size: [2880, 1880] };
-const DBW = { r11: 'servers/database-workbench', size: [2880, 1880] };
-const PRESET_READY = { r11: 'machines/preset-ready', size: [1440, 1080] };
+const CONNECT = { r11: 'servers/connect-app', size: [1118, 852] };
 const HOMESRV = { r11: 'servers/home-server', size: [2880, 1880] };
 // Monitoring: summary, what needs you, checks, and every Machine's CPU, memory and disk (content column, 2x frame).
 const FLEET_MON = { lab: 'monitoring/monB-b1', size: [2880, 2276] };
 
 const FEATURE = (slug) => `/features/${slug}`;
 const more = (...links) => `<p class="ed-more">${links.map(([href, text]) => `<a href="${href}">${text} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
+
+/** The words that belong to a scene, quietly under it: what it is on the left, the points on the right. */
+const note = ({ id, title, text, points, marks = [], fact = '' }) => `<article class="nt wrap"${id ? ` id="${id}"` : ''} data-quiet><div><h3>${title}</h3><p>${text}</p>${marks.length ? `<ul class="ed-spot__marks">${marks.map(([m, label]) => `<li><canvas data-mark="${m}" data-size="22" aria-hidden="true"></canvas><span>${label}</span></li>`).join('')}</ul>` : ''}${fact ? `<p class="ed-spot__fact">${fact}</p>` : ''}</div><ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul></article>`;
 
 /* ── The fleet, as a living diagram (r10/explore/diagram engine). Your devices and your agent reach four servers through one
       end-to-end encrypted private path; each server carries its own workload to its right. Board 1000 × 600; the phone board
@@ -101,8 +103,8 @@ const fleet = {
         { link: 'lts', dir: -1, kind: 'ok', at: 3.4, label: 'enrolled', shiftN: 0.2 },
       ],
       states: [{ at: 1.2, actor: 'agent', set: { chip: 'Working' } }, { at: 3.8, actor: 'shop', set: { chip: 'Online', tone: 'ok' } }],
-      shot: { ...READY, crop: '960,140,1660,1140', mcrop: [960, 145, 800, 320], alt: 'vps-1 is ready: added in 1 min 12 s, Happier runs as its own user, and next steps to secure it, watch a service or start a session.' },
-      cap: 'A new server, enrolled, with what to do next.',
+      shot: { ...READY, crop: '936,268,780,186', mcrop: [936, 268, 780, 186], alt: 'What runs there, on vps-1, added in 1 min 12 s: Happier runs as its own user, without administrator access, and starts when vps-1 boots.' },
+      cap: 'A new server, enrolled, with Happier as its own user.',
       ask: {
         title: 'It asks before it bills you',
         say: 'Paid servers always ask: the card shows the size, region, preset and the price your cloud quotes, checked when you review. Nothing exists until you press Create.',
@@ -118,7 +120,7 @@ const fleet = {
           { at: 1.9, actor: 'you', set: { chip: 'Create?', tone: 'need' } }, { at: 3.1, actor: 'you', set: { chip: 'Created', tone: '' } },
           { at: 5.5, actor: 'shop', set: { chip: 'Online', tone: 'ok' } },
         ],
-        shot: { ...CREATE_IN_SESSION, narrow: { ...CREATE, mcrop: [1065, 790, 920, 368], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein.' }, alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, a monthly price, Falkenstein, the Secure web host setup, with Deny and Create.' },
+        shot: { ...CREATE, crop: '1096,944,900,106', mcrop: [1096, 944, 900, 106], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein, Germany.' },
         cap: 'Size, place, setup and price, before anything is billed.',
       } },
     { id: 'apps', label: 'Apps & DBs', icon: 'database', title: 'Apps and databases on your servers',
@@ -137,7 +139,7 @@ const fleet = {
         { at: 2.6, actor: 'db', set: { chip: 'Online', tone: 'ok' } },
         { at: 3.2, actor: 'backup', set: { chip: 'Verified' } },
       ],
-      shot: { ...STORAGE, crop: '740,270,1680,1050', mcrop: [770, 280, 800, 320], alt: 'Storage on shop-prod: 19 GB free of 80; Docker images, volumes, deployments and Happier, with 11.3 GB that can go.' },
+      shot: { ...STORAGE, crop: '760,742,740,212', mcrop: [760, 742, 740, 212], alt: 'Storage on shop-prod: 23 Docker images, and 3 volumes with the Postgres data, the uploads and Uptime Kuma.' },
       cap: 'What each server runs, down to the database volume.',
       ask: {
         say: 'Deploying to Production asks first: you read the image, ports and volumes for each app, then press Deploy.',
@@ -171,7 +173,7 @@ const fleet = {
         { at: 2.4, actor: 'sess', set: { chip: 'Running', tone: 'ok' } },
         { at: 2.8, actor: 'dev', set: { chip: 'No sudo' } },
       ],
-      shot: { ...APPROVALS, crop: '926,333,1722,1271', mcrop: [940, 340, 800, 320], alt: 'Who may run Apply Machine setup: Ask first for Agents, Voice and CLI and MCP, with shop-prod set to Ask first and the vps-1 development server set to Allowed.' },
+      shot: { ...APPROVALS, crop: '980,506,740,216', mcrop: [980, 506, 740, 216], alt: 'Who may use Apply Machine setup: in the app, the Setup review is your approval; Agents, Voice, and CLI and MCP each have a rule of their own.' },
       cap: 'Each Action has a rule, and each server can override it.',
       ask: {
         title: 'Admin power for one operation',
@@ -203,7 +205,7 @@ const fleet = {
         { at: 1.8, actor: 'brokers', set: { chip: '3 services' } },
         { at: 3.0, actor: 'sess', set: { chip: 'Signed in', tone: 'ok' } },
       ],
-      shot: { ...READY, crop: '926,100,1722,738', mcrop: [1040, 360, 800, 320], alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
+      shot: { ...READY, crop: '988,576,740,210', mcrop: [988, 576, 740, 210], alt: 'vps-1, reached through Personal Home: administrator access is asked when something first needs it, and SSH is no longer used.' },
       cap: 'Reached through your Home; SSH is no longer used.' },
     { id: 'updates', label: 'Updates', icon: 'gauge', title: 'Updates and Guard, fleet-wide',
       say: 'A new Happier rolls out to every online server; only its own daemon restarts, so the shop keeps serving. On dev-box, where Guard is on, it frees idle memory and says why.',
@@ -222,7 +224,7 @@ const fleet = {
         { at: 2.6, actor: 'dev', set: { chip: 'Guard freed RAM', chipN: 'Guard', tone: 'ok' } },
         { at: 2.8, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
       ],
-      shot: { ...UPDATES, crop: '918,84,1738,1520', mcrop: [930, 105, 800, 320], alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
+      shot: { ...UPDATES, crop: '980,240,750,102', mcrop: [980, 240, 750, 102], alt: 'Fleet Updates: 2 updates available, 2 machines have a newer Happier.' },
       cap: 'The shop and database keep running during the update.',
       ask: {
         say: 'Fleet updates ask first: you see which servers take the new version and what restarts, then roll it out. If you turned Guard on, it still frees memory under real pressure on its own.',
@@ -266,7 +268,7 @@ const fleet = {
         { at: 5.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
         { at: 5.4, actor: 'agent', set: { chip: '' } },
       ],
-      shot: { ...SERVICES, crop: '1746,246,1116,1329', mcrop: [1760, 410, 800, 320], alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
+      shot: { ...SERVICES, crop: '1750,574,752,134', mcrop: [1750, 574, 752, 134], alt: 'An unhealthy production web container: health failing for 4 minutes, port 8080, 2 restarts today, deployed as #43 by Ana.' },
       cap: 'From the failing check straight to redacted logs.',
       ask: {
         title: 'Rolling back Production waits for you',
@@ -292,7 +294,7 @@ const fleet = {
           { at: 6.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
           { at: 6.4, actor: 'agent', set: { chip: '' } },
         ],
-        shot: { ...ROLLED, crop: '1030,778,1426,792', mcrop: [1040, 1180, 800, 320], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
+        shot: { ...ROLLED, crop: '1046,1296,780,122', mcrop: [1046, 1296, 780, 122], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
         cap: 'The cause, a fix PR, and a rollback you allowed.',
       } },
   ],
@@ -525,8 +527,6 @@ function mountLookAfter(root) {
   });
 }
 
-const svShot = journeyShot;
-
 /* ── #recipe: a fresh VPS → checked recipes → a production-ready server, applied inside Happier ───────────────────── */
 const RECIPES = [
   { id: 'ssh', title: 'SSH hardening', text: 'Keys only, root login off, fail2ban', before: 'Password SSH login allowed', after: 'SSH keys only · fail2ban watching' },
@@ -626,40 +626,6 @@ function mountRecipe(sec) {
   label();
 }
 
-/* ── #ship: Describe → Pick a setup → Build → Preview → Production (your approval) → Live. The stops and the stepper are
-      shared with /features/deployments (engines/ship-journey.js). ─────────────────────────────────────────────────── */
-const shipHTML = journeyHTML('ship', SHIP_STOPS, 'From idea to live app');
-const mountShip = (sec) => mountJourney(sec, SHIP_STOPS, {
-  gate: 'Paused at Production: it waits for your approval.',
-  end: 'Live. Staging and previews ship automatically; Production always waited for you.',
-});
-
-/* ── #server-story: a secure, production-ready server set up from Happier, step by step, each with its real screen ── */
-const SERVER_STOPS = [
-  { id: 'create', icon: 'server', label: 'Create', title: 'Ask for a server, or create one yourself',
-    text: 'Tell an agent what you need, or pick a size and region yourself. Hetzner and DigitalOcean servers show their size, location and monthly price before anything exists. Already have one? Enroll any Linux server over SSH once.',
-    points: ['Hetzner, DigitalOcean or any Linux server over SSH', 'Price and location before you approve', 'Start from a preset, like the last server you set up'],
-    vis: () => svShot({ ...CREATE_IN_SESSION, alt: 'In the session, you ask for a Hetzner server set up like shop-prod-old; Claude reads that setup, prices Hetzner sizes and asks: Claude wants to create shop-prod on Hetzner, a CX32 with 4 vCPU, 8 GB and 80 GB at €7.49 a month in Falkenstein, with the Secure web host setup of 5 recipes; Deny or Create.' }) },
-  { id: 'secure', icon: 'lock', label: 'Secure and install', title: 'Harden it and install what it needs',
-    text: 'Pick checked recipes: SSH hardening, fail2ban, a firewall, automatic security updates and audit logging, then Docker, Caddy, Tailscale or a Cloudflare tunnel. Happier checks the server first and shows every package, file, port and command before anything changes.',
-    points: ['Key sign-in only, root login off', 'A firewall that keeps only the ports you choose open', 'Warns you when a change would break something already running', 'A security grade from A to F, each fix one review away'],
-    vis: () => svShot({ ...SETUP, crop: [755, 344, 1650, 794], alt: 'Apply Secure web host to vps-1: 3 packages, 3 files, firewall 22, 80 and 443, 9 steps as administrator; SSH hardening, Firewall and Docker checked, automatic updates already in place, Caddy left out because nginx holds ports 80 and 443.' }) },
-  { id: 'watch', icon: 'pulse', label: 'Watch', title: 'Watch every server from your phone',
-    text: 'Health checks, services, CPU, memory and disk in one place. An outage becomes one Inbox item, and Guard can stop idle work before a server runs out of memory.',
-    points: ['Health checks with 30 days of history', 'Logs with secrets removed before an agent reads them', 'Guard: opt-in protection under memory pressure'],
-    vis: () => svShot({ ...FLEET_MON, crop: [590, 140, 1800, 900], alt: 'Monitoring: 1 down, 1 slow, 5 passing and 1 machine short on memory; Needs you lists n8n.acme.dev answering 502, a slow staging site and vps-ams at 86% memory.' }) },
-  { id: 'update', icon: 'cube', label: 'Keep updated', title: 'Keep it up to date without surprises',
-    text: 'Each update says what it installs and what restarts before it runs. Hold a package so updates skip it, and update Happier on every machine while your apps keep serving. Happier never restarts a server on its own.',
-    points: ['Security updates shown before they install', 'Hold a package until you release it', 'Update every machine from one screen'],
-    vis: () => svShot({ ...UPDATES, crop: [972, 122, 1634, 1174], alt: 'Updates: 2 updates available; shop-prod and vps-1 can move from Happier CLI 0.3.2 to 0.3.4, each saying what restarts, and offline machines wait until they are back.' }) },
-  { id: 'reuse', icon: 'bookmark', label: 'Reuse', title: 'Save it as a preset for the next one',
-    text: 'Save the whole setup as a preset: the size, the recipes and your apps. Use it for the next server, or share it with your team so members create the same server without ever seeing your cloud keys.',
-    points: ['One preset: creation, recipes and apps', 'Shared with your team, keys stay with you', 'Review what Use, Stop using and Update would change'],
-    vis: () => svShot({ ...PRESET_READY, crop: [482, 70, 840, 990], alt: 'Machine preset Boat · Node 22: its setup (Node 22, pnpm 10 and Playwright browsers), an image kept ready so new machines start in about 20 s instead of 2 min for about $0.11 a month, who can use it, and the two machines made from it.' }) },
-];
-const serverStoryHTML = journeyHTML('story', SERVER_STOPS, 'From a new server to production-ready', 'glacier');
-const mountServerStory = (sec) => mountJourney(sec, SERVER_STOPS, { end: 'A secure, production-ready server, set up and kept up from Happier, with no other tools.' });
-
 export default {
   docs:'https://docs.happier.dev/self-hosting/home-administration',
 
@@ -670,65 +636,20 @@ export default {
   hero: {
     layout: 'center',
     title: 'Agents run your servers.<br>You hold the keys.',
-    lede: 'Create a server, secure it, keep it updated and see what’s wrong, all in one place. Rent one at Hetzner or DigitalOcean, or bring any Linux computer you have.',
+    lede: 'Happier sets one up for you at Hetzner or DigitalOcean: created, secured and ready. Or bring any Linux computer you have. Keep all of them updated and see what’s wrong, in one place.',
     scene: fleetScene.html,
     mount: fleetScene.mount,
   },
 
   sections: [
     {
-      type: 'ecosystem',
-      style: 'wall',
+      type: 'custom',
       id: 'servers-wall',
       title: 'Happier sets up your server.<br>Or bring the ones you have.',
       lede: 'Ask for a server at Hetzner or DigitalOcean, and Happier creates it, secures it and installs what you need. Or connect the servers you have, rented or your own. It works with your clouds, tunnels, apps and databases.',
-      items: [
-        { mark: 'hetzner', label: 'Hetzner' },
-        { mark: 'digitalocean', label: 'DigitalOcean' },
-        { mark: 'linux', label: 'Any Linux VPS' },
-        { mark: 'docker', label: 'Docker' },
-        { mark: 'caddy', label: 'Caddy' },
-        { mark: 'tailscale', label: 'Tailscale' },
-        { mark: 'cloudflare', label: 'Cloudflare Tunnel' },
-        { mark: 'vercel', label: 'Vercel' },
-        { mark: 'postgres', label: 'Postgres' },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'watch-more',
-      label: 'See every server at once',
-      items: [
-        {
-          id: 'watching',
-          wide: true,
-          title: 'See every server at once.',
-          text: 'Every server, app and health check is in one place: what is down, what is slow, and which machine is short on memory. Agents can fix the problem, behind your approval.',
-          points: [
-            '<strong>What needs you comes first</strong>: the site that answers 502, the slow one, the machine that runs out of memory.',
-            '<strong>Every health check</strong>, with its last 30 results, its answer time and its uptime over 30 days.',
-            '<strong>Every machine</strong>, with live CPU, memory and free disk, at home or rented.',
-          ],
-          pic: { ...FLEET_MON, crop: [0, 0, 2880, 1590], mcrop: [590, 140, 1220, 900], alt: 'Monitoring: 1 down, 1 slow, 5 passing, 1 Machine short on memory and 1 offline. Needs you lists n8n.acme.dev answering 502, a slow staging site and vps-ams at 86% memory; below, every check with its last 30 results and uptime.' },
-        },
-        {
-          id: 'services-logs',
-          flip: true,
-          title: 'From a 502 straight to the logs.',
-          text: 'Watch live CPU, RAM, disk, systemd and Docker health, alerts, and active processes in real time. Tokens and secrets are redacted before an agent reads a single log line.',
-          points: [
-            'Monitor live CPU, RAM, disk, systemd units, Docker containers, and active processes',
-            'Receive one deduplicated Inbox item per outage instead of a notification flood',
-            'Hand agents secret-redacted logs where tokens and database URLs are stripped first',
-          ],
-          marks: [{ mark: 'docker', label: 'Docker' }, { mark: 'linux', label: 'systemd' }],
-          fact: '<a href="/features/monitoring">Uptime checks and alerts in Monitoring</a> · <a href="/features/telemetry">OpenTelemetry in Telemetry →</a>',
-          pic: { ...SERVICES, crop: [1746, 246, 1116, 1329], alt: 'An unhealthy production web container: a failing /healthz check, Investigate and Restart, and live logs with ECONNREFUSED and a redacted DATABASE_URL.' },
-          cap: 'Inspect failing health checks, read redacted logs, or let an agent diagnose the outage.',
-          disc: '0.58,0.2,1.05',
-        },
-      ],
+      html: ways.html,
+      mount: ways.mount,
+      bleed: true,
     },
 
     {
@@ -749,7 +670,7 @@ export default {
         {
           id: 'provision',
           flip: false,
-          title: 'Ask in plain English.<br>Read the bill first.',
+          title: 'Ask in plain English. Read the bill first.',
           text: 'Create cloud servers the way you would ask a colleague. Ask for a Hetzner or DigitalOcean box and review the exact size, region, and monthly cloud cost before Create, or enroll any existing Linux VPS over SSH once with no standing root keys.',
           points: [
             'Review exact cloud size, region, preset, and quoted monthly price before approving Create',
@@ -757,7 +678,7 @@ export default {
             'Run agent sessions as the unprivileged happier-agent user with no standing root keys',
           ],
           marks: [{ mark: 'hetzner', label: 'Hetzner' }, { mark: 'digitalocean', label: 'DigitalOcean' }, { mark: 'linux', label: 'Any Linux VPS' }],
-          pic: { ...CREATE_IN_SESSION, alt: 'An agent proposes a Hetzner CX32 in Falkenstein with a monthly price, using the Secure web host preset, running agents as happier-agent without administrator power, and waits for Create.' },
+          pic: { ...CREATE_CARD, crop: [0, 0, 1480, 1270], mcrop: [28, 480, 1424, 790], alt: 'In the session, you ask for a Hetzner server set up like shop-prod-old. Claude reads that setup, prices Hetzner sizes and asks: create shop-prod, a CX32 with 4 vCPU, 8 GB and 80 GB at €7.49 a month in Falkenstein, with the Secure web host preset of 5 recipes, running agents as happier-agent without administrator power; Deny or Create.' },
           cap: 'Review the exact Hetzner size, region, and preset before approving Create.',
           disc: '0.42,0.2,1.05',
         },
@@ -790,7 +711,7 @@ export default {
             'Filter Docker-published ports cleanly under one root-owned firewall table',
           ],
           marks: [{ mark: 'docker', label: 'Docker' }, { mark: 'caddy', label: 'Caddy' }, { mark: 'tailscale', label: 'Tailscale' }],
-          pic: { ...SETUP, crop: [1033, 1142, 1386, 1284], alt: 'Machine Setup changes for vps-1: packages, files, happier joining the docker group while agents stay out, only ports 22, 80 and 443 open from outside, the three-line setup script, administrator access set to Ask each time, no downtime, and Apply 3 recipes.' },
+          pic: { ...SETUP, crop: [1049, 1158, 1352, 918], mcrop: [1049, 1158, 1352, 918], alt: 'Machine Setup changes for vps-1: packages, files, happier joining the docker group while agents stay out, only ports 22, 80 and 443 open from outside, services, and the three-line setup script.' },
           cap: 'Every package, port, and service conflict surfaced before Machine Setup runs.',
           disc: '0.58,0.2,1.05',
         },
@@ -826,6 +747,46 @@ export default {
     },
 
     {
+      type: 'spotlights',
+      id: 'watch-more',
+      label: 'See every server at once',
+      items: [
+        {
+          id: 'watching',
+          wide: true,
+          title: 'See every server at once.',
+          text: 'Every server, app and health check is in one place: what is down, what is slow, and which machine is short on memory. Agents can fix the problem, behind your approval.',
+          points: [
+            '<strong>What needs you comes first</strong>: the site that answers 502, the slow one, the machine that runs out of memory.',
+            '<strong>Every health check</strong>, with its last 30 results, its answer time and its uptime over 30 days.',
+            '<strong>Every machine</strong>, with live CPU, memory and free disk, at home or rented.',
+          ],
+          pic: { ...FLEET_MON, crop: [0, 0, 2880, 1590], mcrop: [590, 140, 1220, 900], alt: 'Monitoring: 1 down, 1 slow, 5 passing, 1 Machine short on memory and 1 offline. Needs you lists n8n.acme.dev answering 502, a slow staging site and vps-ams at 86% memory; below, every check with its last 30 results and uptime.' },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'services-logs',
+      title: 'From a 502 straight to the logs.',
+      lede: 'Watch live CPU, RAM, disk, systemd and Docker health, alerts, and active processes in real time. Tokens and secrets are redacted before an agent reads a single log line.',
+      html: `${logs.html}${note({
+        title: 'One outage, one message',
+        text: 'Inspect failing health checks, read redacted logs, or let an agent diagnose the outage.',
+        points: [
+          'Monitor live CPU, RAM, disk, systemd units, Docker containers, and active processes',
+          'Receive one deduplicated Inbox item per outage instead of a notification flood',
+          'Hand agents secret-redacted logs where tokens and database URLs are stripped first',
+        ],
+        marks: [['docker', 'Docker'], ['linux', 'systemd']],
+        fact: '<a href="/features/monitoring">Uptime checks and alerts in Monitoring</a> · <a href="/features/telemetry">OpenTelemetry in Telemetry →</a>',
+      })}`,
+      mount: logs.mount,
+      bleed: true,
+    },
+
+    {
       type: 'custom',
       id: 'updates',
       title: 'Update them all.<br>Your shop stays open.',
@@ -836,26 +797,23 @@ export default {
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'updates-more',
-      label: 'Updates across your fleet',
-      items: [
-        {
-          id: 'fleet-ops',
-          flip: false,
-          title: 'Know what restarts, before it does.',
-          text: 'Close public SSH and keep your fleet healthy. Reach every server privately through Happier, Tailscale, or Cloudflare Tunnel. Reclaim disk space safely, protect RAM with Guard, and roll out OS and Happier updates with clear restart warnings before anything restarts.',
-          points: [
-            'Close public port 22 and reach servers outbound through Happier, Tailscale, or Cloudflare Tunnel',
-            'Roll out Happier daemon updates while Caddy, containers, and databases keep serving',
-            'Review OS package restart warnings, reclaim disk space safely, and protect RAM with Guard',
-          ],
-          marks: [{ mark: 'tailscale', label: 'Tailscale' }, { mark: 'cloudflare', label: 'Cloudflare Tunnel' }],
-          pic: { ...UPDATES, crop: [918, 84, 1738, 1520], alt: 'Fleet Updates: two online servers ready for Happier CLI 0.3.4, with a notice that the shop and database keep running, and an offline machine waiting until it reconnects.' },
-          cap: 'Roll out OS and Happier updates across your fleet with clear restart visibility.',
-          disc: '0.42,0.2,1.05',
-        },
-      ],
+      title: 'Know what restarts, before it does.',
+      lede: 'Every update says what it takes along. Choose one and see, then install it when it suits you.',
+      html: `${restarts.html}${note({
+        id: 'fleet-ops',
+        title: 'Close public SSH and keep your fleet healthy',
+        text: 'Reach every server privately through Happier, Tailscale, or Cloudflare Tunnel. Reclaim disk space safely, protect RAM with Guard, and roll out OS and Happier updates with clear restart warnings before anything restarts.',
+        points: [
+          'Close public port 22 and reach servers outbound through Happier, Tailscale, or Cloudflare Tunnel',
+          'Roll out Happier daemon updates while Caddy, containers, and databases keep serving',
+          'Review OS package restart warnings, reclaim disk space safely, and protect RAM with Guard',
+        ],
+        marks: [['tailscale', 'Tailscale'], ['cloudflare', 'Cloudflare Tunnel']],
+      })}`,
+      mount: restarts.mount,
+      bleed: true,
     },
 
     {
@@ -872,7 +830,15 @@ export default {
       id: 'private',
       title: 'Closed to the world.<br>Open to each other.',
       lede: 'Your servers talk over private paths, through Happier, Tailscale or Cloudflare Tunnel. No port has to be open, and nobody can find what doesn’t answer.',
-      html: tunnel.html,
+      html: `${tunnel.html}${note({
+        title: 'Connect servers privately with zero public SSH',
+        text: 'After one-time enrollment, Happier connects outbound, so port 22 stays closed and your apps reach databases over private Tailscale or Cloudflare Tunnel paths.',
+        points: [
+          'Use SSH only once during enrollment; Happier connects outbound afterward',
+          'Route traffic privately over Happier, Tailscale, or Cloudflare Tunnel with zero inbound ports',
+          'Keep internal databases reachable only by your apps over private addresses',
+        ],
+      })}`,
       mount: tunnel.mount,
       bleed: true,
     },
@@ -894,8 +860,8 @@ export default {
           ],
           fact: `<a href="${FEATURE('databases')}">Explore the full Database Workbench →</a>`,
           palette: 'lagoon',
-          pic: { ...DBW, crop: [782, 78, 2082, 1572], alt: 'billing-db, PostgreSQL 16.4 on hetzner-fsn1 in Production: last good backup at 03:02, verified, with 14 restore points; apps reach it at postgres:5432 internally and over the private network, it is not published; beside it the Database Workbench lists Overview, Console, Insights and every table.' },
-          cap: 'Manage deployed databases, inspect query performance, and verify backups in one view.',
+          pic: { ...CONNECT, crop: [0, 0, 1118, 852], mcrop: [0, 0, 1118, 852], alt: 'Connect to an app: the app’s Environment gets this database’s address as a variable on its next deploy. Rye & Co. shop and Rye & Co. staging are listed, both on Compose; staging is chosen, with the variable REPORTS_DATABASE_URL.' },
+          cap: 'The app gets the private address on its next deploy.',
           disc: '0.42,0.2,1.05',
         },
       ],
@@ -910,67 +876,13 @@ export default {
     },
 
     {
-      type: 'custom',
-      id: 'space',
-      title: 'Make room.<br>Keep what counts.',
-      lede: 'See what fills each disk and what can go. You review it once. Your data always stays.',
-      html: space.html,
-      mount: space.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'tabs',
-      id: 'ops',
-      title: 'Set it up once.<br>Use it on the next one.',
-      lede: 'Presets, cleanup, deploys and your own Home: one setup for every server, less waste on disk and in memory, and full-stack apps on machines you control.',
+      type: 'spotlights',
+      id: 'home-more',
+      label: 'Your own Happier Home',
       items: [
         {
-          id: 'presets', label: 'Machine Presets', icon: 'cube',
-          title: 'Standardize servers with reusable Machine Presets.',
-          text: 'Bundle Docker, Caddy, firewall, and hardening recipes into one shareable preset so teammates launch approved servers without seeing your cloud tokens.',
-          points: [
-            'Choose from 4 bundled presets (Secure web host, Production web server, Private box, Browser bot) or save any server',
-            'Skip recipes already in place and surface port conflicts before anything runs',
-            'Let teammates provision from approved Team presets without ever seeing your cloud tokens',
-          ],
-          pic: { ...READY, crop: [940, 120, 1700, 1180], alt: 'vps-1 is ready: added over SSH in 1 min 12 s, Happier runs as its own user, and next steps to secure it with the Secure web host preset and its 5 recipes, watch a service, or start a session.' },
-        },
-        {
-          id: 'guard', label: 'Disk & Guard', icon: 'heart',
-          title: 'Reclaim gigabytes and protect RAM with Guard.',
-          text: 'Inspect what fills each disk, run a reviewed cleanup, clean up left-behind processes, and let Guard pause idle background work when a box hits memory pressure.',
-          points: [
-            'See exactly what fills each disk across Docker images, build cache, and protected volumes',
-            'Clean up unused images and left-behind session processes in one reviewed set',
-            'Turn on Guard to pause idle browsers, dev servers, or sessions under sustained OS memory pressure',
-          ],
-          pic: { ...STORAGE, crop: [714, 82, 1732, 1638], alt: 'Storage breakdown on shop-prod showing 19 GB free of 80 GB, protected database volumes, and 11.3 GB of unused Docker images and build cache ready for review.' },
-        },
-        {
-          id: 'deploy', label: 'Deploy & PR previews', icon: 'rocket', palette: 'sand',
-          title: 'Ship apps with PR previews, domains, and secrets.',
-          text: 'Deploy full-stack apps to your own VPS, Vercel, Cloudflare, or Railway with automatic PR preview URLs, custom domains, and encrypted environment secrets.',
-          points: [
-            'Target your own VPS (Docker + Caddy), Vercel, Cloudflare, or Railway from one workflow',
-            'Spin up automatic per-PR preview URLs with isolated databases that clean up on close',
-            'Bind encrypted environment secrets agents never read, with explicit Production deploy gates',
-          ],
-          pic: { ...PR, crop: [1166, 230, 1440, 965], alt: 'Pull request #142: all 5 checks passed, and its preview at pr-142.preview.happier.dev on vps-1 is passing its health check; every push redeploys it, and it is removed when #142 closes.' },
-        },
-        {
-          id: 'network', label: 'Private networking', icon: 'lock',
-          title: 'Connect servers privately with zero public SSH.',
-          text: 'After one-time enrollment, Happier connects outbound, so port 22 stays closed and your apps reach databases over private Tailscale or Cloudflare Tunnel paths.',
-          points: [
-            'Use SSH only once during enrollment; Happier connects outbound afterward',
-            'Route traffic privately over Happier, Tailscale, or Cloudflare Tunnel with zero inbound ports',
-            'Keep internal databases reachable only by your apps over private addresses',
-          ],
-          pic: { ...READY, crop: [940, 120, 1700, 700], alt: 'vps-1 is ready after 1 min 12 s, reached through Personal Home: Happier runs as the unprivileged happier user, agent isolation can be turned on, administrator access is asked when needed, and SSH is no longer used.' },
-        },
-        {
-          id: 'home', label: 'Self-hosted Home', icon: 'homes', palette: 'lagoon',
+          id: 'self-hosted-home',
+          flip: false,
           title: 'Run your own private Happier Home on any server.',
           text: 'Host your own Happier Home and relay on a VPS you control, keeping all team sessions, relays, and service brokers inside your own infrastructure.',
           points: [
@@ -978,18 +890,55 @@ export default {
             'Keep team relays, encrypted Redis connections, and Connected Service brokers inside your own infra',
             'Back up, verify, restore, or relocate your Home directly from your laptop CLI',
           ],
-          pic: { ...HOMESRV, crop: [238, 118, 2404, 1644], alt: 'Personal Home server settings: two changes apply after a restart, a sign-in rate limit fixed by the deployment, trusted proxy headers on, listen port 3005, a 250 MB upload limit, files on local disk, and an encrypted Redis connection.' },
+          pic: { ...HOMESRV, crop: [1284, 160, 1222, 1002], mcrop: [1284, 160, 1222, 1002], alt: 'Personal Home server settings: two changes apply after a restart, a sign-in rate limit fixed by the deployment, trusted proxy headers on, and listen port 3005.' },
         },
       ],
     },
 
     {
       type: 'custom',
+      id: 'space',
+      title: 'Make room.<br>Keep what counts.',
+      lede: 'See what fills each disk and what can go. You review it once. Your data always stays.',
+      html: `${space.html}${note({
+        title: 'Reclaim gigabytes and protect RAM with Guard',
+        text: 'Inspect what fills each disk, run a reviewed cleanup, clean up left-behind processes, and let Guard pause idle background work when a box hits memory pressure.',
+        points: [
+          'See exactly what fills each disk across Docker images, build cache, and protected volumes',
+          'Clean up unused images and left-behind session processes in one reviewed set',
+          'Turn on Guard to pause idle browsers, dev servers, or sessions under sustained OS memory pressure',
+        ],
+      })}`,
+      mount: space.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'ops',
+      title: 'Set it up once.<br>Use it on the next one.',
+      lede: 'A preset is a list of recipes, tried and checked. Take one of ours, change it, or save the server you like best as your own.',
+      html: `${presets.html}${note({
+        title: 'Standardize servers with reusable Machine Presets',
+        text: 'Bundle Docker, Caddy, firewall, and hardening recipes into one shareable preset so teammates launch approved servers without seeing your cloud tokens.',
+        points: [
+          'Choose from 4 bundled presets (Secure web host, Production web server, Private box, Browser bot) or save any server',
+          'Skip recipes already in place and surface port conflicts before anything runs',
+          'Let teammates provision from approved Team presets without ever seeing your cloud tokens',
+        ],
+      })}`,
+      mount: presets.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'server-story',
       title: 'From empty to production-ready.',
-      lede: 'The whole way in five steps: create it, harden it, install what it needs, watch it and keep it updated, without leaving Happier. Every step shows exactly what will change before it does.',
-      html: serverStoryHTML,
-      mount: mountServerStory,
+      lede: 'The whole way in five steps, without leaving Happier. Every step shows exactly what will change before it does.',
+      html: stairs.html,
+      mount: stairs.mount,
+      bleed: true,
     },
 
     {
@@ -997,18 +946,28 @@ export default {
       id: 'ship',
       title: 'Then tell it what to build.',
       lede: 'Describe your app, review the plan and ship with one tap. Deploy to your own VPS, Vercel, Cloudflare or Railway, and review domains, secrets, pull-request previews and the Production step before anything goes live.',
-      html: `${shipHTML}${more(['/features/deployments', 'How apps, previews and rollbacks work in Deployments'])}`,
-      mount: mountShip,
+      html: `${address.html}${note({
+        title: 'Ship apps with PR previews, domains, and secrets',
+        text: 'Deploy full-stack apps to your own VPS, Vercel, Cloudflare, or Railway with automatic PR preview URLs, custom domains, and encrypted environment secrets.',
+        points: [
+          'Target your own VPS (Docker + Caddy), Vercel, Cloudflare, or Railway from one workflow',
+          'Spin up automatic per-PR preview URLs with isolated databases that clean up on close',
+          'Bind encrypted environment secrets agents never read, with explicit Production deploy gates',
+        ],
+      })}${more(['/features/deployments', 'How apps, previews and rollbacks work in Deployments'])}`,
+      mount: address.mount,
+      bleed: true,
     },
 
     {
       type: 'gets',
       id: 'gets',
       title: 'Everything in Servers.',
-      lede: 'Provision, secure and operate your servers. Pick one to jump to how it works.',
+      lede: 'Get a new server or bring yours, then secure and operate them all. Pick one to jump to how it works.',
       items: [
+        { icon: 'cloud', href: '#create', title: 'A new server, set up for you', text: 'Happier creates it at Hetzner or DigitalOcean, secures it and installs what you need. Size, region and the price your cloud quotes come before Create.' },
+        { icon: 'terminal', href: '#provision', title: 'The servers you already have', text: 'Enroll any Linux box over SSH once, rented or your own. What already runs there stays as it is.' },
         { icon: 'server', href: '#fleet', title: 'Multi-server fleet hosting', text: 'Apps, databases, agent sessions and your own Home, each on its own server, over one end-to-end encrypted path.' },
-        { icon: 'cloud', href: '#provision', title: 'Provision on Hetzner or DigitalOcean, or over SSH', text: 'Size, region and the price your cloud quotes come before Create, or enroll any Linux box over SSH once.' },
         { icon: 'review', href: '#recipe', title: 'Checked hardening recipes', text: 'Packages, firewall rules, open ports and every script line, before a command runs.' },
         { icon: 'check', href: '#secure', title: 'A security grade for every server', text: 'A plain grade from A to F built from what Happier checks on the server, with each fix one review away.' },
         { icon: 'cube', href: '#ops', title: 'Reusable Machine Presets', text: 'Bundle recipes into a preset, or save any server as one, and reuse it on the next box.' },
@@ -1019,10 +978,10 @@ export default {
         { icon: 'pulse', href: '#services-logs', title: 'Live health &amp; secret-redacted logs', text: 'One Inbox item per outage, and logs with tokens redacted before an agent reads them.' },
         { icon: 'gauge', href: '#services-logs', title: 'Processes view &amp; cleanup', text: 'See what Happier started, and clean up what ended sessions left behind as one reviewed set.' },
         { icon: 'key', href: '#approval-sim', title: 'Per-machine agent approval rules', text: 'Ask first or Allowed per Action, overridden per server, with administrator access you choose.' },
-        { icon: 'lock', href: '#fleet-ops', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
+        { icon: 'lock', href: '#private', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
         { icon: 'heart', href: '#space', title: 'Disk cleanup &amp; Guard RAM protection', text: 'Reviewed cleanups with a way back, and Guard for idle work under memory pressure.' },
-        { icon: 'rocket', href: '#updates', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
-        { icon: 'homes', href: '#ops', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },
+        { icon: 'rocket', href: '#fleet-ops', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
+        { icon: 'homes', href: '#self-hosted-home', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },
         { icon: 'team', href: '#ops', title: 'Team delegation without sharing cloud keys', text: 'Members create servers from an approved Team preset without seeing your cloud tokens.' },
         { icon: 'terminal', href: '#under-hood', title: 'CLI &amp; Organization Policy', text: 'Enroll, deploy and run any Action from a terminal; set defaults for every managed machine.' },
       ],
@@ -1173,7 +1132,7 @@ export default {
       type: 'faq',
       title: 'Questions about Servers',
       items: [
-        ['Does Happier host my servers?', 'No. Servers live in your own cloud account or on any Linux server you can reach over SSH, and your cloud bills you directly. Creating servers works with Hetzner and DigitalOcean. Your apps keep running even if you uninstall Happier.'],
+        ['Does Happier host my servers?', 'No. Happier sets servers up and looks after them, but they are yours: they live in your own cloud account or on any Linux server you can reach over SSH, and your cloud bills you directly. Creating servers works with Hetzner and DigitalOcean. Your apps keep running even if you uninstall Happier. For agent work that comes and goes, a Home can also provide <a href="/features/machines">cloud computers</a>, without an account at a provider.'],
         ['Can I manage an existing Linux VPS I set up before Happier?', 'Yes. Run <code>happier machine enroll --ssh user@host --role server</code>. Happier detects running services and occupied ports, so nothing already there is overwritten.'],
         ['Does Happier keep root SSH access or store my sudo password?', 'No. Happier uses SSH to install its unprivileged daemon, then connects outbound. Operators can run scoped remote maintenance from the Home or fall back to authorized SSH when needed. Administrator access is None, Ask each time, or Preauthorized. With Ask each time you type the password for one operation, and it is never stored. Agents run as happier-agent, without sudo.'],
         ['Can an AI agent spin up paid servers or restart production services on its own?', 'Paid servers always show the price and wait for you. Machine setup and OS updates ask first by default. Start, Stop and Restart run directly unless you set that Action to Ask first, everywhere or on one server.'],
@@ -1190,8 +1149,8 @@ export default {
 
   close: {
     title: 'Agents do the work.<br>The servers stay yours.',
-    text: 'Hardened and under your control. Join the 0.3 alpha waitlist for early access to Servers, deploys, Machine Presets and Guard, and Discord access in <span style="white-space:nowrap">#0-3-alpha</span>.',
-    gaTitle: 'Connect your first server in two minutes.',
-    gaText: 'Built for infrastructure you own: enroll a box, review the diff, approve from your phone.',
+    text: 'Let Happier set up the next one, or bring the ones you have. Hardened and under your control. Join the 0.3 alpha waitlist for early access to Servers, deploys, Machine Presets and Guard, and Discord access in <span style="white-space:nowrap">#0-3-alpha</span>.',
+    gaTitle: 'Your first server: set up for you, or brought along.',
+    gaText: 'Ask Happier for a new one, or enroll a box you own. Review the diff and approve from your phone.',
   },
 };

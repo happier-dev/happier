@@ -14,7 +14,7 @@ export function mount(host) {
   const scene = {
     el, canvas, still: 0,
     layout(w, h, phone) {
-      W = w; H = h; small = phone; const y = h / 2, r = phone ? 62 : Math.min(118, w * 0.09); s = r / 118; x0 = phone ? 20 : Math.max(48, (w - 1500) / 2); x1 = w - x0;
+      W = w; H = h; small = phone; const y = h / 2, r = phone ? 62 : Math.min(84, w * 0.07); s = r / 118; x0 = phone ? 20 : Math.max(48, (w - 1500) / 2); x1 = w - x0;
       // One outline: a ring, a collar, a shaft, and one tooth for each part of the job. The hole runs the other way round.
       const half = 21 * s, a = Math.asin(half / r), from = x0 + r + Math.cos(a) * r, span = (x1 - from) * 0.62, w1 = span / PARTS.length, c1 = from + 10 * s, c2 = c1 + 24 * s;
       key = new Path2D(); key.arc(x0 + r, y, r, a, TAU - a); [[c1, -half], [c1, -half * 1.7], [c2, -half * 1.7], [c2, -half], [x1, -half], [x1, half]].forEach(([x, dy]) => key.lineTo(x, y + dy));
