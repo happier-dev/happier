@@ -142,6 +142,9 @@ function createTrackingClient(): TrackingClient | null {
         before_send: sendScreenViewsOncePerSessionPersonless,
         customAppProperties: withHappierAppProperties,
     }) : null;
+    // identify(), group() and reset() ask for flags with the distinct id even while opted out, and
+    // the SDK has no option against it (@posthog/core 1.14.1).
+    if (postHog) postHog.reloadFeatureFlags = () => undefined;
     const clientSurface = happierConfig ? resolveClientSurface() : null;
     const nativePlatform = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : undefined;
     const selectedClient = postHog ?? (happierConfig && clientSurface ? createHappierAnalyticsClient({

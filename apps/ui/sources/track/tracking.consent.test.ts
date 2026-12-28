@@ -22,6 +22,11 @@ vi.mock('posthog-react-native', () => ({
     identify(...args: unknown[]) {
       posthog.calls.push(['identify', ...args]);
       posthog.persistedDistinctId = args[0] as string;
+      this.reloadFeatureFlags();
+    }
+    // The SDK posts the distinct id for flags here, also while opted out (@posthog/core 1.14.1).
+    reloadFeatureFlags() {
+      posthog.calls.push(['flags']);
     }
     getDistinctId() {
       return posthog.persistedDistinctId ?? 'generated-anonymous-id';
@@ -32,6 +37,7 @@ vi.mock('posthog-react-native', () => ({
     reset() {
       posthog.calls.push(['reset']);
       posthog.persistedDistinctId = null;
+      this.reloadFeatureFlags();
     }
     async flush() {
       posthog.calls.push(['flush']);
@@ -284,6 +290,18 @@ describe('tracking consent', () => {
     expect(sentEvents().map(([, name]) => name)).toEqual(['app_opened']);
     tracking.optOut();
     expect(sentEvents().map(([, name]) => name)).toEqual(['app_opened']);
+  });
+
+  it('asks for no feature flags when the App changes from a Home that allows analytics to one that refuses', async () => {
+    await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
+    const tracking = await importTracking();
+    tracking.identify('anon-1');
+
+    tracking.reset();
+    tracking.optOut();
+
+    expect(posthog.calls.map(([method]) => method)).toContain('reset');
+    expect(posthog.calls.filter(([method]) => method === 'flags')).toEqual([]);
   });
 
   describe('server_kind', () => {
