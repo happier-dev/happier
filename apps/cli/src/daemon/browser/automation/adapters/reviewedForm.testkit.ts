@@ -16,7 +16,7 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  */
 export async function createReviewedFormPage() {
   type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void; dispatchEvent(event: unknown): boolean;
-    form?: { requestSubmit(): void } | null; tagName: string };
+    form?: { requestSubmit(): void } | null; tagName: string; type?: string };
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen, each at a place of its own.
   const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } };
     document: { body: { innerHTML: string }; activeElement: PageElement | null; elementFromPoint: unknown; querySelectorAll(selector: string): ArrayLike<PageElement> } };
@@ -28,11 +28,17 @@ export async function createReviewedFormPage() {
   page.document.elementFromPoint = elementFromPoint;
   /** What Chromium does with delivered input: a click activates what is under it, Enter in a field sends its form. */
   const deliver = (params: Record<string, unknown> = {}) => {
-    if (params.type === 'mouseReleased') elementFromPoint(Number(params.x))?.click();
+    if (params.type === 'mouseReleased' && params.button === 'left') elementFromPoint(Number(params.x))?.click();
     if (params.type === 'mouseMoved') elementFromPoint(Number(params.x))?.dispatchEvent(new (globalThis as unknown as { Event: new (type: string) => unknown }).Event('mouseenter'));
     if (params.type !== 'keyDown' || params.text !== '\r') return;
     const focused = page.document.activeElement;
-    if (focused?.tagName === 'INPUT') focused.form?.requestSubmit();
+    focused?.dispatchEvent(new (globalThis as unknown as { Event: new (type: string, init: object) => unknown }).Event('keydown', { bubbles: true }));
+    if (focused?.tagName === 'INPUT') {
+      // Enter presses the form's own send button, on screen or not; a form without one is sent as it is.
+      const button = Array.from(page.document.querySelectorAll('button,input')).find(control => control.form === focused.form && control.type === 'submit');
+      if (button) button.click();
+      else focused.form?.requestSubmit();
+    }
     else focused?.click();
   };
   page.Element.prototype.scrollIntoView = () => {};

@@ -695,6 +695,93 @@ describe('reviewed submit on a managed page', () => {
       expect(result).toMatchObject({ status: 'failed', errorCode: 'policy_denied', interactionResult: { kind: 'form', locator: '#send' } });
     });
 
+    const steps = '<form method="post" action="https://mail.example.test/find"><label>Name <input id="name" name="name" value="Nora"></label>'
+      + '<label>City <input id="city" name="city"></label><button type="button" id="step">Next</button></form>';
+    const becomesSend = () => {
+      const button = document.querySelector<HTMLButtonElement>('#step')!;
+      button.type = 'submit';
+      button.textContent = 'Send';
+    };
+    it.each([
+      ['one click', 'tap', { locator: '#step' }, 'click', becomesSend, '#step', 'Send'],
+      ['the first of two clicks', 'tap', { locator: '#step', clickCount: 2 }, 'click', becomesSend, '#step', 'Send'],
+      ['Enter in a field', 'press', { locator: '#city', key: 'Enter' }, 'keydown', becomesSend, '#step', 'Send'],
+      ['a page that sends without a send button', 'tap', { locator: '#step', clickCount: 2 }, 'click',
+        () => { document.querySelector('form')!.requestSubmit(); }, '#name', 'Name'],
+    ] as const)('holds a form that only turns out to be sent during %s', async (_name, kind, payload, event, handler, locator, control) => {
+      const { execute } = await draftPage(() => {});
+      document.body.innerHTML = steps;
+      let sent = 0;
+      let handled = 0;
+      document.querySelector('form')!.addEventListener('submit', submit => { submit.preventDefault(); sent += 1; });
+      document.querySelector(payload.locator)!.addEventListener(event, () => { handled += 1; handler(); });
+      const result = await execute(kind, { ...payload, reviewForm: true });
+      expect(sent).toBe(0);
+      expect(handled).toBe(1);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'policy_denied', interactionResult: { kind: 'form', locator, form: { control } } });
+      const form = result.interactionResult?.kind === 'form' ? result.interactionResult.form : null;
+      await expect(execute('click', { reviewedClick: { locator, form } }, 50)).resolves.toMatchObject({ status: 'succeeded' });
+      expect(sent).toBe(1);
+      // The person's own send is theirs again.
+      document.querySelector('form')!.requestSubmit();
+      expect(sent).toBe(2);
+    });
+
+    it('reviews and sends a form as the page sent it, not with another button of that form', async () => {
+      const { execute } = await draftPage(() => {});
+      document.body.innerHTML = steps.replace('Next</button>', 'Place order</button><button id="coupon" name="act" value="coupon">Apply coupon</button>');
+      const sentWith: unknown[] = [];
+      document.querySelector('form')!.addEventListener('submit', submit => { submit.preventDefault(); sentWith.push(submit.submitter); });
+      document.querySelector('#step')!.addEventListener('click', () => { document.querySelector('form')!.requestSubmit(); });
+      const result = await execute('tap', { locator: '#step', reviewForm: true });
+      expect(sentWith).toEqual([]);
+      expect(result).toMatchObject({ status: 'failed', interactionResult: { kind: 'form', locator: '#name', form: { control: 'Name' } } });
+      const form = result.interactionResult?.kind === 'form' ? result.interactionResult.form : null;
+      await expect(execute('click', { reviewedClick: { locator: '#name', form } }, 50)).resolves.toMatchObject({ status: 'succeeded' });
+      expect(sentWith).toEqual([null]);
+    });
+
+    it.each(['mousePressed', 'mouseReleased'])('lets the page send again after the person stops the step at %s', async phase => {
+      const { page } = await draftPage(() => {});
+      document.body.innerHTML = steps;
+      let sent = 0;
+      document.querySelector('form')!.addEventListener('submit', submit => { submit.preventDefault(); sent += 1; });
+      document.querySelector('#step')!.addEventListener('click', becomesSend);
+      const stop = new AbortController();
+      let inputs = 0;
+      page.beforeReply(method => {
+        if (method === 'Input.dispatchMouseEvent' && (inputs += 1) === (phase === 'mousePressed' ? 2 : 3)) stop.abort();
+        return undefined;
+      });
+      const result = await page.execute({ v: 1, browserSessionId: page.browserSessionId, viewId: page.viewId, automationRequestId: 'stopped',
+        requestedBy: 'agent', navigationGeneration: page.readGeneration(), actionKind: 'tap', payload: { locator: '#step', reviewForm: true } }, stop.signal);
+      expect(result).toMatchObject({ status: 'canceled' });
+      expect(sent).toBe(0);
+      page.beforeReply(undefined);
+      document.querySelector('form')!.requestSubmit();
+      expect(sent).toBe(1);
+    });
+
+    it('sends an approved form even where a step that broke off still holds the page', async () => {
+      const { page, execute } = await draftPage(() => {});
+      document.body.innerHTML = steps;
+      let sent = 0;
+      document.querySelector('form')!.addEventListener('submit', submit => { submit.preventDefault(); sent += 1; });
+      document.querySelector('#step')!.addEventListener('click', becomesSend);
+      const first = await execute('tap', { locator: '#step', reviewForm: true });
+      const form = first.interactionResult?.kind === 'form' ? first.interactionResult.form : null;
+      let pressed = false;
+      page.beforeReply(method => {
+        if (method === 'Input.dispatchKeyEvent') pressed = true;
+        if (pressed && method === 'Page.getFrameTree') throw new Error('The connection ended.');
+        return undefined;
+      });
+      await expect(execute('press', { key: 'Tab', locator: '#city', reviewForm: true })).resolves.toMatchObject({ status: 'failed' });
+      page.beforeReply(undefined);
+      await expect(execute('click', { reviewedClick: { locator: '#step', form } }, 50)).resolves.toMatchObject({ status: 'succeeded' });
+      expect(sent).toBe(1);
+    });
+
     it('sends as before when nobody asked it to stop', async () => {
       const { execute, sent } = await step('tap', { locator: '#more' });
       await expect(execute('tap', { locator: '#send' })).resolves.toMatchObject({ status: 'succeeded' });

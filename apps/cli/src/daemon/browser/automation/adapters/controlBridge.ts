@@ -21,7 +21,7 @@ import { redactSidecarContextUrl } from '../../sidecar/diagnostics/redaction';
 import type { BrowserAutomationAdapterExecuteResult, BrowserAutomationAdapterExecutionContext } from './types';
 import { BrowserInteractionResultV1Schema, BrowserReviewedFormV1Schema, type BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationViewRef } from '../owners';
-import { readReviewedFormExpression, readSentFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
+import { holdSentFormsExpression, readReviewedFormExpression, readSentFormExpression, releaseHeldFormExpression, reviewedClickExpression, reviewedOutcomeExpression } from './reviewedForm';
 import {
   synthesizeLocatorElementExpression,
   synthesizeLocatorElementsExpression,
@@ -636,12 +636,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
   async function inspectSentForm(
     handle: BrowserSidecarCdpPageHandle,
     context: BrowserAutomationAdapterExecutionContext,
-    step: Parameters<typeof readSentFormExpression>[0],
-    locator?: ParsedLocator,
+    expression: string,
   ): Promise<BrowserAutomationCdpPageQueryResult> {
     const contextId = await reviewedWorld(handle, context);
     if (contextId === null) return { ok: false, errorCode: 'view_closed' };
-    const sent = evaluateValue(await evaluate(handle, readSentFormExpression(step, locator), context, contextId));
+    const sent = evaluateValue(await evaluate(handle, expression, context, contextId));
     if (sent === false) return { ok: true, data: {} };
     const snapshot = record(sent);
     const review = BrowserInteractionResultV1Schema.safeParse({ kind: 'form', form: snapshot?.form, locator: snapshot?.locator });
@@ -702,12 +701,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
             if (query.payload.reviewForm === 'press') {
               const text = pressText(typeof query.payload.key === 'string' ? query.payload.key : '', mask);
-              if (text === '\r' || text === ' ') return inspectSentForm(handle, query, text === '\r' ? 'Enter' : 'Space', selector ?? undefined);
+              if (text === '\r' || text === ' ') return inspectSentForm(handle, query, readSentFormExpression(text === '\r' ? 'Enter' : 'Space', selector ?? undefined));
             } else if (query.payload.button !== 'right' && query.payload.button !== 'middle') {
               const coordinates = query.payload.x !== undefined || query.payload.y !== undefined;
               const point = coordinates ? readPoint(query.payload) : null;
-              if (point) return inspectSentForm(handle, query, point);
-              if (!coordinates && selector) return inspectSentForm(handle, query, 'tap', selector);
+              if (point) return inspectSentForm(handle, query, readSentFormExpression(point));
+              if (!coordinates && selector) return inspectSentForm(handle, query, readSentFormExpression('tap', selector));
             }
             return { ok: true, data: {} };
           }
@@ -865,15 +864,30 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return readPoint(value);
     };
 
+    const reviewsForms = command.payload.reviewForm === true;
+    const asStop = (review: BrowserAutomationCdpPageQueryResult): BrowserAutomationCdpInputResult | null =>
+      !review.ok ? review : review.interactionResult ? { ...review, ok: false, errorCode: 'policy_denied' } : null;
+
     /**
      * With `payload.reviewForm`, a tap or key that would send a form is not delivered: its form comes back for the
-     * person's review, and `reviewedClick` sends it. Null when the step sends none.
+     * person's review, and `reviewedClick` sends it. Null when the step sends none. A form that only turns out to be
+     * sent during the press is held in the page and comes back the same way.
      */
     const stopBeforeSending = async (step: Readonly<{ x: number; y: number }> | 'Enter' | 'Space'): Promise<BrowserAutomationCdpInputResult | null> => {
-      if (command.payload.reviewForm !== true) return null;
-      const review = await inspectSentForm(handle, { ...effectScope, signal: command.signal }, step);
-      if (!review.ok) return review;
-      return review.interactionResult ? { ...review, ok: false, errorCode: 'policy_denied' } : null;
+      return reviewsForms ? asStop(await inspectSentForm(handle, { ...effectScope, signal: command.signal }, readSentFormExpression(step))) : null;
+    };
+    /** Ends the hold in every case, also after an abort. `undefined` when the page couldn't be asked. */
+    const releaseHeldForm = async (): Promise<BrowserAutomationCdpInputResult | null | undefined> => {
+      const release = async () => {
+        const review = asStop(await inspectSentForm(handle, custody, releaseHeldFormExpression()));
+        return review && !review.ok && review.errorCode === 'view_closed' ? null : review;
+      };
+      try {
+        // The step may open another document between the two halves of the first look. The hold is gone with the old one.
+        return await release().catch(release);
+      } catch {
+        return contextCapture.resolvePageHandle(command) ? undefined : null;
+      }
     };
 
     // Arrow const (not a hoisted `function` declaration) so the narrowed non-null `handle` const is
@@ -928,6 +942,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
     };
 
     const executeInput = async (): Promise<BrowserAutomationCdpInputResult> => { try {
+      if (reviewsForms) {
+        const contextId = await reviewedWorld(handle, { ...effectScope, signal: command.signal });
+        if (contextId === null) return { ok: false, errorCode: 'view_closed' };
+        if (evaluateValue(await read(holdSentFormsExpression(), false, contextId)) !== true) return { ok: false, errorCode: 'runtime_unavailable' };
+      }
       switch (command.actionKind) {
         case 'click':
           return await ('reviewedClick' in command.payload ? clickReviewedSubmit() : clickAtSelector());
@@ -1088,6 +1107,12 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         try { await dispatchPageCommand(handle, 'Input.dispatchKeyEvent', { ...heldInput.key, type: 'keyUp' }, custody); }
         catch { cleanupFailed = true; }
       }
+    }
+    if (reviewsForms) {
+      // After the held input is let go: that release can still send a form.
+      const held = await releaseHeldForm();
+      if (held === undefined) cleanupFailed = true;
+      else if (held) result = held;
     }
     if (command.signal?.aborted && result.interactionResult?.kind !== 'submission') {
       return { ok: false, errorCode: 'user_canceled', interruptionCompletion: uncertainEffect || cleanupFailed ? 'uncertain' : 'stopped' };
