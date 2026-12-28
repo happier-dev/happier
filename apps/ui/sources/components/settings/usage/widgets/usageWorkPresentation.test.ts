@@ -385,6 +385,31 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(outcome.sessions.reduce((sum, row) => sum + known(row.amount), 0)).toBe(outcome.amount);
     expect(outcome).toMatchObject({ providers: [{ providerId: 'provider.openrouter', machineId: 'machine' }] });
   });
+  it('shows each Project its share of a shared pull request and counts the combined outcome once', () => {
+    const first = { ...contribution('first', 's1', 't1', 'checkout-a'),
+      machineId: 'machine-a', providerId: 'provider.anthropic', providerConnectionId: 'connection-a' };
+    const second = { ...contribution('second', 's2', 't2', 'p2'),
+      agentId: 'codex', machineId: 'machine-b', providerId: 'provider.openrouter', providerConnectionId: 'connection-b',
+      cost: { reportedUsd: 0, estimatedUsd: 7, currency: 'USD', costSource: 'pricing_estimate' as const } };
+    const work = allocate({
+      contributions: [first, { ...first, id: 'another-call', cost: { ...first.cost, reportedUsd: 2 } }, second],
+      evidence: [evidence('s1', 't1', 23), { ...evidence('s2', 't2', 23), commitSha: 'c'.repeat(40) }],
+    });
+    const summary = summarize(work, { metric: 'cost', costBasis: 'auto' }, new Set(['p1', 'p2']),
+      key => key === 'checkout-a' ? 'p1' : key);
+    const claudeProvider = { providerId: 'provider.anthropic', machineId: 'machine-a' };
+    const codexProvider = { providerId: 'provider.openrouter', machineId: 'machine-b' };
+    const outcomeIdentity = { key: summary.outcomes[0]?.key, outcome: { pullRequest: { number: 23 } } };
+    expect(summary.outcomes).toMatchObject([{ ...outcomeIdentity, amount: 12, moneyBasis: { kind: 'mixed', currency: 'USD' },
+      projectKeys: ['p1', 'p2'], sessionIds: ['s1', 's2'], sessions: [{ sessionId: 's2', amount: 7 }, { sessionId: 's1', amount: 5 }],
+      agentIds: ['claude', 'codex'], providers: [claudeProvider, codexProvider] }]);
+    expect(summary.projects).toMatchObject([
+      { projectKey: 'p2', allocated: 7, outcomes: [{ ...outcomeIdentity, amount: 7, moneyBasis: { kind: 'estimated', currency: 'USD' },
+        projectKeys: ['p2'], sessionIds: ['s2'], sessions: [{ sessionId: 's2', amount: 7 }], agentIds: ['codex'], providers: [codexProvider] }] },
+      { projectKey: 'p1', allocated: 5, outcomes: [{ ...outcomeIdentity, amount: 5, moneyBasis: { kind: 'reported', currency: 'USD' },
+        projectKeys: ['p1'], sessionIds: ['s1'], sessions: [{ sessionId: 's1', amount: 5 }], agentIds: ['claude'], providers: [claudeProvider] }] },
+    ]);
+  });
   it('reads one Session as its turns in witnessed order, each with its own exact amount and evidence', () => {
     const at = (row: UsageWorkContribution, observedAtMs: number) => ({ ...row, observedAtMs });
     const work = allocate({

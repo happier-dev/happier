@@ -503,6 +503,27 @@ export function projectUsageSessionValuePlots(rows: readonly UsageWorkSessionRow
     });
 }
 
+type OutcomeGroup = Marks & { outcome: UsageWorkOutcome; amount: AmountAccumulator; parts: Map<string, AmountAccumulator>;
+  projects: Set<string | null> };
+function finishOutcomeRows(rows: ReadonlyMap<string, OutcomeGroup>, basis: UsageWorkAmount): UsageWorkOutcomeRow[] {
+  return [...rows.entries()]
+    .map(([key, row]): UsageWorkOutcomeRow => {
+      finishAmounts([row.amount, ...row.parts.values()], basis);
+      return {
+        key,
+        outcome: row.outcome,
+        amount: row.amount.amount,
+        moneyBasis: row.amount.moneyBasis,
+        tokensFromParts: row.amount.tokensFromParts,
+        sessionIds: sorted(row.parts.keys()),
+        sessions: sessionParts(row.parts),
+        ...identities(row),
+        projectKeys: [...row.projects],
+      };
+    })
+    .sort(byAmount);
+}
+
 type BranchGroup = Marks & { branch: UsageWorkBranch; amount: AmountAccumulator; parts: Map<string, AmountAccumulator>;
   projects: Set<string | null>; commits: Set<string>; evidence: RepositoryCheckpointCommitEvidence[];
   linkedPullRequests: Map<string, ScmPullRequestSummary> };
@@ -584,16 +605,7 @@ export function summarizeUsageWork(
   const allocated = newAmount();
   const unallocated = newAmount();
   let missingMoneyCount = 0;
-  const outcomeRows = new Map<
-    string,
-    {
-      outcome: UsageWorkOutcome;
-      amount: AmountAccumulator;
-      parts: Map<string, AmountAccumulator>;
-      marks: Marks;
-      projects: Set<string | null>;
-    }
-  >();
+  const outcomeRows = new Map<string, OutcomeGroup>();
   const projectRows = new Map<
     string | null,
     {
@@ -604,7 +616,7 @@ export function summarizeUsageWork(
       machines: Set<string>;
       agents: Set<string>;
       providers: Map<string, UsageWorkProvider>;
-      outcomes: Set<string>;
+      outcomes: Map<string, OutcomeGroup>;
       parts: Map<string, AmountAccumulator>;
       projectKeys: Set<string | null>;
     }
@@ -663,7 +675,7 @@ export function summarizeUsageWork(
       machines: new Set(),
       agents: new Set(),
       providers: new Map(),
-      outcomes: new Set(),
+      outcomes: new Map(),
       parts: new Map(),
       projectKeys: new Set<string | null>(),
     };
@@ -705,39 +717,23 @@ export function summarizeUsageWork(
     }
     accumulate(allocated, row, basis, hasReportedTotalScope, admittedSelection);
     accumulate(project.allocated, row, basis, hasReportedTotalScope, admittedSelection);
-    project.outcomes.add(row.outcome.key);
-    const outcome = outcomeRows.get(row.outcome.key) ?? {
-      outcome: row.outcome,
-      amount: newAmount(),
-      parts: new Map(),
-      marks: newMarks(),
-      projects: new Set(),
-    };
-    accumulate(outcome.amount, row, basis, hasReportedTotalScope, admittedSelection);
-    addPart(outcome.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
-    witness(outcome.marks, contribution);
-    outcome.projects.add(anchor(contribution.projectKey));
-    outcomeRows.set(row.outcome.key, outcome);
+    const projectAnchor = anchor(contribution.projectKey);
+    const outcomeKey = row.outcome.key;
+    for (const rows of [outcomeRows, project.outcomes]) {
+      const outcome = rows.get(outcomeKey) ?? {
+        ...newMarks(), outcome: row.outcome, amount: newAmount(), parts: new Map(), projects: new Set(),
+      };
+      accumulate(outcome.amount, row, basis, hasReportedTotalScope, admittedSelection);
+      addPart(outcome.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
+      witness(outcome, contribution);
+      outcome.projects.add(projectAnchor);
+      rows.set(outcomeKey, outcome);
+    }
   }
   finishAmounts([total, allocated, unallocated, ...Object.values(unallocatedAmounts), ...agentAmounts.values()], basis);
   for (const row of flowRows.values()) finishAmounts([row.amount], basis);
-  for (const row of outcomeRows.values()) finishAmounts([row.amount, ...row.parts.values()], basis);
   for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values()], basis);
   for (const row of sessionRows.values()) finishAmounts([row.amount], basis);
-  const outcomes = [...outcomeRows.entries()]
-    .map(([key, row]): UsageWorkOutcomeRow => ({
-      key,
-      outcome: row.outcome,
-      amount: row.amount.amount,
-      moneyBasis: row.amount.moneyBasis,
-      tokensFromParts: row.amount.tokensFromParts,
-      sessionIds: sorted(row.parts.keys()),
-      sessions: sessionParts(row.parts),
-      ...identities(row.marks),
-      projectKeys: [...row.projects],
-    }))
-    .sort(byAmount);
-  const outcomeByKey = new Map(outcomes.map((row) => [row.key, row]));
   // Partition once: each Project consumes its own branches, never the whole contribution inventory.
   const branchesByProject = new Map<string | null, UsageWorkProjection['branchAllocations'][number][]>();
   for (const allocation of work.branchAllocations) {
@@ -762,9 +758,7 @@ export function summarizeUsageWork(
       machineIds: sorted(row.machines),
       agentIds: sorted(row.agents),
       providers: [...row.providers.values()].sort((a, b) => a.providerId.localeCompare(b.providerId)),
-      outcomes: [...row.outcomes]
-        .flatMap((key) => outcomeByKey.get(key) ?? [])
-        .sort(byAmount),
+      outcomes: finishOutcomeRows(row.outcomes, basis),
       sessions: sessionParts(row.parts),
       branches: groupBranches(branchesByProject.get(projectKey) ?? [], basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
     }))
@@ -795,7 +789,7 @@ export function summarizeUsageWork(
       ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.moneyBasis, uncertain_writers: unallocatedAmounts.uncertain_writers.moneyBasis },
     unallocatedByReason: { missing_turn: unallocatedAmounts.missing_turn.amount, missing_evidence: unallocatedAmounts.missing_evidence.amount,
       ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.amount, uncertain_writers: unallocatedAmounts.uncertain_writers.amount },
-    outcomes,
+    outcomes: finishOutcomeRows(outcomeRows, basis),
     branches: groupBranches(work.branchAllocations, basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
     projects,
     sessions,
