@@ -7,7 +7,7 @@
  */
 import type { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { designPartName } from '../../artifacts/designLayerNames.js';
+import { designMixComponentKey, designPartName } from '../../artifacts/designLayerNames.js';
 import { say } from '../designText.js';
 
 export type DesignLevelOption = Readonly<{
@@ -211,7 +211,7 @@ export function designMixPart(
   const frame = work.frames[frameId];
   const layer = frame?.layerTree.nodes[layerId];
   const name = frame ? designPartName(frame, layerId) : say('plugins.design.ui.layer', 'Layer');
-  const componentKey = mixComponentKey(layer);
+  const componentKey = designMixComponentKey(layer);
   return {
     variantIndex,
     frameId,
@@ -271,10 +271,6 @@ export function designMixPartKey(part: DesignMixPart) {
     return JSON.stringify([part.source && mixWorkKey(part.source), part.frameId, part.layerId]);
 }
 
-function mixComponentKey(layer: DesignWorkV1['frames'][string]['layerTree']['nodes'][string] | undefined) {
-    return layer?.kind === 'element' ? layer.attributes['data-component'] ?? layer.attributes['data-name'] : undefined;
-}
-
 /** Targeted Mix uses the most-picked exact variant as the destination, with selection order breaking ties. */
 export function designMixApplyInput(
     work: DesignWorkV1, pinned: DesignMixPinned, parts: readonly DesignMixPart[], prompt: string,
@@ -302,14 +298,14 @@ export function designMixApplyInput(
     if (!frame || frame.frameRevision !== destination.frameRevision) return null;
     const byKey = new Map<string, string>();
     for (const [id, layer] of Object.entries(frame.layerTree.nodes)) {
-        const key = mixComponentKey(layer);
+        const key = designMixComponentKey(layer);
         if (key && !byKey.has(key)) byKey.set(key, id);
     }
     let appended = frame.layerTree.roots.length;
     const variants = sources.map(({ source, parts: picked }) => ({
         ...source,
         selections: picked.map((part): MixSelection => {
-            const key = part.componentKey ?? (part.source ? undefined : mixComponentKey(work.frames[part.frameId]?.layerTree.nodes[part.layerId]));
+            const key = part.componentKey ?? (part.source ? undefined : designMixComponentKey(work.frames[part.frameId]?.layerTree.nodes[part.layerId]));
             const match = key ? byKey.get(key) : undefined;
             const target = match ? { kind: 'replace' as const, nodeId: match }
                 : { kind: 'insert' as const, parentId: null, index: appended++ };

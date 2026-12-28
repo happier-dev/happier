@@ -12,7 +12,7 @@ import { PluginSessionInputIdempotencyKeyV1Schema } from '@happier-dev/plugin-sd
 
 import { designId } from '../artifacts/designMarkup.js';
 import { buildDesignHandoffBundle } from '../artifacts/designExport.js';
-import { designPartName } from '../artifacts/designLayerNames.js';
+import { designMixComponentKey, designPartName } from '../artifacts/designLayerNames.js';
 import { collectDesignLayerSubtree, copyDesignLayerParameters, editDesignWorkLayers, remapDesignLayerCopy, DesignFrameV1Schema, type DesignLayerEditV1, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, DesignPanelKeepSchema, DesignPinnedFrameSchema as pinnedFrame } from '../artifacts/designExplore.js';
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
@@ -172,7 +172,6 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
     const frame = destination.frame;
     const tree = frame.layerTree;
     const operations: Extract<DesignLayerEditV1, { op: 'insert_layers' | 'delete' }>[] = [];
-    const mappings: { source: PinnedFrame; nodeId: string; insertedNodeId: string }[] = [];
 
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
     const parents = new Map(tree.roots.map(id => [id, null as string | null]));
@@ -187,50 +186,83 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
     const stem = computeCanonicalDomainSeparatedDigest('design.mix.layers.v1', [
         JSON.stringify(input.destination), JSON.stringify(input.variants.map(({ instruction: _instruction, ...variant }) => variant)),
     ]);
-    for (const [index, variant] of input.variants.entries()) {
-        const source = sources[index]!;
-        for (const { nodeId, target } of variant.selections) {
-            const { ref, revision, frameId, frameRevision } = variant;
+    const selections = input.variants.flatMap(({ ref, revision, frameId, frameRevision, selections }, index) =>
+        selections.map(({ nodeId, target }) => {
             const sourcePin = { ref, revision, frameId, frameRevision };
-            const part = { source: sourcePin, nodeId };
-            if (source.frame.stylesheet && source.frame.stylesheet !== frame.stylesheet) {
-                refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
+            const replacement: string | undefined = target.kind === 'replace' ? target.nodeId : undefined;
+            return { part: { source: sourcePin, nodeId }, source: sources[index]!, target, replacement };
+        })).map((selection, index) => ({ ...selection, index }));
+    const mappings: { source: PinnedFrame; nodeId: string; insertedNodeId: string }[] = [];
+    while (selections.length) {
+        // Defer a pick only when another pick will replace an ancestor of its current target.
+        const replacing = new Set(selections.map(selection => selection.replacement));
+        const firstReady = selections.findIndex(({ target, replacement }) => {
+            let parent = target.kind === 'insert' ? target.parentId : replacement === undefined ? undefined : parents.get(replacement);
+            for (; parent != null; parent = parents.get(parent)) {
+                if (replacing.has(parent)) return false;
             }
-            const subtree = collectDesignLayerSubtree(source.frame.layerTree, nodeId);
-            // Asset ids are local to the opened Work package. A matching id in a
-            // different Work cannot establish custody of the same bytes.
-            if (source.work !== destination.work
-                && Object.values(subtree.nodes).some(layer => layer.kind === 'element' && layer.assetId !== undefined)) {
-                refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
-            }
-            const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, index => `mix-${stem}-${mappings.length}-${index}`);
-            const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies);
-            if (source.work !== destination.work && copiedParameters.some(parameter =>
-                parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
-                refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
-            }
-            let parentId: string | null;
-            let position: number;
-            if (target.kind === 'replace') {
-                const parent = parents.get(target.nodeId);
-                if (parent === undefined) refuse('design_invalid_edit', 'The layer to replace is missing.');
-                parentId = parent;
-                position = childLists.get(parentId)!.indexOf(target.nodeId);
-                if (position < 0) refuse('design_invalid_edit', 'The layer to replace is no longer at this position.');
-                operations.push({ op: 'delete', nodeId: target.nodeId });
-            } else {
-                parentId = target.parentId;
-                position = target.index;
-            }
-            const siblings = childLists.get(parentId);
-            if (!siblings || position > siblings.length) {
-                refuse('design_invalid_edit', 'The insertion position is outside the destination parent.');
-            }
-            const insertedNodeId = copied.roots[0]!;
-            siblings.splice(position, target.kind === 'replace' ? 1 : 0, insertedNodeId);
-            operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
-            mappings.push({ ...part, insertedNodeId });
+            return true;
+        });
+        const { part, source, target, replacement, index } = selections.splice(firstReady, 1)[0]!;
+        if (source.frame.stylesheet && source.frame.stylesheet !== frame.stylesheet) {
+            refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
         }
+        const subtree = collectDesignLayerSubtree(source.frame.layerTree, part.nodeId);
+        // Asset ids are local to the opened Work package. A matching id in a
+        // different Work cannot establish custody of the same bytes.
+        if (source.work !== destination.work
+            && Object.values(subtree.nodes).some(layer => layer.kind === 'element' && layer.assetId !== undefined)) {
+            refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
+        }
+        const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`);
+        const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies);
+        if (source.work !== destination.work && copiedParameters.some(parameter =>
+            parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
+            refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
+        }
+        const insertedNodeId = copied.roots[0]!;
+        let parentId: string | null;
+        let position: number;
+        if (target.kind === 'replace') {
+            if (replacement === undefined) refuse('design_invalid_edit', 'The selected layer is missing.', part);
+            const parent = parents.get(replacement);
+            if (parent === undefined) refuse('design_invalid_edit', 'The layer to replace is missing.', part);
+            parentId = parent;
+            position = childLists.get(parentId)!.indexOf(replacement);
+            if (position < 0) refuse('design_invalid_edit', 'The layer to replace is no longer at this position.', part);
+            const removed = new Set([replacement]);
+            for (const id of removed) {
+                for (const child of childLists.get(id) ?? []) removed.add(child);
+                childLists.delete(id);
+                parents.delete(id);
+            }
+            for (const pending of selections) {
+                if (pending.replacement === undefined || pending.replacement === replacement || !removed.has(pending.replacement)) continue;
+                const original = pending.target.kind === 'replace' ? tree.nodes[pending.target.nodeId] : undefined;
+                const key = designMixComponentKey(original);
+                const matches = key ? Object.keys(copied.nodes).filter(id =>
+                    id !== insertedNodeId && designMixComponentKey(copied.nodes[id]) === key) : [];
+                pending.replacement = matches.length === 1 ? matches[0] : undefined;
+            }
+            operations.push({ op: 'delete', nodeId: replacement });
+        } else {
+            parentId = target.parentId;
+            position = target.index;
+        }
+        const siblings = childLists.get(parentId);
+        if (!siblings || position > siblings.length) {
+            refuse('design_invalid_edit', 'The insertion position is outside the destination parent.', part);
+        }
+        siblings.splice(position, target.kind === 'replace' ? 1 : 0, insertedNodeId);
+        parents.set(insertedNodeId, parentId);
+        for (const [id, layer] of Object.entries(copied.nodes)) {
+            if (layer.kind === 'element') {
+                childLists.set(id, [...layer.children]);
+                for (const child of layer.children) parents.set(child, id);
+            }
+        }
+        operations.push({ op: 'insert_layers', parentId, index: position, layerTree: copied, ...(copiedParameters.length ? { copiedParameters } : {}) });
+        mappings[index] = { ...part, insertedNodeId };
     }
     const next = editDesignWorkLayers(destination.work, frame.frameId, operations, input.destination.revision.bodyVersion + 1).work;
     return { work: next, frame: next.frames[frame.frameId]!, operations, mappings };

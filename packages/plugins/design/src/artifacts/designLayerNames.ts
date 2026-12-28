@@ -60,6 +60,10 @@ export function designLayerName(frame: DesignFrameV1, layerId: string): string {
   return designElementName(layer, designElementText(frame, layer));
 }
 
+export function designMixComponentKey(layer: DesignLayerV1 | undefined): string | undefined {
+  return layer?.kind === 'element' ? layer.attributes['data-component'] ?? layer.attributes['data-name'] : undefined;
+}
+
 export function designPartName(frame: DesignFrameV1, layerId: string): string {
   const layer = frame.layerTree.nodes[layerId];
   return (layer?.kind === 'element' ? layer.attributes['data-component'] : undefined)

@@ -2480,6 +2480,82 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(native.sends).toHaveLength(0);
     });
 
+    it.each([
+        { order: [2, 3], scenario: 'inner first' },
+        { order: [3, 2], scenario: 'outer first' },
+        { order: [2, 3], scenario: 'independent' },
+        { order: [2, 3], scenario: 'missing inner first' },
+        { order: [3, 2], scenario: 'missing outer first' },
+    ])('previews and applies the exact picked parts with $scenario', async ({ order, scenario }) => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const missing = scenario.startsWith('missing');
+        const independent = scenario === 'independent';
+        const title = '<header data-component="title">Replacement headline</header>';
+        const hero = '<main data-component="hero"><p>Replacement hero</p>'
+            + (missing || independent ? '' : '<header data-component="title">Draft headline</header>') + '</main>';
+        const original = work('Default');
+        original.frames[frameId]!.layerTree = importDesignHtml('<footer>Anchor</footer>'
+            + (independent ? '<header data-component="title">Original headline</header>' : '')
+            + '<main data-component="hero">'
+            + (independent ? '' : '<header data-component="title">Original headline</header>') + '</main>');
+        native.rows.set('destination', original);
+        native.titles.set('destination', 'Pricing');
+        for (const [id, markup] of [['first', title], ['second', hero]] as const) {
+            const source = work('Default');
+            source.frames[frameId]!.layerTree = importDesignHtml(markup);
+            native.rows.set(id, source);
+        }
+        const variants = ['destination', 'first', 'second'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        let receipt: unknown;
+        const page = await mountJourney(runId, {
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixApply) {
+                    receipt = await native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                    return receipt;
+                }
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        });
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        for (const index of order) {
+            await act(async () => findVariantTab(page.element, index)!.click());
+            await page.pick(['ArrowDown', ' ']);
+        }
+        await page.click('Mix');
+        expect(native.rows.get('destination')).toEqual(original);
+        if (missing) {
+            expect(page.element.querySelector('[role="alert"]')?.textContent).toContain('The selected layer is missing.');
+            for (const index of [1, 2, 3]) {
+                expect(findVariantTab(page.element, index)?.getAttribute('aria-label')).toContain('1 selected');
+            }
+            await page.click('Remove title');
+            await page.click('Mix');
+        }
+        const drawing = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        expect(drawing?.querySelector('main > p')?.textContent).toBe('Replacement hero');
+        expect(drawing?.querySelector(independent ? 'header' : 'main header')?.textContent)
+            .toBe(missing ? undefined : 'Replacement headline');
+        await page.click('Apply to Pricing');
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        const saved = native.rows.get('destination')!.frames[frameId]!.layerTree;
+        const mappings = (receipt as { mappings: { insertedNodeId: string }[] }).mappings;
+        expect(mappings).toHaveLength(missing ? 1 : 2);
+        expect(mappings.map(({ insertedNodeId }) => saved.nodes[insertedNodeId])
+            .map(node => node?.kind === 'element' ? node.tag : undefined).sort())
+            .toEqual(missing ? ['main'] : ['header', 'main']);
+        const text = Object.values(saved.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []);
+        expect(text.sort()).toEqual(missing ? ['Anchor', 'Replacement hero'] : ['Anchor', 'Replacement headline', 'Replacement hero']);
+    });
+
     it.each([false, true])('implements the displayed Mix with the copied section and replaced text intact (applied: %s)', async applyFirst => {
         const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied',
             requestId: 'refused-implement-send' };
