@@ -2349,7 +2349,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude' }] },
         });
         await waitFor(() => expect(composer().canSendMessages).toBe(true));
-        expect(Reflect.get(composer(), 'expressionAttachmentDelivery')).toBe('unavailable');
         expect(screen.findByType(AgentInput).props.onExpressionAttachment).toBeUndefined();
 
         await send('Review this ordinary text');
@@ -4323,6 +4322,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(selectedAgentIds()).toHaveLength(1);
         expect(relayedReviewStarts).toEqual([]);
     });
+    it.each(['review', 'plan', 'delegate', undefined] as const)('reports attachment support for a %s start through the mounted composer', async intent => {
+        await mount({ intent });
+        const input = screen.root.findByType(Reflect.get(AgentInput, 'type'));
+        const snapshot = readComposerPresentationSnapshot(input.props.composerRef);
+        expect(ComposerSnapshotV1Schema.parse(snapshot).capabilities.attachments).toBe(intent === undefined);
+        if (intent) {
+            expect(input.props.onAttachmentsAdded).toBeUndefined();
+            expect(input.props.onExpressionAttachment).toBeUndefined();
+        }
+    });
+
     it('starts Second opinion through the real review Action with its explicit role', async () => {
         await mount({ intent: 'review', roleId: 'second_opinion' });
         // Choosing who reviews is launch readiness, not a change to the parent's input grant.

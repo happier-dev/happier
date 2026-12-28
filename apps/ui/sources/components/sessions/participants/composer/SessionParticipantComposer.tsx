@@ -192,6 +192,8 @@ type SessionParticipantComposerProps = Readonly<{
     disabled?: boolean;
     /** Keep authoring available while the host is waiting for a required selection or resource. */
     isSendDisabled?: boolean;
+    /** Text-only destinations keep any staged drafts visible for removal. */
+    attachmentsEnabled?: boolean;
     /** The destination’s rich expression admission. Session input supports a separate send. */
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
@@ -269,9 +271,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         [participantAccountBindings],
     );
     const composerAccountLifetime = participantAccountBinding;
-    const autocompleteKinds = props.expressionAttachmentDelivery === 'unavailable'
-        ? PARTICIPANT_COMPOSER_SUGGESTION_KINDS
-        : PARTICIPANT_EXPRESSION_SUGGESTION_KINDS;
+    const attachmentsAllowed = props.attachmentsEnabled !== false;
+    const sessionAttachmentsAllowed = attachmentsAllowed && props.sessionId !== null;
+    const expressionAttachmentsAllowed = attachmentsAllowed && props.expressionAttachmentDelivery !== 'unavailable';
+    const autocompleteKinds = expressionAttachmentsAllowed
+        ? PARTICIPANT_EXPRESSION_SUGGESTION_KINDS
+        : PARTICIPANT_COMPOSER_SUGGESTION_KINDS;
     const participantAccountId = participantAccountBinding?.accountId.trim() || null;
     const participantDaemonProjection = useDaemonMergedProjectionInputs({
         sections: PARTICIPANT_COMPOSER_PROJECTION_SECTIONS,
@@ -325,7 +330,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         address: runDraftAddress,
         launcherDraftKey: props.launcherDraftKey,
         onDocumentEdit: props.onDraftDocumentEdit,
-        capabilities: { text: true, references: props.sessionId !== null, attachments: props.sessionId !== null, submit: true },
+        capabilities: { text: true, references: props.sessionId !== null, attachments: sessionAttachmentsAllowed, submit: true },
         isCurrent: isParticipantComposerCurrent,
         onDocumentChange: () => notifyComposerPresentationTargetChanged(composerRef),
     });
@@ -465,7 +470,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         projectionInputs: participantDaemonProjection.inputs,
         accountLifetime: composerAccountLifetime,
         isScopeCurrent: isParticipantComposerCurrent,
-        attachmentsEnabled: props.sessionId !== null,
+        attachmentsEnabled: sessionAttachmentsAllowed,
         includeSessionActions: props.sessionId !== null,
     });
     // The daemon catalog remains the only availability owner. Persisted
@@ -475,7 +480,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const attachmentsUploadConfig = useAttachmentsUploadConfig();
     const attachmentsUploadsFeatureEnabled = useFeatureEnabled('attachments.uploads');
     const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(props.sessionId ?? '', participantServerId, 'attachment');
-    const attachmentsUploadsShown = props.sessionId !== null && attachmentsUploadsFeatureEnabled
+    const attachmentsUploadsShown = sessionAttachmentsAllowed && attachmentsUploadsFeatureEnabled
         && composerAccountLifetime !== null;
     const attachmentsUploadsEnabled = attachmentsUploadsShown && attachmentsUploadsTransferAvailable;
     const transferDraftScope = React.useMemo<SessionAttachmentDraftScope | null>(() => {
@@ -486,11 +491,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         if (!serverId || !participantAccountId || !occurrenceId || props.sessionId === null) return null;
         return { serverId, accountId: participantAccountId, sessionId: props.sessionId, occurrenceId };
     }, [draftIdentity, initialLocalId, participantAccountId, participantServerId, props.draftOccurrenceId, props.recipient, props.sessionId]);
+    // A text-only destination still shows and lets the person remove files staged for this draft.
+    const retainTransferDrafts = attachmentsUploadsEnabled || !attachmentsAllowed;
     const initialTransferDrafts = React.useMemo(
-        () => attachmentsUploadsEnabled && transferDraftScope
-            ? readSessionAttachmentDrafts(transferDraftScope)
-            : [],
-        [attachmentsUploadsEnabled, transferDraftScope],
+        () => retainTransferDrafts && transferDraftScope ? readSessionAttachmentDrafts(transferDraftScope) : [],
+        [retainTransferDrafts, transferDraftScope],
     );
     const transferDraftManager = useAttachmentDraftManager({
         pictureEditAddress: () => composerAccountLifetime?.isCurrent()
@@ -498,7 +503,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         enabled: attachmentsUploadsEnabled,
         maxFileBytes: attachmentsUploadConfig.maxFileBytes,
         initialDrafts: initialTransferDrafts,
-        memoryKey: attachmentsUploadsEnabled && transferDraftScope ? sessionAttachmentDraftKey(transferDraftScope) : null,
+        memoryKey: retainTransferDrafts && transferDraftScope ? sessionAttachmentDraftKey(transferDraftScope) : null,
         ...(props.sessionId && composerAccountLifetime ? { eagerUpload: { sessionId: props.sessionId,
             sessionTarget: { ...composerAccountLifetime.scope, sessionId: props.sessionId }, config: attachmentsUploadConfig } } : {}),
         onPickedDrafts: (drafts) => {
@@ -524,7 +529,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         // change replaces the owner of these local sources, so the mounted
         // drafts move with the composer instead of being dropped for an empty one.
         if (
-            attachmentsUploadsEnabled
+            retainTransferDrafts
             && previousScope
             && transferDraftScope
             && previousScope.serverId === transferDraftScope.serverId
@@ -536,7 +541,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             });
         }
     }, [
-        attachmentsUploadsEnabled,
+        retainTransferDrafts,
         transferDraftScope,
     ]);
 
@@ -608,7 +613,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             capabilities: {
                 text: true,
                 references: props.sessionId !== null,
-                attachments: props.sessionId !== null,
+                attachments: sessionAttachmentsAllowed,
                 submit: true,
             },
             state: {
@@ -620,7 +625,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 ...(inputLock ? { inputLock } : {}),
             },
         };
-    }, [composerInputEffects.readComposerInputLock, composerRef, participantComposerAttachmentEntriesById, participantComposerDocumentOwner, readParticipantDocument, props.sessionId]);
+    }, [composerInputEffects.readComposerInputLock, composerRef, participantComposerAttachmentEntriesById, participantComposerDocumentOwner, readParticipantDocument, props.sessionId, sessionAttachmentsAllowed]);
 
     const commitParticipantComposerDocument = React.useCallback((input: Readonly<{
         expectedRevision: number;
@@ -689,7 +694,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
 
     React.useEffect(() => {
         notifyComposerPresentationTargetChanged(composerRef);
-    }, [composerRef, participantComposerAttachmentEntriesById, props.canSendMessages, props.disabled, props.isSendDisabled]);
+    }, [composerRef, participantComposerAttachmentEntriesById, props.canSendMessages, props.disabled, props.isSendDisabled, sessionAttachmentsAllowed]);
 
     const removeComposerAttachment = React.useCallback((instanceId: string) => {
         const snapshot = readComposerPresentationSnapshot(composerRef);
@@ -782,6 +787,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             releaseAttachmentDrafts?.();
             throw error;
         });
+        if (!attachmentsAllowed && (snapshot.attachments.length > 0 || submittedTransferDrafts.length > 0)) {
+            releaseAttachmentDrafts?.();
+            Modal.alert(t('common.error'), t('session.participants.unsupportedAttachmentsOrReviewComments'));
+            return;
+        }
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
         // A separate expression is its own send occurrence.
         const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
@@ -1064,6 +1074,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.recipient,
         props.sessionId,
         props.submitPreparedMessage,
+        attachmentsAllowed,
         attachmentsUploadConfig,
         composerAccountLifetime,
         draftIdentity,
@@ -1106,11 +1117,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const attachmentRowItems = React.useMemo<readonly AgentInputAttachmentsRowItem[]>(() => (
         projectAgentInputAttachmentRowItems({
             items: composerAttachmentRowItems,
-            transferAttachments: attachmentsUploadsEnabled
-                ? transferDraftManager.agentInputAttachments
-                : undefined,
+            transferAttachments: retainTransferDrafts ? transferDraftManager.agentInputAttachments : undefined,
         })
-    ), [attachmentsUploadsEnabled, composerAttachmentRowItems, transferDraftManager.agentInputAttachments]);
+    ), [retainTransferDrafts, composerAttachmentRowItems, transferDraftManager.agentInputAttachments]);
 
     if (props.inputHidden) return null;
     const initialSendFailure = initialLocalId !== null && draftIdentity.pendingLocalId === initialLocalId
@@ -1196,7 +1205,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 onAttachmentsAdded={attachmentsUploadsEnabled ? transferDraftManager.addWebFiles : undefined}
                 expressionMediaDelivery={props.expressionAttachmentDelivery === 'draft' ? 'draft' : 'send'}
                 expressionAccountLifetime={composerAccountLifetime}
-                onExpressionAttachment={props.expressionAttachmentDelivery === 'unavailable' ? undefined : (attachment, delivery) => {
+                onExpressionAttachment={expressionAttachmentsAllowed ? (attachment, delivery) => {
                     if (delivery === 'send') {
                         fireAndForget(handleParticipantSend({
                             inputTextOverride: '',
@@ -1210,7 +1219,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         ...current,
                         attachments: [...current.attachments, attachment],
                     }, true);
-                }}
+                } : undefined}
                 hasSendableChanges={Boolean(props.emptyInputText)}
                 hasSendableAttachments={
                     composerAttachmentViews.some((attachment) => attachment.availability.status === 'ready')

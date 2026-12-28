@@ -1206,7 +1206,10 @@ function resolveAttachments(input: Readonly<{
         };
     }
     if (!input.snapshot.capabilities.attachments) {
-        return { ok: false, result: invalidOperation(attachmentOperations[0]!.operationIndex, 'attachments_unsupported') };
+        const unsupported = attachmentOperations.find(({ operation }) => operation.kind !== 'attachment.remove');
+        if (unsupported) {
+            return { ok: false, result: invalidOperation(unsupported.operationIndex, 'attachments_unsupported') };
+        }
     }
 
     const validatedValues = validateAttachmentOperationValues(input);

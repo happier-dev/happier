@@ -1029,6 +1029,85 @@ describe('SessionParticipantComposer', () => {
         clearSessionAttachmentDrafts(secondOccurrence);
     });
 
+    it('keeps a staged file removable when its destination accepts text only', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const scope = { serverId: 'server-1', accountId: 'account-1', sessionId: 's1', occurrenceId: 'text-only-draft' };
+        const submitPreparedMessage = vi.fn(async (_submission: ParticipantComposerPreparedSubmission) => undefined);
+        const composer = (attachmentsEnabled: boolean) => <SessionParticipantComposer
+            sessionId="s1"
+            serverId="server-1"
+            canSendMessages
+            recipient={null}
+            draftOccurrenceId={scope.occurrenceId}
+            attachmentsEnabled={attachmentsEnabled}
+            submitPreparedMessage={submitPreparedMessage}
+        />;
+        const input = () => agentInputSpy.mock.lastCall?.[0] as {
+            onAttachmentsAdded?: (files: readonly File[]) => void;
+            onChangeText: (text: string) => void;
+            onSend: () => Promise<void>;
+            extraActionChips: readonly AgentInputExtraActionChip[];
+            attachmentRowItems: readonly { label: string; onRemove?: () => void }[];
+        };
+        const screen = await renderScreen(composer(true));
+        expect(input().extraActionChips.some(chip => chip.key === 'attachments-add')).toBe(true);
+        await act(async () => {
+            input().onChangeText('Inspect the diff');
+            input().onAttachmentsAdded?.([new File(['notes'], 'notes.txt', { type: 'text/plain' })]);
+        });
+        expect(readSessionAttachmentDrafts(scope)).toHaveLength(1);
+
+        await screen.update(composer(false));
+        await act(async () => { await input().onSend(); });
+        expect(submitPreparedMessage).not.toHaveBeenCalled();
+        expect(input().onAttachmentsAdded).toBeUndefined();
+        expect(input().extraActionChips.some(chip => chip.key === 'attachments-add')).toBe(false);
+        expect(input().attachmentRowItems).toEqual([expect.objectContaining({ label: 'notes.txt', onRemove: expect.any(Function) })]);
+        expect(readSessionAttachmentDrafts(scope)).toHaveLength(1);
+
+        await act(async () => { input().attachmentRowItems[0]?.onRemove?.(); });
+        await act(async () => { await input().onSend(); });
+        await vi.waitFor(() => expect(submitPreparedMessage).toHaveBeenCalledOnce());
+        expect(submitPreparedMessage.mock.calls[0]?.[0].draft.text).toBe('Inspect the diff');
+        expect(readSessionAttachmentDrafts(scope)).toEqual([]);
+    });
+
+    it('lets the person remove a staged plugin attachment from a text-only destination', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const composer = (attachmentsEnabled: boolean) => <SessionParticipantComposer
+            sessionId="s1" serverId="server-1" canSendMessages recipient={null} attachmentsEnabled={attachmentsEnabled}
+        />;
+        const screen = await renderScreen(composer(true));
+        const staged = await seedParticipantComposerSemanticSnapshot();
+        expect(staged.attachments).toHaveLength(1);
+        await screen.update(composer(false));
+
+        await act(async () => {
+            const result = createIssueAttachmentTransactionApplier().apply({
+                ref: participantComposerRef,
+                admittedContributor: {
+                    identity: { pluginId: 'acme.issues', localId: 'composer-control' },
+                    occurrenceId: 'issues-generation-1',
+                },
+                transaction: {
+                    expectedRevision: staged.revision,
+                    operations: [{
+                        kind: 'attachment.add', attachmentLocalId: 'issue',
+                        value: { key: '49', value: { issueId: 49 }, presentation: { label: 'Issue #49' } },
+                    }],
+                },
+            });
+            expect(result).toMatchObject({ status: 'invalidOperation', reason: 'attachments_unsupported' });
+        });
+        expect(readComposerPresentationSnapshot(participantComposerRef)?.attachments).toHaveLength(1);
+        const input = agentInputSpy.mock.lastCall?.[0] as {
+            attachmentRowItems: readonly { label: string; onRemove?: () => void }[];
+        };
+        expect(input.attachmentRowItems).toEqual([expect.objectContaining({ label: 'Issue #42', onRemove: expect.any(Function) })]);
+        await act(async () => input.attachmentRowItems[0]?.onRemove?.());
+        expect(readComposerPresentationSnapshot(participantComposerRef)?.attachments).toEqual([]);
+    });
+
     it('reuses the mounted draft identity across an outcome-unknown retry', async () => {
         useUniqueIdsAfterComposer();
         syncSubmitMessageSpy

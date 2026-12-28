@@ -1524,7 +1524,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 onDraftDocumentEdit={launcherDraft.onDocumentEdit}
                 onComposerRefAvailable={setMountedComposerRef}
                 submitPreparedMessage={submitPreparedMessage}
-                expressionAttachmentDelivery={intent ? 'unavailable' : 'draft'}
+                attachmentsEnabled={!intent}
+                expressionAttachmentDelivery="draft"
                 extraActionChips={startChips}
             /></View>;
     return (
