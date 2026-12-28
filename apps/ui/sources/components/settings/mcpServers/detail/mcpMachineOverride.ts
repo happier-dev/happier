@@ -24,14 +24,14 @@ function patchBetween(
 /**
  * The override that makes `base` read as `edited` on one machine ("Different on a machine…"): the
  * Configuration rows edit the machine's effective values, and only what differs from the server's own
- * configuration is stored. `applyMcpServerConfigOverrideV1(base, result)` restores `edited`. A machine
+ * configuration is stored. `applyMcpServerConfigOverrideV1(base, result.data)` restores `edited`. A machine
  * that matches the base has no override. The editor clears cwd for "Session folder"; a machine reset
  * from a fixed base path stores the explicit session choice so omission cannot inherit that path.
  */
 export function diffMcpServerConfigOverride(
   base: McpServerCatalogEntryV1,
   edited: McpServerCatalogEntryV1,
-): McpServerConfigOverrideFieldsV1 | undefined {
+): ReturnType<typeof McpServerConfigOverrideFieldsV1Schema.safeParse> | undefined {
   const stdio: NonNullable<McpServerConfigOverrideFieldsV1['stdio']> = {};
   if (base.stdio && edited.stdio) {
     if (edited.stdio.command !== base.stdio.command)
@@ -58,5 +58,5 @@ export function diffMcpServerConfigOverride(
     ...(Object.keys(remote).length > 0 ? { remote } : {}),
     ...(envPatch ? { envPatch } : {}),
   };
-  return Object.keys(override).length > 0 ? McpServerConfigOverrideFieldsV1Schema.parse(override) : undefined;
+  return Object.keys(override).length > 0 ? McpServerConfigOverrideFieldsV1Schema.safeParse(override) : undefined;
 }

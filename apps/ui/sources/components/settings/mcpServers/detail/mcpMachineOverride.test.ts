@@ -19,7 +19,7 @@ describe('diffMcpServerConfigOverride', () => {
     const base = { ...local, stdio: { ...local.stdio!, cwd: { t: 'path' as const, path: '/base-folder' } } };
     const edited = { ...base, stdio: { ...base.stdio, cwd: { t: 'session' as const } } };
     expect(McpServerConfigOverrideFieldsV1Schema.safeParse({ stdio: { cwd: edited.stdio.cwd } }).success).toBe(true);
-    const override = diffMcpServerConfigOverride(base, edited);
+    const override = diffMcpServerConfigOverride(base, edited)?.data;
     expect(override).toEqual({ stdio: { cwd: { t: 'session' } } });
     const stored = McpServerConfigOverrideFieldsV1Schema.parse(JSON.parse(JSON.stringify(override)));
     expect(applyMcpServerConfigOverrideV1(base, stored).stdio?.cwd).toEqual({ t: 'session' });
@@ -31,22 +31,30 @@ describe('diffMcpServerConfigOverride', () => {
     expect(diffMcpServerConfigOverride(implicit, local)).toBeUndefined();
     expect(diffMcpServerConfigOverride(local, implicit)).toBeUndefined();
     const base = { ...local, stdio: { ...stdio, cwd: { t: 'path' as const, path: '/base-folder' } } };
-    expect(diffMcpServerConfigOverride(base, implicit)).toEqual({ stdio: { cwd: { t: 'session' } } });
+    expect(diffMcpServerConfigOverride(base, implicit)?.data).toEqual({ stdio: { cwd: { t: 'session' } } });
   });
   it('is nothing when the machine matches the base configuration', () => {
     expect(diffMcpServerConfigOverride(local, local)).toBeUndefined();
     expect(diffMcpServerConfigOverride(remote, remote)).toBeUndefined();
   });
 
-  it('refuses an override that cannot be stored instead of returning an invalid change', () => {
-    expect(() => diffMcpServerConfigOverride(local, { ...local, stdio: { ...local.stdio!, command: '' } })).toThrow();
+  it.each([
+    { base: local, edited: { ...local, stdio: { ...local.stdio!, command: '' } }, path: ['stdio', 'command'] },
+    { base: remote, edited: { ...remote, remote: { ...remote.remote!, url: '' } }, path: ['remote', 'url'] },
+    // The text field only emits strings. Exercise malformed runtime data at the schema boundary.
+    { base: local, edited: { ...local, stdio: { ...local.stdio!, args: [null as unknown as string] } }, path: ['stdio', 'args', 0] },
+  ])('returns the schema issue for an invalid $path difference', ({ base, edited, path }) => {
+    expect(diffMcpServerConfigOverride(base, edited)).toMatchObject({
+      success: false,
+      error: { issues: expect.arrayContaining([expect.objectContaining({ path })]) },
+    });
   });
 
   it('keeps only what differs, and applying it restores the edited configuration', () => {
     const edited = { ...local,
       stdio: { command: 'npx', args: ['-y', 'pg-mcp@1.1.0'], cwd: { t: 'path' as const, path: '/srv/db' } },
       env: { DATABASE_URL: { t: 'literal' as const, v: 'postgres://nl2' }, DEBUG: local.env.DEBUG! } };
-    const override = diffMcpServerConfigOverride(local, edited);
+    const override = diffMcpServerConfigOverride(local, edited)?.data;
     expect(override).toEqual({
       stdio: { args: ['-y', 'pg-mcp@1.1.0'], cwd: { t: 'path', path: '/srv/db' } },
       envPatch: { DATABASE_URL: { t: 'literal', v: 'postgres://nl2' } },
@@ -56,9 +64,9 @@ describe('diffMcpServerConfigOverride', () => {
   });
 
   it('removes a variable or header the machine does not have with an explicit null', () => {
-    const noDebug = diffMcpServerConfigOverride(local, { ...local, env: { DATABASE_URL: local.env.DATABASE_URL! } });
+    const noDebug = diffMcpServerConfigOverride(local, { ...local, env: { DATABASE_URL: local.env.DATABASE_URL! } })?.data;
     expect(noDebug).toEqual({ envPatch: { DEBUG: null } });
-    const noAuth = diffMcpServerConfigOverride(remote, { ...remote, remote: { ...remote.remote!, headers: {} } });
+    const noAuth = diffMcpServerConfigOverride(remote, { ...remote, remote: { ...remote.remote!, headers: {} } })?.data;
     expect(noAuth).toEqual({ remote: { headersPatch: { Authorization: null } } });
     expect(applyMcpServerConfigOverrideV1(remote, noAuth).remote?.headers).toEqual({});
   });
@@ -66,7 +74,7 @@ describe('diffMcpServerConfigOverride', () => {
   it('carries a different address and a header added on one machine', () => {
     const edited = { ...remote, remote: { ...remote.remote!, url: 'https://eu.example.com/mcp',
       headers: { ...remote.remote!.headers, 'X-Region': { t: 'literal' as const, v: 'eu' } } } };
-    const override = diffMcpServerConfigOverride(remote, edited);
+    const override = diffMcpServerConfigOverride(remote, edited)?.data;
     expect(override).toEqual({ remote: { url: 'https://eu.example.com/mcp', headersPatch: { 'X-Region': { t: 'literal', v: 'eu' } } } });
     expect(applyMcpServerConfigOverrideV1(remote, override)).toEqual(edited);
   });

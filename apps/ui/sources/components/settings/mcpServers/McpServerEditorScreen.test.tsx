@@ -2678,6 +2678,82 @@ describe('McpServerEditorScreen', () => {
     expect(screen.findByTestId('mcp.server.editor.added')).not.toBeNull();
     expect(routerReplaceSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { transport: 'stdio', field: 'command', base: { stdio: { command: 'base-command', args: [] } },
+      override: { stdio: { command: 'machine-command' } }, before: 'machine-command', corrected: 'fixed-command',
+      saved: { stdio: { command: 'fixed-command' } } },
+    { transport: 'http', field: 'url', base: { remote: { url: 'https://base.example.test/mcp', headers: {} } },
+      override: { remote: { url: 'https://machine.example.test/mcp' } },
+      before: 'https://machine.example.test/mcp', corrected: 'https://fixed.example.test/mcp',
+      saved: { remote: { url: 'https://fixed.example.test/mcp' } } },
+    { transport: 'stdio', field: 'args.item.1', base: { stdio: { command: 'base-command', args: [] } },
+      override: { stdio: { args: ['--cwd', './before'] } }, before: './before', corrected: './fixed',
+      saved: { stdio: { args: ['--cwd', './fixed'] } } },
+  ] as const)('keeps the machine difference draft when $field is invalid and saves once after correction', async (scenario) => {
+    const target = { t: 'machine', machineId: 'machine-1' };
+    liveMcpSettings = {
+      v: 1, strictMode: false, bindings: [],
+      servers: [{
+        id: 'server-1', name: 'machine-test', transport: scenario.transport,
+        ...scenario.base, env: {}, createdAt: 1, updatedAt: 1,
+        configOverrides: [{ target, ...scenario.override }],
+      }],
+    };
+    const screen = await renderEditorScreen({ machineDifferenceModal: true });
+    const { Modal } = await import('@/modal');
+    try {
+      await act(async () => {
+        const disclosure = screen.findHostByTestId('mcp.server.differences.toggle')!;
+        pressTestInstance(disclosure.findAll((node) => typeof node.props.onPress === 'function')[0]);
+      });
+      await act(async () => {
+        screen.pressByTestId('mcp.server.differences.row.0');
+      });
+      const field = () => screen.findAllByTestId(`mcp.server.editor.${scenario.field}`)
+        .filter((node) => typeof node.props.onChangeText === 'function').at(-1)!;
+      expect(field().props.value).toBe(scenario.before);
+      const argsField = () => screen.findAllByTestId('mcp.server.editor.args')
+        .filter((node) => typeof node.props.onChange === 'function').at(-1)!;
+      await act(async () => {
+        if (scenario.field === 'args.item.1') {
+          // Simulate malformed draft data at the list boundary; a text input only emits strings.
+          const args = new Array<string>(2);
+          args[1] = scenario.before;
+          argsField().props.onChange(args);
+        } else {
+          field().props.onChangeText('');
+        }
+      });
+      await act(async () => screen.pressByTestId('mcp.server.differences.save'));
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'settings.mcpServersValidationFailed');
+      expect(rowMutationRequests).toHaveLength(0);
+      expect(screen.findByTestId('mcp.server.differences.save')).not.toBeNull();
+      if (scenario.field === 'args.item.1') {
+        expect(argsField().props.values).not.toHaveProperty('0');
+        expect(field().props.value).toBe(scenario.before);
+      } else {
+        expect(field().props.value).toBe('');
+      }
+
+      await act(async () => {
+        if (scenario.field === 'args.item.1') {
+          argsField().props.onChange(scenario.saved.stdio.args);
+        } else {
+          field().props.onChangeText(scenario.corrected);
+        }
+      });
+      await act(async () => screen.pressByTestId('mcp.server.differences.save'));
+      await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(1));
+      expect(rowMutationRequests[0]?.content).toMatchObject({
+        t: 'plain', v: { servers: [{ ...scenario.base, configOverrides: [{ target, ...scenario.saved }] }] },
+      });
+      expect(screen.findByTestId('mcp.server.differences.save')).toBeNull();
+    } finally {
+      await act(async () => { Modal.hideAll(); });
+    }
+  });
+
   it('saves Session folder from the real machine difference modal into the catalog', async () => {
     liveMcpSettings = {
       v: 1,
