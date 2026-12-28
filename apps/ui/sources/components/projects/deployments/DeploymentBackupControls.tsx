@@ -145,9 +145,10 @@ export function useDeploymentBackupOperations(props: Readonly<{
   // A recorded backup names its run and snapshots, so it is checked without reading the destination's inventory.
   const verify = actions && input ? (entry: BackupHistoryEntry, level: DeploymentBackupVerifyInputV1['level']) => change.press(async () => {
     setResult(null);
-    await Promise.all(entry.snapshotIds.map(snapshotId =>
-      actions.verifyBackup({ ...input, backupOperationId: entry.operationId, snapshotId, level }),
-    ));
+    // The app's computer admits one backup operation at a time, so the copies are checked in turn.
+    for (const snapshotId of entry.snapshotIds) {
+      await actions.verifyBackup({ ...input, backupOperationId: entry.operationId, snapshotId, level });
+    }
     setResult(t('projects.deployments.backupVerified', { level: level === 'repositoryCheck'
       ? t('projects.deployments.backupRepositoryCheck') : t('projects.deployments.backupManifestReadBack'),
       time: formatAsOfTime(entry.completedAt) }));

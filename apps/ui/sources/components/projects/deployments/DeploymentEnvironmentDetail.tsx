@@ -2432,7 +2432,7 @@ export function DeployOutcomeBanner(
     || typedRecovery?.nextAction.destination === 'history' && outcome.code === 'database_transaction_conflict_exhausted');
   // Added records live at the DNS provider: deployment history can't say whether they arrived.
   const unconfirmedDns = props.copy === 'domainDns' && isActionOutcomeUnknownErrorCodeV1(outcome.code);
-  const backupBusy = props.copy === 'backupRun' && outcome.code === 'effect_in_progress';
+  const backupBusy = backup !== null && outcome.code === 'effect_in_progress';
   const details = outcome.failure?.details;
   const blockingAction = backupBusy && isRecord(details) && typeof details.blockingOperationKind === 'string'
     ? findActionSpec(details.blockingOperationKind) : undefined;

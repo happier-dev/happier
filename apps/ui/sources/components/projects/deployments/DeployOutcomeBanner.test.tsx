@@ -67,4 +67,16 @@ describe('DeployOutcomeBanner', () => {
       }
     }
   });
+
+  it('names the operation that keeps a backup, a check or a removal waiting', async () => {
+    for (const copy of ['backupRun', 'backupVerify', 'backupPrune'] as const) {
+      const failure = { ok: false as const, errorCode: 'effect_in_progress', error: 'effect_in_progress',
+        details: { step: 'native', code: 'effect_in_progress', blockingOperationKind: 'deployments.backups.restore' } };
+      const screen = await renderScreen(<DeployOutcomeBanner machine="prod-box" copy={copy} controller={{
+        outcome: { ...readDeploymentRefusal('effect_in_progress'), failure },
+        pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() }} />);
+      expect(screen.getTextContent()).toMatch(/restore.* is running\. Try again when it finishes\./i);
+      await screen.unmount();
+    }
+  });
 });
