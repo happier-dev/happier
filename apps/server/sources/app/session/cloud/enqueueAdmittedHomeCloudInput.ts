@@ -26,7 +26,9 @@ export async function enqueueAdmittedHomeCloudInput(params: Readonly<{
     const { sessionId } = placement;
     // Who sends decides whose words these are: an Agent, a signed-in person or a program with their token.
     const surface = requester.sessionActionOrigin ? 'agent' : requester.authentication.verifiedPresentAccountCredential ? 'ui' : 'api';
-    const admission = buildTrustedHostSessionInputAdmissionV1(surface, requester.sessionActionOrigin?.actionRequestAttributionV1);
+    const admission = buildTrustedHostSessionInputAdmissionV1(
+        surface, requester.sessionActionOrigin?.actionRequestAttributionV1, requestedPermissionCeiling,
+    );
     const actorUserId = requester.accountId;
     const result = await enqueuePendingMessage({
         actorUserId,
@@ -38,10 +40,7 @@ export async function enqueueAdmittedHomeCloudInput(params: Readonly<{
         requestedAction: params.requestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
         content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
             text,
-            admission: {
-                ...admission,
-                request: { ...admission.request, permission: { requestedPermissionCeiling } },
-            },
+            admission,
             meta: { ...params.messageMeta, sentFrom: 'unknown' },
         }) },
     });
