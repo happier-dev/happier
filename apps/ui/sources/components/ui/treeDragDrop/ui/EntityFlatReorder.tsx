@@ -776,7 +776,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     );
     const handle = (testID?: string) => <EntityDragGripChooser open={chooserOpen} onOpenChange={setChooserOpen} sections={sections}
         onSelect={key => { const destination = destinations[Number(key)]; if (destination) void runtime.perform(sourceId, destination.targetId, destination.destination, 'chooser'); }}
-        trigger={({ toggle }) => <GestureDetector gesture={handleGesture}><EntityDragGripTrigger testID={testID}
+        trigger={({ toggle }) => <GestureDetector gesture={handleGesture}><EntityDragGripTrigger testID={testID} pointerGesture
             accessibilityLabel={t('entityDragDrop.organize.grip', { item: context.itemsById.get(id)?.title ?? '' })}
             accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
             onPress={() => {

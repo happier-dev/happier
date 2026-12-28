@@ -210,7 +210,7 @@ export function PluginEntityDragSourceView(props: DragSourceProps & Readonly<{ b
     const grip = gripEnabled ? <EntityDragGripChooser
         open={chooserOpen} onOpenChange={setChooserOpen} sections={sections} closeOnSelect={false}
         onSelect={key => { void chooser.select(destinations[Number(key)]); }}
-        trigger={({ toggle }) => <GestureDetector gesture={gesture}><EntityDragGripTrigger onPress={toggle} accessibilityLabel={label}
+        trigger={({ toggle }) => <GestureDetector gesture={gesture}><EntityDragGripTrigger onPress={toggle} accessibilityLabel={label} pointerGesture
             active={state.active} density="touch" expanded={chooserOpen} tabIndex={props.tabIndex} /></GestureDetector>} /> : null;
     const settledMatch = React.useMemo(() => ({ sourceId }), [sourceId]);
     return <EntityDropSettledFeedback runtime={runtime} match={settledMatch} {...(props.testID ? { testID: props.testID } : {})}>

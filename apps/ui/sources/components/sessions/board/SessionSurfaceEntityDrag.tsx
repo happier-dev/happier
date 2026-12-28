@@ -177,8 +177,8 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
     const getBoardTarget = React.useCallback(() => latest.current?.getBoardTarget?.(), []);
     const getWidgetAreaTarget = React.useCallback(() => latest.current?.getWidgetAreaTarget?.(), []);
     return React.useMemo(
-        () => ({ runtime, sourceId, targetId, node, ref, gesture, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget }),
-        [runtime, sourceId, targetId, ref, gesture, onLayout, refresh, bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget],
+        () => ({ runtime, sourceId, targetId, node, ref, gesture, domCarry, onLayout, refresh, getBounds: bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget }),
+        [runtime, sourceId, targetId, ref, gesture, domCarry, onLayout, refresh, bounds, keyboardDestination, getCompanionTarget, getBoardTarget, getWidgetAreaTarget],
     );
 }
 
@@ -273,7 +273,7 @@ export function SessionSurfaceEntityDragHandle(props: Readonly<{ drag: SessionSu
         <EntityDragGripChooser open={open} onOpenChange={onOpenChange} closeOnSelect={false} sections={sections}
             onSelect={id => chooser.select(destinations[Number(id)])}
             trigger={({ toggle }) => {
-                const grip = <GestureDetector gesture={props.drag.gesture}><EntityDragGripTrigger testID={props.testID}
+                const grip = <GestureDetector gesture={props.drag.gesture}><EntityDragGripTrigger testID={props.testID} pointerGesture={!props.drag.domCarry}
                     accessibilityLabel={t('entityDragDrop.organize.grip', { item: props.title })}
                     accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
                     onPress={toggle} onKeyDown={onKeyDown} active={state.active} expanded={open} /></GestureDetector>;

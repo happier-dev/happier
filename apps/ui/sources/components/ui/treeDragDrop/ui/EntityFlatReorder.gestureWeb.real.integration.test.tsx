@@ -9,6 +9,8 @@ import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchore
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 
 import { useEntityDragDropRuntime } from '../entityDragDropHooks';
+import { installEntityDragCancellation } from '../entityDragCancellation';
+import { isSecondaryEntityRowControl, useEntityDragDomBinding } from '../useEntityDragDomBinding';
 import { EntityFlatReorderList, EntityFlatReorderRow, entityReorderPreview, type EntityFlatReorderBinding } from './EntityFlatReorder';
 
 vi.mock('react-native-unistyles', async () => {
@@ -41,16 +43,22 @@ function pointer(target: Element, type: string, x: number, y: number) {
     target.dispatchEvent(event);
 }
 
+function stubPointerCapture(node: HTMLElement) {
+    Object.assign(node, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture() { return true; } });
+}
+
 it.each([
     { place: 'last pixel of the first row', hoverX: 70, x: 70, y: 89, order: ['a', 'c', 'b'] },
     { place: 'first pixel of the second row', hoverX: 70, x: 70, y: 90, order: ['a', 'c', 'b'] },
     { place: 'outside the list', hoverX: 70, x: 351, y: 89, order: null },
     { place: 'first gap after leaving the list', hoverX: 351, x: 70, y: 89, order: ['a', 'c', 'b'] },
-])('settles a grip release at the $place with the shipped web pan recognizer', async ({ hoverX, x, y, order }) => {
+    { place: 'first row inside a draggable page', hoverX: 70, x: 70, y: 89, order: ['a', 'c', 'b'], nested: true },
+])('settles a grip release at the $place with the shipped web pan recognizer', async ({ hoverX, x, y, order, nested }) => {
     const ids = ['a', 'b', 'c'];
     const items = ids.map(id => ({ id, title: id }));
     const scope = { serverId: 'home', accountId: 'account' };
     const writes: string[][] = [];
+    const opened: string[] = [];
     const binding: EntityFlatReorderBinding = {
         kind: 'todo', scope, items,
         getItem: id => ({ kind: 'todo', scope, todoId: id }),
@@ -69,12 +77,23 @@ it.each([
     };
     let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
     function Queue() {
-        runtime = useEntityDragDropRuntime();
-        return <GestureHandlerRootView><EntityFlatReorderList binding={binding} testID="queue" alwaysOrganizing>
+        const owner = useEntityDragDropRuntime();
+        runtime = owner;
+        const attachPageDrag = useEntityDragDomBinding({ runtime: owner, sourceId: 'page', enabled: nested === true,
+            canStart: (event, host) => !isSecondaryEntityRowControl(event, host) });
+        React.useEffect(() => installEntityDragCancellation(owner, window), [owner]);
+        React.useEffect(() => owner.registerSource({ id: 'page', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'workspace-tab', scope, tabId: 'page' }) }), [owner]);
+        const list = <EntityFlatReorderList binding={binding} testID="queue" alwaysOrganizing>
             {ids.map(id => <EntityFlatReorderRow key={id} id={id}>
-                {({ renderHandle }) => <>{renderHandle(`grip-${id}`)}<View testID={`row-${id}`} /></>}
+                {({ renderHandle }) => <>{renderHandle(`grip-${id}`)}
+                    <button data-testid={`row-${id}`} onClick={() => opened.push(id)}>{id}</button>
+                </>}
             </EntityFlatReorderRow>)}
-        </EntityFlatReorderList></GestureHandlerRootView>;
+        </EntityFlatReorderList>;
+        return <GestureHandlerRootView>{nested
+            ? <View ref={attachPageDrag} testID="page"><View testID="page-chrome" />{list}</View>
+            : list}</GestureHandlerRootView>;
     }
     // Browser layout and pointer capture are outside jsdom. Keep the actual recognizer
     // and DOM hit testing in the path with known window coordinates for each row.
@@ -94,7 +113,7 @@ it.each([
     const grip = container.querySelector<HTMLElement>('[data-testid="grip-c"]');
     expect(grip).toBeTruthy();
     grip!.style.scale = 'none';
-    Object.assign(grip!, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture() { return true; } });
+    stubPointerCapture(grip!);
     vi.stubGlobal('DOMPoint', class {
         constructor(readonly x: number, readonly y: number) {}
     });
@@ -102,8 +121,20 @@ it.each([
         inverse() { return this; }
         transformPoint(point: { x: number; y: number }) { return point; }
     });
+    const page = container.querySelector<HTMLElement>('[data-testid="page"]');
+    const startPageDrag = () => {
+        const event = new MouseEvent('dragstart', { bubbles: true, cancelable: true, clientX: 70, clientY: 165 });
+        page!.dispatchEvent(event);
+        return event;
+    };
     await act(async () => {
         pointer(grip!, 'pointerdown', 70, 165);
+        if (nested) {
+            expect(page!.draggable).toBe(true);
+            // A browser targets the draggable ancestor, even though the press hit the grip.
+            expect(startPageDrag().defaultPrevented).toBe(true);
+            expect(runtime!.getSnapshot().sourceId).toBeNull();
+        }
         pointer(grip!, 'pointermove', 70, 125);
     });
     await act(async () => {
@@ -113,4 +144,24 @@ it.each([
     expect(runtime!.getSnapshot().admission?.status === 'allowed').toBe(hoverX === 70);
     await act(async () => { pointer(grip!, 'pointerup', x, y); });
     expect(writes).toEqual(order ? [order] : []);
+    if (nested) {
+        const destination = container.querySelector<HTMLElement>('[data-testid="row-a"]')!;
+        stubPointerCapture(destination);
+        const clickRow = () => destination.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        await act(async () => { clickRow(); });
+        expect(opened).toEqual([]);
+        await act(async () => {
+            pointer(destination, 'pointerdown', x, y);
+            pointer(destination, 'pointerup', x, y);
+            clickRow();
+        });
+        expect(opened).toEqual(['a']);
+        await act(async () => {
+            const chrome = container!.querySelector('[data-testid="page-chrome"]')!;
+            pointer(chrome, 'pointerdown', 70, 165);
+            expect(startPageDrag().defaultPrevented).toBe(false);
+            expect(runtime!.getSnapshot().sourceId).toBe('page');
+            page!.dispatchEvent(new MouseEvent('dragend', { bubbles: true }));
+        });
+    }
 });

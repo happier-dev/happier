@@ -14,7 +14,7 @@ import {
     resolveHappierStagedMoveHints,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { I18nManager, View } from 'react-native';
+import { I18nManager, Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -24,6 +24,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { t } from '@/text';
 import { renderPanelMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
+import { ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE } from '../entityDragCancellation';
 
 /**
  * Happier core's binding of the ONE release preview, grip and staged-move dock
@@ -200,6 +201,7 @@ export function EntityDragGripTrigger(props: Readonly<{
     accessibilityActions?: HappierDragGripTriggerProps['accessibilityActions'];
     onAccessibilityAction?: HappierDragGripTriggerProps['onAccessibilityAction'];
     controlRef?: HappierDragGripTriggerProps['controlRef'];
+    pointerGesture?: boolean;
     tabIndex?: HappierDragGripTriggerProps['tabIndex'];
     active?: boolean;
     revealed?: boolean;
@@ -208,7 +210,13 @@ export function EntityDragGripTrigger(props: Readonly<{
     testID?: string;
 }>): React.ReactElement {
     const colors = useEntityDragGripColors();
-    const { onKeyDown } = props;
+    const { controlRef, onKeyDown, pointerGesture } = props;
+    const bindWebControl = React.useCallback<NonNullable<HappierDragGripTriggerProps['controlRef']>>(node => {
+        if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) {
+            node.toggleAttribute(ENTITY_POINTER_DRAG_GRIP_ATTRIBUTE, pointerGesture === true);
+        }
+        controlRef?.(node);
+    }, [controlRef, pointerGesture]);
     return (
         <HappierDragGripTrigger
             testID={props.testID}
@@ -216,7 +224,7 @@ export function EntityDragGripTrigger(props: Readonly<{
             accessibilityHint={props.accessibilityHint}
             accessibilityActions={props.accessibilityActions}
             onAccessibilityAction={props.onAccessibilityAction}
-            controlRef={props.controlRef}
+            controlRef={Platform.OS === 'web' && pointerGesture !== undefined ? bindWebControl : controlRef}
             tabIndex={props.tabIndex}
             expanded={props.expanded}
             onPress={props.onPress}
