@@ -13,7 +13,8 @@ import {
     readMarkdownRenderSegmentsCache,
     writeMarkdownRenderSegmentsCache,
 } from './markdownRenderSegmentsCache';
-import { normalizeLooseListContinuations } from './normalizeLooseListContinuations';
+import { mapMarkdownContainerSource } from '../streaming/readMarkdownContainerBlock';
+import { normalizeLooseListContinuations, type NormalizedMarkdownSource } from './normalizeLooseListContinuations';
 
 type LocatedMarkdownBlockSource = MarkdownBlockSource & Readonly<{
     sourceStart: number;
@@ -100,12 +101,41 @@ function buildGroup(markdown: string, sources: readonly LocatedMarkdownBlockSour
     };
 }
 
-function applyFirstLast(segments: readonly DraftMarkdownRenderSegment[]): MarkdownRenderSegment[] {
-    return segments.map((segment, index) => ({
+function restoreSegmentSource(
+    segment: DraftMarkdownRenderSegment,
+    original: string,
+    position: NormalizedMarkdownSource['sourcePosition'],
+    containerBase: number,
+): DraftMarkdownRenderSegment {
+    const start = position?.(segment.sourceStart);
+    const end = position?.(segment.sourceStart + segment.sourceLength);
+    if (!start && (containerBase === 0 || segment.type !== 'container-block')) return segment;
+    const sourceStart = start?.offset ?? segment.sourceStart;
+    const sourceEnd = end?.offset ?? (segment.sourceStart + segment.sourceLength);
+    const sourceLength = sourceEnd - sourceStart;
+    const edited = start?.joinedLines !== end?.joinedLines || start?.outlineEdits !== end?.outlineEdits;
+    const sourceOffset = !edited || !position
+        ? undefined
+        : (renderOffset: number) => position(segment.sourceStart + renderOffset).offset;
+    const restored = {
         ...segment,
-        first: index === 0,
-        last: index === segments.length - 1,
-    } as MarkdownRenderSegment));
+        sourceStart,
+        sourceLength,
+        sourceRange: {
+            startLine: segment.sourceRange.startLine + (start?.joinedLines ?? 0),
+            endLine: segment.sourceRange.endLine + (end?.joinedLines ?? 0),
+        },
+        sourceMarkdown: edited ? original.slice(sourceStart, sourceEnd) : undefined,
+        sourceOffset,
+    };
+    if (segment.type === 'container-block' && (sourceOffset || sourceStart !== segment.sourceStart || containerBase !== 0)) {
+        const offset = (containerOffset: number) => sourceOffset
+            ? sourceOffset(containerBase + containerOffset - segment.sourceStart)
+            : containerBase + containerOffset + sourceStart - segment.sourceStart;
+        return { ...restored, type: segment.type, referenceDefinitions: segment.referenceDefinitions,
+            container: mapMarkdownContainerSource(segment.container, offset) };
+    }
+    return restored;
 }
 
 function readStaticSegmentCache(markdown: string): MarkdownRenderSegment[] | null {
@@ -132,6 +162,9 @@ function buildEnrichedSegment(source: LocatedMarkdownBlockSource, nextSegmentKey
 type SegmentSplitMetadata = Readonly<{
     renderMarkdown: string;
     hasReferenceDefinitions: boolean;
+    tailStart: number;
+    tailLine: number;
+    previousEnd: number;
     splitEnrichedSourceRanges: boolean;
     imagesEnabled: boolean;
 }>;
@@ -248,6 +281,8 @@ function buildSegmentsFromSources(params: Readonly<{
 
 function tryIncrementalStreamingSplit(params: Readonly<{
     renderMarkdown: string;
+    original: string;
+    position: NormalizedMarkdownSource['sourcePosition'];
     previousSegments: readonly MarkdownRenderSegment[];
     splitEnrichedSourceRanges: boolean;
     imagesEnabled: boolean;
@@ -266,12 +301,10 @@ function tryIncrementalStreamingSplit(params: Readonly<{
         return null;
     }
 
-    const lastPrev = previousSegments[previousSegments.length - 1]!;
     const beforeLastPrev = previousSegments[previousSegments.length - 2]!;
     if (beforeLastPrev.type === 'container-block') return null;
 
-    const splitOffset = lastPrev.sourceStart;
-    const beforeLastEnd = beforeLastPrev.sourceStart + beforeLastPrev.sourceLength;
+    const { tailStart: splitOffset, previousEnd: beforeLastEnd } = prevMeta;
     if (splitOffset <= 0 || splitOffset > prevMeta.renderMarkdown.length || beforeLastEnd >= splitOffset) {
         return null;
     }
@@ -292,7 +325,7 @@ function tryIncrementalStreamingSplit(params: Readonly<{
         return null;
     }
 
-    const lineOffset = lastPrev.sourceRange.startLine - 1;
+    const lineOffset = prevMeta.tailLine - 1;
     const tailLocated = locateSources(tailMarkdown, tailBlockSources).map((source) => ({
         ...source,
         sourceStart: source.sourceStart + splitOffset,
@@ -323,14 +356,19 @@ function tryIncrementalStreamingSplit(params: Readonly<{
     }
 
     const tailSegments = tailDrafts.map((segment, index) => ({
-        ...segment,
+        ...restoreSegmentSource(segment, params.original, params.position, splitOffset),
         first: false,
         last: index === tailDrafts.length - 1,
     } as MarkdownRenderSegment));
     const result = [...previousSegments.slice(0, prefixCount), ...tailSegments];
+    const tail = tailDrafts.at(-1)!;
+    const previous = tailDrafts.at(-2);
     recordSegmentSplitMetadata(result, {
         renderMarkdown,
         hasReferenceDefinitions: false,
+        tailStart: tail.sourceStart,
+        tailLine: tail.sourceRange.startLine,
+        previousEnd: previous ? previous.sourceStart + previous.sourceLength : beforeLastEnd,
         splitEnrichedSourceRanges,
         imagesEnabled,
     });
@@ -355,11 +393,13 @@ export function splitMarkdownRenderSegments(params: Readonly<{
     const repairedMarkdown = params.streamingMode === 'streaming' && params.streamingRepair !== 'prepared'
         ? preprocessStreamingMarkdown(params.markdown)
         : params.markdown;
-    const renderMarkdown = normalizeLooseListContinuations(repairedMarkdown);
+    const { markdown: renderMarkdown, sourcePosition } = normalizeLooseListContinuations(repairedMarkdown, true);
 
     if (params.streamingMode === 'streaming' && params.previousSegments) {
         const incremental = tryIncrementalStreamingSplit({
             renderMarkdown,
+            original: repairedMarkdown,
+            position: sourcePosition,
             previousSegments: params.previousSegments,
             splitEnrichedSourceRanges,
             imagesEnabled,
@@ -380,11 +420,20 @@ export function splitMarkdownRenderSegments(params: Readonly<{
         previousOffset: 0,
     });
 
-    const result = applyFirstLast(segments);
-    if (params.streamingMode === 'streaming') {
+    const result = segments.map((segment, index) => ({
+        ...restoreSegmentSource(segment, repairedMarkdown, sourcePosition, 0),
+        first: index === 0,
+        last: index === segments.length - 1,
+    } as MarkdownRenderSegment));
+    const tail = segments.at(-1);
+    if (params.streamingMode === 'streaming' && tail) {
+        const previous = segments.at(-2);
         recordSegmentSplitMetadata(result, {
             renderMarkdown,
             hasReferenceDefinitions,
+            tailStart: tail.sourceStart,
+            tailLine: tail.sourceRange.startLine,
+            previousEnd: previous ? previous.sourceStart + previous.sourceLength : 0,
             splitEnrichedSourceRanges,
             imagesEnabled,
         });

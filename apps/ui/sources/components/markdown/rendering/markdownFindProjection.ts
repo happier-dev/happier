@@ -8,7 +8,6 @@ import { readInlineCodeMarkdownLink, type MarkdownLinkNormalizationOptions } fro
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax, readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
-import { normalizeLooseListContinuations } from '@/components/markdown/rendering/normalizeLooseListContinuations';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 type SyntaxNode = ReturnType<typeof parseMarkdownSyntax>['topNode'];
@@ -43,6 +42,18 @@ export function projectFindTextThroughSourceOffsets(leaf: FindDisplayText, sourc
     };
 }
 
+export function projectFindTextThroughSourceMap<T extends FindDisplayText>(
+    leaf: T,
+    sourceOffset: (offset: number) => number,
+    localStart = 0,
+): T {
+    return {
+        ...leaf,
+        sourceOffsets: leaf.sourceOffsets.map(offset => sourceOffset(localStart + offset)),
+        sourceEnds: leaf.sourceEnds.map(end => sourceOffset(localStart + end)),
+    };
+}
+
 const hiddenMarks = new Set([
     'HeaderMark', 'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'LinkMark',
     'LinkLabel', 'LinkTitle', 'ListMark', 'QuoteMark', 'TaskMarker',
@@ -55,7 +66,6 @@ type MarkdownFindDisplay = Readonly<{
 /** Display leaves use the rendering boundary's existing grammar, not a second Markdown parser. */
 function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNormalizationOptions): MarkdownFindDisplay {
     const spans: TranscriptFindMarkdownSpan[] = [];
-    const normalized = normalizeLooseListContinuations(markdown);
     const append = (text: string, start: number, styles: MarkdownSpan['styles'] = [], url: string | null = null) => {
         if (text.length > 0) spans.push({ ...projectPlainFindText(text, start), styles, url });
     };
@@ -185,12 +195,21 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
 
     for (const segment of splitMarkdownRenderSegments({ markdown, streamingMode: 'static' })) {
         separator(segment.sourceStart);
+        const firstSpan = spans.length;
+        const restoreSources = () => {
+            const offset = segment.sourceOffset;
+            if (!offset) return;
+            for (let index = firstSpan; index < spans.length; index += 1) {
+                spans[index] = projectFindTextThroughSourceMap(spans[index]!, offset, -segment.sourceStart);
+            }
+        };
         if (segment.type === 'enriched-markdown') {
             const renderMarkdown = segment.renderMarkdown ?? segment.markdown;
             const definitionPrefixLength = renderMarkdown.length - segment.markdown.length;
             const tree = parseMarkdownSyntax(renderMarkdown);
             referenceDestinations = readMarkdownReferenceDestinations(renderMarkdown, tree);
             visit(tree.topNode, renderMarkdown, segment.sourceStart - definitionPrefixLength);
+            restoreSources();
             continue;
         }
         if (segment.type === 'container-block') {
@@ -263,31 +282,9 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
                 sourceCursor = table.sourceEnd;
             }
         }
+        restoreSources();
     }
-    if (normalized === markdown) return { spans };
-    // The render owner only inserts leading indentation. Corresponding line
-    // offsets recover original source coordinates without guessing by text.
-    const sourceLines = markdown.split('\n');
-    const renderedLines = normalized.split('\n');
-    const offsets: number[] = [];
-    let sourceStart = 0;
-    for (let line = 0; line < renderedLines.length; line++) {
-        const source = sourceLines[line] ?? '';
-        const rendered = renderedLines[line]!;
-        const inserted = rendered.length - source.length;
-        for (let column = 0; column < rendered.length; column++) {
-            offsets.push(sourceStart + Math.max(0, column - inserted));
-        }
-        if (line < renderedLines.length - 1) offsets.push(sourceStart + source.length);
-        sourceStart += source.length + 1;
-    }
-    return {
-        spans: spans.map((span) => ({
-            ...span,
-            sourceOffsets: span.sourceOffsets.map((offset) => offsets[offset] ?? markdown.length),
-            sourceEnds: span.sourceEnds.map((end) => end > 0 ? (offsets[end - 1] ?? markdown.length - 1) + 1 : 0),
-        })),
-    };
+    return { spans };
 }
 
 export function projectMarkdownTableCellSpans(

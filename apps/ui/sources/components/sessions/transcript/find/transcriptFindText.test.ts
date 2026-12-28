@@ -15,6 +15,15 @@ describe('projectTranscriptFindText', () => {
         expect(result.sourceOffsets[result.text.indexOf('after')]).toBe(text.indexOf('after'));
     });
 
+    it('keeps both hits addressable when the first is on a wrapped list line', () => {
+        const text = '- 😀 Overview\n  amber\n- amber detail';
+        const [block] = projectTranscriptFindText({ kind: 'agent-text', id: 'm', localId: null, createdAt: 1, text });
+        expect([...block!.text.matchAll(/amber/g)].map(({ index }) =>
+            text.slice(block!.sourceOffsets[index], block!.sourceEnds[index + 4]))).toEqual(['amber', 'amber']);
+        expect([...block!.text.matchAll(/amber/g)].map(({ index }) => block!.sourceOffsets[index]))
+            .toEqual([...text.matchAll(/amber/g)].map(({ index }) => index));
+    });
+
     it('uses the same Markdown display input for user overrides and agent messages', () => {
         const user: Message = { kind: 'user-text', id: 'u', localId: null, createdAt: 1, text: 'private source', displayText: ' visible 😀 ' };
         const agent: Message = { kind: 'agent-text', id: 'a', localId: null, createdAt: 2, text: '**visible**' };

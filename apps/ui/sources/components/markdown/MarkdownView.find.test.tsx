@@ -18,6 +18,15 @@ describe('Markdown Find source mapping', () => {
         expect(link.props.href).toBe('https://example.com');
     });
 
+    it('marks the correct visible occurrence on a joined list line', async () => {
+        const markdown = '- 😀 Overview\r\n  amber\r\n- amber again';
+        const starts = [...markdown.matchAll(/amber/g)].map(({ index }) => index);
+        const screen = await renderScreen(<MarkdownView markdown={markdown}
+            findSourceRanges={starts.map((start, index) => ({ start, end: start + 5, current: index === 1 }))} />);
+        expect(screen.findAllHostsByTestId('find-match-all').map(node => node.children.join(''))).toEqual(['amber']);
+        expect(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join(''))).toEqual(['amber']);
+    });
+
     it('highlights matches after escaped pipes in table headers and formatted or code cells', async () => {
         const markdown = [
             '<options>',

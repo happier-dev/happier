@@ -53,7 +53,7 @@ type MarkdownSegmentViewProps = Readonly<{
 export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) => {
     const sourceAction = React.useMemo<MarkdownSourceRangeAction>(() => ({
         sourceRange: props.segment.sourceRange,
-        markdown: props.segment.markdown,
+        markdown: props.segment.sourceMarkdown ?? props.segment.markdown,
         renderMarkdown: props.segment.type === 'enriched-markdown' ? props.segment.renderMarkdown ?? props.segment.markdown : props.segment.markdown,
         sourceStart: props.segment.sourceStart,
         sourceLength: props.segment.sourceLength,
@@ -68,7 +68,7 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
     const contextMenuItems = useMarkdownSelectionMenu(selectionActions, sourceAction);
     const content = props.segment.type === 'enriched-markdown' && (props.findActive || marked)
         ? <MarkdownFindFallback markdown={props.segment.markdown} sourceStart={props.segment.sourceStart}
-            renderMarkdown={props.segment.renderMarkdown} contextMenuItems={contextMenuItems}
+            renderMarkdown={props.segment.renderMarkdown} sourceOffset={props.segment.sourceOffset} contextMenuItems={contextMenuItems}
             ranges={props.findSourceRanges ?? EMPTY_FIND_RANGES} profile={props.profile} selectable={props.selectable}
             first={props.segment.first} last={props.segment.last} onLinkPress={props.onLinkPress}
             onOptionPress={props.onOptionPress} onOptionLongPress={props.onOptionLongPress} textStyle={props.textStyle}
@@ -117,6 +117,7 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
                 findSourceRanges={props.findSourceRanges}
                 sourceStart={props.segment.sourceStart}
                 markdown={props.segment.markdown}
+                sourceOffset={props.segment.sourceOffset}
                 first={props.segment.first}
                 last={props.segment.last}
                 selectable={props.selectable}

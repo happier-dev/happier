@@ -41,6 +41,14 @@ describe('projectMarkdownFindText', () => {
         expect(result.sourceEnds.slice(-2)).toEqual([40, 41]);
     });
 
+    it('maps repeated words after a joined list line to their exact source occurrences', () => {
+        const source = '- 😀 Assess\r\n  spruce\r\n- spruce again';
+        const projection = projectMarkdownFindText(source);
+        expect(projection.text).toBe('😀 Assess spruce\nspruce again');
+        expect([...projection.text.matchAll(/spruce/g)].map(({ index }) => projection.sourceOffsets[index]))
+            .toEqual([...source.matchAll(/spruce/g)].map(({ index }) => index));
+    });
+
     it('matches actual enriched escape and omitted-entity behavior, but preserves inline code literally', () => {
         const markdown = '\\* &amp; &#x1F600; `&amp; \\*`';
         const result = projectMarkdownFindText(markdown);

@@ -101,6 +101,25 @@ describe('Native Markdown passages', () => {
     ).toContain('A replay shows one row.');
   });
 
+  it('reports the original source block from the native menu after joining a wrapped list line', async () => {
+    const { MarkdownView } = await import('./MarkdownView');
+    const source = '- 😀 Overview\r\n  final details';
+    const markdown = `Opening.\r\n\r\n${source}`;
+    const chosen: Array<import('./MarkdownView').MarkdownSourceRangeAction> = [];
+    const screen = await renderScreen(<MarkdownView markdown={markdown}
+      selectionActions={[{ label: 'Comment', onPress: block => { chosen.push(block); } }]} />);
+    const run = screen.findAllByType('EnrichedMarkdownText').find(node => node.props.markdown === '- 😀 Overview final details');
+    const items = run?.props.contextMenuItems as readonly ContextMenuItem[] | undefined;
+    expect(items?.map(item => item.text)).toEqual(['Comment']);
+    await act(async () => items![0]!.onPress({ text: 'final', selection: { start: 12, end: 17 } }));
+    expect(chosen[0]).toMatchObject({
+      markdown: source,
+      sourceStart: markdown.indexOf('-'),
+      sourceLength: source.length,
+      sourceRange: { startLine: 3, endLine: 4 },
+    });
+  });
+
   it('marks commented passages at their source offsets, only in the blocks they touch, and opens a marked block on tap', async () => {
     const { MarkdownView } = await import('./MarkdownView');
     const start = markdown.indexOf('one row');

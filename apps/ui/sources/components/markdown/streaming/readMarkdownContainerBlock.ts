@@ -82,6 +82,31 @@ function defineLazySourceOffsets<T extends { readonly sourceOffsets: readonly nu
     }) as T;
 }
 
+export function mapMarkdownContainerSource(
+    block: MarkdownContainerBlock,
+    offset: (position: number) => number,
+): MarkdownContainerBlock {
+    const sourceStart = offset(block.sourceStart);
+    if (block.type === 'quote') {
+        return { ...block, sourceStart, children: block.children.map(child => mapMarkdownContainerSource(child, offset)) };
+    }
+    if (block.type === 'list') {
+        return { ...block, sourceStart, items: block.items.map(item => ({
+            ...item,
+            sourceStart: offset(item.sourceStart),
+            children: item.children.map(child => mapMarkdownContainerSource(child, offset)),
+        })) };
+    }
+    if (block.type === 'code') {
+        return defineLazySourceOffsets<Extract<MarkdownContainerBlock, { type: 'code' }>>(
+            { type: block.type, block: block.block, sourceStart }, () => block.sourceOffsets.map(offset),
+        );
+    }
+    return defineLazySourceOffsets<Extract<MarkdownContainerBlock, { type: 'prose' }>>(
+        { type: block.type, markdown: block.markdown, sourceStart }, () => block.sourceOffsets.map(offset),
+    );
+}
+
 export function containsMarkdownCode(node: SyntaxNode): boolean {
     if (node.name === 'FencedCode' || node.name === 'CodeBlock') return true;
     for (let child = node.firstChild; child; child = child.nextSibling) {

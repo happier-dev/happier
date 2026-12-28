@@ -7,6 +7,7 @@ function isSameSegment(previous: MarkdownRenderSegment, next: MarkdownRenderSegm
         || previous.sourceLength !== next.sourceLength
         || previous.sourceHash !== next.sourceHash
         || previous.markdown !== next.markdown
+        || previous.sourceMarkdown !== next.sourceMarkdown
         || previous.first !== next.first
         || previous.last !== next.last
         || previous.sourceRange.startLine !== next.sourceRange.startLine

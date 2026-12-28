@@ -24,6 +24,18 @@ function select(text: string, occurrence = 0) {
 }
 
 describe('mapRenderedSelectionToMarkdownSource', () => {
+  it('round-trips an original continuation through a rendered passage selection', () => {
+    const markdown = '- 😀 Planning\r\n  checkpoint\r\n- checkpoint later';
+    const rendered = '•😀 Planning checkpoint•checkpoint later';
+    const start = rendered.indexOf('checkpoint');
+    const end = start + 'checkpoint'.length;
+    const sourceStart = markdown.indexOf('checkpoint');
+    expect(mapRenderedSelectionToMarkdownSource({ markdown, rendered, start, end }))
+      .toEqual({ start: sourceStart, end: sourceStart + 'checkpoint'.length });
+    expect(mapMarkdownSourceToRenderedRange({ markdown, rendered, start: sourceStart, end: sourceStart + 'checkpoint'.length }))
+      .toEqual({ start, end });
+  });
+
   it('maps a selection by its position, so a repeated phrase resolves to the one selected', () => {
     const second = mapRenderedSelectionToMarkdownSource({
       markdown,

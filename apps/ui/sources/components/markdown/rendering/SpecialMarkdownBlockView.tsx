@@ -4,6 +4,7 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { MarkdownBlockView, type Option, type OptionLongPressHandler } from '../MarkdownBlockView';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { parseMarkdownTableSources, type MarkdownTableCellSource } from '../parseMarkdownBlock';
+import { projectFindTextThroughSourceMap, projectPlainFindText } from './markdownFindProjection';
 import { projectLeafRanges } from './MarkdownFindDecorationContext';
 import { parseMarkdownSyntax } from '../streaming/splitMarkdownIntoBlockSources';
 import { readMarkdownSpecialCodeSources } from '../streaming/readMarkdownContainerBlock';
@@ -30,6 +31,7 @@ type SpecialMarkdownBlockViewProps = Readonly<{
     findSourceRanges?: readonly FindTextRange[];
     codeFindRanges?: readonly FindTextRange[];
     sourceStart?: number;
+    sourceOffset?: (offset: number) => number;
     markdown?: string;
     images?: MarkdownImageResolver;
     imageScope?: WorkspaceScopeBase;
@@ -52,12 +54,16 @@ export const SpecialMarkdownBlockView = React.memo((props: SpecialMarkdownBlockV
     const tableRanges = React.useMemo(() => {
         if (!tableSources || !props.findSourceRanges) return undefined;
         const projectCell = (cell: MarkdownTableCellSource) =>
-            projectLeafRanges(cell, props.sourceStart ?? 0, props.findSourceRanges!);
+            projectLeafRanges(
+                props.sourceOffset ? projectFindTextThroughSourceMap(cell, props.sourceOffset) : cell,
+                props.sourceOffset ? 0 : props.sourceStart ?? 0,
+                props.findSourceRanges!,
+            );
         return new Map([...tableSources].map(([blockIndex, table]) => [blockIndex, {
             headers: table.headers.map(projectCell),
             rows: table.rows.map((row) => row.map(projectCell)),
         }]));
-    }, [props.findSourceRanges, props.sourceStart, tableSources]);
+    }, [props.findSourceRanges, props.sourceStart, props.sourceOffset, tableSources]);
 
     return (
         <>
@@ -67,12 +73,20 @@ export const SpecialMarkdownBlockView = React.memo((props: SpecialMarkdownBlockV
                     const start = props.markdown?.indexOf(text, cursor) ?? -1;
                     if (start < 0) return [];
                     cursor = start + text.length;
+                    if (props.sourceOffset && props.findSourceRanges) {
+                        return projectLeafRanges(projectFindTextThroughSourceMap(projectPlainFindText(text, start), props.sourceOffset), 0, props.findSourceRanges);
+                    }
                     return sliceFindRanges(props.findSourceRanges, (props.sourceStart ?? 0) + start, text.length) ?? [];
                 };
                 const optionRanges = block.type === 'options' && props.findSourceRanges?.length ? block.items.map(locateRanges) : undefined;
                 if (block.type === 'table') cursor = tableSources?.get(index)?.sourceEnd ?? cursor;
                 if (block.type === 'code-block' && codeSources && props.findSourceRanges) {
-                    ranges = projectLeafRanges(codeSources.get(index)!, props.sourceStart ?? 0, props.findSourceRanges);
+                    const projection = codeSources.get(index)!;
+                    ranges = projectLeafRanges(
+                        props.sourceOffset ? projectFindTextThroughSourceMap(projection, props.sourceOffset) : projection,
+                        props.sourceOffset ? 0 : props.sourceStart ?? 0,
+                        props.findSourceRanges,
+                    );
                 }
                 return (
                 <MarkdownBlockView
