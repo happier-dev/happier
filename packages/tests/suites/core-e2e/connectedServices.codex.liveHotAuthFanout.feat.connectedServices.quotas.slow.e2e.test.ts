@@ -250,6 +250,17 @@ async function postQuotaSnapshotOrThrow(params: Readonly<{
   /** The group whose work login measured the snapshot; omitted when the runner can't prove its account. */
   groupId?: string;
 }>): Promise<void> {
+  if (params.groupId) {
+    // An early switch needs recent usage of the account it switches to.
+    const standby = await postConnectedServiceQuotaSnapshot({
+      fixture: params.fixture,
+      sessionId: params.sessionId,
+      serviceId: SERVICE_ID,
+      snapshot: buildQuotaSnapshot({ profileId: BACKUP_PROFILE_ID, remainingPct: 90, activeAccountId: BACKUP_ACCOUNT_ID }),
+      measuredLogin: { groupId: params.groupId, providerAccountId: BACKUP_ACCOUNT_ID, accessToken: 'access-backup' },
+    });
+    expect(standby.data?.ok).toBe(true);
+  }
   const response = await postConnectedServiceQuotaSnapshot({
     fixture: params.fixture,
     sessionId: params.sessionId,
