@@ -1029,6 +1029,43 @@ describe('Design Fill', () => {
     expect(images()).toEqual(expected);
   });
 
+  it('mounts newly visible Bulk slides when the strip widens without scrolling', async () => {
+    let width = 216;
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.callback); }
+      disconnect() {}
+    });
+    const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!.get!;
+    const size = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('dcf-strip') ? width : clientWidth.call(this);
+    });
+    try {
+      const kit = await mountKit('studio');
+      await kit.press('Fill');
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(60));
+      await kit.press('Use rows');
+      const strip = kit.host.querySelector('.dcf-strip')!;
+      const slide = (index: number) => strip.querySelector(`[aria-label="Slide ${index}"]`);
+      // With the first slide aligned to the viewport, a 2808px strip would still fit within the overscan.
+      // Keep the viewport between slide edges, where the newly exposed slide can fall beyond the old window.
+      Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: 216 * 5 });
+      await act(async () => strip.dispatchEvent(new Event('scroll')));
+      expect(slide(6)).not.toBeNull();
+      expect(slide(18)).toBeNull();
+      width = 216 * 13;
+      await act(async () => callbacks.get(strip)?.());
+      expect(slide(19)).not.toBeNull();
+      expect(slide(60)).toBeNull();
+    } finally {
+      size.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('phone: each format has a named pager control above the Fill form', async () => {
     const kit = await mountKit('touch');
     await kit.press('Fill');

@@ -201,6 +201,39 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
+  it('mounts newly visible Layers rows when the scrollport grows without scrolling', async () => {
+    let height = 280;
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.callback); }
+      disconnect() {}
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!.get!;
+    const size = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('dce-layers') ? height : clientHeight.call(this);
+    });
+    const work = createPricingWork();
+    work.frames['pricing-page']!.layerTree = importDesignHtml(
+      Array.from({ length: 60 }, (_, i) => `<div data-name="Card ${i + 1}"></div>`).join(''),
+    );
+    const editor = await mount({ work, chrome: 'studio', canEdit: true });
+    try {
+      const tree = editor.container.querySelector('[role=tree]')!;
+      const shown = () => [...tree.querySelectorAll('[role=treeitem] .t')].map(row => row.textContent);
+      expect(shown()).toContain('Card 1');
+      expect(shown()).not.toContain('Card 29');
+      height = 840;
+      await act(async () => callbacks.get(tree)?.());
+      expect(shown()).toContain('Card 29');
+      expect(shown()).not.toContain('Card 60');
+    } finally {
+      await editor.unmount();
+      size.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens the hidden Figma picker from the toolbar without replacing Export / Code', async () => {
     const onImportFigma = vi.fn();
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', onImportFigma });
