@@ -113,17 +113,16 @@ export function resolveProfileForAgent(params: Readonly<{
     if (!slim) throw new MigratedLegacyProfileError(params.query.trim());
     return assertCompatible(slim);
   }
-  if (slim && resolved.ok && !exactSlim) {
-    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
+  const legacyNameMatches = resolved.ok
+    ? resolved.resolvedBy === 'name' ? [resolved.profile] : []
+    : resolved.reason === 'ambiguous_name' ? resolved.candidates : [];
+  const nameMatches = [...slimNameMatches, ...legacyNameMatches];
+  if (!exactSlim && nameMatches.length > 1) {
+    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(nameMatches)}. Use --profile <id>.`);
   }
   if (slim) return assertCompatible(slim);
 
   if (!resolved.ok) {
-    if (resolved.reason === 'ambiguous_name') {
-      throw new ProfileArgumentError(
-        `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`,
-      );
-    }
     throw new ProfileArgumentError(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
   }
 
