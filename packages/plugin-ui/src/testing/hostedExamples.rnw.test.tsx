@@ -102,6 +102,33 @@ it.each(reviewMounts)('reports a failed empty-status refresh in the hosted $kind
 });
 
 it.each([
+  { mount: reviewMounts[1], view: 'summary', lineClamp: '3' },
+  { mount: reviewMounts[1], view: 'detail', lineClamp: '' },
+  { mount: reviewMounts[0], view: 'summary', lineClamp: '' },
+])('honors the $view display for the hosted $mount.kind mount', async ({ mount, view, lineClamp }) => {
+  await useHostedPage(reviewHtml);
+  const summary = 'One line. Two lines. Three lines. Four lines. Five lines.';
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: mount.kind, mountNonce: `${mount.kind}-hosted-display` },
+    authorPlugin: reviewPlugin,
+    surface: () => null,
+    launchInput: { view },
+    surfaceContext: createSurfaceContextFixture({ mount, target: { kind: 'session', sessionId: 'session-1' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { readResource: async () => ({
+      contentType: 'text/plain', digest: `sha256:${'a'.repeat(64)}`, bytes: new TextEncoder().encode(summary),
+    }) },
+  });
+  installHostedContext(fixture.context);
+  try {
+    await import('../../../plugin-sdk/examples/public-authoring/ui/reviewPanel.web.js');
+    const guide = document.querySelector<HTMLElement>('[data-role="guide"]')!;
+    await vi.waitFor(() => expect(guide.textContent).toBe(summary));
+    expect(guide.style.getPropertyValue('-webkit-line-clamp')).toBe(lineClamp);
+  } finally { await fixture.dispose(); }
+});
+
+it.each([
   'hosted-web/index.html',
   'hosted-web/.happier-plugin/ui/hosted-web/panel-web/index.html',
 ])('starts and follows host context from %s with no save control', async (path) => {

@@ -52,6 +52,7 @@ import {
     type ReviewOpenableContentResult,
 } from './reviewOpenableContent.js';
 import { PROJECT_COMPANION_ACTIVITY_CURRENT_UI_CONTEXT } from './reviewClientActions.js';
+import { readReviewWidgetView, REVIEW_WIDGET_SUMMARY_LINES } from './reviewWidgetView.js';
 import { SESSION_SKILL_REFERENCE_VIEW_ID, SessionSkillReference } from './sessionSkill.js';
 
 /**
@@ -156,19 +157,6 @@ function readSessionWidgetMount(
     return mount.kind === 'embedded' && mount.role === 'widget'
         ? { presentation: mount.presentation }
         : null;
-}
-
-/**
- * The one bounded input this widget accepts. The host stores it with the Board
- * item and passes it back verbatim at every mount; anything else is ignored
- * rather than guessed at.
- */
-function readReviewWidgetView(launchInput: unknown): 'summary' | 'detail' {
-    if (launchInput && typeof launchInput === 'object' && !Array.isArray(launchInput)) {
-        const view = (launchInput as Readonly<Record<string, unknown>>).view;
-        if (view === 'detail') return 'detail';
-    }
-    return 'summary';
 }
 
 type OpenableContentPanelState = Readonly<{ kind: 'loading' }>
@@ -562,7 +550,7 @@ function ReviewStatusWidget({
                 <Text
                     value={summary}
                     selectable
-                    {...(view === 'summary' ? { numberOfLines: 3 } : {})}
+                    {...(view === 'summary' ? { numberOfLines: REVIEW_WIDGET_SUMMARY_LINES } : {})}
                 />
                 <ReviewSummaryAction transcript={summary} />
                 {refreshAction}

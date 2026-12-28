@@ -504,6 +504,7 @@
     "examples/public-authoring/ui/reviewPanel.css",
     "examples/public-authoring/ui/reviewPanelPortable.tsx",
     "examples/public-authoring/ui/reviewPanel.web.tsx",
+    "examples/public-authoring/ui/reviewWidgetView.ts",
     "examples/public-authoring/ui/sessionSkill.tsx",
     "examples/public-authoring/usageCoach.ts",
     "examples/public-authoring/usageQuery.ts",
