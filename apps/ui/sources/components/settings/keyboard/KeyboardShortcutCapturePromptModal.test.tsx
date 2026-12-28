@@ -136,6 +136,27 @@ describe('KeyboardShortcutCapturePromptModal', () => {
         expect(onResolve).toHaveBeenCalledWith('Mod+H');
     });
 
+    it('leaves bare Tab available for focus navigation and keeps the recorded shortcut', async () => {
+        const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
+        const onResolve = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutCapturePromptModal title="Set shortcut" platform="macos"
+            onResolve={onResolve} onClose={vi.fn()} />);
+        const input = () => screen.findByTestId('keyboard-shortcut-capture-input');
+        act(() => input()?.props.onKeyDown({ key: 'h', code: 'KeyH', metaKey: true }));
+        expect(input()?.props.value).toBe('Cmd+H');
+
+        const preventDefault = vi.fn();
+        const stopPropagation = vi.fn();
+        act(() => {
+            input()?.props.onKeyPress({ nativeEvent: { key: 'Tab', code: 'Tab' }, preventDefault, stopPropagation });
+            input()?.props.onKeyDown({ key: 'Tab', code: 'Tab', preventDefault, stopPropagation });
+        });
+        expect(preventDefault).not.toHaveBeenCalled();
+        expect(stopPropagation).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('keyboard-shortcut-capture-confirm');
+        expect(onResolve).toHaveBeenCalledWith('Mod+H');
+    });
+
     it('confirms the captured shortcut when the user presses OK', async () => {
         const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
         const onClose = vi.fn();

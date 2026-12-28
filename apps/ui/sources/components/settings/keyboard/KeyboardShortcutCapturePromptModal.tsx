@@ -85,7 +85,7 @@ function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCaptureProm
             return;
         }
         const nextValue = formatKeybindingCaptureEvent(event, props.platform);
-        if (nextValue == null) return;
+        if (nextValue == null || (Platform.OS === 'web' && nextValue === 'Tab')) return;
         stopCapturedShortcutEvent(event);
         setTyped(false);
         setValue(nextValue);
