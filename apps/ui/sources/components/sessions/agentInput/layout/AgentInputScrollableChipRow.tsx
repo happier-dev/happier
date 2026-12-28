@@ -159,6 +159,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         return raw.getScrollableNode?.() ?? raw;
     }, []);
 
+    const reportEdgeScroll = fades.onScroll;
     const reportWebScroll = React.useCallback((nodeOverride?: any) => {
         if (Platform.OS !== 'web') return;
         const node = (nodeOverride ?? getScrollNode()) as any;
@@ -179,7 +180,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
                 zoomScale: 1,
             },
         } as unknown as NativeSyntheticEvent<NativeScrollEvent>;
-        fades.onScroll(scrollEvent);
+        reportEdgeScroll(scrollEvent);
         // Only measure per-chip bounding rects when at least one edge fade can be visible.
         // On wide/non-overflowing rails, resolveHorizontalScrollEdgeMaskStyle returns null regardless of cutEdges,
         // so skipping getBoundingClientRect() eliminates synchronous layout thrash completely.
@@ -197,7 +198,7 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
                 scrollLeft,
             });
         setCutEdges((previous) => (sameChipRailCutEdges(previous, next) ? previous : next));
-    }, [fades, getScrollNode]);
+    }, [reportEdgeScroll, getScrollNode]);
 
     React.useEffect(() => {
         if (Platform.OS !== 'web') return;
