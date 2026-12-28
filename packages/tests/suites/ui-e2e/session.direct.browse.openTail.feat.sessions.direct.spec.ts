@@ -1,8 +1,10 @@
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { test, expect, type Page } from '@playwright/test';
 import { appendFile, mkdir, utimes, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+import { attachRelayMachineRpcTap } from '../../src/testkit/uiE2e/desktopSetup/relayMachineRpcTap';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
@@ -64,6 +66,7 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
+        EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET: '1',
         EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
       },
@@ -84,11 +87,8 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     await server?.stop().catch(() => {});
   });
 
-  const piDir = join(directFixturesDir, 'pi');
-
-  async function openProviderPicker(page: Page, testDir: string) {
+  async function openBrowse(page: Page, testDir: string, provider: 'claude' | 'pi') {
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
-
     const cliHomeDir = join(testDir, 'cli-home');
     await mkdir(cliHomeDir, { recursive: true });
 
@@ -126,8 +126,8 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
         HAPPIER_WEBAPP_URL: uiBaseUrl,
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
-        PI_CODING_AGENT_DIR: piDir,
         HAPPIER_CLAUDE_CONFIG_DIR: claudeConfigDir,
+        PI_CODING_AGENT_DIR: join(testDir, 'pi'),
         HAPPIER_DIRECT_SESSIONS_PAGE_MAX_ITEMS: '2',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
         HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
@@ -150,12 +150,64 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
     await expect(page.getByTestId('direct-session-provider-picker-trigger')).toHaveCount(1, { timeout: 60_000 });
     await page.getByTestId('direct-session-provider-picker-trigger').focus();
     await page.getByTestId('direct-session-provider-picker-trigger').press('Enter');
+    const option = page.getByTestId(`dropdown-option-${provider}`);
+    await expect(option).toHaveCount(1, { timeout: 60_000 });
+    await option.click();
   }
+
+  test('keeps Direct pagination available after a search change during load more', async ({ page }, testInfo) => {
+    test.setTimeout(180_000);
+    const diagnostics = collectBrowserDiagnostics({ page });
+    const tap = await attachRelayMachineRpcTap(page);
+    const testDir = join(suiteDir, 'pi-search-change-during-page');
+    // Only s0 matches by directory in fast search. All 52 titles match full search.
+    await Promise.all(Array.from({ length: 52 }, async (_, index) => {
+      const dir = join(testDir, 'pi', 'sessions', index === 0 ? 'needle' : 'project');
+      await mkdir(dir, { recursive: true });
+      const id = `s${index}`;
+      const file = join(dir, `${id}.jsonl`);
+      await writeFile(file,
+        jsonlLine({ type: 'session', id, cwd: '/tmp/direct-ui-project', version: 3 }) +
+        jsonlLine({ type: 'message', id: 'm1', message: { role: 'user', content: `needle ${id}` } }),
+      );
+      const time = 1_700_000_000 + index;
+      await utimes(file, time, time);
+    }));
+
+    try {
+      await openBrowse(page, testDir, 'pi');
+      const loadMore = page.getByTestId('direct-session-candidates-load-more');
+      await expect(page.getByTestId('direct-session-candidate:s2')).toBeVisible();
+      const listMethod = RPC_METHODS.DAEMON_DIRECT_SESSIONS_CANDIDATES_LIST;
+      const oldPage = tap.holdNextResponse(listMethod);
+      await loadMore.click();
+      const releaseOldPage = await oldPage;
+      await page.getByTestId('direct-session-candidates-search-input').fill('needle');
+      await expect(page.getByTestId('direct-session-candidate:s0')).toBeVisible();
+      await expect(page.getByTestId('direct-session-candidates-search-augmenting')).toHaveCount(0);
+      await expect(loadMore).toBeVisible();
+      releaseOldPage();
+      await loadMore.screenshot({ path: testInfo.outputPath('search-load-more.png') });
+      await expect(loadMore).toBeEnabled();
+      const nextPage = tap.holdNextResponse(listMethod);
+      await loadMore.click();
+      const releaseNextPage = await nextPage;
+      const remaining = page.getByTestId('direct-session-candidate:s1');
+      await expect(remaining).toHaveCount(0);
+      releaseNextPage();
+      await expect(remaining).toBeVisible();
+      await expect(loadMore).toHaveCount(0);
+      await remaining.screenshot({ path: testInfo.outputPath('search-loaded-session.png') });
+    } catch (error) {
+      throw appendBrowserDiagnostics(error, diagnostics());
+    }
+  });
 
   test('keeps one Pi directory match across full search pages and opens its transcript', async ({ page }) => {
     test.setTimeout(180_000);
+    const testDir = join(suiteDir, 'pi-search-page-overlap');
     for (let i = 0; i <= 50; i++) {
-      const dir = join(piDir, 'sessions', i === 0 ? '--needle--' : '--project--');
+      const dir = join(testDir, 'pi', 'sessions', i === 0 ? '--needle--' : '--project--');
       await mkdir(dir, { recursive: true });
       const id = `s${i}`;
       const file = join(dir, `${id}.jsonl`);
@@ -168,9 +220,8 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
       await utimes(file, timestamp, timestamp);
     }
 
-    await openProviderPicker(page, join(suiteDir, 'pi-search'));
     const diagnostics = collectBrowserDiagnostics({ page });
-    await page.getByTestId('dropdown-option-pi').click();
+    await openBrowse(page, testDir, 'pi');
     const rows = page.getByTestId(/^direct-session-candidate:/);
     await expect(rows).toHaveCount(50);
     await page.getByTestId('direct-session-candidates-search-input').fill('needle');
@@ -190,9 +241,7 @@ test.describe('ui e2e: direct sessions browse/open/tail', () => {
 
   test('links a provider-backed direct session and follows appended provider log lines', async ({ page }) => {
     test.setTimeout(180_000);
-    await openProviderPicker(page, join(suiteDir, 't1-direct-browse-open-tail'));
-    await expect(page.getByTestId('dropdown-option-claude')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('dropdown-option-claude').click();
+    await openBrowse(page, resolve(join(suiteDir, 't1-direct-browse-open-tail')), 'claude');
 
     await expect(page.getByText('older direct fixture message')).toHaveCount(1, { timeout: 120_000 });
     await expect(page.getByTestId('direct-session-candidate:sess-ui-direct')).toHaveCount(1, { timeout: 120_000 });

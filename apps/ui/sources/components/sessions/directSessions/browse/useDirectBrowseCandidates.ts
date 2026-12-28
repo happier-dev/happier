@@ -94,6 +94,7 @@ export function useDirectBrowseCandidates(params: Readonly<{
             setLoadingMore(true);
         } else {
             setLoading(true);
+            setLoadingMore(false);
             setSearchAugmenting(false);
             setError(null);
         }
