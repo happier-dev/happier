@@ -350,3 +350,32 @@ it('backs an in-page action rail with the chrome coat, not a content plate', asy
     expect(paints).toContain('--happier-glass-chrome');
     expect(paints).not.toContain('--happier-glass-content');
 });
+
+it('folds Files when Details fills a narrow leaf with main hidden and restores the dock as it widens', async () => {
+    const { container, root } = mountRoot();
+    const query = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const render = (detailsOpen: boolean) => act(async () => root.render(
+        <PaneColumnsHost testID="focus-columns" main={<div />} mainHidden
+            rightPane={<input data-testid="files" />} rightOpen
+            detailsPane={<input data-testid="file-editor" />} detailsOpen={detailsOpen} />,
+    ));
+    const measure = (width: number) => {
+        const host = query('focus-columns') as HTMLElement & {
+            __reactLayoutHandler: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+        };
+        return act(async () => host.__reactLayoutHandler({ nativeEvent: { layout: { width, height: 900 } } }));
+    };
+    await render(true);
+    await measure(580);
+    expect(query('multi-pane-right-docked')?.contains(query('files'))).toBe(true);
+    expect(query('multi-pane-details-docked')?.contains(query('file-editor'))).toBe(true);
+    await measure(500);
+    expect(query('multi-pane-details-docked')?.style.width).toBe('500px');
+    expect(query('multi-pane-right-docked')?.contains(query('files')) ?? false).toBe(false);
+    await render(false);
+    expect(query('multi-pane-right-docked')?.contains(query('files'))).toBe(true);
+    await render(true);
+    await measure(580);
+    expect(query('multi-pane-right-docked')?.contains(query('files'))).toBe(true);
+    expect(query('multi-pane-details-docked')?.contains(query('file-editor'))).toBe(true);
+});

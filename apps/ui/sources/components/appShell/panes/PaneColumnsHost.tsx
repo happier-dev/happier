@@ -300,6 +300,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const { kind, main: mainPresentation, right: rightPresentation, details: detailsPresentation } = applyMainHiddenLayoutOverride({
         arrangement,
         mainHidden,
+        containerWidthPx: paneLayoutInput.containerWidthPx,
         rightOpen,
         detailsOpen,
         baseLayout,
@@ -355,7 +356,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         sessionWidthPx: sessionDragWidthPx ?? sessionColumnWidthPx ?? PANE_SIZING_DEFAULTS.session.defaultPx,
         mainDocked: !mainHidden && resolvedLayout.main === 'docked',
         containerWidthPx,
-        mainMinPx,
+        mainMinPx: mainHidden ? 0 : mainMinPx,
         rightMinPx: right.minPx,
         detailsMinPx: details.minPx,
         rightWidthPx: effectiveRightDockWidthPx,
@@ -465,12 +466,12 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
             if (detailsPresent) {
                 // With main hidden, stretch the visible details pane to avoid empty space
                 // to the maximum available width (including widths above the default global max).
-                const available = Math.max(details.minPx, containerWidthPx - (rightDocked ? rightWidthPx : 0));
+                const available = containerWidthPx - (rightDocked ? rightWidthPx : 0);
                 detailsWidthPx = available;
                 detailsMaxWidthPx = available;
                 detailsMinWidthPx = available;
             } else if (rightPresent) {
-                const available = Math.max(right.minPx, containerWidthPx);
+                const available = containerWidthPx;
                 rightWidthPx = available;
                 rightMaxWidthPx = available;
                 rightMinWidthPx = available;
@@ -488,7 +489,6 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         baseSizing.rightMaxWidthPx,
         baseSizing.rightWidthPx,
         containerWidthPx,
-        details.minPx,
         detailsPane,
         destinationDetailOnly,
         mainHidden,
@@ -496,7 +496,6 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         prefersFullScreenOverlay,
         resolvedLayout.details,
         resolvedLayout.right,
-        right.minPx,
         rightPane,
     ]);
 
@@ -565,6 +564,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const rightHiddenWithDetails = (input: ResolvePaneLayoutInput) => applyMainHiddenLayoutOverride({
         arrangement,
         mainHidden,
+        containerWidthPx: input.containerWidthPx,
         rightOpen: true,
         detailsOpen,
         baseLayout: resolvePaneLayout({ ...input, rightOpen: true }),
