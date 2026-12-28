@@ -30,6 +30,10 @@ function formatNativeBinding(binding: string, platform: ReturnType<typeof resolv
     return formatKeybindingLabel(parseKeybindingRule(binding.split('+').map((token) => token === 'CmdOrCtrl' ? 'Mod' : token).join('+')), platform);
 }
 
+function requiresDesktopShortcutSettings(snapshot: NativeCaptureShortcutSnapshot | null): boolean {
+    return snapshot?.backend === 'portal' && snapshot.availability === 'ready' && !snapshot.configureSupported;
+}
+
 export function projectCaptureShortcutRows(
     read: CaptureSettingsRead<NativeCaptureShortcutSnapshot>,
     platform: ReturnType<typeof resolveKeyboardPlatform>,
@@ -39,22 +43,21 @@ export function projectCaptureShortcutRows(
     const snapshot = read.status === 'ready' ? read.value : null;
     const status = read.status !== 'ready' ? read.status : snapshot?.availability === 'ready' ? 'ready'
         : snapshot?.availability === 'pending' ? 'loading' : 'failed';
+    const portalSettings = requiresDesktopShortcutSettings(snapshot);
     const row = (key: NativeCaptureBindingKey): CaptureShortcutRow => {
         const binding = snapshot?.bindings.find((candidate) => candidate.key === key);
         const portal = snapshot?.backend === 'portal';
         const noInstant = portal && key === 'instantWindowShortcut';
         const voice = key === 'voiceShortcut';
         const rowStatus = voice && status === 'ready' && !binding ? 'failed' : status;
-        const portalSettings = voice && portal && !snapshot.configureSupported;
         return {
             status: rowStatus,
             label: rowStatus === 'ready' && binding?.active
-                ? (voice && portal ? binding.active : formatNativeBinding(binding.active, platform)) : null,
+                ? (portal ? binding.active : formatNativeBinding(binding.active, platform)) : null,
             note: noInstant ? t('screenCapture.settings.notOnWayland')
-                : portalSettings && rowStatus === 'ready' ? t('screenCapture.settings.voiceShortcutSystemSettings')
                 : binding?.failure === 'conflict' ? t('screenCapture.settings.conflict')
                 : binding?.failure ? t('screenCapture.settings.refused')
-                : voice && rowStatus === 'ready'
+                : voice && !portalSettings && rowStatus === 'ready'
                     ? portal ? t('screenCapture.settings.voiceShortcutToggle')
                         : holdToTalkUnavailable ?? t('screenCapture.settings.voiceShortcutHold') : null,
             editable: !noInstant && !portalSettings && rowStatus === 'ready',
@@ -79,8 +82,9 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
         if (chosenFolder === null) void readCaptureLibraryFolder().then(setDefaultFolder);
     }, [chosenFolder]);
 
+    const shortcutSnapshot = shortcuts.status === 'ready' ? shortcuts.value : null;
     const record = async (key: NativeCaptureBindingKey) => {
-        if (key === 'voiceShortcut' && shortcuts.status === 'ready' && shortcuts.value.backend === 'portal') {
+        if (shortcutSnapshot?.backend === 'portal') {
             await configureNativeCaptureShortcuts();
             return;
         }
@@ -92,6 +96,7 @@ export const ScreenCaptureSettingsSection = React.memo(function ScreenCaptureSet
     };
     return (
         <ScreenCaptureSettingsRows
+            desktopShortcutSettings={requiresDesktopShortcutSettings(shortcutSnapshot)}
             shortcuts={projectCaptureShortcutRows(shortcuts, platform, holdToTalkUnavailable)}
             sound={sound}
             onSoundChange={(value) => void setSetting(DESKTOP_SETTINGS.settings.captureSound, value)}

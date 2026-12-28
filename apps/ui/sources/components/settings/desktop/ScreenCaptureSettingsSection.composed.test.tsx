@@ -15,12 +15,66 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 // The desktop shell's event registration is the native boundary.
 vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { Modal } = await import('@/modal');
 const { ScreenCaptureSettingsSection } = await import('./ScreenCaptureSettingsSection');
 const originalState = storage.getState();
 afterEach(() => {
     standardCleanup();
     vi.unstubAllGlobals();
     storage.setState(originalState, true);
+});
+
+it.each([true, false])('uses desktop shortcut settings for Capture and Recording on Wayland (portal configuration available: %s)', async (configureSupported) => {
+    const snapshot = {
+        backend: 'portal', availability: 'ready', configureSupported, editing: false,
+        bindings: ['captureShortcut', 'recordingShortcut', 'voiceShortcut']
+            .map(key => ({ key, requested: null, active: null, failure: null })),
+    };
+    const invoke = vi.fn(async (command: string) =>
+        command === 'desktop_capture_shortcuts' || command === 'desktop_capture_configure_shortcuts' ? snapshot : null);
+    vi.stubGlobal('isTauri', true);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    const screen = await renderScreen(<ScreenCaptureSettingsSection />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('screenCapture.settings.notOnWayland')));
+    const button = (key: string) => `settings-capture-record-${key}`;
+    expect(screen.findByTestId(button('instantWindowShortcut'))).toBeNull();
+
+    if (configureSupported) {
+        for (const key of ['captureShortcut', 'recordingShortcut', 'voiceShortcut']) {
+            screen.pressByTestId(button(key));
+        }
+        await vi.waitFor(() => expect(invoke.mock.calls.filter(([command]) =>
+            command === 'desktop_capture_configure_shortcuts')).toHaveLength(3));
+        expect(invoke.mock.calls.some(([command]) => command === 'desktop_capture_shortcut_editing')).toBe(false);
+    } else {
+        for (const key of ['captureShortcut', 'recordingShortcut', 'voiceShortcut']) {
+            expect(screen.findByTestId(button(key))).toBeNull();
+        }
+        expect(screen.getTextContent()).toContain(t('screenCapture.settings.voiceShortcutSystemSettings'));
+    }
+});
+
+it('records a shortcut through the existing desktop editor on a native backend', async () => {
+    const snapshot = {
+        backend: 'native', availability: 'ready', configureSupported: false, editing: false,
+        bindings: [{ key: 'captureShortcut', requested: null, active: null, failure: null }],
+    };
+    const invoke = vi.fn(async (command: string, _args?: unknown) =>
+        command === 'desktop_capture_shortcuts' ? snapshot : null);
+    vi.stubGlobal('isTauri', true);
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    vi.mocked(Modal.show).mockClear();
+    const screen = await renderScreen(<ScreenCaptureSettingsSection />);
+    await vi.waitFor(() => expect(screen.findByTestId('settings-capture-record-captureShortcut')).not.toBeNull());
+
+    screen.pressByTestId('settings-capture-record-captureShortcut');
+    await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
+    const nativeCalls = () => invoke.mock.calls.map(([command, args]) => [command, args]);
+    expect(nativeCalls()).toContainEqual(['desktop_capture_shortcut_editing', { editing: true }]);
+    vi.mocked(Modal.show).mock.calls[0]![0].onRequestClose?.();
+    await vi.waitFor(() => expect(nativeCalls()).toContainEqual(['desktop_capture_shortcut_editing', { editing: false }]));
+    expect(invoke.mock.calls.some(([command]) => command === 'desktop_capture_configure_shortcuts')).toBe(false);
 });
 
 it.each([
