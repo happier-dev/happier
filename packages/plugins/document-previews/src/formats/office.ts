@@ -164,13 +164,17 @@ function* wordParagraph(node: XmlElement, images: ReadonlyMap<string, string>): 
 function* wordBlocks(node: XmlElement, images: ReadonlyMap<string, string>): Generator<string> {
     for (const block of elements(node)) {
         if (block.name === 'p') yield* wordParagraph(block, images);
+        if (block.name === 'sdt') {
+            const content = element(block, 'sdtContent');
+            if (content) yield* wordBlocks(content, images);
+        }
         if (block.name !== 'tbl') continue;
         yield '<table><tbody>';
         for (const row of elements(block, 'tr')) {
             yield '<tr>';
             for (const cell of elements(row, 'tc')) {
                 yield '<td>';
-                for (const paragraph of elements(cell, 'p')) yield* wordParagraph(paragraph, images);
+                yield* wordBlocks(cell, images);
                 yield '</td>';
             }
             yield '</tr>';

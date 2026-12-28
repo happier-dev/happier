@@ -135,6 +135,35 @@ describe('mounted document preview', () => {
         expect(page.bundle.files[imagePath]).toMatchObject({ mime: 'image/png' });
     });
 
+    it('renders a Word form whose only text is inside a block control', async () => {
+        const host = fileHost(zip([['word/document.xml', `<w:document xmlns:w="urn:word"><w:body>
+            <w:sdt><w:sdtContent><w:p><w:r><w:t>Field value</w:t></w:r></w:p></w:sdtContent>
+            </w:sdt>
+        </w:body></w:document>`]]), 'docx');
+        const result = await readDocumentPreview(host, ref, withFormat('docx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const body = html(await result.preview.select(result.preview.parts[0].id));
+        expect(body.match(/Field value/g)).toEqual(['Field value']);
+    });
+
+    it('renders nested Word controls and table-cell controls once in document order', async () => {
+        const host = fileHost(zip([['word/document.xml', `<w:document xmlns:w="urn:word"><w:body>
+            <w:p><w:r><w:t>First</w:t></w:r></w:p>
+            <w:sdt><w:sdtContent><w:sdt><w:sdtContent>
+                <w:p><w:sdt><w:sdtContent><w:r><w:t>Second</w:t></w:r></w:sdtContent></w:sdt></w:p>
+            </w:sdtContent></w:sdt></w:sdtContent></w:sdt>
+            <w:tbl><w:tr><w:tc><w:sdt><w:sdtContent>
+                <w:p><w:r><w:t>Third</w:t></w:r></w:p>
+            </w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>Last</w:t></w:r></w:p>
+        </w:body></w:document>`]]), 'docx');
+        const result = await readDocumentPreview(host, ref, withFormat('docx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const body = html(await result.preview.select(result.preview.parts[0].id));
+        expect(body.match(/First|Second|Third|Last/g)).toEqual(['First', 'Second', 'Third', 'Last']);
+        expect(body).toContain('<td><p>Third</p></td>');
+    });
+
     it('follows XLSX workbook order and relationship ids, showing cached formula values', async () => {
         const host = fileHost(zip([
             ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Q2" r:id="rId3"/><sheet name="Q1" r:id="rId7"/></sheets></workbook>'],
