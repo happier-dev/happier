@@ -94,7 +94,7 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 // cache the common helper's default web boundary.
 const { createPlainAccountEncryptionCurrentnessFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, renderScreen: renderCanonicalScreen, standardCleanup } = await import('@/dev/testkit');
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
-const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { restoreServerAccountForTest, settleInitialHomeReadsForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
 const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 const { createModelBackedSessionItemTestComponent } = await import('./sessionItemRowViewModelTestFixture');
@@ -335,7 +335,8 @@ describe('SessionItem context menu press suppression', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId(menuOptionTestId(SESSION_ACTION_STOP_ID))).toBeTruthy());
     });
 
-    it('offers bulk Stop for a cold temporary computer alongside a missing computer', async () => {
+    it('offers bulk Stop for a cold temporary computer without refreshing unrelated computers', async () => {
+        await settleInitialHomeReadsForTest();
         const runnerId = 'running-temporary-computer';
         const goneId = 'gone-temporary-computer';
         piMachineRow = {
@@ -371,9 +372,9 @@ describe('SessionItem context menu press suppression', () => {
             };
         }, { initialProps: sessions });
 
-        await vi.waitFor(() => expect(storage.getState().machines['persistent-computer']).toBeDefined());
-        expect.soft(selection.getCurrent().stoppableIds).toEqual([sessions[0].id]);
+        await vi.waitFor(() => expect(selection.getCurrent().stoppableIds).toEqual([sessions[0].id]));
         expect.soft(selection.getCurrent().actions).toContainEqual(expect.objectContaining({ id: SESSION_BULK_ACTION_IDS.stop }));
+        expect(storage.getState().machines['persistent-computer']?.id).toBeUndefined();
         expect(storage.getState().machines[goneId]).toBeUndefined();
         await selection.rerender([...sessions, createSessionFixture({ id: 'unrelated-archived-session', serverId, archivedAt: 1 })]);
         expect(namedMachineReads).toEqual([[runnerId, goneId]]);
