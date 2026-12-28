@@ -64,7 +64,8 @@ export function ModalCardFooterActions(props: Readonly<{
     .map(({ key, action }) => <FooterActionHeight key={key}>{action}</FooterActionHeight>);
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
-  const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
+  // Whole: a refusal says what to do next in its last words.
+  const status = props.status ? <Text testID={props.statusTestID} variant="meta"
     style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
   // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
   // status does on a phone sheet, which keeps only its actions on their row.
