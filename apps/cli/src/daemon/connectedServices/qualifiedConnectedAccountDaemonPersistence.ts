@@ -19,8 +19,9 @@ import { connectedAccountSourceCustodyV1Equal } from '@happier-dev/protocol/conn
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { ConnectedServiceCredentialRecordV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 
+import axios from '@/api/client/credentialAxios';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
   QualifiedConnectedAccountCompatibilityError,
   QualifiedConnectedAccountCredentialConflictError,
@@ -293,6 +294,8 @@ export function createQualifiedConnectedAccountDaemonPersistence(
   const listProfiles =
     params.listProfiles ?? listQualifiedConnectedAccountsV4;
   const serverBaseUrl = resolveServerHttpBaseUrl();
+  const requesterHome = params.operationContext?.serverHttpBaseUrl;
+  const resolveExchangeHome = requesterHome ? () => requesterHome : captureServerHttpBaseUrl();
   const randomBytes = params.randomBytes ?? defaultRandomBytes;
   const createConfigurationRevision =
     params.createConfigurationRevision
@@ -443,7 +446,25 @@ export function createQualifiedConnectedAccountDaemonPersistence(
         return result.accounts;
       },
     }),
-    configuration: Object.freeze({
+    configuration: Object.freeze<ConnectedAccountDaemonPersistence['configuration']>({
+      async exchangeConfidentialOAuth(request, options) {
+        const response = await axios.post(`${resolveExchangeHome()}/v1/connect/qualified/oauth/token`, {
+          service: request.target.kind === 'account' ? request.target.account.service : request.target.service,
+          modeId: request.target.modeId,
+          clientId: request.clientId, grant: request.grant,
+        }, { headers: { authorization: `Bearer ${params.credentials.token}` }, signal: options?.signal,
+          maxRedirects: 0, validateStatus: () => true });
+        const data: unknown = response.data;
+        if (response.status !== 200 || !data || typeof data !== 'object'
+          || !('accessToken' in data) || typeof data.accessToken !== 'string'
+          || !('refreshToken' in data) || typeof data.refreshToken !== 'string'
+          || !('expiresAtMs' in data) || typeof data.expiresAtMs !== 'number') {
+          const code = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+            ? data.error : 'connected_account_configuration_unavailable';
+          throw Object.assign(new Error(code), { code });
+        }
+        return { accessToken: data.accessToken, refreshToken: data.refreshToken, expiresAtMs: data.expiresAtMs };
+      },
       async readPublicOAuthClient(...[input, options]: Parameters<NonNullable<
         ConnectedAccountDaemonPersistence['configuration']['readPublicOAuthClient']
       >>) {

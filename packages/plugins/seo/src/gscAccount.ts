@@ -119,7 +119,7 @@ const runtime: ConnectedAccountRuntime = {
                     context.attemptCredentials.set('accessToken', grant.accessToken, { signal }),
                     context.attemptCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
                 ]);
-                return { status: 'connected', displayName: 'Google Search Console', scopes: [GSC_OAUTH_SCOPE] };
+                return { status: 'connected', displayName: 'Google Search Console', scopes: [GSC_OAUTH_SCOPE], expiresAt: grant.expiresAtMs };
             } catch (error) {
                 const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
                     ? error.code : 'gsc_oauth_unavailable';
@@ -139,8 +139,11 @@ const runtime: ConnectedAccountRuntime = {
     } } } },
     async status(context, options) {
         if (context.configuration.target.modeId === oauthMode) {
-            const refreshToken = await context.credentials.get('refreshToken', options);
-            return refreshToken ? { status: 'connected', displayName: 'Google Search Console' }
+            const [refreshToken, expiresAtMs] = await Promise.all([
+                context.credentials.get('refreshToken', options), context.credentials.get('expiresAtMs', options),
+            ]);
+            // The scheduled renewal replaces the stored token before this time.
+            return refreshToken ? { status: 'connected', displayName: 'Google Search Console', expiresAt: Number(expiresAtMs) }
                 : { status: 'reconnectRequired', diagnostic: invalidCredentials };
         }
         const email = await context.credentials.get(emailField, options);
@@ -164,7 +167,7 @@ const runtime: ConnectedAccountRuntime = {
                 context.stagedCredentials.set('accessToken', grant.accessToken, { signal }),
                 context.stagedCredentials.set('expiresAtMs', String(grant.expiresAtMs), { signal }),
             ]);
-            return { status: 'connected', displayName: 'Google Search Console' };
+            return { status: 'connected', displayName: 'Google Search Console', expiresAt: grant.expiresAtMs };
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
                 ? error.code : 'gsc_oauth_unavailable';

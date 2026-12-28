@@ -39,7 +39,12 @@ describe('Google Search Console Connected Account', () => {
             kind: 'authorizationCode', code: 'code', verifier: 'verifier' } });
         const account = { account: { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'one' },
             configuration, credentials: store, stagedCredentials: store, signal } as unknown as Parameters<typeof gscAccount.runtime.refresh>[0];
-        expect((await gscAccount.runtime.refresh(account)).status).toBe('connected');
+        // The stored grant has expired, so the scheduled renewal is due and learns the next expiry.
+        const before = await gscAccount.runtime.status(account);
+        expect(before.status === 'connected' && before.expiresAt).toBe(Number(values.get('expiresAtMs')));
+        const renewed = await gscAccount.runtime.refresh(account);
+        expect(renewed.status === 'connected' && renewed.expiresAt).toBe(Number(values.get('expiresAtMs')));
+        expect(Number(values.get('expiresAtMs'))).toBeGreaterThan(Date.now());
         expect(exchange.mock.calls[1]?.[0]).toMatchObject({ clientId: 'home-client', grant: {
             kind: 'refreshToken', refreshToken: 'refresh-one' } });
         const materialized = await gscAccount.runtime.materialize({ kind: 'httpHeaders',

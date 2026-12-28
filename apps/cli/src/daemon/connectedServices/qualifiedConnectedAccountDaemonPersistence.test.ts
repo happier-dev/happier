@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
+import credentialAxios from '@/api/client/credentialAxios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -280,6 +282,29 @@ describe('createQualifiedConnectedAccountDaemonPersistence', () => {
     current = features([selected]);
     ready = false;
     expect(await read?.({ service, modeId: 'oauth' })).toBeNull();
+  });
+
+  it('renews a confidential OAuth grant at the Home it was created for', async () => {
+    const post = vi.spyOn(credentialAxios, 'post').mockResolvedValue({
+      status: 200, data: { accessToken: 'access-two', refreshToken: 'refresh-one', expiresAtMs: 4_000 },
+    });
+    try {
+      const persistence = runWithServerHttpBaseUrl('https://own-home.example', () =>
+        createQualifiedConnectedAccountDaemonPersistence({
+          credentials: { token: 'token-1', encryption: null },
+          getAccountEncryptionMode: async () => 'plain',
+          secrets: { admit: async () => undefined, has: async () => false, read: async () => null },
+        }));
+      const grant = { kind: 'refreshToken' as const, refreshToken: 'refresh-one' };
+      await expect(runWithServerHttpBaseUrl('https://other-home.example', async () =>
+        await persistence.configuration.exchangeConfidentialOAuth?.({
+          target: { kind: 'account', account: { service, accountId: 'work' }, modeId: 'oauth' }, clientId: 'home-client', grant,
+        }))).resolves.toEqual({ accessToken: 'access-two', refreshToken: 'refresh-one', expiresAtMs: 4_000 });
+      expect(post).toHaveBeenCalledExactlyOnceWith('https://own-home.example/v1/connect/qualified/oauth/token',
+        { service, modeId: 'oauth', clientId: 'home-client', grant }, expect.anything());
+    } finally {
+      post.mockRestore();
+    }
   });
 
   it('refuses OAuth creation when durable transaction support is missing', async () => {
