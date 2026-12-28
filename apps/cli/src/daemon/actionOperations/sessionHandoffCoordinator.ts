@@ -342,6 +342,7 @@ export async function coordinateTrackedSessionHandoff(
       sourceRootPath,
       targetRootPath,
       signal: input.signal,
+      onTargetAbortFailure: (error) => { workspaceAbortFailure = error; },
       ...(workspaceSyncAction.kind === 'copy_once' ? { onCopyStarted: () => {
         if (input.signal.aborted) return;
         publishPhase(input.publishOwnerUpdate, 'workspace_copy', 'Copying workspace');
@@ -357,7 +358,7 @@ export async function coordinateTrackedSessionHandoff(
         : await input.workspaceSyncAdapter.prepare(workspaceInput);
     } catch (error) {
       if (input.signal.aborted) throw error;
-      return readThrownFailure(error, 'workspace_sync_prepare_failed');
+      return withWorkspaceAbortFailure(readThrownFailure(error, 'workspace_sync_prepare_failed'));
     }
   }
 

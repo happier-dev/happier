@@ -3049,6 +3049,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           await releaseTarget('abort');
         } catch (cleanupError) {
           factories.warn('Failed to release possible workspace sync target preparation', cleanupError);
+          bootstrapInput.onTargetAbortFailure?.(cleanupError);
         } finally {
           try {
             await releaseSourceOwnership?.();

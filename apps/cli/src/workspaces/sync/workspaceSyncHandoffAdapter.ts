@@ -111,6 +111,7 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
   targetRootPath: string;
   signal?: AbortSignal;
   onCopyStarted?: () => void;
+  onTargetAbortFailure?: (error: unknown) => void;
   onEffectsIssued?: (phase: 'prepare' | 'finalize' | 'commit') => void;
 }>;
 

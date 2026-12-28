@@ -32,6 +32,7 @@ import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
+import { coordinateTrackedSessionHandoff } from '@/daemon/actionOperations/sessionHandoffCoordinator';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { registerMachineWorkspaceSyncRpcHandlers } from '@/api/machine/rpcHandlers.workspaceSync';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -3161,7 +3162,7 @@ describe('source handoff through real daemon controllers', () => {
 });
 
 describe('retained admitted target custody', () => {
-  it('releases physical target custody when cancellation loses a completed preparation acknowledgement', async () => {
+  it.each([true, false])('settles cancellation after a lost preparation acknowledgement (target reachable: %s)', async (targetReachable) => {
     const work = new AbortController();
     const completedTargetRequest = new AbortController();
     let releaseAcknowledgement = () => {};
@@ -3170,8 +3171,12 @@ describe('retained admitted target custody', () => {
     let targetPrepared = false;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true,
       handleAdditionalSocketAck: async raw => {
-        if (!raw || typeof raw !== 'object' || !('method' in raw)
-          || raw.method !== `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) return undefined;
+        if (!raw || typeof raw !== 'object' || !('method' in raw)) return undefined;
+        if (!targetReachable && raw.method === `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`) {
+          return { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } };
+        }
+        if (raw.method !== `target-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) return undefined;
         if (!currentFixture || !('params' in raw)) throw new Error('Physical target network fixture was not composed');
         const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, raw.params, raw.method);
         const receiver = currentFixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE);
@@ -3200,21 +3205,42 @@ describe('retained admitted target custody', () => {
         return acknowledgement;
       } });
     currentFixture = fixture;
-    const input = { ...fixture.prepareInput, operationId: 'cancel-completed-target-preparation', signal: work.signal,
-      sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id,
-      sourceRootPath: fixture.sourcePath };
+    const unexpected = async () => { throw new Error('Session state transfer must not start before workspace preparation completes'); };
+    const start = vi.fn(unexpected);
     try {
-      await expect(fixture.parent.handoffAdapter.prepare(input)).rejects.toThrow();
+      const result = await coordinateTrackedSessionHandoff({
+        input: {
+          operationId: 'cancel-completed-target-preparation',
+          sessionId: 'source-session',
+          targetMachineId: fixture.targetRef.machineId,
+          workspaceAction: fixture.prepareInput.action,
+          workspaceSyncSourceWorkspaceRefId: fixture.sourceRef.id,
+          workspaceSyncTargetWorkspaceRefId: fixture.targetRef.id,
+          workspaceSyncSourceRootPath: fixture.sourcePath,
+          workspaceSyncTargetRootPath: fixture.targetPath,
+        },
+        signal: work.signal,
+        workspaceSyncAdapter: fixture.parent.handoffAdapter,
+        resolveSource: async () => ({ ok: true, sourceMachineId: fixture.sourceRef.machineId, sessionStorageMode: 'persisted' }),
+        start, prepareTarget: unexpected, observePreparedTarget: unexpected, resumeTarget: unexpected,
+        confirmTarget: unexpected, commitTarget: unexpected, cleanupSource: unexpected, abort: unexpected,
+        publishOwnerUpdate: () => {},
+      });
       expect(targetPrepared).toBe(true);
-      // This local preparation never proceeds to finalize/copy. Neither
-      // writer's custody may be stranded by the lost acknowledgement.
+      expect(start).not.toHaveBeenCalled();
       expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-      for (const probe of [fixture.probeSource, fixture.probeTarget]) {
+      for (const probe of targetReachable ? [fixture.probeSource, fixture.probeTarget] : [fixture.probeSource]) {
         const loan = await probe();
         expect(loan).not.toHaveProperty('kind');
         if (!('kind' in loan)) await loan.release();
       }
-      await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      if (targetReachable) {
+        await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(await readdir(fixture.targetPath)).toEqual([]);
+      }
+      expect(result).toEqual({ ok: false, errorCode: 'cancelled', error: 'cancelled',
+        ...(!targetReachable ? { details: { warning: 'session_handoff_cancellation_unconfirmed' } } : {}) });
     } finally {
       releaseAcknowledgement();
     }
