@@ -153,7 +153,7 @@ const FIELD_GUIDANCE_BY_ACTION_ID: Readonly<Record<string, Readonly<Record<strin
     sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
   },
   'session.transcript.get': {
-    sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
+    sessionId: [{ text: 'Omit sessionId for the bound Session. Use listSessions to find the id when the person names another Session', requiresActionIds: ['session.list'] }],
   },
   'session.events.get': {
     sessionId: [{ text: 'Use listSessions to discover sessions by title before choosing sessionId internally', requiresActionIds: ['session.list'] }],
@@ -241,8 +241,11 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
     { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
   ],
   'session.transcript.get': [
-    { text: 'Use listSessions before choosing sessionId internally', requiresActionIds: ['session.list'] },
+    { text: 'For the bound Session, call getSessionTranscript with {"limit":10}. Use listSessions when a different Session is named', requiresActionIds: ['session.list'] },
     { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
+  ],
+  'session.message.send': [
+    { text: 'To tell the bound coding Session something, call sendSessionMessage with {"message":"<words to send>"}' },
   ],
   'session.messages.recent.get': [
     { text: 'Use getSessionTranscript instead; session.messages.recent.get is a deprecated compatibility alias', requiresActionIds: ['session.transcript.get'] },

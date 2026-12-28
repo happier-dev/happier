@@ -249,6 +249,14 @@ describe('Voice shows a Run or a message on the screen', () => {
         expect(call.shown()).toEqual([{ path: '/session/red-notes', home: call.serverId, message: '7' }]);
     });
 
+    it('reads the bound Session transcript when Voice omits the Session id', async () => {
+        call = await startCall({}, { attic: true });
+        const read = await call.calls('getSessionTranscript', { limit: 10 });
+        expect(read, JSON.stringify(read)).toMatchObject({ status: 'success' });
+        expect(JSON.stringify(read.output.items)).toContain('blue plan');
+        expect(JSON.stringify(read.output.items)).not.toContain('decision');
+    });
+
     it('shows a message by its place while messages are not shared, and learns no text', async () => {
         call = await startCall({ shareRecentMessages: false });
         const result = await call.calls('openSession', { sessionId: 'blue-notes', destination: { kind: 'message', seq: 3 } });

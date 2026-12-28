@@ -20,6 +20,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import {
     connectDesktopNativeOverlayPort,
     createDesktopNativeOverlayPort,
@@ -76,7 +77,26 @@ export type {
 
 const executeSharedComputerAction = createFrontDoorActionExecute();
 
-const pictureDrawingGuidance = 'To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Use the captureId supplied with the image. Positions are 0..1000 of the picture. Use mark.update or mark.remove with the existing mark id, or reset to clear your marks.';
+function buildPictureDrawingGuidance(captureRef?: string): string {
+    const actionId = 'media.annotation.apply';
+    const input = {
+        target: { kind: 'capture', captureRef: captureRef ?? '<captureId>' },
+        operations: [{ kind: 'mark.add', mark: { id: 'arrow-1', kind: 'arrow', from: { x: 400, y: 450 }, to: { x: 600, y: 550 }, color: 'blue', size: 'm' } }],
+    };
+    const call = captureRef
+        ? `${VOICE_ACTION_FUNCTION_NAME} with these arguments`
+        : `${VOICE_ACTION_EXECUTE_TOOL_NAME} with these arguments`;
+    const example = captureRef ? { t: actionId, args: input } : { actionId, input };
+    return [
+        `You can draw on the shared picture in both See and See and use. To point, draw an arrow or circle, or change a mark, call ${call}.`,
+        JSON.stringify(example),
+        'Use the current capture id and estimate the position from the picture. X goes from 0 at the left to 1000 at the right. Y goes from 0 at the top to 1000 at the bottom. Replace the example coordinates with that position and put the arrow tip at the target.',
+        'For a circle, set mark.kind to "ellipse" and use rect with x, y at its top left and width, height around the target. For a move, use "mark.update" with the full existing mark, keeping its id and kind. To remove one mark, use {"kind":"mark.remove","id":"<existing mark id>"} in operations.',
+    ].join('\n');
+}
+
+const realtimePictureDrawingGuidance = buildPictureDrawingGuidance();
+const nativeSharedActionGuidance = `Use ${VOICE_ACTION_FUNCTION_NAME}, with the listed Action id in t and its input object in args.`;
 
 /** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
 type VoiceBrowserOperands = Readonly<Record<string, unknown>> & Partial<VoiceBrowserAutomationOperandsV1>;
@@ -875,27 +895,28 @@ export async function registerVoiceVisualFeature(
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
-            const draw = textOnly ? '' : ` ${pictureDrawingGuidance}`;
-            const seeOnly = ' If asked to change something, or if you need to change it, explain in one plain sentence that you can only look and offer to have the person share it again with See and use. Do not attempt changes in See. A share_use_required result means you made no change. Do not repeat the offer for the same share. After the person shares with Use, look again and resume the requested work.';
+            const draw = textOnly ? '' : ` ${realtimePictureDrawingGuidance}`;
+            const actionTool = textOnly ? nativeSharedActionGuidance : `Use ${VOICE_ACTION_EXECUTE_TOOL_NAME} for these Actions.`;
+            const seeOnly = ' In See, page and computer input requires sharing again with See and use. If asked to change the source, offer this once for the current share. A share_use_required result means the source did not change. After it is shared with Use, look again and resume the request.';
             const computer = registered.readComputerShare();
             if (!computer) {
                 const browser = registered.readVoiceVisualSelection(attempt.attemptId);
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
                 const input = browser.access === 'see' ? seeOnly
-                    : ' Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.';
+                    : ' To click a link or ordinary button, call browser.automation.tap with input {"payload":{"locator":"<selector>"}}. Use the selector for that control, such as role=button[name="Show details"]. Fill fields one at a time with browser.automation.setValue and report success after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.';
                 const held = draw ? `${draw} The person sees the exact held picture when you draw. A new image comes only with the person's next words. If a mark is refused, ask them to say it again.` : '';
-                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload.${input}${held} Use these Actions for this tab without delegating to a coding session.`;
+                return `A Browser tab is shared in ${browser.access} mode. ${actionTool} Read field and button names and selectors with browser.automation.semanticSnapshot using {} as input. getActionSpec gives each Action's payload.${input}${held} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = textOnly
-                ? 'Read accessibility text through action_execute with computer.query.'
-                : 'Call action_execute with computer.capture for an image or computer.query for accessibility.';
+                ? 'Read accessibility text with computer.query.'
+                : 'Use computer.capture for an image or computer.query for accessibility.';
             const input = computer.access === 'use'
-                ? ` Use computer.input through action_execute for requested input${textOnly ? '' : ' against the current capture'}.`
+                ? ` Use computer.input for requested input${textOnly ? '' : ' against the current capture'}.`
                 : seeOnly;
-            const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
+            const record = ' When asked to record, use computer.recording.start, with durationMs only for a requested length, and computer.recording.stop to stop it.';
             const send = ` Only when the person asks to send ${textOnly ? '' : 'the marked picture or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
-            return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
+            return `A ${source} is shared in ${computer.access} mode. ${actionTool} ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
         },
         readAccountScope: attempt.readAccountScope,
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()
@@ -944,7 +965,7 @@ export async function registerVoiceVisualFeature(
                     ? await Promise.all(observation.result.map(async image => {
                         const picture = await prepareVoicePicture(image);
                         return picture.captureId ? { ...picture, annotation: {
-                            captureId: picture.captureId, guidance: pictureDrawingGuidance,
+                            captureId: picture.captureId, guidance: buildPictureDrawingGuidance(picture.captureId),
                             marks: picture.marks, voiceMarks: picture.voiceMarks,
                         } } : picture;
                     }))

@@ -3449,7 +3449,8 @@ describe('Action Spec Registry', () => {
     const transcript = getActionSpec('session.transcript.get' as ActionId);
 
     expect(transcript.examples?.mcp?.argsExample).toBe('{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}');
-    expect(transcript.examples?.voice?.argsExample).toBe('{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}');
+    expect(transcript.surfaceBindings?.voice?.inputSchema.safeParse(JSON.parse(transcript.examples!.voice!.argsExample!)))
+      .toMatchObject({ success: true });
     expect(transcript.inputHints?.fields.find((field) => field.path === 'maxCharsPerMessage')).toEqual({
       path: 'maxCharsPerMessage',
       title: 'Message truncation chars',

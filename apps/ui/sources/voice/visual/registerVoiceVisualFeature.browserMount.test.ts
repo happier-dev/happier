@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
+import { decodeVoiceActionRequest } from '@happier-dev/protocol/voice/actions';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
 const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
@@ -29,7 +30,8 @@ async function mountedBrowser(access: 'see' | 'use') {
     }));
     const picker = feature.mountVoiceBrowserPicker({
         machineId: 'remote', accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-        processingDestination: 'Local conversation', listViews: () => rows, readView: key => rows.find(row => row.key === key) ?? null,
+        processingDestination: 'Local conversation', imageDestination: 'Local conversation',
+        listViews: () => rows, readView: key => rows.find(row => row.key === key) ?? null,
     }, surface.signal);
     expect(picker?.disclose({ key: 'draft', access })?.share()).toBe(true);
     const selection = feature.readVoiceVisualSelection('attempt')!;
@@ -129,9 +131,16 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             return { ok: true };
         });
         try {
-            const observation = await feature.prepareSharedSpokenTurn('what-is-on-this-page', 'Happier Voice', attempt.signal);
+            const observation = await feature.prepareSharedSpokenTurn('what-is-on-this-page', 'Local conversation', attempt.signal, true);
             if (observation?.status !== 'sent') throw new Error(`Expected the picture, got ${JSON.stringify(observation)}`);
-            expect(observation.result.images).toEqual([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes), captureId: expect.any(String) }]);
+            expect(observation.result.images).toMatchObject([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes), captureId: expect.any(String) }]);
+            const annotation = observation.result.images[0]?.annotation;
+            const example = annotation?.guidance?.split('\n').find(line => line.startsWith('{'));
+            expect(example).toBeDefined();
+            expect(decodeVoiceActionRequest(JSON.parse(example!))).toMatchObject({
+                action: { t: 'action_execute' }, actionId: 'media.annotation.apply',
+                input: { target: { kind: 'capture', captureRef: annotation?.captureId }, operations: [{ kind: 'mark.add', mark: { kind: 'arrow' } }] },
+            });
             expect(observation.result.source.isCurrent?.()).toBe(true);
             navigate();
             expect(readView()?.navigationGeneration).toBe(navigationGeneration + 1);

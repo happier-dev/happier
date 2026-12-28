@@ -2,7 +2,7 @@ import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
-import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
+import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetVoiceInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
@@ -348,7 +348,7 @@ function createSessionReadActionSpecs() {
     bindings: { voiceClientToolName: 'getSessionTranscript', mcpToolName: 'session_transcript_get' },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}' },
-      voice: { argsExample: '{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}' },
+      voice: { argsExample: '{"limit":10}' },
     },
     surfaces: {
       ui: true,
@@ -387,6 +387,13 @@ function createSessionReadActionSpecs() {
     outputSchema: SessionTranscriptGetResultSchema,
     inputSchema: SessionTranscriptGetInputSchema,
     surfaceBindings: {
+      voice: {
+        inputSchema: SessionTranscriptGetVoiceInputSchema,
+        bindInput: (value, { defaultSessionId }) => {
+          const input = value as z.infer<typeof SessionTranscriptGetVoiceInputSchema>;
+          return input.sessionId === undefined && defaultSessionId ? { ...input, sessionId: defaultSessionId } : input;
+        },
+      },
       api: {
         inputSchema: SessionTranscriptGetPublicInputSchema,
         outputSchema: SessionTranscriptGetResultSchema,

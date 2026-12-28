@@ -1048,8 +1048,13 @@ describe('Voice streaming through retained initialization, execution transport a
             f.daemon.script.push(annotate('draw', { operations: [{ kind: 'mark.add', mark: arrow }] }));
             await f.say('Where do I click? Draw an arrow.');
             expect(modelPictures[0]?.imageUrl).toBe('data:image/png;base64,CA==');
-            expect(modelPictures[0]?.note?.match(/To point something out/g)).toHaveLength(1);
-            expect(modelPictures[0]?.note).toContain('circle');
+            const drawingExamples = modelPictures[0]?.note?.split('\n').filter(line => line.startsWith('{"t":')) ?? [];
+            expect(drawingExamples).toHaveLength(1);
+            expect(modelPictures[0]?.note).toContain(getVoiceActionFunctionTool().name);
+            expect(JSON.parse(drawingExamples[0]!)).toMatchObject({
+                t: 'media.annotation.apply',
+                args: { target: { kind: 'capture', captureRef: modelCaptures[0] } },
+            });
             expect(f.readShownPicture()).toMatchObject({
                 picture: { id: modelCaptures[0] },
                 person: { marks: [] },
@@ -1059,7 +1064,7 @@ describe('Voice streaming through retained initialization, execution transport a
             await f.say('Take that arrow away.');
             expect(modelCaptures).toEqual(['CA==', 'CA==']);
             expect(modelPictures[1]?.note).toContain(arrow.id);
-            expect(modelPictures[1]?.note).not.toContain('circle');
+            expect(modelPictures[1]?.note).toContain('"kind":"mark.remove"');
             expect(f.readShownPicture()).toMatchObject({
                 picture: { id: modelCaptures[0] }, voice: { marks: [] }, person: { marks: [] },
             });
