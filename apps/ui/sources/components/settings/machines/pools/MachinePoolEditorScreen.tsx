@@ -35,6 +35,7 @@ import { useMachinePoolProjections, type MachinePoolProjection } from '@/sync/en
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { randomUUID } from '@/platform/randomUUID';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { describeMachinePoolAvailability, resolveMachinePoolMemberLabels } from '@/components/machines/pools/machinePoolRowPresentation';
 import { createMachinePoolEditorTierState, machinePoolMemberId, machinePoolMemberInput, isMachinePoolHomeOffline, isMachinePoolRefreshFailed, moveMachinePoolEditorTier, normalizeMachinePoolEditorMembers, normalizeMachinePoolEditorTierState } from './machinePoolEditorModel';
@@ -142,10 +143,10 @@ export function MachinePoolEditorScreen(props: MachinePoolEditorScreenProps) {
         [machines, props.serverId],
     );
     const poolProjection = useMachinePoolProjections(poolScopes)[0] ?? null;
-    // The draft belongs to the Account that opened it: a same-Account recheck keeps it, another Account or a sign-out replaces it.
+    // Keep the draft across refreshes of its Home, Account and pool identity.
     const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(props.serverId);
     return <MachinePoolEditorContent
-        key={`${props.serverId}:${displayBinding?.scope.accountId ?? 'unbound'}`}
+        key={JSON.stringify([props.serverId, displayBinding?.scope.accountId, props.poolId || null])}
         {...props}
         machines={machines}
         machineListStatus={machineListStatus}
@@ -162,7 +163,10 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const reachabilityRevision = useMachineReachabilityRevision(binding?.scope != null, binding?.scope ?? undefined);
     const isNew = !props.poolId;
     const lifetimeCurrentRef = React.useRef(true);
-    React.useEffect(() => () => { lifetimeCurrentRef.current = false; }, []);
+    React.useLayoutEffect(() => {
+        lifetimeCurrentRef.current = true;
+        return () => { lifetimeCurrentRef.current = false; };
+    }, []);
     // The projection owner is the only place that decides feature enablement and
     // whether a list is hydrated. Preserve a null loading marker for an enabled
     // Home whose first list has not arrived, while a settled disabled feature is
@@ -199,6 +203,17 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         if (isNew) publishMachinePoolDraftTitle('');
     }, [isNew, publishMachinePoolDraftTitle]);
     const [saving, setSaving] = React.useState(false);
+    const dirty = !sameStrictJsonValue(draft, baseline);
+    const leave = React.useCallback(() => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' }), [router, navigation]);
+    const captureDecisionCurrentness = React.useCallback(() => () => lifetimeCurrentRef.current, []);
+    const { requestLeave, allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+        navigation,
+        focused: isFocused,
+        isDirty: dirty && !saving,
+        onLeave: leave,
+        captureDecisionCurrentness,
+        tag: 'MachinePoolEditorScreen.beforeRemove',
+    });
     const [error, setError] = React.useState<string | Readonly<{ code: 'pool_not_found' }> | null>(null);
     const [loadingEligibility, setLoadingEligibility] = React.useState(false);
     const [approvalId, setApprovalId] = React.useState<string | null>(null);
@@ -222,9 +237,10 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     nextFocusTarget,
                 );
             }
+            allowSavedNavigation();
             router.dismissTo('/settings/machines');
         }
-    }, [approvalId, approvalStatus, isFocused, props.poolId, props.serverId, retargetNavigationFocusReturn, router]);
+    }, [allowSavedNavigation, approvalId, approvalStatus, isFocused, props.poolId, props.serverId, retargetNavigationFocusReturn, router]);
     const [invalidMemberIds, setInvalidMemberIds] = React.useState<ReadonlySet<string>>(() => new Set());
     const [conflict, setConflict] = React.useState<MachinePoolViewV1 | null | undefined>(undefined);
     const memberPickerModalIdRef = React.useRef<string | null>(null);
@@ -584,7 +600,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 });
             }
             if (!lifetimeCurrentRef.current) return;
-            safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
+            allowSavedNavigation();
+            leave();
         } catch (cause) {
             if (!lifetimeCurrentRef.current) return;
             if (cause instanceof MachinePoolActionApprovalPendingError) setApprovalId(cause.artifactId);
@@ -598,7 +615,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
-    }, [binding, draft, existing, formDisabled, isNew, machines, navigation, presets, props.poolId, props.serverId, router]);
+    }, [allowSavedNavigation, binding, draft, existing, formDisabled, isNew, leave, machines, presets, props.poolId, props.serverId]);
     const remove = React.useCallback(async () => {
         if (!existing || formDisabled) return;
         pendingDeleteFocusTargetRef.current = null;
@@ -615,7 +632,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 machinePoolSettingsRowTestId(props.serverId, existing.pool.id),
                 nextFocusTarget,
             );
-            safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
+            allowSavedNavigation();
+            leave();
         } catch (cause) {
             if (!lifetimeCurrentRef.current) return;
             if (cause instanceof MachinePoolActionApprovalPendingError) {
@@ -627,7 +645,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             else setError(t('machinePools.deleteFailed'));
         }
         finally { if (lifetimeCurrentRef.current) setSaving(false); }
-    }, [existing, formDisabled, navigation, pools, props.serverId, retargetNavigationFocusReturn, router]);
+    }, [allowSavedNavigation, existing, formDisabled, leave, pools, props.serverId, retargetNavigationFocusReturn]);
     const reloadConflict = React.useCallback(async () => {
         if (!conflict) return;
         const confirmed = await Modal.confirm(t('machinePools.reloadTitle'), t('machinePools.reloadBody'), { cancelText: t('common.cancel'), confirmText: t('machinePools.reload') });
@@ -641,10 +659,8 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const homeProfile = getServerProfileById(props.serverId);
     const homeName = homeProfile ? resolveHomeDisplayLabel(homeProfile, props.serverId) : null;
     const pageTitle = draft.name.trim() || (isNew ? t('machinePools.newPoolTitle') : existing?.pool.name ?? t('machinePools.title'));
-    const dirty = !sameStrictJsonValue(draft, baseline);
     // Create waits for a name; Save waits for a change. Both wait for the form to be writable.
     const primaryDisabled = formDisabled || !draft.name.trim() || (!isNew && !dirty);
-    const leave = () => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' });
     const primaryAction: PageHeaderPrimaryAction = {
         testID: 'settings.machinePools.editor.save',
         title: isNew ? t('machinePools.create') : t('machinePools.save'),
@@ -671,7 +687,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         }] : []),
     ];
     const cancelAction: PageHeaderPrimaryAction | null = isNew
-        ? { testID: 'settings.machinePools.editor.cancel', title: t('common.cancel'), onPress: leave }
+        ? { testID: 'settings.machinePools.editor.cancel', title: t('common.cancel'), onPress: requestLeave }
         : null;
     const openApproval = approvalId ? () => {
         const completion = `&completionHref=${encodeURIComponent('/settings/machines')}`;
@@ -729,11 +745,11 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 action={{
                     testID: 'settings.machinePools.editor.featureUnavailable.back',
                     label: t('common.back'),
-                    onPress: () => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' }),
+                    onPress: requestLeave,
                 }}
             /> : null}
             {existingMissing ? <AttentionBanner testID="settings.machinePools.editor.missing" title={t('machinePools.poolNotFound')}
-                action={{ label: t('common.back'), onPress: leave }} /> : null}
+                action={{ label: t('common.back'), onPress: requestLeave }} /> : null}
             {conflict !== undefined ? <AttentionBanner
                 testID="settings.machinePools.editor.conflict"
                 title={t('machinePools.conflictTitle')}

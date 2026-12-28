@@ -6,7 +6,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/pro
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
-import { createMachineFixture, createPlainMachineRowFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createPlainMachineRowFixture, renderScreen } from '@/dev/testkit';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -31,7 +31,7 @@ import { publishMachineActivities } from '@/sync/domains/machines/machineActivit
 import { resetMachinePoolSyncRuntimeForTests } from '@/sync/engine/machines/machinePoolSyncRuntime';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { FocusReturnProvider } from '@/keyboard/focusReturn';
-import { machinePoolSettingsRowTestId } from '../sections/MachinePoolsSection';
+import { MachinePoolsSection, machinePoolSettingsRowTestId } from '../sections/MachinePoolsSection';
 import { t } from '@/text';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -67,7 +67,11 @@ const boundaries = vi.hoisted(() => ({
     remove: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<void>>(),
     back: vi.fn(),
     // The native stack header the page hands its phone actions to (a platform navigation boundary).
-    navigation: { setOptions: vi.fn<(options: Record<string, unknown>) => void>() },
+    navigation: {
+        setOptions: vi.fn<(options: Record<string, unknown>) => void>(),
+        dispatch: vi.fn<(action: { type: 'REPLACE'; href: string }) => void>(),
+    },
+    preventReplace: null as ((event: { data: { action: unknown } }) => void) | null,
     push: vi.fn(),
     replace: vi.fn(),
     dismissTo: vi.fn(),
@@ -139,6 +143,10 @@ vi.mock('expo-router', async () => {
         },
         replace: (href) => {
             const route = String(href);
+            if (boundaries.preventReplace) {
+                boundaries.preventReplace({ data: { action: { type: 'REPLACE', href: route } } });
+                return;
+            }
             boundaries.replace(route);
             boundaries.routeStack.splice(-1, 1, route);
         },
@@ -162,7 +170,16 @@ vi.mock('@/modal', async () => {
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => boundaries.randomUUID() }));
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-    return createReactNavigationNativeMock({ isFocused: true });
+    return createReactNavigationNativeMock({
+        isFocused: true,
+        usePreventRemove: (prevent, callback) => {
+            React.useEffect(() => {
+                if (!prevent) return;
+                boundaries.preventReplace = callback;
+                return () => { boundaries.preventReplace = null; };
+            }, [prevent, callback]);
+        },
+    });
 });
 
 const poolView = (revision: number, memberState: 'connected' | 'offline' | 'revoked' = 'connected') => ({
@@ -362,6 +379,11 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.update.mockReset();
         boundaries.remove.mockReset();
         vi.mocked(Modal.show).mockClear();
+        vi.mocked(Modal.alert).mockClear();
+        boundaries.navigation.dispatch.mockReset().mockImplementation(({ href }) => {
+            boundaries.replace(href);
+            boundaries.routeStack.splice(-1, 1, href);
+        });
         vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
         boundaries.back.mockReset();
         boundaries.push.mockReset();
@@ -1122,6 +1144,77 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => publishBoundaryState());
         await screen.update(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(3).pool.id} />);
         expect(screen.findByTestId('settings.machinePools.editor.offline')).not.toBeNull();
+    });
+
+    it.each(['unsaved', 'saving'] as const)('opens the selected equal-revision pool while the old draft is %s', async previous => {
+        const first = poolView(3);
+        const second = {
+            ...first,
+            pool: { ...first.pool, id: '00000000-0000-4000-8000-000000000005', name: 'Production', members: [] },
+        };
+        boundaries.pools = [first, second];
+        await act(async () => publishBoundaryState());
+        const { MachinePoolEditorRoute } = await import('./MachinePoolEditorScreen');
+        const pending = createDeferred<MachinePoolViewV1>();
+        if (previous === 'saving') boundaries.update.mockReturnValueOnce(pending.promise);
+        boundaries.update.mockResolvedValue({ ...second, pool: { ...second.pool, revision: 4 } });
+        const group = { serverId: boundaries.serverId, serverName: 'Machine Pools Test', status: 'idle' as const, machines: boundaries.machines };
+        const renderRoute = () => {
+            const url = new URL(boundaries.routeStack.at(-1)!, 'https://happier.test');
+            const poolId = url.pathname.split('/').at(-1);
+            return <>
+                <MachinePoolsSection groups={[group]} variant="rail" />
+                <MachinePoolEditorRoute params={{ serverId: url.searchParams.get('serverId') ?? undefined, poolId }} />
+            </>;
+        };
+        boundaries.routeStack.push(`/settings/machines/pools/${first.pool.id}?serverId=${encodeURIComponent(boundaries.serverId)}`);
+        const screen = await renderScreen(renderRoute());
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'First pool draft'));
+        if (previous === 'saving') {
+            await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledWith(
+                boundaries.serverId, expect.objectContaining({
+                    poolId: first.pool.id, expectedRevision: 3, name: { content: { t: 'plain', v: 'First pool draft' }, recipients: [] },
+                }),
+            ));
+        }
+
+        const secondRow = machinePoolSettingsRowTestId(boundaries.serverId, second.pool.id);
+        const firstRoute = boundaries.routeStack.at(-1);
+        await screen.pressByTestIdAsync(secondRow);
+        if (previous === 'unsaved') {
+            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
+            const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
+            const keepEditing = buttons?.find(button => button.text === t('common.keepEditing'));
+            expect(keepEditing).toBeDefined();
+            await act(async () => keepEditing?.onPress?.());
+            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
+            expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('First pool draft');
+
+            await screen.pressByTestIdAsync(secondRow);
+            const discard = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.discard'));
+            expect(discard).toBeDefined();
+            await act(async () => discard?.onPress?.());
+        }
+        const secondRoute = boundaries.routeStack.at(-1);
+        expect(secondRoute).toContain(`/pools/${second.pool.id}?`);
+        await screen.update(renderRoute());
+        expect.soft(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Production');
+
+        if (previous === 'saving') {
+            await act(async () => pending.resolve({ ...first, pool: { ...first.pool, revision: 4, name: 'First pool draft' } }));
+            expect.soft(boundaries.routeStack.at(-1)).toBe(secondRoute);
+        }
+
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Production renamed'));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(previous === 'saving' ? 2 : 1));
+        expect(boundaries.update).toHaveBeenLastCalledWith(boundaries.serverId, expect.objectContaining({
+            poolId: second.pool.id, expectedRevision: 3, members: [],
+            name: { content: { t: 'plain', v: 'Production renamed' }, recipients: [] },
+        }));
+        await screen.unmount();
     });
 
     it('preserves the local draft on a CAS conflict and reloads only after confirmation', async () => {
