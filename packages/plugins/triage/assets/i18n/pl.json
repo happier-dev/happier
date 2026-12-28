@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "Połączenie, przez które ten wpis był odczytywany, zostało usunięte lub zastąpione, więc nie można otworzyć szczegółów.",
   "plugins.triage.surface.detail.accountError.title": "Nie udało się odczytać szczegółów",
   "plugins.triage.surface.detail.accountError.description": "Szczegóły tego wpisu są teraz niedostępne. Spróbuj ponownie, gdy połączenie będzie dostępne.",
+  "plugins.triage.surface.detail.accountError.notShared": "Mógł zostać usunięty albo nie jest Ci udostępniony.",
   "plugins.triage.surface.detail.accountError.permanent": "Źródło odmówiło szczegółów tego wpisu. Powód znajdziesz w szczegółach poniżej.",
   "plugins.triage.surface.detail.prepareError.title": "Nie udało się przygotować tych szczegółów",
   "plugins.triage.surface.detail.prepareError.description": "Coś, czym jest Happier, nie pasuje do tego, czym powinien być szczegół dla źródła, więc nie zostało przekazane.",

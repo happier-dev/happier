@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "A conexão através da qual esta entrada foi lida foi removida ou substituída, então seus detalhes não podem ser abertos.",
   "plugins.triage.surface.detail.accountError.title": "Não foi possível ler estes detalhes",
   "plugins.triage.surface.detail.accountError.description": "Os detalhes desta entrada estão indisponíveis no momento. Tente novamente quando a conexão estiver disponível.",
+  "plugins.triage.surface.detail.accountError.notShared": "Ele pode ter sido excluído ou não está compartilhado com você.",
   "plugins.triage.surface.detail.accountError.permanent": "A fonte recusou os detalhes desta entrada. Os detalhes abaixo explicam porquê.",
   "plugins.triage.surface.detail.prepareError.title": "Estes detalhes não podem ser preparados",
   "plugins.triage.surface.detail.prepareError.description": "O que Happier mantém para esta entrada não se encaixa em um que um detalhe de fonte pode receber, então não foi entregue.",

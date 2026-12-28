@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "此項目通過的連接已被移除或替換，因此無法打開其詳情。",
   "plugins.triage.surface.detail.accountError.title": "無法讀取這些詳情",
   "plugins.triage.surface.detail.accountError.description": "此項目的詳情目前無法使用。請在連線可用時重試。",
+  "plugins.triage.surface.detail.accountError.notShared": "它可能已被刪除，或未與你共用。",
   "plugins.triage.surface.detail.accountError.permanent": "來源拒絕提供此項目的詳細資料。原因請見下方詳細資料。",
   "plugins.triage.surface.detail.prepareError.title": "這些詳情無法準備",
   "plugins.triage.surface.detail.prepareError.description": "Happier 優化這筆資料不符合來源細節的規定，因此未交付。",

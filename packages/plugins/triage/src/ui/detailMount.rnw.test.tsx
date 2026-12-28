@@ -561,6 +561,7 @@ function createHarness(options: Readonly<{
     exactReadFailure?: TriageSourceFailureV1;
     partialScan?: boolean;
     revokedEntryIds?: readonly string[];
+    revokedEntryCode?: string;
 }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     const accountKv = createTestkitAccountKv();
@@ -787,7 +788,7 @@ function createHarness(options: Readonly<{
                         return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
                     }
                     if (options.revokedEntryIds?.includes(request.localRef.entryId)) {
-                        return { kind: 'unresolved', localRef: request.localRef, failure: { class: 'permission', code: 'task_not_found' } };
+                        return { kind: 'unresolved', localRef: request.localRef, failure: { class: 'permission', code: options.revokedEntryCode ?? 'task_not_found' } };
                     }
                     if (options.absentEntryIds?.includes(request.localRef.entryId)) {
                         return { kind: 'absent', localRef: request.localRef };
@@ -974,6 +975,7 @@ async function mountShell(
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
     revokedEntryIds?: readonly string[];
+    revokedEntryCode?: string;
         secondInstance?: boolean;
         secondInstanceObservesEntry?: boolean;
         firstInstanceObservesEntry?: boolean;
@@ -1057,6 +1059,7 @@ async function mountShell(
         ...(options.exactReadFailure === undefined ? {} : { exactReadFailure: options.exactReadFailure }),
         ...(options.partialScan === undefined ? {} : { partialScan: options.partialScan }),
         ...(options.revokedEntryIds === undefined ? {} : { revokedEntryIds: options.revokedEntryIds }),
+        ...(options.revokedEntryCode === undefined ? {} : { revokedEntryCode: options.revokedEntryCode }),
     });
     currentHarness = harness;
     options.onHarness?.(harness);
@@ -4270,6 +4273,17 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness?.exactReads).toHaveLength(1);
         // Direct open overlaps one read-detail-v1 with the exact read; refusal triggers no second read (82d82a59090).
         expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+    });
+
+    it.each(['deployment_unavailable', 'deployment_access_denied'])('says an issue of an app nobody shared with this person may not be theirs (%s)', async (revokedEntryCode) => {
+        const entryId = '532';
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+            selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId } });
+        const shell = await mountShell({ subPath, explicitOpen: true, revokedEntryIds: [entryId], revokedEntryCode, activeSurface: true });
+        await vi.waitFor(async () => {
+            await expect(shell.getByText('It may have been deleted, or it isn’t shared with you.')).resolves.toBeDefined();
+        });
+        await expect(shell.queryByText("This entry's details are unavailable right now. Try again when the connection is available.")).resolves.toBeUndefined();
     });
 
     it('settles a cold routed detail when its roster fails and opens it after Retry', async () => {

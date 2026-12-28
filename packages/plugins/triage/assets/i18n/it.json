@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "La connessione attraverso cui questa voce è stata letta è stata rimossa o sostituita, quindi le sue dettagli non possono essere aperti.",
   "plugins.triage.surface.detail.accountError.title": "Impossibile leggere questi dettagli",
   "plugins.triage.surface.detail.accountError.description": "I dettagli di questa voce non sono disponibili al momento. Riprova quando la connessione sarà disponibile.",
+  "plugins.triage.surface.detail.accountError.notShared": "Potrebbe essere stato eliminato o non è condiviso con te.",
   "plugins.triage.surface.detail.accountError.permanent": "La fonte ha rifiutato i dettagli di questa voce. Nei dettagli qui sotto trovi il motivo.",
   "plugins.triage.surface.detail.prepareError.title": "Questi dettagli non possono essere preparati",
   "plugins.triage.surface.detail.prepareError.description": "Cosa ha Happier per questa voce non corrisponde a ciò che una panoramica dettagliata è consentita di ricevere, quindi non è stata consegnata.",

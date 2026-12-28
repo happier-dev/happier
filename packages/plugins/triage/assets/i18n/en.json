@@ -785,6 +785,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "The connection this entry was read through has been removed or replaced, so its details cannot be opened.",
   "plugins.triage.surface.detail.accountError.title": "These details could not be read",
   "plugins.triage.surface.detail.accountError.description": "This entry's details are unavailable right now. Try again when the connection is available.",
+  "plugins.triage.surface.detail.accountError.notShared": "It may have been deleted, or it isn’t shared with you.",
   "plugins.triage.surface.detail.accountError.permanent": "The source refused this entry's details. Details below say why.",
   "plugins.triage.surface.detail.prepareError.title": "These details could not be prepared",
   "plugins.triage.surface.detail.prepareError.description": "What Happier holds for this entry does not fit what a source detail is allowed to receive, so it was not handed over.",

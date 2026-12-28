@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "La connexió a través del qual s'ha llegit aquesta entrada ha estat eliminada o reemplaçada, així que no es poden obrir els detalls.",
   "plugins.triage.surface.detail.accountError.title": "No s’han pogut llegir aquests detalls",
   "plugins.triage.surface.detail.accountError.description": "Els detalls d’aquesta entrada no estan disponibles ara mateix. Torna-ho a provar quan la connexió estigui disponible.",
+  "plugins.triage.surface.detail.accountError.notShared": "Potser s’ha suprimit o no es comparteix amb tu.",
   "plugins.triage.surface.detail.accountError.permanent": "La font ha rebutjat els detalls d'aquesta entrada. A Detalls en veuràs el motiu.",
   "plugins.triage.surface.detail.prepareError.title": "Aquests detalls no es poden preparar",
   "plugins.triage.surface.detail.prepareError.description": "Què porta Happier aquesta entrada no s'ajusta a què una vista detallada d'un origen està permès rebre, així que no la va passar.",

@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "Die Verbindung, über die dieser Eintrag gelesen wurde, wurde entfernt oder ersetzt. Seine Details können daher nicht geöffnet werden.",
   "plugins.triage.surface.detail.accountError.title": "Diese Details konnten nicht gelesen werden",
   "plugins.triage.surface.detail.accountError.description": "Die Details dieses Eintrags sind gerade nicht verfügbar. Versuche es erneut, wenn die Verbindung verfügbar ist.",
+  "plugins.triage.surface.detail.accountError.notShared": "Der Eintrag wurde womöglich gelöscht oder ist nicht mit dir geteilt.",
   "plugins.triage.surface.detail.accountError.permanent": "Die Quelle hat die Details dieses Eintrags abgelehnt. Unter Details steht, warum.",
   "plugins.triage.surface.detail.prepareError.title": "Diese Details konnten nicht vorbereitet werden",
   "plugins.triage.surface.detail.prepareError.description": "Die von Happier zu diesem Eintrag gespeicherten Daten entsprechen nicht dem Format, das eine Quelldetailansicht empfangen darf, und wurden daher nicht übergeben.",

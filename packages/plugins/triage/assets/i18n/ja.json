@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "このエントリが読み取られた接続が削除または置き換えられましたので、その詳細を開くことはできません。",
   "plugins.triage.surface.detail.accountError.title": "詳細を読み取れませんでした",
   "plugins.triage.surface.detail.accountError.description": "この項目の詳細は現在利用できません。接続が利用可能になったら再試行してください。",
+  "plugins.triage.surface.detail.accountError.notShared": "削除されたか、あなたに共有されていない可能性があります。",
   "plugins.triage.surface.detail.accountError.permanent": "ソースがこの項目の詳細を拒否しました。理由は下の詳細をご覧ください。",
   "plugins.triage.surface.detail.prepareError.title": "これらの詳細は準備できませんでした",
   "plugins.triage.surface.detail.prepareError.description": "このエントリのHappierの内容は、ソースの詳細が受け取れるものとは一致していないため、転送されませんでした。",

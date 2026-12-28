@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "此条目通过的连接已被移除或替换，因此无法打开其详细信息。",
   "plugins.triage.surface.detail.accountError.title": "无法读取这些详情",
   "plugins.triage.surface.detail.accountError.description": "此条目的详情目前不可用。请在连接可用时重试。",
+  "plugins.triage.surface.detail.accountError.notShared": "它可能已被删除，或未与你共享。",
   "plugins.triage.surface.detail.accountError.permanent": "来源拒绝提供此条目的详情。原因见下方详情。",
   "plugins.triage.surface.detail.prepareError.title": "这些详细信息无法准备",
   "plugins.triage.surface.detail.prepareError.description": "Happier 对这条记录的处理不符合源详情的允许范围，因此未传递。",

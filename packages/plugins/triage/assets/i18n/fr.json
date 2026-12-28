@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "La connexion par laquelle cette entrée a été lue a été supprimée ou remplacée, donc ses détails ne peuvent pas être ouverts.",
   "plugins.triage.surface.detail.accountError.title": "Ces détails n’ont pas pu être lus",
   "plugins.triage.surface.detail.accountError.description": "Les détails de cette entrée sont indisponibles pour le moment. Réessaie lorsque la connexion sera disponible.",
+  "plugins.triage.surface.detail.accountError.notShared": "L’entrée a peut-être été supprimée, ou elle n’est pas partagée avec toi.",
   "plugins.triage.surface.detail.accountError.permanent": "La source a refusé les détails de cette entrée. Les détails ci-dessous expliquent pourquoi.",
   "plugins.triage.surface.detail.prepareError.title": "Ces détails ne peuvent pas être préparés",
   "plugins.triage.surface.detail.prepareError.description": "Ce que Happier stocke pour cette entrée ne correspond pas à ce qui est autorisé pour une vue de détail d'une source, donc elle n'a pas été transmise.",

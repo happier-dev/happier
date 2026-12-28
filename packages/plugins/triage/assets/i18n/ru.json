@@ -784,6 +784,7 @@
   "plugins.triage.surface.detail.removedConnection.description": "Связь, через которую была прочитана эта запись, была удалена или заменена, поэтому ее детали не могут быть открыты.",
   "plugins.triage.surface.detail.accountError.title": "Не удалось прочитать сведения",
   "plugins.triage.surface.detail.accountError.description": "Сведения об этой записи сейчас недоступны. Повторите попытку, когда соединение будет доступно.",
+  "plugins.triage.surface.detail.accountError.notShared": "Возможно, запись удалена или вам не предоставлен доступ.",
   "plugins.triage.surface.detail.accountError.permanent": "Источник отказал в сведениях об этой записи. Причина — в подробностях ниже.",
   "plugins.triage.surface.detail.prepareError.title": "Эти детали не могут быть подготовлены",
   "plugins.triage.surface.detail.prepareError.description": "Что Happier хранит для этой записи не соответствует тому, что допускается для детального представления источника, поэтому оно не было передано.",

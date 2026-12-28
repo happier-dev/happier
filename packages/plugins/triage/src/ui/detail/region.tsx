@@ -870,7 +870,10 @@ export function TriageDetailReadFailure(props: Readonly<{
   const recovery = canRetry
     ? text('plugins.triage.surface.detail.accountError.description', "This entry's details are unavailable right now. Try again when the connection is available.")
     : text('plugins.triage.surface.detail.accountError.permanent', "The source refused this entry's details. Details below say why.");
-  const description = sourceFailure === undefined ? recovery : describeTriageSourceFailureV1(sourceFailure, recovery, text);
+  // A Home answers a stranger to an app the same way as a removed app.
+  const description = code === 'deployment_unavailable' || code === 'deployment_access_denied'
+    ? text('plugins.triage.surface.detail.accountError.notShared', 'It may have been deleted, or it isn’t shared with you.')
+    : sourceFailure === undefined ? recovery : describeTriageSourceFailureV1(sourceFailure, recovery, text);
   const age = lastReadAtMs == null ? null : text('plugins.triage.surface.detail.lastRead', 'Last read {age}.', {
     age: formatTriageTimestampV1(locale, lastReadAtMs, 'relative', Date.now()),
   });
