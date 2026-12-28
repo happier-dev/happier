@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "デザイン",
   "plugins.design.ui.designsAppearOnTheNewSessions": "デザインは新しいセッションのボードに表示されます。",
   "plugins.design.ui.designsCreated": "デザインを {count} 件作成しました",
+  "plugins.design.ui.designsNotReviewed": "レビュー対象外：{designs}。",
   "plugins.design.ui.desktop": "デスクトップ",
   "plugins.design.ui.detach": "切り離す",
   "plugins.design.ui.detachedFromLibrary": "ライブラリから切り離しました",

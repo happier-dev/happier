@@ -7976,14 +7976,6 @@ export type ActionDtoShape_1f8e4d33033f90eb = [
         control: ActionDtoShape_98a30b8c1dc4c51d;
     }
 ][0];
-export type ActionDtoShape_1f9a7a5dcb8b9627 = [
-    {
-        accountId: string;
-        meter: string;
-        amount: number;
-        reason?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_1f9c6ab46560c41c = [
     undefined | ActionDtoShape_fcd0590696a31575 | ActionDtoShape_97ea3c82e9e7d291 | ActionDtoShape_f9b72c0a3c4a1aa1 | ActionDtoShape_eb3b582542c26f49 | ActionDtoShape_373b6279658f9845 | ActionDtoShape_0c4de84d75acff15
 ][0];
@@ -48427,6 +48419,23 @@ export type ActionDtoShape_c46cf665c5f95226 = [
         defaultMinContextTokens?: number | undefined;
     }
 ][0];
+export type ActionDtoShape_c477032d725c30e7 = [
+    {
+        [x: string]: unknown;
+        runId: string;
+        callId: string;
+        sidechainId: string;
+        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
+        resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
+        wait?: ActionDtoShape_7c9148b92b6e591f;
+        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
+        voiceImageDestination?: string | undefined;
+        voiceReady?: ActionDtoShape_f2e82aa80474f552;
+        actionInvocation?: ActionDtoShape_ae223a603e00659a;
+        machineId?: string | undefined;
+        sessionId?: null | string | undefined;
+    }
+][0];
 export type ActionDtoShape_c4785d2878847ba7 = [
     {
         action: 'economics.fixedCosts.apply';
@@ -51577,22 +51586,6 @@ export type ActionDtoShape_d0d99ff571e24517 = [
         forceIncludeSkillIds?: string[] | undefined;
         forceExcludeSkillIds?: string[] | undefined;
         excludeNativeSkillNames?: string[] | undefined;
-    }
-][0];
-export type ActionDtoShape_d0daf1e7143b0bbc = [
-    {
-        [x: string]: unknown;
-        runId: string;
-        callId: string;
-        sidechainId: string;
-        requestedConfiguration?: ActionDtoShape_2e835d0637e6fa6e;
-        resolvedSelection?: ActionDtoShape_0812ae71a217b97a;
-        wait?: ActionDtoShape_7c9148b92b6e591f;
-        preparedInstructionsFor?: ActionDtoShape_6ea5395eb7bfa696;
-        voiceImageDestination?: string | undefined;
-        voiceReady?: ActionDtoShape_f2e82aa80474f552;
-        actionInvocation?: ActionDtoShape_ae223a603e00659a;
-        machineId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_d0e6ddf5171bd127 = [
@@ -55112,6 +55105,15 @@ export type ActionDtoShape_e06f2acb9f151095 = [
         whenBusy?: 'refuse' | 'supersede' | undefined;
         onFailure?: 'keepPartial' | 'rollbackAll' | undefined;
         services?: string[] | undefined;
+    }
+][0];
+export type ActionDtoShape_e072220b50915706 = [
+    {
+        accountId: string;
+        meter: string;
+        amount: number;
+        key?: string | undefined;
+        reason?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_e074ed34661f7756 = [

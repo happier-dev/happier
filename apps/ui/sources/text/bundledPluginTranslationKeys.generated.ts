@@ -3797,6 +3797,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.designs'
     | 'plugins.design.ui.designsAppearOnTheNewSessions'
     | 'plugins.design.ui.designsCreated'
+    | 'plugins.design.ui.designsNotReviewed'
     | 'plugins.design.ui.desktop'
     | 'plugins.design.ui.detach'
     | 'plugins.design.ui.detachedFromLibrary'
@@ -15622,6 +15623,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.designs",
   "plugins.design.ui.designsAppearOnTheNewSessions",
   "plugins.design.ui.designsCreated",
+  "plugins.design.ui.designsNotReviewed",
   "plugins.design.ui.desktop",
   "plugins.design.ui.detach",
   "plugins.design.ui.detachedFromLibrary",

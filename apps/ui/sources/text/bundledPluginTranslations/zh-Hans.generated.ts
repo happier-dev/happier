@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "设计",
   "plugins.design.ui.designsAppearOnTheNewSessions": "设计会显示在新会话的看板上。",
   "plugins.design.ui.designsCreated": "已创建 {count} 个设计",
+  "plugins.design.ui.designsNotReviewed": "未评审：{designs}。",
   "plugins.design.ui.desktop": "桌面",
   "plugins.design.ui.detach": "分离",
   "plugins.design.ui.detachedFromLibrary": "已与库分离",

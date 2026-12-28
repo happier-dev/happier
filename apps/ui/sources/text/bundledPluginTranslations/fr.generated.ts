@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "Designs",
   "plugins.design.ui.designsAppearOnTheNewSessions": "Les designs apparaissent sur le tableau de la nouvelle session.",
   "plugins.design.ui.designsCreated": "{count} designs créés",
+  "plugins.design.ui.designsNotReviewed": "Non évalués : {designs}.",
   "plugins.design.ui.desktop": "Ordinateur",
   "plugins.design.ui.detach": "Détacher",
   "plugins.design.ui.detachedFromLibrary": "Détaché de la bibliothèque",

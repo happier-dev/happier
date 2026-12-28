@@ -370,6 +370,7 @@ export type PlansActionResultById = {
                 };
             };
             deploymentCredentialCustody?: 'broker' | 'home' | undefined;
+            privateBrokerConfigured?: boolean | undefined;
             voicePacks?: ActionDtoShape_ad9eeb113a921317;
             backupVault?: undefined | {
                 offerId: string;

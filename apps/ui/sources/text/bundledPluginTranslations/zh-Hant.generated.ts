@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "設計",
   "plugins.design.ui.designsAppearOnTheNewSessions": "設計會顯示在新工作階段的看板上。",
   "plugins.design.ui.designsCreated": "已建立 {count} 個設計",
+  "plugins.design.ui.designsNotReviewed": "未審查：{designs}。",
   "plugins.design.ui.desktop": "桌面",
   "plugins.design.ui.detach": "分離",
   "plugins.design.ui.detachedFromLibrary": "已與資料庫分離",
