@@ -50,7 +50,10 @@ export type AccountProfileActionInputById = {
         [x: string]: never;
     };
     readonly "account.public_profile.update": {
-        policy?: undefined | ActionDtoShape_1bfa264d0b7f9e83;
+        policy?: undefined | {
+            fields?: Partial<Record<'activeDays' | 'agentActiveDays' | 'agentMix' | 'agentTime' | 'avatar' | 'bestStreak' | 'bio' | 'calendar' | 'currentStreak' | 'dayNightActivity' | 'footprint' | 'highlights' | 'links' | 'machineKinds' | 'mergedPrs' | 'name' | 'peakParallel' | 'projects' | 'punch' | 'sessionDurations' | 'since' | 'sourceSplit' | 'supporter' | 'tokens' | 'weeklyAgentMix' | 'weeklyPeakParallel', boolean>> | undefined;
+            indexable?: boolean | undefined;
+        };
         metadataSelection?: undefined | ActionDtoShape_2468239e9e23bbb1;
         query?: undefined | ActionDtoShape_8b5803268d1466b6;
         layout?: undefined | ActionDtoShape_9d78038bf196719a | ActionDtoShape_9c770746b4295c3b;

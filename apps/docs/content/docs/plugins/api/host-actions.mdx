@@ -650,7 +650,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `account.public_profile.update`
 
-**Update your public profile** — Apply Public profile changes: hide or show a field such as tokens through policy.fields, edit bio, links or repositories through metadataSelection, change the period through query, blocks through layout, or visitor theme and background through appearance. Submit the chosen draft values explicitly; this does not edit an open form. New facts for wider fields or a changed query are prepared and applied in the same update.
+**Update your public profile** — Apply Public profile changes: hide or show selected fields through policy.fields, control search indexing through policy.indexable, edit bio, links or repositories through metadataSelection, change the period through query, blocks through layout, or visitor theme and background through appearance. Omitted policy fields and indexing retain their current values. Submit the chosen draft values explicitly; this does not edit an open form. New facts for wider fields or a changed query are prepared and applied in the same update.
 
 - Safety: `danger`; side effect: `external`.
 - Approval: `required` result; `blocking` flow.
