@@ -116,9 +116,11 @@ it('updates open draft and saved Crew setup after a connected account push and a
             credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
         }],
     } });
-    await act(async () => publishHomeAccountChangeWake(serverId, {
-        t: 'account-change', changeKinds: ['account'], entityIds: [buildConnectedServicesAccountChangeV1(service).entityId],
-    }, 'socket'));
+    await act(async () => {
+        publishHomeAccountChangeWake(serverId, {
+            t: 'account-change', changeKinds: ['account'], entityIds: [buildConnectedServicesAccountChangeV1(service).entityId],
+        }, 'socket');
+    });
     await waitForHomeGovernance(() => {
         expect(page.findByTestId('draft.connectedAccounts.github.connect')).toBeNull();
         expect(page.findByTestId('saved.connectedAccounts.github')).toBeNull();

@@ -8,6 +8,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import {
@@ -172,7 +173,11 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     const trigger = draft?.adds[0]?.trigger;
     expect(trigger).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, enabled: true, subject });
     if (trigger?.kind !== 'action') throw new Error('Expected the saved Deploy trigger');
-    const reopened = readTriggerWhen({ ...trigger, id: savedId, revision: 1, createdAt: 1, updatedAt: 1 });
+    const savedSet = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'deploy-finished', revision: 1, enabled: true, health: 'available',
+      triggers: [{ ...trigger, id: savedId, revision: 1, createdAt: 1, updatedAt: 1 }],
+    });
+    const reopened = readTriggerWhen(savedSet.triggers[0]!);
     expect(reopened).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, subject });
     if (reopened?.kind !== 'action') throw new Error('Expected to reopen the Deploy trigger');
     expect(automationSubjectMatchesV1(reopened.subject, [{ role: 'operand', subject }])).toBe(true);

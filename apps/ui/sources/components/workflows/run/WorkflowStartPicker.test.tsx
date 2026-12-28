@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol';
 import {
   BUILTIN_WORKFLOW_CATALOG_V1} from '@happier-dev/protocol/workflows/builtins/catalog';
 import {
@@ -1863,7 +1864,8 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(picker.props.draft).toMatchObject({ cwd: checkout, instructions: draft });
     const instructions = 'Review the cancellation path';
     const reviewers = [{ kind: 'engine' as const, engineId: 'clawpatch' }];
-    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: { cwd: directory, instructions, reviewers } }));
+    const input = ReviewStartInputSchema.parse({ cwd: directory, instructions, reviewers });
+    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input }));
     await vi.waitFor(() => expect(host('workflow-run-inputs-run').props.accessibilityState.disabled).toBe(false));
     await pressTestInstanceAsync(host('workflow-run-inputs-run'));
     await vi.waitFor(() => expect(starts()).toHaveLength(1));

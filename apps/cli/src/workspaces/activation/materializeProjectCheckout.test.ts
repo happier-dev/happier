@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GITLAB_PLUGIN } from '@happier-dev/plugins-scm-gitlab/manifest';
+import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
 import { createScmHostingProviderRegistry } from '@/scm/hostingProviders/registry';
@@ -53,13 +54,14 @@ describe('materializeProjectCheckout', () => {
     const sshUrl = `ssh://git@forge.example.test:2222/${repository}.git`;
     const kit = await createPluginTestkit({ manifest: GITLAB_PLUGIN.manifest, module: { activate: GITLAB_PLUGIN.activate } });
     try {
-      const contribution = GITLAB_PLUGIN.manifest.contributes.scmHostingProviders[0];
-      if (!contribution) throw new Error('Missing GitLab declaration');
+      const declaration = GITLAB_PLUGIN.manifest.contributes.scmHostingProviders?.[0];
+      if (!declaration) throw new Error('Missing GitLab declaration');
+      const { title, ...contribution } = ScmHostingProviderContributionSchema.parse(declaration);
       const registration = kit.registration('scmHostingProviders', contribution.id);
       if (!registration) throw new Error('Missing GitLab registration');
       const pluginId = GITLAB_PLUGIN.manifest.id;
       const hosting = createScmHostingProviderRegistry({
-        providers: [{ ...contribution, pluginId, displayName: 'GitLab' }],
+        providers: [{ ...contribution, pluginId, displayName: typeof title === 'string' ? title : title.fallback }],
         configuredDeploymentsByProviderId: new Map([[`${pluginId}/${contribution.id}`, { bases: [baseUrl], status: 'complete' }]]),
         runtimeRegistrations: [{ pluginId, occurrenceId: 'gitlab-open-test', registration: { id: contribution.id, ...registration } }],
       });

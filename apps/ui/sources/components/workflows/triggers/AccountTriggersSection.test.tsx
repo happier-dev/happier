@@ -3974,7 +3974,8 @@ describe('Account Workflow Library and settings', () => {
                     automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
                 }) });
                 const readContent = await renderAccountScreen(<AccountTriggersReadContent first accountLifetime={account.accountLifetime}
-                    read={{ sets, healthSources: [], attachedPage: undefined, loadMore: () => {}, status: 'ready', retry: () => {}, acknowledge: () => {} }} />);
+                    read={{ sets, focused: true, readCurrentSets: () => sets, healthSources: [], attachedPage: undefined,
+                        loadMore: () => {}, status: 'ready', retry: () => {}, acknowledge: () => {} }} />);
                 try {
                     editedSpy.mockClear();
                     const switchNode = readContent.findByTestId('workflows-column:trigger:auto-0-switch')!;
