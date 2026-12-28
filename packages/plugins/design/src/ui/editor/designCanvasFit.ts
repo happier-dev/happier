@@ -88,13 +88,15 @@ export function designClearCamera(
   const overTop = visible.top - selection.y;
   // A selection larger than the visible span on an axis cannot be brought wholly clear on it: when its start edge is
   // out of view that edge comes to the start of the room; when part of it already shows, the camera stays put.
-  const fitsX = selection.width + CLEAR_MARGIN * 2 <= visible.right - visible.left;
-  const fitsY = selection.height + CLEAR_MARGIN * 2 <= visible.bottom - visible.top;
+  const spareX = visible.right - visible.left - selection.width;
+  const spareY = visible.bottom - visible.top - selection.height;
+  const marginX = Math.min(CLEAR_MARGIN, spareX / 2);
+  const marginY = Math.min(CLEAR_MARGIN, spareY / 2);
   const startOut = (start: number, from: number, to: number) => start < from || start > to - CLEAR_MARGIN;
-  const dx = !fitsX ? (startOut(selection.x, visible.left, visible.right) ? visible.left + CLEAR_MARGIN - selection.x : 0)
-    : overRight > 0 ? -(overRight + CLEAR_MARGIN) : overLeft > 0 ? overLeft + CLEAR_MARGIN : 0;
-  const dy = !fitsY ? (startOut(selection.y, visible.top, visible.bottom) ? visible.top + CLEAR_MARGIN - selection.y : 0)
-    : overBottom > 0 ? -(overBottom + CLEAR_MARGIN) : overTop > 0 ? overTop + CLEAR_MARGIN : 0;
+  const dx = spareX < 0 ? (startOut(selection.x, visible.left, visible.right) ? visible.left + CLEAR_MARGIN - selection.x : 0)
+    : overRight > 0 ? -(overRight + marginX) : overLeft > 0 ? overLeft + marginX : 0;
+  const dy = spareY < 0 ? (startOut(selection.y, visible.top, visible.bottom) ? visible.top + CLEAR_MARGIN - selection.y : 0)
+    : overBottom > 0 ? -(overBottom + marginY) : overTop > 0 ? overTop + marginY : 0;
   return dx === 0 && dy === 0 ? null : { ...camera, x: camera.x + dx, y: camera.y + dy };
 }
 
