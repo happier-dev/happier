@@ -537,7 +537,8 @@ jobs:
         # The loader is iroh-native's built dist; CLI unit jobs recheck it themselves.
         if: ${{ steps.workspace-build.outcome == 'success' }}
         run: pnpm --filter @happier-dev/iroh-native run verify:native --package-root "$GITHUB_WORKSPACE/apps/cli/node_modules/@happier-dev/iroh-native"
-      - name: Record the installed dependency tree's admission with the canonical refresh owner
+      - &adopt-prepared-install
+        name: Record the installed dependency tree's admission with the canonical refresh owner
         # Consumers validate locally and refuse unadmitted trees. The frozen
         # install above is the authorized refresh; the marker travels in node_modules.
         run: node apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs --adopt-installed --repo-dir="$GITHUB_WORKSPACE"
@@ -545,7 +546,8 @@ jobs:
         run: |
           node apps/server/scripts/preparePublicRendererAssets.mjs
           node apps/ui/scripts/prepareUiBrowserBundles.mjs
-      - name: Archive the current run's coherent preparation
+      - &archive-prepared-workspace
+        name: Archive the current run's coherent preparation
         env:
           WORKSPACE_BUILD_OUTCOME: ${{ steps.workspace-build.outcome }}
         run: |
@@ -594,21 +596,21 @@ jobs:
           find node_modules apps packages "${archive_prunes[@]}" -type d -name node_modules -prune -print0 >> "$archive_paths"
           # The CLI closure's readiness exists only after a successful package build.
           [ "${WORKSPACE_BUILD_OUTCOME:-success}" != success ] || test -f .project/tmp/cli-source-dev-shared-deps-sync.json
-          tar --create --file "$RUNNER_TEMP/gate-prepared-workspace.tar" \
+          tar --create --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" \
             --exclude='.env' --exclude='.env.*' --exclude='.happier' \
             --exclude='.project' --null --files-from="$archive_paths"
           # Only these canonical public build-state files cross the .project boundary.
           for publication in apps/cli/.project/tmp/{session-holder,session-target-holder-*,process-custody,process-custody-target-*}-publication.json; do
-            [ ! -f "$publication" ] || tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
+            [ ! -f "$publication" ] || tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" "$publication"
           done
           if [ -f .project/tmp/cli-source-dev-shared-deps-sync.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/cli-source-dev-shared-deps-sync.json
           fi
           if [ -f apps/cli/.project/tmp/bundled-plugin-publication/failures.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" apps/cli/.project/tmp/bundled-plugin-publication/failures.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" apps/cli/.project/tmp/bundled-plugin-publication/failures.json
           fi
           if [ -f .project/tmp/gate-unit-selection.json ]; then
-            tar --append --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/gate-unit-selection.json
+            tar --append --format=posix --file "$RUNNER_TEMP/gate-prepared-workspace.tar" .project/tmp/gate-unit-selection.json
           fi
           ls -lh "$RUNNER_TEMP/gate-prepared-workspace.tar"
       - name: Publish this run's prepared workspace
@@ -1240,7 +1242,7 @@ jobs:
   gate:
     name: Gate
     if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
-    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core]
+    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core-prepare, e2e-core]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1
@@ -3883,8 +3885,55 @@ jobs:
             echo
           done
 
+  e2e-core-prepare:
+    # Fast core runs by default. Explicit calls may select either core suite.
+    if: ${{ !inputs.select_jobs_explicitly || inputs.run_e2e_core || inputs.run_e2e_core_slow }}
+    name: Prepare the shared core E2E workspace
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+
+
+      - name: Install dependencies
+        env:
+          HAPPIER_INSTALL_SCOPE: cli,ui,docs
+          npm_config_production: "false"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+
+      - name: Build the shared workspace packages used by the source journeys
+        id: workspace-build
+        env:
+          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+        run: |
+          # The CLI dependency graph includes the server and journey workspace dependencies.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/cli
+          pnpm --filter @happier-dev/cli run build:shared --source-dev
+          node apps/server/scripts/preparePublicRendererAssets.mjs
+          HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
+
+      - *adopt-prepared-install
+      - *archive-prepared-workspace
+      - name: Publish the prepared core workspace
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
+          path: ${{ runner.temp }}/gate-prepared-workspace.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+          overwrite: true
+
   e2e-core:
-    needs: [gate-prepare, journey-select]
+    needs: [gate-prepare, journey-select, e2e-core-prepare]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
     if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
     name: Core E2E (selected SQLite + Triage PostgreSQL)
@@ -3926,14 +3975,11 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - &install-core-dependencies
-        name: Install dependencies
-        env:
-          HAPPIER_INSTALL_SCOPE: cli,ui,docs
-          npm_config_production: "false"
+      - &restore-core-workspace
+        name: Restore the prepared core workspace
         uses: ./.github/actions/install-pnpm-dependencies
         with:
-          args: --frozen-lockfile
+          prepared-artifact: ${{ inputs.artifact_namespace != '' && format('{0}-', inputs.artifact_namespace) || '' }}core-prepared-workspace
 
       - name: Setup Rust for Database Workbench journeys
         if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.journey-select.outputs.dbw_native_deployment == 'true') }}
@@ -3944,16 +3990,6 @@ jobs:
       - *setup-process-custody-go
 
       - *prepare-native-custody
-
-      - &prepare-core-workspace-packages
-        name: Build the shared workspace packages used by the source journeys
-        env:
-          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
-        run: |
-          # The CLI dependency graph includes the server and journey workspace dependencies.
-          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/cli
-          node apps/server/scripts/preparePublicRendererAssets.mjs
-          HAPPIER_BUILD_DB_PROVIDERS=postgres\|sqlite pnpm --filter @happier-dev/server run generate:providers
 
       - name: Install Chromium for core journeys
         uses: ./.github/actions/install-ci-chromium
@@ -4058,6 +4094,7 @@ jobs:
           path: .project/logs/e2e
 
   e2e-core-slow:
+    needs: [e2e-core-prepare]
     # Explicit selections, and this workflow's own nightly schedule (a scheduled caller selects explicitly).
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule')) }}
     name: Core E2E (slow, packages/tests, server-light, sqlite) / part ${{ matrix.part }}/10
@@ -4090,13 +4127,11 @@ jobs:
       - name: Verify Sapling CLI
         run: sl --version
 
-      - *install-core-dependencies
+      - *restore-core-workspace
 
       - *setup-process-custody-go
 
       - *prepare-native-custody
-
-      - *prepare-core-workspace-packages
 
       - name: Install exact-compatibility Playwright browser
         uses: ./.github/actions/install-ci-chromium
@@ -4717,7 +4752,7 @@ jobs:
   ci_summary:
     if: ${{ always() && !(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/')))) }}
     name: CI result summary (all lanes)
-    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, voice-visual-mit-only, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core, e2e-core-slow, release_actor_guard, providers, stress]
+    needs: [native-runtime-policy, process-identity-windows, session-holder-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, cliproxyapi-managed-runtime, ui-e2e, workspace-sync-real, mobile-e2e-android, mobile-e2e-ios, ui-unit, ui-integration, ui, voice-visual-mit-only, action-map-drift, shared-packages-unit, plugin-workspaces-unit, server, home-iroh-real, server-db-contract, cli, stack, release-contracts, installers-smoke-linux, installers-smoke-macos, installers-smoke-windows, artifact-verify, binary-smoke, build-smoke, cli-update-continuity, daemon-continuity, session-continuity, release-assets-docker, self-host-systemd-e2e, self-host-launchd-e2e, self-host-schtasks-e2e, self-host-daemon-e2e, typecheck, cli-daemon-e2e, e2e-core-prepare, e2e-core, e2e-core-slow, release_actor_guard, providers, stress]
     timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:

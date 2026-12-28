@@ -36,6 +36,25 @@ test('ordinary source CI admits core E2E and routes UI integration through the a
   }
 });
 
+test('both core suites start from one prepared workspace and wait for it', () => {
+  const producer = workflow.jobs['e2e-core-prepare'];
+  const archiveOf = job => job.steps.find(step => step.run?.includes('tar --create'));
+  assert.deepEqual(archiveOf(producer), archiveOf(workflow.jobs['gate-prepare']), 'one archive format and inventory');
+  const upload = producer.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  for (const id of ['e2e-core', 'e2e-core-slow']) {
+    const consumer = workflow.jobs[id];
+    assert.ok(consumer.needs.includes('e2e-core-prepare'), id);
+    // Without always() or a cancelled()-only condition, a failed preparation keeps the suite from starting.
+    assert.ok(!/cancelled\(\)/.test(consumer.if) || consumer.if.includes('!failure()'), id);
+    assert.equal(consumer['runs-on'], producer['runs-on'], 'native dependencies need the same runner image');
+    const restore = consumer.steps.find(step => step.with?.['prepared-artifact']);
+    assert.equal(restore.with['prepared-artifact'], upload.with.name, id);
+    assert.ok(!consumer.steps.some(step => step.run?.includes('ensureWorkspacePackagesBuiltCli.mjs')), id);
+  }
+  for (const id of ['gate', 'ci_summary']) assert.ok(workflow.jobs[id].needs.includes('e2e-core-prepare'), id);
+});
+
 test('Core E2E provisions Chromium before starting the fast browser journeys', () => {
   const steps = workflow.jobs['e2e-core'].steps;
   const installBrowser = steps.findIndex(step => step.uses === './.github/actions/install-ci-chromium');
