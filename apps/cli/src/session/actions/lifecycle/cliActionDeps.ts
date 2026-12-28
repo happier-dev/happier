@@ -25,6 +25,7 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { isPresentPersonResumeRoot, type CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
 
 function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
@@ -127,7 +128,8 @@ export function createCliSessionLifecycleActionDeps(
           ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
         if (direct.machineId !== machineId) {
           const replacement = transport.rawSession.replacementContinuation;
-          const verified = context?.verifiedExternalActionRequester?.authorization;
+          const receivingContext: RpcActionExecutorContext | undefined = context;
+          const verified = receivingContext?.verifiedExternalActionRequester?.authorization;
           const binding = verified?.binding;
           const target = context?.externalActionTarget;
           if (replacement?.status !== 'resume' || replacement.machineId !== direct.machineId
