@@ -27,6 +27,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
 import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
+import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResource';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -397,9 +398,12 @@ function AccountTriggerPopover(props: Readonly<{
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const searchConsole = set.cloudGscSchedule;
     const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
-    const canAuthorizeSearchConsole = props.refusal === undefined && Platform.OS !== 'web'
+    const eligibleForSearchConsoleAuthorization = props.refusal === undefined && Platform.OS !== 'web'
         && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval'
         && (searchConsoleScheduleActive ? searchConsole?.issuer === 'home' : searchConsole?.issuer === 'private_broker');
+    const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
+        eligibleForSearchConsoleAuthorization && props.accountLifetime !== null);
+    const canAuthorizeSearchConsole = eligibleForSearchConsoleAuthorization && brokerAvailable;
     const authorizeSearchConsole = async () => {
         if (!canAuthorizeSearchConsole || triggerId === null || !searchConsole) return;
         const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
@@ -712,7 +716,11 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [draftProject, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(() =>
         deploymentSchedule ? null : props.initialProject ?? null);
     const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
-    const [cloud, setCloud] = React.useState(false);
+    const [wantsCloud, setCloud] = React.useState(false);
+    const offersCloudRunner = props.scheduleOnly === true && !deploymentSchedule;
+    const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
+        offersCloudRunner && props.accountLifetime !== null);
+    const cloud = brokerAvailable && wantsCloud;
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
@@ -777,7 +785,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     }}
                     accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')}
-                    cloudPlacement={props.scheduleOnly && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
+                    cloudPlacement={offersCloudRunner && brokerAvailable && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
                 />}
                 {cloud && <HostedDataViewPicker testID="workflows-column-new-trigger-data-view"
                     accountLifetime={props.accountLifetime} selected={view} onChange={(selection) => {

@@ -139,6 +139,40 @@ function createClient(): PluginWebhookAdministrationHttpClient {
 }
 
 describe('PluginWebhookAdministrationScreen', () => {
+    it('hides private webhook enrollment without a Broker and keeps existing endpoint controls', async () => {
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
+        const harness = createProviderSettingsAccountHarness();
+        const platform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const features = createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true, webhooks: { enabled: true } } } });
+            const { serverId } = await harness.restore({ serverIdentityId: 'srv_webhook_no_broker',
+                accountId: 'webhook-owner', currentAccount: true, features });
+            harness.home.answer(serverId, 'GET /v1/account/plan', {
+                status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: false } },
+            });
+            const client = createClient();
+            const initial = await client.readStatus(PluginWebhookAccountStatusRequestV1Schema.parse({}));
+            const endpoint = initial.endpoints[0]!;
+            const enrolledId = 'wh_ep_AQECAwQFBgcICQoLDA0ODw';
+            vi.mocked(client.readStatus).mockResolvedValue(PluginWebhookAccountStatusResultV1Schema.parse({ ...initial,
+                endpoints: [{ ...endpoint, privateCredential: { status: 'available' } },
+                    { ...endpoint, webhookEndpointId: enrolledId, privateCredential: { status: 'enrolled', resourceRevision: 1 } }],
+            }));
+            const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.revoke`)).not.toBeNull();
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.privateCredential`)).toBeNull();
+                expect(screen.findByTestId(`settings.plugins.webhooks.endpoint.${enrolledId}.withdrawPrivateCredential`)).not.toBeNull();
+            });
+            await screen.unmount();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+            await harness.reset();
+        }
+    });
+
     it('reopens and reuses a webhook enrollment for rotation and withdrawal', async () => {
         const { Modal } = await import('@/modal');
         const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');

@@ -3032,6 +3032,22 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
+    it('offers the Machine directly for a new Data View schedule on a Home without a Broker', async () => {
+        const { FieldSelect } = await import('./TriggerPopover');
+        home.answer(serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: false } },
+        });
+        const screen = await renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()}
+            scheduleOnly onRequestClose={() => undefined} />);
+        const { getAccountPlanEntry } = await import('@/sync/domains/plans/accountPlanResource');
+        await waitForHomeGovernance(() => expect(getAccountPlanEntry()).toMatchObject({
+            status: 'unavailable', privateBrokerConfigured: false,
+        }));
+        const placement = 'workflows-column-new-trigger-runs-on-placement';
+        expect(screen.findByType(TriggerRunsOnRow)).toBeDefined();
+        expect(screen.findAllByType(FieldSelect).find(field => field.props.testID === placement)).toBeUndefined();
+    });
+
     it.each([['saved SQL', 'desktop'], ['native Analytics', 'desktop'], ['native Analytics', 'phone']] as const)
     ('requires the installed signer before scheduling a %s View from the %s editor', async (viewKind, entry) => {
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
@@ -3403,7 +3419,10 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(rows).toHaveLength(0));
         await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows).toHaveLength(0));
     });
-    it('offers Search Console re-authorization from the existing paused trigger', async () => {
+    it.each([undefined, false, true])('uses the Broker offer %s for Search Console re-authorization on a retained trigger', async (configured) => {
+        home.answer(serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } },
+        });
         const set = fixture();
         serve(set);
         const [row] = rows;
@@ -3413,25 +3432,37 @@ describe('Account Workflow Library and settings', () => {
             triggers: [{ ...row.triggers[0], enabled: false,
                 schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } }],
         })];
-        const library = await renderHook(() => {
-            const view = useWorkflowLibraryView(true);
-            return { ...view, editor: useAccountWorkflowEditor({ read: view.accountWorkflows }) };
-        });
-        await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([
-            `account-trigger:${set.automationId}`,
-        ]));
-        const target = library.getCurrent().libraryRows[0]!.openTarget;
-        if (target.kind !== 'accountTrigger') throw new Error('Expected the existing Search Console schedule settings');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS');
         if (!originalPlatform) throw new Error('Expected the installed platform property');
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Account credential fixture required');
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         try {
+            sourceIntakeConnection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
+                credentials, request: home.request });
+            const library = await renderHook(() => {
+                const view = useWorkflowLibraryView(true);
+                return { ...view, editor: useAccountWorkflowEditor({ read: view.accountWorkflows }) };
+            });
+            await waitForHomeGovernance(() => expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([
+                `account-trigger:${set.automationId}`,
+            ]));
+            const target = library.getCurrent().libraryRows[0]!.openTarget;
+            if (target.kind !== 'accountTrigger') throw new Error('Expected the existing Search Console schedule settings');
             await act(async () => library.getCurrent().editor.open(target, { current: null }));
             const popover = library.getCurrent().editor.popover;
             if (popover === null) throw new Error('Expected the paused Search Console settings popover');
             const screen = await renderAccountScreen(popover);
-            expect(screen.findByTestId('workflows-column-trigger-search-console-broker')).not.toBeNull();
+            const { getAccountPlanEntry } = await import('@/sync/domains/plans/accountPlanResource');
+            await waitForHomeGovernance(() => {
+                expect(getAccountPlanEntry()).toMatchObject({ status: 'unavailable', privateBrokerConfigured: configured });
+                const authorization = screen.findByTestId('workflows-column-trigger-search-console-broker');
+                if (configured === false) expect(authorization).toBeNull();
+                else expect(authorization).not.toBeNull();
+            });
         } finally {
             Object.defineProperty(Platform, 'OS', originalPlatform);
         }

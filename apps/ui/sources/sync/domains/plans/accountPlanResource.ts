@@ -34,6 +34,7 @@ export type AccountPlanEntry = Readonly<{
     data: AccountPlanResponseV1 | null;
     status: AccountPlanStatus;
     deploymentCredentialCustody?: DeploymentCredentialCustodyV1;
+    privateBrokerConfigured?: boolean;
     /** Epoch ms of the last successful read, exposed when a refresh fails. */
     readAtMs: number | null;
 }>;
@@ -65,7 +66,8 @@ function planHome(serverId?: string): string {
 function publish(serverId: string, next: AccountPlanEntry): void {
     const previous = entries.get(serverId) ?? IDLE_ENTRY;
     if (previous.data === next.data && previous.status === next.status && previous.readAtMs === next.readAtMs
-        && previous.deploymentCredentialCustody === next.deploymentCredentialCustody) return;
+        && previous.deploymentCredentialCustody === next.deploymentCredentialCustody
+        && previous.privateBrokerConfigured === next.privateBrokerConfigured) return;
     entries.set(serverId, next);
     for (const listener of listeners) listener();
 }
@@ -103,7 +105,7 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             if (result.kind === 'unavailable') {
                 lastSuccessfulReadAt.delete(serverId);
                 publish(serverId, { data: null, status: 'unavailable', readAtMs: null,
-                    deploymentCredentialCustody: result.deploymentCredentialCustody });
+                    deploymentCredentialCustody: result.deploymentCredentialCustody, privateBrokerConfigured: result.privateBrokerConfigured });
                 return;
             }
             // A read without the quota keeps the last quota while a quota reader is still open.
@@ -307,6 +309,16 @@ export function useAccountPlan<T>(select: (entry: AccountPlanEntry) => T, option
     React.useEffect(() => (enabled ? retainAccountPlan({ quota, serverId: home }) : undefined), [home, quota, enabled, retired]);
     const getSnapshot = React.useCallback(() => select(entries.get(home) ?? IDLE_ENTRY), [select, home]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const selectPrivateBrokerAvailable = (entry: AccountPlanEntry): boolean => {
+    const configured = entry.data?.offers?.privateBrokerConfigured ?? entry.privateBrokerConfigured;
+    // Older Homes omit this offer. Allow their existing flows after the first plan read settles.
+    return configured ?? (entry.status !== 'idle' && entry.status !== 'loading');
+};
+
+export function usePrivateBrokerAvailable(serverId: string | undefined, enabled: boolean): boolean {
+    return useAccountPlan(selectPrivateBrokerAvailable, { serverId, enabled });
 }
 
 /** Selects without adding demand: for leaves under a surface that already retains the read. */

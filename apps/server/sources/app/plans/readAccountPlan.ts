@@ -4,7 +4,7 @@ import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happ
 import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHostedVoiceAllowance } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
-import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody, readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
 import { isLiveProductionStorePlan, isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
@@ -85,6 +85,13 @@ export async function readAccountPlanQuotaInTx(tx: Tx, input: PlanQuotaInput, lo
         entitlement: resolveHostedAccountLimits(table, entitlement, table.config?.alwaysOn ? capacity : null),
         ...(capacity && { extraAlwaysOnServers: capacity.managedServers.addOnUnits }),
     });
+}
+
+export function readHomePlanOffers() {
+    return {
+        deploymentCredentialCustody: readDeploymentCredentialCustody(),
+        privateBrokerConfigured: readPrivateDeploymentBrokerOrigin() !== undefined,
+    };
 }
 
 /**
@@ -243,7 +250,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         } }),
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
-            deploymentCredentialCustody: readDeploymentCredentialCustody(),
+            ...readHomePlanOffers(),
             voicePacks,
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,

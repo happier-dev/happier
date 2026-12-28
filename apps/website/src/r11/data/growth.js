@@ -885,7 +885,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'Machine-placed sites keep history in local SQLite on the chosen machine with import and export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, preserving history through moves so deploy-triggered crawls and Search Console sync keep running while your machines are offline, with remaining allowance and partial results shown clearly.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine with import and export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, preserving history through moves so deploy-triggered crawls and Search Console sync keep running while your machines are offline, with remaining allowance and partial results shown clearly. On a Home you run yourself, private consent for scheduled Search Console sync needs a private Broker.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',

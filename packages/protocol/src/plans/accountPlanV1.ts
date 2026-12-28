@@ -583,7 +583,10 @@ export type DeploymentCredentialCustodyV1 = z.infer<typeof DeploymentCredentialC
 
 export const AccountPlanUnavailableV1Schema = lazyZodSchema(() => z.object({
   error: z.literal('not_found'),
-  offers: z.optional(z.object({ deploymentCredentialCustody: DeploymentCredentialCustodyV1Schema })),
+  offers: z.optional(z.object({
+    deploymentCredentialCustody: DeploymentCredentialCustodyV1Schema,
+    privateBrokerConfigured: z.optional(z.boolean()),
+  })),
 }));
 
 /** `GET /v1/account/plan`. Open objects: an old client drops what it does not know. */
@@ -685,6 +688,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     alwaysOn: z.optional(AlwaysOnOfferV1Schema),
     /** Deployment credential custody on this Home. Older Homes omit this offer fact. */
     deploymentCredentialCustody: z.optional(DeploymentCredentialCustodyV1Schema),
+    /** Private Broker configuration on this Home. Older Homes omit this offer fact. */
+    privateBrokerConfigured: z.optional(z.boolean()),
     /** Purchasable Packs for this Account. An empty list means no offer; older Homes omit it. */
     voicePacks: z.optional(z.array(hostedVoicePackOfferSchema)),
     backupVault: z.optional(z.array(z.object({

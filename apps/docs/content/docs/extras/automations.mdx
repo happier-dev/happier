@@ -864,9 +864,11 @@ matching. Choose an increase, a decrease, or a change in either direction. A
 period with a zero or unavailable baseline cannot trigger a percentage alert.
 The same minimum changes, cooldown, and 30-day backtest apply.
 
-In 0.3 development builds with hosted Data Views enabled, use an installed
-client to add an **On a schedule** trigger, choose **Happier Cloud**, and select
-the saved View. **Send an alert** can check a threshold, a percentage change,
+With hosted Data Views enabled and a private Broker configured on your Home,
+open the installed app, add an **On a schedule** trigger, choose **Happier Cloud**,
+and select the saved View. You can schedule a Workflow to read encrypted Data
+Views on your own computer using **Read Data View series**.
+**Send an alert** can check a threshold, a percentage change,
 or a change outside the recent normal range. **Backtest last 30 days** shows
 what would have matched in the available history. **Check now** evaluates the
 latest complete period without sending a message. If a newer finished period is
@@ -1534,12 +1536,15 @@ including the values in a database filter. Everyone who can open the Run can
 read them: you, and for a Run visible to a Team, its members who have access to
 the Workflow.
 
-To schedule a Product Analytics or saved SQL Data View on Happier Cloud, open
-the installed app and use the private broker enrollment package from your
-operator. Approve access to the saved query and, for SQL, enroll a read-only
-database login. For a plaintext Account, choose **Copy public key** during
-enrollment and send it to your broker operator. Return to the same device
-with the enrollment package and choose **Use enrollment package**.
+To schedule a Product Analytics or saved SQL Data View on Happier Cloud, your
+Home needs a private Broker. Open the installed app and use the enrollment
+package from your operator. Approve access to the saved query and, for SQL,
+enroll a read-only database login. For a plaintext Account, choose **Copy public
+key** during enrollment and send it to your Broker operator. Return to the same
+device with the enrollment package and choose **Use enrollment package**.
+
+Private consent for scheduled Google Search Console sync and private webhook
+credential enrollment also require a private Broker configured on your Home.
 
 Each hosted Data View has up to 20 seconds to query its source, or less if its
 Run lease ends sooner. Each scheduled Product Analytics digest shifts the

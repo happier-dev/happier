@@ -37,6 +37,7 @@ import {
     retainPrivateWebhookEnrollment,
 } from '@/sync/api/plugins/webhooks/privateCredential';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
@@ -107,6 +108,7 @@ function describeQueue(endpoint: EndpointStatus): string {
 const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props: Readonly<{
     endpoint: EndpointStatus;
     scope: ServerAccountScope | null;
+    privateBrokerAvailable: boolean;
     privateCredentialAction: Pick<ReturnType<typeof useMountedActionExecution>, 'binding' | 'executeValue' | 'getSignal'>;
     client: PluginWebhookAdministrationHttpClient;
     classifyRelease: ReleaseClassifier;
@@ -536,7 +538,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     showChevron={false}
                 />
             ) : null}
-            {Platform.OS !== 'web' && privateStatus?.status === 'available' ? (
+            {Platform.OS !== 'web' && props.privateBrokerAvailable && privateStatus?.status === 'available' ? (
                 <Item
                     testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.privateCredential`}
                     title={t('settingsPlugins.webhookAdministration.enrollPrivateCredential')}
@@ -548,7 +550,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             ) : null}
             {Platform.OS !== 'web' && privateStatus?.status === 'enrolled' ? (
                 <>
-                    {!retired ? (
+                    {!retired && props.privateBrokerAvailable ? (
                         <Item
                             testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.rotatePrivateCredential`}
                             title={t('settingsPlugins.webhookAdministration.rotatePrivateCredential')}
@@ -696,6 +698,8 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     // feature as public ingress, so an unavailable server has nothing to
     // administer and the read would only surface as a load failure.
     const webhooksAvailable = useFeatureEnabled('plugins.webhooks');
+    const privateBrokerAvailable = usePrivateBrokerAvailable(scope?.serverId,
+        webhooksAvailable && scope !== null && Platform.OS !== 'web');
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
         useWebhookAdministrationStatus(client, scope, webhooksAvailable);
@@ -713,13 +717,13 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     const renderRow = React.useCallback(({ item }: Readonly<{ item: WebhookStatusRow }>) => item.kind === 'endpoint' ? (
         <WebhookEndpointSection endpoint={item.endpoint} scope={scope} statusCurrent={statusCurrent}
             client={client} classifyRelease={classifyRelease} refresh={refresh} onAcknowledged={acknowledgeEndpoint}
-            onRetentionChange={onRetentionChange} privateCredentialAction={privateCredentialAction} />
+            onRetentionChange={onRetentionChange} privateBrokerAvailable={privateBrokerAvailable} privateCredentialAction={privateCredentialAction} />
     ) : (
         <WebhookDeadLetterSection delivery={item.delivery} statusCurrent={statusCurrent}
             client={client} refresh={refresh} onAcknowledged={acknowledgeDelivery} onRetentionChange={onRetentionChange} />
-    ), [scope, statusCurrent, client, classifyRelease, refresh, acknowledgeEndpoint, acknowledgeDelivery, onRetentionChange, privateCredentialAction]);
-    const rowExtraData = React.useMemo(() => ({ scope, statusCurrent, client, classifyRelease }),
-        [scope, statusCurrent, client, classifyRelease]);
+    ), [scope, statusCurrent, client, classifyRelease, refresh, acknowledgeEndpoint, acknowledgeDelivery, onRetentionChange, privateBrokerAvailable, privateCredentialAction]);
+    const rowExtraData = React.useMemo(() => ({ scope, statusCurrent, client, classifyRelease, privateBrokerAvailable }),
+        [scope, statusCurrent, client, classifyRelease, privateBrokerAvailable]);
 
     if (!webhooksAvailable) {
         return (
