@@ -225,8 +225,9 @@ export async function settleManagedMachineDeleteIntent(input: Readonly<{
         });
         if (machine.allocation === 'confirmed-absent' && !machine.submittedNativeEffect) return machine;
         if (deletion.result.kind !== 'accepted' && deletion.result.kind !== 'pending') {
-            throw new ManagedMachineControllerError(deletion.result.kind === 'confirmed' ? 'native_intent_unconfirmed'
-                : deletion.result.code ?? 'native_intent_unconfirmed');
+            throw ManagedMachineControllerError.fromUnknownNativeResult(deletion.result)
+                ?? new ManagedMachineControllerError(deletion.result.kind === 'confirmed' ? 'native_intent_unconfirmed'
+                    : deletion.result.code ?? 'native_intent_unconfirmed');
         }
         await wait();
     }

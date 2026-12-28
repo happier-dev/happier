@@ -241,7 +241,9 @@ export function assertMachineProvisionerGuestCommandSucceeded(
 export function buildMachineProvisionerShellCommand(argv: readonly string[]): string {
   return 'umask 077; d=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; '
       + argv.map(quote).join(' ') + ' >"$d/out" 2>"$d/err"; s=$?; '
-      + 'printf \'{"exitCode":%s,"stdoutBase64":"%s","stderrBase64":"%s"}\\n\' "$s" "$(base64 <"$d/out" | tr -d \'\\n\')" "$(base64 <"$d/err" | tr -d \'\\n\')"';
+      + 'encode() { encoded=$(base64) || return 1; printf "%s" "$encoded" | tr -d \'\\n\'; }; '
+      + 'out=$(encode <"$d/out") || exit 1; err=$(encode <"$d/err") || exit 1; '
+      + 'printf \'{"exitCode":%s,"stdoutBase64":"%s","stderrBase64":"%s"}\\n\' "$s" "$out" "$err"';
 }
 
 /** Give a command its stdin over a native API that has no stdin channel. The vendor's own file

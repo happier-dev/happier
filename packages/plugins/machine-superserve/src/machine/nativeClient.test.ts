@@ -10,7 +10,7 @@ import { createSuperserveNativeClient } from './nativeClient.js';
 import { RECONCILIATION } from './schemas.js';
 
 // Superserve OpenAPI 0.1.0, sandbox ee91ea60f1e18e4f09c3a57104582308a1636366.
-function vendor(options: { readAccessToken?: boolean } = {}) {
+function vendor(options: { readAccessToken?: boolean; guestPath?: string } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'superserve-guest-'));
   const calls: { url: URL; method: string; headers: Headers; body?: Record<string, unknown> }[] = [];
   let present = false, status = 'active', loseCreate = false, failure = false, truncated = false, asyncPause = false, execTimeout = false;
@@ -37,7 +37,7 @@ function vendor(options: { readAccessToken?: boolean } = {}) {
       }
       if (url.pathname === '/exec') {
         if (execTimeout) return Response.json({ stdout: '', stderr: '', exit_code: 124 });
-        const output = spawnSync(String(body!.command), body!.args as string[], { env: { ...process.env, HOME: home, ...(body!.env as Record<string, string> ?? {}) } });
+        const output = spawnSync(String(body!.command), body!.args as string[], { env: { ...process.env, HOME: home, ...(options.guestPath ? { PATH: options.guestPath } : {}), ...(body!.env as Record<string, string> ?? {}) } });
         return Response.json({ stdout: output.stdout.toString(), stderr: output.stderr.toString(), exit_code: output.status, ...(truncated ? { truncated: true } : {}) });
       }
       throw new Error('Unexpected guest route');
@@ -268,6 +268,27 @@ describe('Superserve thin HTTP qualification', () => {
       expect(await client.destroy({ resource: acquired.resource.value })).toMatchObject({ kind: 'unknown' });
       expect(JSON.stringify(await client.inspect(acquired.resource.value))).not.toContain('private-');
     } finally { v.cleanup(); }
+  });
+  it('rejects an encoder failure instead of treating lost guest output as empty', async () => {
+    const encoders = mkdtempSync(join(tmpdir(), 'superserve-guest-encoder-'));
+    const v = vendor({ guestPath: `${encoders}:${process.env.PATH}` });
+    try {
+      const client = createSuperserveNativeClient(v.request), acquired = await client.acquire(launch, 'managed');
+      if (acquired.kind !== 'bound') throw new Error('Missing resource');
+      const resource = acquired.resource.value;
+      expect(await client.exec({ resource, argv: ['true'] })).toMatchObject({
+        termination: { observed: { kind: 'exit', exitCode: 0 } }, stdoutBase64: '', stderrBase64: '',
+      });
+      const request = { resource, argv: ['sh', '-c', "printf '\\000\\377'; printf '\\376' >&2"] };
+      expect(await client.exec(request)).toMatchObject({ stdoutBase64: 'AP8=', stderrBase64: '/g==' });
+      writeFileSync(join(encoders, 'base64'), '#!/bin/sh\nprintf "private encoder diagnostics\\n" >&2\nexit 2\n', { mode: 0o755 });
+      const error = await client.exec(request).catch((cause: unknown) => cause);
+      expect(error).toMatchObject({ message: 'superserve_exec_unconfirmed' });
+      expect(String(error)).not.toContain('private encoder diagnostics');
+    } finally {
+      v.cleanup();
+      rmSync(encoders, { recursive: true, force: true });
+    }
   });
   it('distinguishes the vendor timeout from a guest command exiting with 124', async () => {
     const v = vendor();
