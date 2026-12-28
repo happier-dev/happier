@@ -1208,7 +1208,7 @@ describe('SessionsList (native virtualization)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('moves both selected Sessions into a Project folder when one of their different folders is collapsed', async () => {
+    it.each(['existing', 'create', 'cancel'] as const)('handles %s in bulk Move with two selected Sessions and a collapsed folder', async (choice) => {
         const { Modal } = await import('@/modal');
         const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
         const { SessionListSelectionStoreProvider } = await import('./selection/SessionListSelectionContext');
@@ -1238,13 +1238,26 @@ describe('SessionsList (native virtualization)', () => {
             home.answer(homeA, `/v2/sessions/${session.id}?accessProjectionVersion=1`, { body: { session: record } });
         }
         const writes: unknown[] = [];
+        const destination = choice === 'existing' ? 'incoming' : 'release';
+        home.answer(homeA, '/v2/session-organization/folders', { select: input => {
+            expect(input).toMatchObject({ display: { t: 'plain', v: { name: 'Release' } } });
+            return { body: { folder: {
+                folderId: destination, folderKey: destination, parentFolderId: null, parentFolderKey: null,
+                sortKey: null, display: { t: 'plain', v: { name: 'Release' } }, archivedAt: null, createdAt: 1, updatedAt: 1,
+            } } };
+        } });
         home.answer(homeA, organizationBatchPath, { select: input => {
             writes.push(input);
             return { body: { results: sessions.map(({ id }) => ({
-                sessionId: id, ok: true, result: { sessionId: id, folderId: 'incoming' },
+                sessionId: id, ok: true, result: { sessionId: id, folderId: destination },
             })) } };
         } });
         const show = vi.spyOn(Modal, 'show').mockReturnValue('move-dialog');
+        const prompt = vi.spyOn(Modal, 'prompt').mockImplementation(async (_title, _message, config) => {
+            if (choice === 'cancel') return null;
+            await config?.beforeConfirm?.('Release');
+            return 'Release';
+        });
         const screen = await renderSessionsList();
         try {
             const store = screen.root.findByType(SessionListSelectionStoreProvider).props.store;
@@ -1265,15 +1278,26 @@ describe('SessionsList (native virtualization)', () => {
             const chooser = await renderScreen(React.createElement(config.component, config.props));
             try {
                 expect(config.props.currentSectionIds).toEqual(['incoming', 'outgoing']);
-                await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');
-                await waitForHomeGovernance(() => expect(writes).toEqual([{
-                    sessionIds: ['sess_a', 'sess_b'], op: { kind: 'folder', request: { folderId: 'incoming' } },
-                }]));
+                if (choice === 'existing') {
+                    await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');
+                } else {
+                    await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:new');
+                    expect(prompt).toHaveBeenCalledOnce();
+                }
+                if (choice === 'cancel') {
+                    expect(home.requestsFor('/v2/session-organization/folders')).toHaveLength(0);
+                    expect(writes).toEqual([]);
+                } else {
+                    await waitForHomeGovernance(() => expect(writes).toEqual([{
+                        sessionIds: ['sess_a', 'sess_b'], op: { kind: 'folder', request: { folderId: destination } },
+                    }]));
+                }
             } finally {
                 await act(async () => { config.onRequestClose?.(); });
                 await chooser.unmount();
             }
         } finally {
+            prompt.mockRestore();
             show.mockRestore();
             await screen.unmount();
         }

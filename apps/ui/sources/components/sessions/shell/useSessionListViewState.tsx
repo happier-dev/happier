@@ -2227,16 +2227,11 @@ export function useSessionListViewStateFromPaneState(
                 projectTitle: readSessionListProjectDisplay(shared, projectDisplayByKey)?.title ?? null,
                 project: { projectKey: readSessionListItemProjectKey(shared), workspace: shared.workspace },
             } : {}),
-            onCreate: async () => {
-                let createdSectionId: string | null = null;
-                const created = await requestNewSection(destinationServerId, async (name) => {
-                    const result = await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create', input: { name } });
-                    const sectionId = (result as { folder?: { folderId?: unknown } } | null)?.folder?.folderId;
-                    createdSectionId = typeof sectionId === 'string' ? sectionId : null;
-                    return createdSectionId !== null;
-                });
-                return created && createdSectionId !== null ? { serverId: destinationServerId, sectionId: createdSectionId } : null;
-            },
+            onCreate: () => createSessionFolderWithPrompt(async (name) => {
+                const result = await writeSessionSectionDefinition({ scope, actionId: 'session.folders.create', input: { name } });
+                const sectionId = (result as { folder?: { folderId?: unknown } } | null)?.folder?.folderId;
+                return typeof sectionId === 'string' ? { serverId: destinationServerId, sectionId } : null;
+            }),
         });
         if (selected === undefined) return null;
         const folderId = selected?.sectionId ?? null;
@@ -2253,7 +2248,7 @@ export function useSessionListViewStateFromPaneState(
             },
         };
     }, [folderActionsEnabled, getAvailableOrganizationMutationScope, isFolderActionsEnabledForServerId,
-        sessionSections, projectDisplayByKey, requestNewSection, selectedSessionListItems]);
+        sessionSections, projectDisplayByKey, selectedSessionListItems]);
 
     useSessionListWorkspaceLabelMigration({
         workspaceLabels: normalizedShellState.workspaceLabels,
