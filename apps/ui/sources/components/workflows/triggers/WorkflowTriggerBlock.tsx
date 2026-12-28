@@ -1150,13 +1150,13 @@ function SessionEventTrackRows(
     if (nextKey === chosenKey) return;
     const { subject: _previous, ...rest } = when;
     const next = subject === undefined ? rest : { ...rest, subject };
-    if (next.kind === 'turnEnds' && next.sourceTurnId !== undefined) {
+    if (next.sourceTurnId !== undefined) {
       const { sourceTurnId: _turn, ...unbound } = next;
       props.onChange({ ...unbound, nextTimeOnly: true });
     } else props.onChange(next);
   };
 
-  const hasCurrentTurn = when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind === 'session';
+  const hasCurrentTurn = when.sourceTurnId !== undefined && when.subject?.kind === 'session';
   const policy = hasCurrentTurn ? 'currentTurn' : when.policy?.kind ?? (when.nextTimeOnly ? 'firstMatch' : 'everyMatch');
   const policyLabels = {
     currentTurn: 'thisTurn', firstMatch: 'nextTime', nextMatches: 'nextMatches', everyMatch: 'everyTime',
@@ -1214,10 +1214,7 @@ function SessionEventTrackRows(
           activeTabId={policyLabels[policy]}
           onSelectTab={next => {
             if (next === policyLabels[policy] || next === 'thisTurn') return;
-            const { nextTimeOnly: _once, policy: _policy, policyCountDraft: _count, ...rest } = when;
-            const unbound = rest.kind === 'turnEnds'
-              ? (({ sourceTurnId: _turn, ...draft }) => draft)(rest)
-              : rest;
+            const { nextTimeOnly: _once, policy: _policy, policyCountDraft: _count, sourceTurnId: _turn, ...unbound } = when;
             props.onChange(next === 'nextMatches' ? { ...unbound, policy: { kind: 'nextMatches', count: 2 } }
               : next === 'nextTime' ? { ...unbound, nextTimeOnly: true } : unbound);
           }}

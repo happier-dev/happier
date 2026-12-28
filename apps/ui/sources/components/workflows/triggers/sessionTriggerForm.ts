@@ -66,12 +66,14 @@ export type SessionLifecycleWhen = {
         filterDraft?: readonly PluginEventAutomationFilterClauseDraft[];
         /** Keep a saved subset until the person chooses a different Event group. */
         events?: readonly AutomationSessionLifecycleEvent[];
+        /** A saved current-turn policy stays bound to its original turn. */
+        sourceTurnId?: string;
         nextTimeOnly?: true;
         /** Retained until the person deliberately chooses a different firing policy. */
         policy?: Extract<AutomationSessionLifecyclePolicy, { kind: 'nextMatches' }>;
         /** Invalid or unfinished count text stays in the editable When, outside the saved definition. */
         policyCountDraft?: string;
-    }> & (Kind extends 'turnEnds' ? Readonly<{ sourceTurnId?: string }> : object);
+    }>;
 }[keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1];
 
 type PluginEventSourceStatus = Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'pluginEvent' }>['sourceStatus'];
@@ -325,14 +327,14 @@ export function buildTriggerDefinition(params: Readonly<{
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
-    if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
+    if (when.sourceTurnId !== undefined && when.subject?.kind !== 'session') return null;
     return {
         kind: 'sessionLifecycle',
         enabled,
         ...(when.subject === undefined ? {} : { subject: when.subject }),
         ...(when.filter === undefined ? {} : { filter: when.filter }),
         events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],
-        policy: when.kind === 'turnEnds' && when.sourceTurnId !== undefined
+        policy: when.sourceTurnId !== undefined
             ? { kind: 'currentTurn', sourceTurnId: when.sourceTurnId }
             : when.policy ?? (when.nextTimeOnly ? { kind: 'firstMatch' } : { kind: 'everyMatch' }),
     };
@@ -367,7 +369,7 @@ export function buildInitialTriggerDefinition(params: Readonly<{
             ...(when.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: when.defaultApprovalProfileId }) };
     }
     if (when.filterInvalid || when.policyCountDraft !== undefined || (enabled && !isSessionLifecycleFilterComplete(when))) return null;
-    if (when.kind === 'turnEnds' && when.sourceTurnId !== undefined) return null;
+    if (when.sourceTurnId !== undefined) return null;
     return SessionInitialTriggerDefinitionV1Schema.parse({
         kind: 'sessionLifecycle', enabled, events: [...(when.events ?? LIFECYCLE_EVENTS[when.kind])],
         ...(when.filter === undefined ? {} : { filter: when.filter }),
@@ -598,8 +600,7 @@ export function readTriggerWhen(
             ...(trigger.filter === undefined ? {} : { filter: trigger.filter }),
         };
         const retained = matchesSessionLifecycleEvents(trigger.events, kind) ? source : { ...source, events: trigger.events };
-        // A trigger bound to one turn stays bound when edited.
-        return kind === 'turnEnds' && trigger.policy.kind === 'currentTurn'
+        return trigger.policy.kind === 'currentTurn'
             ? { kind, ...retained, sourceTurnId: trigger.policy.sourceTurnId }
             : trigger.policy.kind === 'firstMatch' ? { kind, ...retained, nextTimeOnly: true }
                 : trigger.policy.kind === 'nextMatches' ? { kind, ...retained, policy: trigger.policy } : { kind, ...retained };

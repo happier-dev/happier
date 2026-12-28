@@ -768,7 +768,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
                     ...(startId !== null && row.trigger.kind === 'sessionLifecycle'
-                        ? when?.kind === 'turnEnds' && when.sourceTurnId !== undefined
+                        ? when !== null && isSessionLifecycleWhen(when) && when.sourceTurnId !== undefined
                             ? { detail: t('workflows.triggers.card.howOftenKind.thisTurn') }
                             : (({ word, title: scope }) => ({ detail: scopeName(lifecycleSubject(when)) ?? scope,
                                 detailWord: t(`workflows.sentence.${word}`) }))(formatSessionLifecycleScope(lifecycleSubject(when)))

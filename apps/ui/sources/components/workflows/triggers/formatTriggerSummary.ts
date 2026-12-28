@@ -504,8 +504,8 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 // A trigger for one chosen turn never starts again; without this the row reads like "every turn".
                 const onlyTurn = policy?.kind === 'currentTurn'
                     ? t('automations.pluralEditor.lifecyclePolicy.currentTurn') : null;
-                const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel ?? onlyTurn;
-                return detail ? `${base} · ${detail}` : base;
+                const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel;
+                return [base, detail, onlyTurn].filter(Boolean).join(' · ');
             }
             const events = trigger.events.map(event => event === 'parentTurnStarted'
                 ? t('workflows.triggers.kind.turnStarts') : t(`automations.pluralEditor.lifecycleEvent.${event}`));

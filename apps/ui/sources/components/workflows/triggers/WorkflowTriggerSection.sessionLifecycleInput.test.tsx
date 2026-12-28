@@ -72,11 +72,11 @@ it.each([
   }
 });
 
-it('names the specific turn in the details chip', async () => {
+it.each(['parentTurnCompleted', 'userActionRequired'] as const)('names the specific turn in the details chip for %s', async event => {
   const screen = await renderScreen(
     <WorkflowTriggerSection testIDPrefix="session-input" set={null} presentation="sentence" status="ready"
       draft={{ adds: [{ clientId: 'exact-turn', trigger: {
-        kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'],
+        kind: 'sessionLifecycle', enabled: true, events: [event],
         subject: { kind: 'session', serverId: 'srv_00000000000000000000000000000000', sessionId: 'session' },
         policy: { kind: 'currentTurn', sourceTurnId: 'turn' },
       } }], updates: {}, removes: [] }}

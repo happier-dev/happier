@@ -483,19 +483,23 @@ describe('session trigger form', () => {
         expect(readTriggerWhen(triggers[1]!)).toEqual({ kind: 'schedule', schedule: null, expression: '*/15 * * * *', timezone: null });
     });
 
-    it.each([null, 'viewed-session'])('keeps a retained lifecycle source independent of the editor context %s', async sessionId => {
+    it.each([
+        [['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], null],
+        [['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], 'viewed-session'],
+        [['userActionRequired'], 'viewed-session'],
+    ] as const)('keeps a retained lifecycle source %j independent of the editor context %s', async (events, sessionId) => {
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const trigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'habit', revision: 1, enabled: true,
             health: 'available', target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
             triggers: [{ id: 'event', revision: 1, kind: 'sessionLifecycle', enabled: true,
-                subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' }, events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
+                subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' }, events,
                 policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' }, createdAt: 1, updatedAt: 1,
                 remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'opened-definition' }] }).triggers[0]!;
         const when = readTriggerWhen(trigger);
         if (!when) throw new Error('Expected editable lifecycle');
         expect(buildTriggerDefinition({ when, enabled: false, sessionId })).toEqual({
             kind: 'sessionLifecycle', enabled: false, subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' },
-            events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
+            events,
             policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' },
         });
     });
