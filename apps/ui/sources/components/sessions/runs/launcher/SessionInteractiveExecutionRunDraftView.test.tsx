@@ -4026,6 +4026,26 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         if (walkthrough) expect(relayedReviewStarts[0]).toMatchObject({ outputs: ['walkthrough'], narrator: { engineId: 'codex' } });
         else expect(relayedReviewStarts[0]?.outputs ?? []).not.toContain('walkthrough');
     });
+    it('shows the current Agents when reopening a detached Run picker after the computer changes its registry', async () => {
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+        const props = { sessionId: null, intent: 'plan' as const, workspace: { machineId: 'machine_1', cwd: '/repo' } };
+        const codex = () => agentRows().find(option => option.testID === 'contextual-start-agent:codex');
+        const claude = () => agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        const updatedBackends = { ...backends, codex: { available: false, intents: ['plan'] } };
+        backends = { ...backends, claude: { available: false, intents: ['plan'] } };
+        await mount(props);
+        await waitFor(() => expect(codex()?.disabled).toBe(false));
+        expect(claude()?.disabled).toBe(true);
+        await screen.unmount();
+
+        backends = updatedBackends;
+        await act(async () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine_1', serverId }, 'authority'));
+
+        await mount(props);
+        await waitFor(() => expect(codex()?.disabled).toBe(true));
+        expect(claude()?.disabled).toBe(false);
+    });
+
     it('keeps the typed draft when the real plan Action refuses every start', async () => {
         startResults.push({ ok: false, error: 'backend_unavailable' });
         const opened = vi.fn();

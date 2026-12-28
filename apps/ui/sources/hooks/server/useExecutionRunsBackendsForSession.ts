@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useSessionStartMachineTarget } from '@/components/sessions/model/useSessionStartMachineTarget';
-import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
+import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { useSessionMachineId } from '@/sync/domains/state/storage';
 import { extractExecutionRunsBackendsFromMachineCapabilitiesState } from '@/sync/domains/executionRuns/extractExecutionRunsBackendsFromMachineCapabilities';
@@ -44,11 +44,11 @@ export function useExecutionRunsBackendsForMachine(params: Readonly<{
   serverId: string | null;
   enabled: boolean;
 }>): ExecutionRunBackendCapabilityMap {
-  const machineCapabilities = useMachineCapabilitiesCache({
+  const machineCapabilities = useDaemonScopedMachineCapabilitiesCache({
     machineId: params.machineId,
     ...(params.serverId ? { serverId: params.serverId } : {}),
     enabled: params.enabled && Boolean(params.machineId),
-    request: { requests: [{ id: 'tool.executionRuns' }] } as any,
+    request: { requests: [{ id: 'tool.executionRuns' }] },
   });
 
   return React.useMemo(() => extractExecutionRunsBackendsFromMachineCapabilitiesState(machineCapabilities.state), [machineCapabilities.state]);

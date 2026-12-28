@@ -29,7 +29,7 @@ import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
-import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
+import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS, useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -347,7 +347,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         runtimeSessionId === null ? null : session,
         serverId,
     );
-    const { state: machineCapabilitiesState } = useMachineCapabilitiesCache({
+    const { state: machineCapabilitiesState } = useDaemonScopedMachineCapabilitiesCache({
         machineId,
         enabled: Boolean(machineId),
         ...(serverId ? { serverId } : {}),
