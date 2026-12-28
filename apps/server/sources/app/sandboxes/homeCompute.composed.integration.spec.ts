@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
+import type { ServerFetchOptions } from '../../../../ui/sources/sync/http/client';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -64,7 +65,7 @@ vi.mock('@shopify/react-native-skia', async () => {
 // The installed provider package is an input to the Home. Give its real SSH adapter a
 // sized offer so being unsized cannot accidentally make the transport test pass.
 vi.mock('../../../../../packages/plugins/machine-digitalocean/package.json', async (importOriginal) => {
-    const { default: metadata } = await importOriginal<typeof import('../../../../../packages/plugins/machine-digitalocean/package.json')>();
+    const { default: metadata } = await importOriginal<{ default: typeof import('../../../../../packages/plugins/machine-digitalocean/package.json') }>();
     const provisioners = metadata.happier.hostedMachineProvisioners;
     return { default: { ...metadata, happier: { ...metadata.happier, hostedMachineProvisioners: {
         ...provisioners,
@@ -690,7 +691,7 @@ type HomeFixture = Awaited<ReturnType<typeof openHome>>;
 type EncryptedNativeGuestFixture = HomeFixture & Readonly<{
     managedId: string;
     authClock: { earliestMs: number };
-    read: () => ReturnType<HomeFixture['post']>;
+    read: (includeForegroundPairing?: boolean) => ReturnType<HomeFixture['post']>;
     pairing: (previousTerminalAuthRequestId?: string) => Promise<ManagedForegroundPairingV1>;
     expiresAt: (pairing: ManagedForegroundPairingV1) => Promise<number>;
     approve: (pairing: ManagedForegroundPairingV1, verifyRefusals?: boolean) => Promise<{ status: string; machineId?: string }>;
@@ -765,19 +766,25 @@ async function withEncryptedNativeGuest(run: (fixture: EncryptedNativeGuestFixtu
             const approve = async (current: ManagedForegroundPairingV1, verifyRefusals = false) => {
                 const { approveHostedManagedTerminalPairing } = await loadHostedPairingSigner();
                 const routes: Array<{ path: string; status: number; pairingStatus?: string }> = [];
+                function request(path: string, init?: RequestInit): Promise<Response>;
+                function request<T>(path: string, init: RequestInit | undefined, options: ServerFetchOptions | undefined,
+                    consumeResponse: (response: Response) => Promise<T>): Promise<T>;
+                async function request<T>(path: string, init?: RequestInit, _options?: ServerFetchOptions,
+                    consumeResponse?: (response: Response) => Promise<T>): Promise<Response | T> {
+                    if (verifyRefusals && path === '/v1/auth/response' && typeof init?.body === 'string') {
+                        await expectHostedForegroundPairingRefusals({ app, body: init.body, headers: init.headers, requestingAccountId: account.id });
+                    }
+                    const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
+                        headers: Object.fromEntries(new Headers(init?.headers)),
+                        ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                    const pathname = path.split('?')[0]!;
+                    routes.push({ path: pathname, status: response.statusCode, ...(pathname === '/v1/auth/request/status'
+                        ? { pairingStatus: response.json().status } : {}) });
+                    const reply = new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+                    return consumeResponse ? await consumeResponse(reply) : reply;
+                }
                 const outcome = await approveHostedManagedTerminalPairing({
-                    target: { homeServerIdentityId: homeId, createRequest: () => async (path, init) => {
-                        if (verifyRefusals && path === '/v1/auth/response' && typeof init?.body === 'string') {
-                            await expectHostedForegroundPairingRefusals({ app, body: init.body, headers: init.headers, requestingAccountId: account.id });
-                        }
-                        const response = await app.inject({ method: init?.method === 'POST' ? 'POST' : 'GET', url: path,
-                            headers: Object.fromEntries(new Headers(init?.headers)),
-                            ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
-                        const pathname = path.split('?')[0]!;
-                        routes.push({ path: pathname, status: response.statusCode, ...(pathname === '/v1/auth/request/status'
-                            ? { pairingStatus: response.json().status } : {}) });
-                        return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
-                    } },
+                    target: { homeServerIdentityId: homeId, createRequest: () => request },
                     targetCredentials: { token, secret: Buffer.from(recoverySecret).toString('base64url') },
                     accountId: account.id, managedId: machine.id, pairing: current,
                 });

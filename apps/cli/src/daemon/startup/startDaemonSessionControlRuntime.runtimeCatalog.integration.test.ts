@@ -13,6 +13,7 @@ import * as daemonPersistence from '@/persistence';
 import { AGENTS } from '@/agent/catalog/registry';
 import { startModelSourcePoolAppSession } from '@/agent/runtime/registry/engineRegistry.modelSourcePool.test-support';
 import { readProviderLimitFailure } from '@/providers/broker/providerLimitFailure';
+import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 import { ConnectedServiceQuotasCoordinator } from '@/daemon/connectedServices/quotas/ConnectedServiceQuotasCoordinator';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '@/daemon/connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
@@ -8774,7 +8775,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     closeDirect = async () => { lease.dispose(); await projection.retire(); await projection.cleanup(); };
                     control.post('/v1/messages', async (_request, reply) => {
                         const result = await projection.access.request({ method: 'POST', pathAndQuery: '/messages' });
-                        return await reply.code(result.status).type('application/json').send(await new Response(result.body as unknown as BodyInit | null).text());
+                        return await reply.code(result.status).type('application/json').send(await toManagedServiceResponse(result).text());
                     });
                 } else control.post('/v1/messages', async (_request, reply) => {
                     const response = vendorRefusal;

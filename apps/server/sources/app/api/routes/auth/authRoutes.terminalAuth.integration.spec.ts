@@ -1423,7 +1423,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const installationId = randomUUID();
         const installationKey = deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey;
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-            installationPublicKey: installationKey, metadata: "opaque", accessClass: "restricted" } });
+            installationPublicKey: new Uint8Array(installationKey), metadata: "opaque", accessClass: "restricted" } });
         const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: account.id,
             admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: machineId, presetId: randomUUID(),
             launch: { contentEncryptionMode: "plain", content: { t: "plain", v: { funding: { kind: "home" } } }, recipients: [] },

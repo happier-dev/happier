@@ -28,6 +28,7 @@ async function runSourceGuest(args: readonly string[], stdin: string | undefined
         './apps/cli/src/index.ts', ...args], {
         cwd: workspaceRoot,
         env: {
+            NODE_ENV: 'development',
             PATH: process.env.PATH,
             HOME: home,
             HAPPIER_HOME_DIR: home,
@@ -40,8 +41,8 @@ async function runSourceGuest(args: readonly string[], stdin: string | undefined
     let stdout = '';
     let stderr = '';
     return await new Promise((resolve, reject) => {
-        child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-        child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+        child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+        child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
         child.once('error', reject);
         child.once('close', code => code === null ? reject(new Error('Source guest exited without a status')) : resolve({ stdout, stderr, exitCode: code }));
         // Early CLI exit can end the pipe before its input is read. Keep its process status.

@@ -441,7 +441,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
         }))).resolves.toEqual({ sessionId, started: expect.objectContaining({ type: 'success', sessionId, disposition: 'created' }) });
         expect(observations).toContain('running');
-        expect(order).toEqual(['birth', 'receipt', 'readiness', 'attach', 'launch']);
+        // An encrypted start opens the Session once for its key and once to attach.
+        expect(order).toEqual(['birth', 'receipt', 'readiness', 'attach', ...(mode === 'e2ee' ? ['attach'] : []), 'launch']);
       });
     });
 
@@ -565,7 +566,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
             actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
           }))).resolves.toEqual({ sessionId, started: expect.objectContaining({ type: 'success', sessionId, disposition: 'rejoined' }) });
           expect(observations).toContain('running');
-          expect(order).toEqual(['birth', 'birth', 'receipt', 'readiness', 'attach', 'launch']);
+          expect(order).toEqual(['birth', 'birth', 'receipt', 'readiness', 'attach', 'attach', 'launch']);
           expect(posted).toHaveLength(2);
           expect(posted[1]).toBe(posted[0]);
           expect(postedWraps[1]).toBe(postedWraps[0]);
@@ -1567,7 +1568,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
       'HAPPIER_PUBLIC_SERVER_URL', 'HAPPY_ENABLE_V2_CHANGES']);
     let io: SocketServer | undefined;
-    let client: ApiMachineClient | undefined;
+    let client: ApiMachineClient | null = null;
     let roleActivation: Awaited<ReturnType<typeof activateSessionsRoleForMachineClient>> | undefined;
     let probesWhileDown = 0;
     const servingHome = () => createServer((request, response) => {
@@ -1633,6 +1634,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         },
       }));
       client = await runtime.createConnectedApiMachine(machine);
+      if (!client) throw new Error('Expected the Home to create a Machine client');
       roleActivation = await activateSessionsRoleForMachineClient(client, client.setRPCHandlers({
         spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
         sessionSpawnV1OutcomeRequired: true,

@@ -146,9 +146,9 @@ async function runJourney({ app, url, runtime, web, workerErrors }: {
     const headers = { authorization: `Bearer ${deviceOne.token}`, 'x-happier-account-stored-content-protocol': '4' };
     const presetId = randomUUID();
     const setupMarker = randomUUID();
-    const chosenSecret = await createJourneySavedSecret(app, headers, accountId, recipient, 'Setup-only value', setupMarker);
+    const chosenSecret = await createJourneySavedSecret(app, headers, recipient, 'Setup-only value', setupMarker);
     const agentAccount = await createJourneyClaudeAccount(app, headers, deviceOne.accountSigningSeed);
-    const unchosenSecret = await createJourneySavedSecret(app, headers, accountId, recipient, 'Unpicked value', randomUUID());
+    const unchosenSecret = await createJourneySavedSecret(app, headers, recipient, 'Unpicked value', randomUUID());
     const setup: MachineSetupV1 = {
         scripts: [{ body: `printf '%s' "$SETUP_ONLY" > "$HOME/home-compute-creation-setup"`, affects: 'none' }],
         secretRefs: { v: 1, bindings: { SETUP_ONLY: { ref: chosenSecret.ref, revision: chosenSecret.revision } } },
@@ -176,7 +176,7 @@ async function runJourney({ app, url, runtime, web, workerErrors }: {
     await wakeFromSecondDevice({ app, url, accountId, managedId, sessionId, deviceOne, prompt, firstAnswer, web, workerErrors, runtime, unchosenSecret });
 }
 
-async function createJourneySavedSecret(app: App, headers: Record<string, string>, accountId: string,
+async function createJourneySavedSecret(app: App, headers: Record<string, string>,
     recipient: Awaited<ReturnType<typeof createConversionRecipientFixture>>['recipient'], name: string, value: string) {
     const resourceId = randomUUID();
     const resourceDataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
@@ -186,7 +186,7 @@ async function createJourneySavedSecret(app: App, headers: Record<string, string
         content: { v: 1, name, kind: 'token', value }, randomBytes: tweetnacl.randomBytes });
     const created = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'), headers,
         payload: { resourceId, displayName: name, kind: 'token', encryptionMode: 'e2ee', storedContent,
-            keyEnvelopes: [{ recipientAccountId: accountId, ...keyEnvelope }] } });
+            keyEnvelopes: [keyEnvelope] } });
     expect(created.statusCode, created.body).toBe(200);
     return { resourceId, ref: formatSharedSavedSecretRefV1(resourceId), revision: created.json<{ revision: number }>().revision };
 }
@@ -252,8 +252,9 @@ async function startFromApp({ accountId, serverId, presetId, setup, agentAccount
     }
     expect(creation.foregroundCreationSetup.creationSetup).toEqual({ preset: { id: preset.id, revision: preset.revision,
         setupRevision: preset.setupRevision }, setup });
+    const creationKey = buildManualSessionCreationKey(requestId);
     const spawnInput = bindManagedAgentStartV1({
-        directory: { kind: 'managed' }, creationKey: buildManualSessionCreationKey(requestId),
+        directory: { kind: 'managed' }, creationKey,
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, initialInput: { text: prompt },
         connectedServices: { v: 2, bindingsByServiceId: {
             [buildQualifiedPluginContributionKey(agentAccount.service)]: { source: 'connected', selection: 'profile', profileId: agentAccount.accountId },
@@ -262,7 +263,7 @@ async function startFromApp({ accountId, serverId, presetId, setup, agentAccount
         executionTarget: { serverId, machineId: creation.machine.enrolledMachineId },
         managedCreation: { homeId: creation.machine.homeId, managedId: creation.machine.id, controller: creation.machine.controller },
     });
-    const started = await executeManualSessionSpawnNewAction(spawnInput, {
+    const started = await executeManualSessionSpawnNewAction({ ...spawnInput, creationKey }, {
         surface: 'ui', actionRequestId: requestId, signal: departure.signal, foregroundCreationSetup: creation.foregroundCreationSetup,
     }, { scope, machineHomeDir: '', userAttemptId: requestId });
     if (started.status !== 'executed') throw new Error(`Manual Start custody: ${started.reason}`);

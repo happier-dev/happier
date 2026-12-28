@@ -16,7 +16,7 @@ const signedForegroundResponseSchema = z.looseObject({
 export async function expectHostedForegroundPairingRefusals(input: Readonly<{
     app: ReturnType<typeof createAuthenticatedTestApp>;
     body: string;
-    headers: HeadersInit | undefined;
+    headers: RequestInit['headers'];
     requestingAccountId: string;
 }>): Promise<void> {
     const body = signedForegroundResponseSchema.parse(JSON.parse(input.body));

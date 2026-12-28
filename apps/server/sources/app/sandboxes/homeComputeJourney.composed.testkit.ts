@@ -129,6 +129,7 @@ export async function createHomeComputeJourneyRuntime(storageRoot: string, caCer
             happyHomeDir: home,
             testDir: join(storageRoot, 'daemon'),
             env: {
+                NODE_ENV: 'development',
                 PATH: process.env.PATH,
                 // Like a real login: inside the test runner's jobs slice a Session starts only through the user's own systemd.
                 XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
