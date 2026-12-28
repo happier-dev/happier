@@ -113,7 +113,9 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const baseline = React.useRef({ profile: initialProfile, edited, draft, bindings: bindingSnapshot });
     const latestEdit = React.useRef(edited);
     React.useLayoutEffect(() => { latestEdit.current = edited; }, [edited]);
-    React.useEffect(() => { onDirtyChange?.(edited !== baseline.current.edited); }, [edited, onDirtyChange]);
+    const reportDirty = React.useCallback((unfinishedVariable: boolean) => {
+        onDirtyChange?.(unfinishedVariable || edited !== baseline.current.edited);
+    }, [edited, onDirtyChange]);
 
     const pin = setup.placement && typeof setup.placement === 'object' && 'fixed' in setup.placement ? setup.placement : null;
     const pinHere = pin && serverId && areServerProfileIdentifiersEquivalent(pin.fixed.serverId, serverId) ? pin : null;
@@ -280,6 +282,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                 onChange={setExtraEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
                 beforeProfileSaveRef={beforeProfileSaveRef}
+                onUnfinishedVariableChange={reportDirty}
                 sourceRequirementsByName={requirements.sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={requirements.getDefaultSecretNameForSourceVar}

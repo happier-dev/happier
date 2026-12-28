@@ -472,8 +472,8 @@ function LegacyProfileEditFormReady({
     const bodyUnchanged = bodySnapshot === initialBodySnapshotRef.current;
     const isDirty = !bodyUnchanged || name !== initialNameRef.current;
 
-    React.useEffect(() => {
-        onDirtyChange?.(isDirty);
+    const reportDirty = React.useCallback((unfinishedVariable: boolean) => {
+        onDirtyChange?.(unfinishedVariable || isDirty);
     }, [isDirty, onDirtyChange]);
 
     const toggleCompatibility = React.useCallback((targetKey: string) => {
@@ -678,6 +678,7 @@ function LegacyProfileEditFormReady({
                 onChange={setEnvironmentVariables}
                 onAddVariable={addEnvironmentVariable}
                 beforeProfileSaveRef={beforeProfileSaveRef}
+                onUnfinishedVariableChange={reportDirty}
                 sourceRequirementsByName={sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={getDefaultSecretNameForSourceVar}

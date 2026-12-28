@@ -45,6 +45,8 @@ export interface EnvironmentVariablesListProps {
     onPickDefaultSecretForSourceVar?: (sourceVarName: string, selection?: ProfileSecretPickerSelection) => void;
     onAddVariable: (addition: EnvironmentVariableAddition) => void;
     beforeProfileSaveRef?: React.Ref<() => boolean>;
+    /** Says whether a variable is typed but not added yet: the page counts it as an unsaved change. */
+    onUnfinishedVariableChange?: (unfinished: boolean) => void;
     allowSourceRequirements?: boolean;
 }
 
@@ -67,6 +69,7 @@ export function EnvironmentVariablesList({
     onPickDefaultSecretForSourceVar,
     onAddVariable,
     beforeProfileSaveRef,
+    onUnfinishedVariableChange,
     allowSourceRequirements = true,
 }: EnvironmentVariablesListProps) {
 
@@ -74,12 +77,14 @@ export function EnvironmentVariablesList({
     const [newVariable, setNewVariable] = React.useState<EnvironmentVariable>({ name: '', value: '' });
     const [newRequirement, setNewRequirement] = React.useState<SourceRequirement | null | undefined>();
     const [newSecretId, setNewSecretId] = React.useState<string | null | undefined>();
+    const unfinished = isAddExpanded && Boolean(newVariable.name || newVariable.value || newVariable.isSecret !== undefined
+        || newRequirement !== undefined || newSecretId !== undefined);
+    React.useEffect(() => { onUnfinishedVariableChange?.(unfinished); }, [onUnfinishedVariableChange, unfinished]);
     React.useImperativeHandle(beforeProfileSaveRef, () => () => {
-        if (!isAddExpanded || (!newVariable.name && !newVariable.value && newVariable.isSecret === undefined
-            && newRequirement === undefined && newSecretId === undefined)) return true;
+        if (!unfinished) return true;
         Modal.alert(t('profiles.environmentVariables.addVariable'), t('profiles.environmentVariables.saveOrCancelVariableFirst'));
         return false;
-    }, [isAddExpanded, newRequirement, newSecretId, newVariable]);
+    }, [unfinished]);
     const nameInputRef = React.useRef<React.ElementRef<typeof TextInput> | null>(null);
     const newRequirementName = (parseEnvVarTemplate(newVariable.value)?.sourceVar ?? newVariable.name).trim().toUpperCase();
     const draftRequirement = newRequirement === undefined
