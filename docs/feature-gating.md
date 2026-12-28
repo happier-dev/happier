@@ -366,8 +366,8 @@ canonical decision. The gate controls availability only; existing authorization,
 machine assignment, definition validation, runtime currentness, and permission checks still apply.
 
 When a Home explicitly advertises Workflows as off, the App can still open an addressed Run.
-The person's existing Run access governs its result and Stop. Discovery, authoring, and starting
-Runs still require Workflows to be enabled.
+The person's existing Run access governs reading its result, answering a waiting step, and stopping
+the Run. Discovery, authoring, and starting Runs still require Workflows to be enabled.
 
 Workflow Actions keep a failed feature observation distinct from unreadable saved content.
 A transient failed or missing live observation refuses execution with `storage_unavailable`.

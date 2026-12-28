@@ -198,6 +198,7 @@ const detailActions = vi.hoisted(() => ({
     listRuns: vi.fn(),
     listInvocations: vi.fn(),
     getInvocation: vi.fn(),
+    completeReview: vi.fn(),
     resumeRun: vi.fn(),
     restoreWorkspace: vi.fn(),
     retryInvocation: vi.fn(),
@@ -1086,6 +1087,7 @@ async function workflowStorageResponse(operation: Record<string, unknown>, signa
         }
         case 'run-key.census': return runKeyCensus(String(fields.runId), true,
             String(fixtureRecord(storedRunDetails.get(String(fields.runId))?.run ?? { ownerAccountId: 'account-a' }).ownerAccountId));
+        case 'invocations.complete_review': return detailActions.completeReview(fields, signal);
         case 'pause': return detailActions.pauseRun(fields, signal);
         case 'cancel': return detailActions.cancelRun(fields, signal);
         case 'delete': return detailActions.deleteRun(fields, signal);
@@ -1332,28 +1334,50 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-save-as-workflow')).toBeNull();
     });
 
-    it.each(['page', 'pane', 'pane with a selected Wait'] as const)('opens and stops an existing Run in the real %s gate when Workflows is off', async (surface) => {
+    it.each(['page', 'pane', 'pane stopping a Wait', 'pane continuing a Wait', 'pane with a read-only Wait'] as const)('retains existing Run access through the real %s gate when Workflows is off', async (surface) => {
         workflowsEnabled = false;
         routeState.serverId = servedHomeId;
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         await getServerFeaturesSnapshot({ serverId: servedHomeId, force: true });
         const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
         const { WorkflowRunPane } = await import('../run/WorkflowRunPane');
-        const waiting = surface === 'pane with a selected Wait';
+        const waiting = surface !== 'page' && surface !== 'pane';
+        const canEdit = surface !== 'pane with a read-only Wait';
         const run = createWorkflowRunSummaryFixture({
             state: waiting ? 'waiting_for_review' : 'running', revision: 3, machineId: 'machine-1',
             origin: { kind: 'direct' }, availability: { cancel: true, pause: true },
         });
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', sequence: '0' });
         const held = createWorkflowInvocationIndexFixture({ id: '55555555-5555-4555-8555-555555555555',
-            parentRecordId: root.id, sequence: '1', lifecycle: 'waiting_for_review' });
+            parentRecordId: root.id, memberOrdinal: '0', sequence: '1', lifecycle: 'waiting_for_review' });
         const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'approve',
             name: 'Approve setup', document: { text: 'Continue or stop this Run.', references: [], attachments: [] } }] });
         const heldDetail = { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0', logicalInvocationRecordId: held.id,
             invocationPath: { blockId: 'approve', scope: [] },
         }) };
-        if (waiting) detailActions.getInvocation.mockResolvedValue({ invocation: heldDetail });
+        if (waiting) {
+            const rootDetail = { index: root, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: root.attempt, logicalInvocationRecordId: root.id,
+                invocationPath: { blockId: '$root', scope: [] },
+            }) };
+            detailActions.getInvocation.mockImplementation(async ({ invocationId }: { invocationId: string }) => ({
+                invocation: invocationId === root.id ? rootDetail : invocationId === held.id ? heldDetail : null,
+            }));
+        }
+        if (surface === 'pane continuing a Wait') {
+            onTestFinished(() => { detailActions.completeReview.mockReset(); });
+            detailActions.completeReview.mockImplementation(async (input: { contentEnvelope: string }) => {
+                const resumed = createWorkflowRunSummaryFixture({ ...run, state: 'queued', revision: 4 });
+                const invocation = { index: { ...held, lifecycle: 'completed', contentRevision: '2' },
+                    contentEnvelope: input.contentEnvelope, parentRevision: resumed.revision };
+                const detail = WorkflowRunGetResultV1Schema.parse(storedRunDetails.get(run.id));
+                const reply = { ...detail, run: resumed };
+                storedRunDetails.set(run.id, reply);
+                detailActions.getRun.mockResolvedValue(reply);
+                return { run: resumed, invocation, disposition: 'completed' };
+            });
+        }
         const stopped = createWorkflowRunSummaryFixture({
             ...run, state: 'cancelled', revision: 4, workflowCustodyState: 'settled',
             updatedAt: '2026-09-08T10:01:00.000Z', finishedAt: '2026-09-08T10:01:00.000Z',
@@ -1370,6 +1394,7 @@ describe('WorkflowRunScreen', () => {
         });
         const screen = await renderRunScreen({
             run,
+            canEdit,
             ...(waiting ? { definition, invocations: [root, held], invocationDetails: [heldDetail] } : {}),
             wrap: () => <AppPaneProvider><ModalProvider>
                 {surface === 'page' ? <WorkflowRunDetailRoute /> : <WorkflowRunPane
@@ -1378,15 +1403,32 @@ describe('WorkflowRunScreen', () => {
                     navigation={{ push: routerSpy.push, replace: vi.fn(), back: routerSpy.back }} />}
             </ModalProvider></AppPaneProvider>,
         });
+        await vi.waitFor(() => expect(readContentProps()?.run.id).toBe(run.id));
         if (waiting) {
-            await vi.waitFor(() => expect(screen.findByType(WorkflowReviewCard).props.readOnly).toBe(true));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Continue or stop this Run.'));
+            expect(screen.findByTestId('workflow-review-use') !== null).toBe(canEdit);
+            expect(screen.findByTestId('workflow-review-stop-wait') !== null).toBe(canEdit);
         }
-        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-cancel')).not.toBeNull());
         expect(screen.findByTestId('workflows-gate-disabled')).toBeNull();
         expect(screen.findByTestId('workflow-run-pause')).toBeNull();
         expect(screen.findByTestId('workflow-run-run-again')).toBeNull();
         expect(screen.findByTestId('workflow-run-save-as-workflow')).toBeNull();
-        await screen.pressByTestIdAsync('workflow-run-cancel');
+        if (!canEdit) {
+            expect(screen.findByTestId('workflow-run-cancel')).toBeNull();
+            return;
+        }
+        if (surface === 'pane continuing a Wait') {
+            await screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => {
+                expect(screen.findByType(WorkflowReviewCard).props.problem).toBeNull();
+                expect(detailActions.completeReview.mock.calls[0]?.[0]).toMatchObject({
+                    runId: run.id, invocationId: held.id, expectedContentRevision: held.contentRevision, mode: 'use_result',
+                });
+            });
+            await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('queued'));
+            return;
+        }
+        await screen.pressByTestIdAsync(waiting ? 'workflow-review-stop-wait' : 'workflow-run-cancel');
         await vi.waitFor(() => expect(detailActions.cancelRun.mock.calls[0]?.[0]).toMatchObject({ runId: run.id, expectedRevision: 3 }));
         if (waiting) {
             await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('cancelled'));

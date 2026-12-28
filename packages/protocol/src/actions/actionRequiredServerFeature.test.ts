@@ -97,6 +97,11 @@ describe('getActionRequiredServerFeatureId', () => {
     expect(getActionRequiredServerFeatureId('workflow.run.cancel', person, { runId, expectedRevision: 1 })).toBeNull();
     expect(getActionRequiredServerFeatureId('workflow.run.list', person, { runIds: [runId] })).toBeNull();
     expect(getActionRequiredServerFeatureId('workflow.run.list', person, { runIds: [] })).toBe('workflows');
+    const answer = { runId, mode: 'use_result' };
+    expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', person, answer)).toBeNull();
+    expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', { ...person, surface: 'agent' }, answer)).toBe('workflows');
+    expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', person, { ...answer, mode: 'generate' })).toBe('workflows');
+    expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', person, { ...answer, followUp: { kind: 'editing' } })).toBe('workflows');
     expect(getActionRequiredServerFeatureId('workflow.run.start', person)).toBe('workflows');
     expect(getActionRequiredServerFeatureId('workflow.definition.update', person)).toBe('workflows');
     expect(getActionRequiredServerFeatureId('workflow.run.get', { ...person, surface: 'agent' }, { runId })).toBe('workflows');

@@ -594,6 +594,10 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
     case 'workflow.run.invocations.get':
     case 'workflow.run.read_state.set':
       return true;
+    case 'workflow.run.invocations.complete_review':
+      return typeof input === 'object' && input !== null
+        && (Reflect.get(input, 'mode') === 'use_result' || Reflect.get(input, 'mode') === 'withdraw')
+        && Reflect.get(input, 'followUp') === undefined;
     case 'workflow.run.list': {
       if (typeof input !== 'object' || input === null) return false;
       const runIds = Reflect.get(input, 'runIds');

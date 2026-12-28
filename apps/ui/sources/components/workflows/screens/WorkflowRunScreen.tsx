@@ -2526,11 +2526,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         <T,>(callback: T | undefined): T | undefined => (canEdit && selectedEvidenceConfirmed ? callback : undefined),
         [canEdit, selectedEvidenceConfirmed],
     );
-    const stopFromSelectedWait = summary?.availability.cancel && selectedInvocation?.lifecycle === 'waiting_for_review'
+    const canAnswerSelectedWait = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && selectedReviewProgress?.blockKind === 'wait';
+    const stopFromSelectedWait = canAnswerSelectedWait && selectedEvidenceConfirmed
+        && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
-        && selectedReviewProgress?.blockKind === 'wait' && selectedInvocationContentRevision !== null
-        && (visibleAcceptedContext && visibleDefinition)
-        ? whenEvidenceConfirmed(() => submitControl('cancel'))
+        && selectedInvocationContentRevision !== null && (visibleAcceptedContext && visibleDefinition)
+        ? () => submitControl('cancel')
         : undefined;
     const stopSelectedGeneration = React.useCallback(async (): Promise<void> => {
         const execution = selectedProgress?.execution;
@@ -2837,7 +2838,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
                     ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
-                        run={summary} callerAccess={{ canEdit }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
+                        run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedWait }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
                         definition={visibleDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
                         generation={selectedGeneration} previousAttemptResult={previousAttemptResult}
