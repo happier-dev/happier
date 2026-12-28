@@ -1276,6 +1276,7 @@ async function typePropertyValue(fixture: PluginUiTestkit, control: string, valu
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  return input;
 }
 
 async function typeAndSave(fixture: PluginUiTestkit, control: string, value: string) {
@@ -1305,8 +1306,16 @@ it('shows each declared field as its own typed property and commits only that fi
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Cancel' })); });
 
   // A typed number: one write carrying only the estimate, then the authoritative values are read again.
-  await typeAndSave(fixture, 'Estimate, 2', '5');
-  expect(saved.map(input => input.fields)).toEqual([{ estimate: 5 }]);
+  const estimate = await typePropertyValue(fixture, 'Estimate, 2', '');
+  for (const key of '1.05') {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(estimate, estimate.value + key);
+      estimate.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  expect(estimate.value).toBe('1.05');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(saved.map(input => input.fields)).toEqual([{ estimate: 1.05 }]);
   expect(reads()).toBe(2);
   // A malformed day never reaches the source.
   await typeAndSave(fixture, 'Due date, None', '2026-13-01');

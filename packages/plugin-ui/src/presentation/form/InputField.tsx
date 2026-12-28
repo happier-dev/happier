@@ -104,10 +104,21 @@ function sameTextList(left: unknown, right: unknown): boolean {
 export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): ReactElement {
   const { field, theme } = props;
   const presentation = resolveHappierActionFieldPresentation<Value>(field, props.value, props.selection);
-  // A list's value has no place for the separator just typed, so the text stays as typed while it still means that value.
-  const [typedList, setTypedList] = useState<string | null>(null);
-  const keepsTypedList = typedList !== null && presentation.kind === 'text' && field.widget === 'text_list'
-    && sameTextList(presentation.parseText(typedList), presentation.parseText(presentation.value));
+  const keepsTypedText = field.widget === 'text_list' || field.widget === 'json' || field.widget === 'number'
+    || (field.widget === 'integer' && field.unit !== undefined);
+  const [typedEdit, setTypedEdit] = useState<{ text: string; value: unknown } | null>(null);
+  // Preserve the person's spelling while the controlled value still describes that edit.
+  const activeEdit = typedEdit !== null && keepsTypedText && presentation.kind === 'text' && (
+    Object.is(typedEdit.value, props.value)
+    || (field.widget === 'text_list'
+      ? sameTextList(typedEdit.value, presentation.parseText(presentation.value))
+      : field.widget === 'json'
+        ? typeof typedEdit.value === 'object' && typedEdit.value !== null
+          && typeof props.value === 'object' && props.value !== null
+          && resolveHappierActionFieldPresentation(field, typedEdit.value).value === presentation.value
+        : typeof props.value === 'string' && Object.is(typedEdit.value, presentation.parseText(presentation.value)))
+  ) ? typedEdit : null;
+  if (typedEdit !== null && activeEdit === null) setTypedEdit(null);
   const title = field.prompt ?? field.title;
   const label = presentation.kind === 'text' && presentation.unitLabel ? `${title} (${presentation.unitLabel})` : title;
   const spokenLabel = props.accessibilityReading === undefined ? label : `${label}: ${props.accessibilityReading}`;
@@ -280,14 +291,16 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         placeholder={field.placeholder}
         required={field.required}
         disabled={disabled}
-        value={keepsTypedList ? typedList : presentation.value}
+        value={activeEdit?.text ?? presentation.value}
+        onBlur={keepsTypedText ? () => setTypedEdit(null) : undefined}
         secure={presentation.secure}
         keyboardType={presentation.keyboardType}
         multiline={presentation.multiline}
         theme={theme}
         onChangeText={(text) => {
-          if (field.widget === 'text_list') setTypedList(text);
-          props.onChange(presentation.parseText(text));
+          const value = presentation.parseText(text);
+          if (keepsTypedText) setTypedEdit({ text, value });
+          props.onChange(value);
         }}
       />
     );

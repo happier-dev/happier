@@ -71,6 +71,49 @@ describe('a list typed into one text field', () => {
   });
 });
 
+describe('controlled typed values', () => {
+  it.each([
+    { widget: 'integer', unit: 'milliseconds', typed: '0.05', parsed: 180_000, replacement: 7_200_000, display: '2' },
+    { widget: 'json', typed: '[{"name":"size","value":"small"}]', parsed: [{ name: 'size', value: 'small' }],
+      replacement: ['updated'], display: '[\n  "updated"\n]' },
+  ] as const)('keeps $widget editing text and emits the parsed value', async ({ widget, typed, parsed, replacement, display, ...unit }) => {
+    const changes = vi.fn();
+    let replace: (next: unknown) => void = () => {};
+    function Editor() {
+      const [value, setValue] = useState<unknown>(widget === 'json' ? [] : undefined);
+      replace = setValue;
+      return <HappierInputField field={{ path: 'input', title: 'Input', widget, ...unit }}
+        value={value} onChange={next => { changes(next); setValue(next); }} frame="none" theme={theme} />;
+    }
+    const view = mountThroughReactNativeWeb(<Editor />);
+    try {
+      const box = view.container.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!;
+      await act(async () => box.focus());
+      for (let index = 0; index < typed.length; index += 1) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')!.set!.call(box, box.value + typed[index]);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(box.value).toBe(typed.slice(0, index + 1));
+      }
+      expect(changes).toHaveBeenLastCalledWith(parsed);
+      await act(async () => replace(structuredClone(parsed)));
+      expect(box.value).toBe(typed);
+      await act(async () => replace(replacement));
+      expect(box.value).toBe(display);
+      await act(async () => replace(parsed));
+      expect(box.value).toBe(widget === 'json' ? JSON.stringify(parsed, null, 2) : typed);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value')!.set!.call(box, typed + ' ');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(box.value).toBe(typed + ' ');
+      await act(async () => box.blur());
+      expect(box.value).toBe(widget === 'json' ? JSON.stringify(parsed, null, 2) : typed);
+    } finally { view.unmount(); }
+  });
+});
+
 describe('one typed field decides how a fixed choice is drawn, for every form', () => {
   it('keeps an authored short select segmented when it declares a placeholder', async () => {
     const render = (value?: string) => <HappierInputField field={{ ...metric, placeholder: 'Choose a metric' }}
