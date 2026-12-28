@@ -18,7 +18,7 @@ import sodium from '@/encryption/libsodium.lib';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getAuthProvider } from '@/auth/providers/registry';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -87,6 +87,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
         const providerId = providerIdRaw.trim().toLowerCase();
         const provider = getAuthProvider(providerId);
         setStartFailure(null);
+        let persistedPending: PendingExternalAuth | undefined;
 
         try {
             if (!provider || !requestContext) {
@@ -106,14 +107,14 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             const signingKeyPair = sodium.crypto_sign_seed_keypair(secretBytes);
             const publicKey = encodeBase64(signingKeyPair.publicKey);
 
-            const stored =
-                await TokenStorage.setPendingExternalAuth({
-                    provider: providerId,
-                    secret,
-                    intent: 'reset',
-                    returnTo: props.returnTo,
-                    ...target,
-                }, requestContext.target);
+            const pending: PendingExternalAuth = {
+                provider: providerId,
+                secret,
+                intent: 'reset',
+                returnTo: props.returnTo,
+                ...target,
+            };
+            const stored = await TokenStorage.setPendingExternalAuth(pending, requestContext.target);
             if (!stored) {
                 const guard =
                     await guardAccountEncryptionFirstKeyCredentialMutation();
@@ -127,6 +128,8 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
                     'Failed to persist pending external authentication',
                 );
             }
+
+            persistedPending = pending;
 
             const { serverId: serverIdentityId, serverUrl: canonicalServerUrl } = requestContext.target;
             const acquired = await acquireHomeAuthenticationTransport({
@@ -157,7 +160,9 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             if (!supported) throw new Error('unsupported_url');
             await Linking.openURL(url);
         } catch (error) {
-            await TokenStorage.clearPendingExternalAuth();
+            if (persistedPending) {
+                await TokenStorage.clearPendingExternalAuth({ ...target, removeExact: persistedPending }).catch(() => false);
+            }
             setStartFailure(describeSignInError(error));
         }
     }, [props.returnTo]);

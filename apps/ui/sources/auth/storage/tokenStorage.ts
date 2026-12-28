@@ -2017,6 +2017,11 @@ function enrichPendingExternalServerContext<T extends PendingExternalServerConte
     return enriched as T;
 }
 
+function storedFormOfPendingExternalAuth(value: PendingExternalAuth): PendingExternalAuth {
+    // Certificate returns compare the original approved address, including its literal host.
+    return enrichPendingExternalServerContext(value, { populateMissingServerUrl: false, preserveServerUrl: value.provider === 'mtls' });
+}
+
 function safeParseJson(raw: string): unknown {
     try {
         return JSON.parse(raw);
@@ -4514,12 +4519,7 @@ export const TokenStorage = {
                     : await getPendingExternalAuthKeys();
                 if (!keys) return false;
                 const key = keys.primary;
-                const storedValue =
-                    enrichPendingExternalServerContext(
-                        value,
-                        // Certificate returns compare the original approved address, including its literal host.
-                        { populateMissingServerUrl: false, preserveServerUrl: value.provider === 'mtls' },
-                    );
+                const storedValue = storedFormOfPendingExternalAuth(value);
                 const globalKey =
                     getPendingExternalAuthGlobalKey();
                 const [existingScoped, existingGlobal] =
@@ -4689,7 +4689,8 @@ export const TokenStorage = {
                 );
                 const expected =
                     options.removeFirstKeyMigrationAttempted;
-                const exact = options.removeExact;
+                // Callers may hold the value they started with; both sides are compared as this store writes them.
+                const exact = options.removeExact && storedFormOfPendingExternalAuth(options.removeExact);
                 if (expected || exact) {
                     const keys = [...scopedKeys, globalKey];
                     const observed = await Promise.all(
@@ -4707,7 +4708,7 @@ export const TokenStorage = {
                             entry.value !== null
                             && (expected
                                 ? matchesAttemptedFirstKeyMigration(entry.value, expected)
-                                : matchesPendingExternalAuthExact(entry.value, exact!)),
+                                : matchesPendingExternalAuthExact(storedFormOfPendingExternalAuth(entry.value), exact!)),
                     );
                     if (matching.length === 0) {
                         return false;
