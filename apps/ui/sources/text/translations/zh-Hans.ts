@@ -1,4 +1,5 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -23865,7 +23866,7 @@ settingsSession: {
         fromTeamDescription: "添加到你在此启动的每个会话。",
         fromTeamEmpty: "团队项目没有添加任何文档。",
         onlyYoursTitle: "仅你自己",
-        onlyYoursDescription: ({ project }: { project: string }) => `只有你在 ${project} 中的会话会读取的文档。`,
+        onlyYoursDescription: projectContextRetainedDocuments['zh-Hans'],
         onlyYoursEmpty: "这里还没有你自己的内容。",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} 仅你可见，因此 ${team} 在此处的会话会跳过它。`,
         shareWith: ({ team }: { team: string }) => `与 ${team} 共享`,

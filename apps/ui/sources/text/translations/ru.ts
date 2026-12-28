@@ -1,4 +1,5 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -24185,7 +24186,7 @@ settingsSession: {
         fromTeamDescription: "Добавляются в каждую сессию, которую вы здесь запускаете.",
         fromTeamEmpty: "Командный проект не добавляет документов.",
         onlyYoursTitle: "Только ваши",
-        onlyYoursDescription: ({ project }: { project: string }) => `Документы, которые читают только ваши сессии в ${project}.`,
+        onlyYoursDescription: projectContextRetainedDocuments.ru,
         onlyYoursEmpty: "Здесь пока нет ничего вашего.",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} доступен только вам, поэтому сессии ${team} здесь его пропускают.`,
         shareWith: ({ team }: { team: string }) => `Поделиться с ${team}`,

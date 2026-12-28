@@ -83,6 +83,8 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
 
   const hasSource = shared.status !== 'none';
+  const canAddPersonal = !hasSource && personal.available;
+  const pickerLayer = picking === 'personal' && !canAddPersonal ? null : picking;
   const { entry: memory, layer: memoryLayer, resolved: memoryResolved,
     attachmentStatus: memoryAttachmentStatus } = React.useMemo(
     () => selectProjectMemoryEntry({ hasSource, sharedEntries: shared.entries, personalEntries: personal.entries, presentations }),
@@ -474,10 +476,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
           onDismiss={shareOffers.dismiss}
         />
       ) : null}
-      {/* "Only yours" is a teammate's own layer beside the team's (lab `c-ctx R`). Whoever manages the
-          team project adds to the team list above, so the section appears for them only while it
-          still holds documents they once kept here: those must stay reachable. */}
-      {hasSource && shared.canManage && personalDocuments.length === 0 ? null : <ItemGroup
+      {hasSource && personalDocuments.length === 0 ? null : <ItemGroup
         title={
           hasSource
             ? t('contextPages.project.onlyYoursTitle')
@@ -485,13 +484,11 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
         }
         description={
           hasSource
-            ? t('contextPages.project.onlyYoursDescription', {
-                project: projectName,
-              })
+            ? t('contextPages.project.onlyYoursDescription')
             : t('contextPages.project.attachedDescriptionPersonal')
         }
         action={
-          personal.available ? (
+          canAddPersonal ? (
             <View ref={personalAddRef} collapsable={false}>
               <SectionActionButton
                 testID={`${testID}.personal.add`}
@@ -510,22 +507,18 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
             testID={`${testID}.personal.empty`}
             mode="info"
             showChevron={false}
-            title={
-              hasSource
-                ? t('contextPages.project.onlyYoursEmpty')
-                : t('contextPages.project.attachedEmpty')
-            }
+            title={t('contextPages.project.attachedEmpty')}
           />
         ) : null}
       </ItemGroup>}
-      {picking ? (
+      {pickerLayer ? (
         <PromptStackDocumentMenu
-          testID={`${testID}.${picking}.picker`}
-          anchorRef={picking === 'shared' ? sharedAddRef : personalAddRef}
+          testID={`${testID}.${pickerLayer}.picker`}
+          anchorRef={pickerLayer === 'shared' ? sharedAddRef : personalAddRef}
           serverId={model.serverId}
           attachedRefs={attachedRefs}
           onClose={() => setPicking(null)}
-          onPick={(ref, title) => attach(picking, ref, title)}
+          onPick={(ref, title) => attach(pickerLayer, ref, title)}
         />
       ) : null}
     </ItemList>

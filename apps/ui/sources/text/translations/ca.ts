@@ -1,4 +1,5 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -23107,7 +23108,7 @@ La meva pregunta: `,
         fromTeamDescription: "S’afegeixen a cada sessió que inicies aquí.",
         fromTeamEmpty: "El projecte d’equip no afegeix cap document.",
         onlyYoursTitle: "Només teus",
-        onlyYoursDescription: ({ project }: { project: string }) => `Documents que només llegeixen les teves sessions a ${project}.`,
+        onlyYoursDescription: projectContextRetainedDocuments.ca,
         onlyYoursEmpty: "Encara no hi tens res de propi.",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} és només teu, així que les sessions de ${team} aquí l’ometen.`,
         shareWith: ({ team }: { team: string }) => `Comparteix amb ${team}`,

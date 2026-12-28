@@ -1,4 +1,5 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -24154,7 +24155,7 @@ settingsSession: {
         fromTeamDescription: "ここであなたが開始するすべてのセッションに追加されます。",
         fromTeamEmpty: "チームプロジェクトが追加するドキュメントはありません。",
         onlyYoursTitle: "あなた専用",
-        onlyYoursDescription: ({ project }: { project: string }) => `${project} であなたのセッションだけが読むドキュメント。`,
+        onlyYoursDescription: projectContextRetainedDocuments.ja,
         onlyYoursEmpty: "ここにはまだあなた専用のものがありません。",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} はあなた専用のため、ここでは ${team} のセッションはこれを読みません。`,
         shareWith: ({ team }: { team: string }) => `${team} と共有`,

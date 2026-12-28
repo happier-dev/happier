@@ -2315,7 +2315,7 @@ const enContextPages = {
     fromTeamDescription: "Added to every session you start here.",
     fromTeamEmpty: "The team project adds no documents.",
     onlyYoursTitle: "Only yours",
-    onlyYoursDescription: ({ project }: { project: string }) => `Documents only your sessions in ${project} read.`,
+    onlyYoursDescription: 'You can still open these documents. Sessions in this Project skip them.',
     onlyYoursEmpty: "Nothing of your own here yet.",
     onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} is only yours, so ${team}’s sessions here skip it.`,
     shareWith: ({ team }: { team: string }) => `Share with ${team}`,

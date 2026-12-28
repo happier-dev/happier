@@ -174,6 +174,8 @@ describe('ProjectContextBody', () => {
         expect(actionIds).toContainEqual(['delete']);
         expect(actionIds).toContainEqual(['edit', 'moveUp', 'moveDown',
             'budget.all', 'budget.3000', 'budget.9000', 'budget.24000', 'delete']);
+        await screen.pressByTestIdAsync('project-context.personal.add');
+        expect(screen.findByType(PromptStackDocumentMenu)).toBeTruthy();
     });
 
     it('does not substitute personal memory for an unavailable Source-owned Project memory', async () => {
@@ -248,6 +250,7 @@ describe('ProjectContextBody', () => {
             publicAudience?: 'none' | 'retained';
             rosterUnavailable?: boolean;
             headerOnly?: boolean;
+            asTeammate?: boolean;
         }>) {
             const serverId = await homes.addHome({ name: 'Project audience', serverUrl: 'https://project-audience.test',
                 accountId: scope.accountId, teamsEnabled: true });
@@ -272,7 +275,7 @@ describe('ProjectContextBody', () => {
                     if (patch.attachment?.kind === 'attach') source = { ...source, revision: source.revision + 1,
                         attachments: [...(source.attachments ?? []), patch.attachment.attachment] };
                 }
-                return { body: { ok: true, source, canManage: true } };
+                return { body: { ok: true, source, canManage: !options.asTeammate } };
             } });
             const header = { v: 1, kind: 'prompt_doc.v2', title: 'API style guide' };
             const body = JSON.stringify({ v: 1, markdown: 'Use explicit names.', createdAtMs: 1, updatedAtMs: 1 });
@@ -287,8 +290,17 @@ describe('ProjectContextBody', () => {
                 access: 'owner', grants: options.grants ?? [] });
             homes.answer(serverId, '/v1/artifacts/audience-doc/access/grants', options.rosterUnavailable
                 ? { status: 403, body: { error: 'artifact_access_forbidden' } } : { body: roster });
-            const screen = await renderScreen(<ProjectContextBody workspaceRef={{ ...workspaceRef, serverId,
-                source: { sourceId: source.id, revision: 1 } }} />);
+            const target = { ...workspaceRef, serverId, source: { sourceId: source.id, revision: 1 } };
+            if (options.asTeammate) {
+                storage.getState().activateProjectAccountRowsScope(capturedScope);
+                storage.getState().applyProjectAccountRowsForScope(capturedScope, { scope: capturedScope, status: 'ready',
+                    coverage: 'complete', workspaceRefs: [target], relationships: [], revisionsByPhysicalKey: {},
+                    organizations: [{ key: { kind: 'project-organization', serverId, projectKey: target.projectKey },
+                        revision: 1, value: { promptStack: [entry('retained-guide', 'audience-doc')] } }],
+                });
+                return { screen: await renderScreen(<ProjectContextBody workspaceRef={target} />), serverId };
+            }
+            const screen = await renderScreen(<ProjectContextBody workspaceRef={target} />);
             await settled(() => {
                 expect(screen.findByTestId('project-context.shared.add')).toBeTruthy();
                 expect(screen.findAllByTestId('project-context.header').some(node =>
@@ -301,6 +313,16 @@ describe('ProjectContextBody', () => {
             await act(async () => {});
             return { screen, serverId };
         }
+
+        it('keeps a teammate’s retained Context reachable without offering to add more personal documents', async () => {
+            const { screen } = await attachOwnedDocument({ asTeammate: true });
+            await settled(() => {
+                expect(screen.findByTestId('project-context.shared.empty')).toBeTruthy();
+                expect(screen.findAllByTestId('project-context.personal.retained-guide')
+                    .some(node => node.props.title === 'API style guide' && typeof node.props.onPress === 'function')).toBe(true);
+            });
+            expect(screen.findByTestId('project-context.personal.add')).toBeNull();
+        });
 
         it.each([
             ['target Team', { grants: [{ principal: { kind: 'team' as const, teamId: 'team-1' }, accessLevel: 'view' as const,

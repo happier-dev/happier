@@ -1,4 +1,5 @@
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
@@ -18564,7 +18565,7 @@ settingsSession: {
         fromTeamDescription: "加入你在此啟動的每個工作階段。",
         fromTeamEmpty: "團隊專案沒有加入任何文件。",
         onlyYoursTitle: "僅你自己",
-        onlyYoursDescription: ({ project }: { project: string }) => `只有你在 ${project} 中的工作階段會讀取的文件。`,
+        onlyYoursDescription: projectContextRetainedDocuments['zh-Hant'],
         onlyYoursEmpty: "這裡還沒有你自己的內容。",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} 僅你可見，因此 ${team} 在此處的工作階段會略過它。`,
         shareWith: ({ team }: { team: string }) => `與 ${team} 分享`,

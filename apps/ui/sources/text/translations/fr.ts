@@ -1,4 +1,5 @@
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
+import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { frCrews } from './features/crews.fr';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
@@ -24122,7 +24123,7 @@ settingsSession: {
         fromTeamDescription: "Ajoutés à chaque session que tu lances ici.",
         fromTeamEmpty: "Le projet d’équipe n’ajoute aucun document.",
         onlyYoursTitle: "Rien qu’à toi",
-        onlyYoursDescription: ({ project }: { project: string }) => `Des documents que seules tes sessions dans ${project} lisent.`,
+        onlyYoursDescription: projectContextRetainedDocuments.fr,
         onlyYoursEmpty: "Rien à toi ici pour l’instant.",
         onlyYoursNote: ({ document, team }: { document: string; team: string }) => `${document} n’est qu’à toi : les sessions de ${team} ici l’ignorent.`,
         shareWith: ({ team }: { team: string }) => `Partager avec ${team}`,
