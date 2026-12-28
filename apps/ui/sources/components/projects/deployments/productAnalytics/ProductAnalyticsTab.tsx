@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { createCoalescedScheduler, type CoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import type { AnalyticsViewDefinitionInputV1 } from '@happier-dev/database-protocol/v1';
@@ -55,6 +54,7 @@ import {
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
+import { useProductAnalyticsRead } from './useProductAnalyticsRead';
 
 async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
@@ -98,32 +98,6 @@ type FunnelRead = ProductRead<FunnelSelection, FunnelValue> & Readonly<{ catalog
 type OverviewRead = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
   query: { now: number; windowMs: number; filters: readonly ProductFilter[] };
 }>;
-
-function useProductAnalyticsRead(
-  refreshKey: number | null | undefined,
-  refreshRevision: number | undefined,
-  read: (lastEventAt: number | null, signal: AbortSignal) => Promise<void>,
-) {
-  const scheduler = React.useRef<CoalescedScheduler | null>(null);
-  const latest = React.useRef<number | null>(null);
-  const active = refreshKey !== undefined;
-  React.useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    const current = createCoalescedScheduler({ drain: () => read(latest.current, controller.signal) });
-    scheduler.current = current;
-    return () => {
-      scheduler.current = null;
-      current.dispose();
-      controller.abort();
-    };
-  }, [active, read]);
-  React.useEffect(() => {
-    if (refreshKey === undefined) return;
-    latest.current = refreshKey;
-    scheduler.current?.trigger();
-  }, [read, refreshKey, refreshRevision]);
-}
 
 /**
  * The Environment's Telemetry → Product tab keeps the last read of the current selection on screen while it refreshes.
@@ -331,8 +305,8 @@ export function ProductAnalyticsTab(
   const activeFunnelId = funnelId ?? funnel?.activeFunnelId ?? null;
   const impactScope = React.useMemo(() => ({ reads, windowMs, activeFunnelId, servingDeploymentId }),
     [reads, windowMs, activeFunnelId, servingDeploymentId]);
-  const readImpact = React.useCallback((marker: ProductDeployMarker) =>
-    readProductImpact(impactScope.reads, marker, markers, impactScope.windowMs, impactScope.activeFunnelId),
+  const readImpact = React.useCallback((marker: ProductDeployMarker, signal: AbortSignal) =>
+    readProductImpact(impactScope.reads, marker, markers, impactScope.windowMs, impactScope.activeFunnelId, signal),
   [impactScope, markers]);
   const renderCommitDiff = React.useCallback((impact: Extract<ProductDeployImpact, { kind: 'compared' }>) => {
     const repository = impact.repositoryComparison;
@@ -467,7 +441,8 @@ export function ProductAnalyticsTab(
       filters={filters}
       onFiltersChange={setFilters}
       onOpenRelease={onOpenRelease}
-      readImpact={readImpact}
+      readImpact={active ? readImpact : null}
+      impactRefreshKey={read?.query.now ?? null}
       impactScope={impactScope}
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}

@@ -64,6 +64,7 @@ import {
   PRODUCT_STATED_FILTER_DIMENSIONS,
 } from './productFilters';
 import { ProductTrendChart, type ProductChartForm } from './ProductTrendChart';
+import { useProductAnalyticsRead } from './useProductAnalyticsRead';
 
 /** Below this page width the tab recomposes for a phone (BRIEF §10). */
 export const PRODUCT_PHONE_BELOW_PX = 600;
@@ -105,10 +106,11 @@ export type ProductAnalyticsViewProps = Readonly<{
   receiptFailure?: string | null;
   /** `telemetry.regressions.compare` for the live release; absent where the reader cannot compare. */
   readImpact:
-    | ((marker: ProductDeployMarker) => Promise<ProductDeployImpact>)
+    | ((marker: ProductDeployMarker, signal: AbortSignal) => Promise<ProductDeployImpact>)
     | null;
   /** Identity of the inputs used by the comparison reader. */
   impactScope?: object;
+  impactRefreshKey?: number | null;
   /** The checkout for an exact release pair, mounted under the chart on demand. */
   renderCommitDiff?: (
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>,
@@ -158,7 +160,6 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const { impactScope } = props;
   const impactState = compared.kind !== 'closed' && compared.scope === impactScope ? compared : CLOSED_IMPACT;
   const [diffOpen, setDiffOpen] = React.useState(false);
-  const impactRead = React.useRef<symbol | null>(null);
   const moreAnchorRef = React.useRef<View | null>(null);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
@@ -327,8 +328,29 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     </View>
   ) : null;
 
+  const impactMarker = impactState.kind === 'closed' ? null : impactState.marker;
+  useProductAnalyticsRead(
+    impactMarker && readImpact ? props.impactRefreshKey ?? null : undefined,
+    undefined,
+    React.useCallback(async (_lastEventAt, signal) => {
+      if (!impactMarker || !readImpact) return;
+      const settle = (result: ImpactState, keepOpen = false) => {
+        if (signal.aborted) return;
+        setImpactState(current => current.kind !== 'closed' && current.marker === impactMarker && current.scope === impactScope
+          && !(keepOpen && current.kind === 'open') ? result : current);
+      };
+      try {
+        const impact = await readImpact(impactMarker, signal);
+        settle({ kind: 'open', marker: impactMarker, impact, scope: impactScope });
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+          ? error.code : 'unknown_error';
+        // A failed refresh keeps the comparison on screen. The next update reads again.
+        settle({ kind: 'failed', marker: impactMarker, code, scope: impactScope }, true);
+      }
+    }, [impactMarker, impactScope, readImpact]),
+  );
   const closeImpact = React.useCallback(() => {
-    impactRead.current = null;
     setImpactState(CLOSED_IMPACT);
     setDiffOpen(false);
   }, []);
@@ -338,33 +360,14 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         onOpenRelease?.(marker);
         return;
       }
-      if (impactState.kind !== 'closed' && impactState.marker.id === marker.id) {
+      if (impactMarker?.id === marker.id) {
         closeImpact();
         return;
       }
-      const read = Symbol('impact');
-      impactRead.current = read;
       setDiffOpen(false);
       setImpactState({ kind: 'reading', marker, scope: impactScope });
-      readImpact(marker).then(
-        (impact) => {
-          if (impactRead.current === read)
-            setImpactState({ kind: 'open', marker, impact, scope: impactScope });
-        },
-        (error: unknown) => {
-          if (impactRead.current !== read) return;
-          const code =
-            typeof error === 'object' &&
-            error !== null &&
-            'code' in error &&
-            typeof error.code === 'string'
-              ? error.code
-              : 'unknown_error';
-          setImpactState({ kind: 'failed', marker, code, scope: impactScope });
-        },
-      );
     },
-    [readImpact, onOpenRelease, impactState, impactScope, closeImpact],
+    [readImpact, onOpenRelease, impactMarker, impactScope, closeImpact],
   );
   useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.overlay,

@@ -340,6 +340,71 @@ function productTab(
 }
 
 describe('ProductAnalyticsView', () => {
+  it('refreshes an open Deploy Impact on a collector push and stops when closed', async () => {
+    const liveAt = PRODUCT_ANALYTICS_NOW - 60_000;
+    const fixture = createCaptureSqliteFixture();
+    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+    const partition = 'deploy-impact';
+    let compareFails = false;
+    const readTrend = (window: { since: number; until: number; bucketMs: number }) =>
+      store.queryTrend({ ...window, partition });
+    const { reads, calls } = productReads({
+      compare: async () => {
+        if (compareFails) throw Object.assign(new Error('offline'), { code: 'telemetry_unavailable' });
+        const until = Date.now();
+        const comparison = await compareProductRegression({
+          resolved: {
+            basis: { liveDeploymentId: 'release-2', previousDeploymentId: 'release-1' },
+            windows: [{ since: liveAt - (until - liveAt), until: liveAt }, { since: liveAt, until }],
+          },
+          kind: 'product',
+          invokedAtMs: until,
+          readTrend,
+          readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
+          readProductWindow: async window => ({
+            trend: await readTrend(window),
+            breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+          }),
+        });
+        return JSON.parse(JSON.stringify(comparison));
+      },
+    });
+    await store.ingest(partition, [{ id: 'before', at: liveAt - 1_000, name: '$pageview', actorId: 'visitor-before' }]);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+    const root = 'project-deployments.telemetry.product';
+    const comparisons = () => calls.filter(({ actionId }) => actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1);
+    const reason = () => screen.findAll(node => node.props.testID === `${root}.inconclusive` && node.props.diagnosticCode)[0]?.props.diagnosticCode;
+    try {
+      await layOutTrend(screen, root);
+      expect(comparisons()).toHaveLength(0);
+      await screen.pressByTestIdAsync(`${root}.trend.tag.release-2`);
+      await vi.waitFor(() => expect(reason()).toBe('observation_window_empty'));
+      await store.ingest(partition, [{ id: 'after', at: PRODUCT_ANALYTICS_NOW, name: '$pageview', actorId: 'visitor-after' }]);
+      now.mockReturnValue(PRODUCT_ANALYTICS_NOW + 1_000);
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 1_000));
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.kpi.impact.events`)).toBeTruthy());
+      expect(comparisons()).toHaveLength(2);
+      compareFails = true;
+      now.mockReturnValue(PRODUCT_ANALYTICS_NOW + 1_500);
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 1_500));
+      await vi.waitFor(() => expect(comparisons()).toHaveLength(3));
+      await act(async () => {});
+      expect(screen.findByTestId(`${root}.kpi.impact.events`)).toBeTruthy();
+      await act(async () => {
+        dispatchEscapeToLayerStack({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      });
+      now.mockReturnValue(PRODUCT_ANALYTICS_NOW + 2_000);
+      await screen.update(productTab(reads, PRODUCT_ANALYTICS_NOW + 2_000));
+      expect(comparisons()).toHaveLength(3);
+    } finally {
+      now.mockRestore();
+      await screen.unmount();
+      fixture.close();
+    }
+  });
+
   it('coalesces same-day collector pushes behind the in-flight Retention read', async () => {
     let finishRead!: () => void;
     const pending = new Promise<void>(resolve => { finishRead = resolve; });
@@ -1252,7 +1317,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${TEST_ID}.trend.tag.${live.id}`);
       });
-      expect(readImpact).toHaveBeenCalledWith(expect.objectContaining({ id: live.id, live: true }));
+      expect(readImpact).toHaveBeenCalledWith(expect.objectContaining({ id: live.id, live: true }), expect.any(AbortSignal));
       expect(screen.findByTestId(`${TEST_ID}.impact-line`)).not.toBeNull();
       expect(screen.findByTestId(`${TEST_ID}.kpi.impact.events`)).not.toBeNull();
       expect.soft(screen.findByTestId(`${TEST_ID}.funnel.step.0`)).toBeNull();
