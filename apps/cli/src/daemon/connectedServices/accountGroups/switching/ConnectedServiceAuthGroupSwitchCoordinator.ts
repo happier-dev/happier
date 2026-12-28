@@ -164,6 +164,7 @@ type ConnectedServiceAccountSwitchMode = 'hot_apply' | 'restart_resume' | 'spawn
 type ConnectedServiceGenerationApplyEvidence = Readonly<{
     verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
     materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
+    publishedAccountSwitchServiceIds?: readonly string[];
 }>;
 
 function generationApplyEvidenceFields(input: ConnectedServiceGenerationApplyEvidence & Readonly<{
@@ -173,6 +174,7 @@ function generationApplyEvidenceFields(input: ConnectedServiceGenerationApplyEvi
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.verificationByServiceId ? { verificationByServiceId: input.verificationByServiceId } : {}),
         ...(input.materializedTargetByServiceId ? { materializedTargetByServiceId: input.materializedTargetByServiceId } : {}),
+        ...(input.publishedAccountSwitchServiceIds ? { publishedAccountSwitchServiceIds: input.publishedAccountSwitchServiceIds } : {}),
     };
 }
 

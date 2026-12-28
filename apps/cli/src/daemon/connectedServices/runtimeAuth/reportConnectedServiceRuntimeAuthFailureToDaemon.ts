@@ -178,7 +178,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       const report = await notify(reportBody, {
         timeoutMs: CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
       });
-      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report);
+      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, sanitizedClassification.serviceId);
       const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({
         report,
         statusNote,

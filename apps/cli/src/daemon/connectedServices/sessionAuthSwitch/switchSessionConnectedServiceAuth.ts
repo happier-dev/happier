@@ -221,6 +221,7 @@ export type SessionConnectedServiceAuthSwitchResult =
       warnings: readonly string[];
       verificationByServiceId?: AcceptedConnectedServiceAccountVerificationByServiceId;
       materializedTargetByServiceId?: ConnectedServiceMaterializedTargetsByServiceId;
+      publishedAccountSwitchServiceIds?: readonly ConnectedServiceId[];
     }>
   | Readonly<{
       ok: false;
@@ -726,7 +727,7 @@ export type SwitchSessionConnectedServiceAuthInput = Readonly<{
     acceptedConnectedServicesBindingsRaw: ConnectedServiceBindingsV2;
     acceptedConnectedServiceSelectionsEnv: Readonly<Record<string, string>>;
   }>): void | Promise<void>;
-  emitSessionEvent(sessionId: string, event: unknown): void | Promise<void>;
+  emitSessionEvent(sessionId: string, event: unknown, onAccountSwitchPublished?: () => void): void | Promise<void>;
   dryRun?: boolean;
   reason?: ConnectedServiceSessionAuthSwitchReason;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
@@ -1650,7 +1651,8 @@ async function admitSettledSwitchEvidence(admit: () => Promise<void>): Promise<b
 }
 
 async function emitSwitchEvents(input: Readonly<{
-  emitSessionEvent: (sessionId: string, event: unknown) => void | Promise<void>;
+  emitSessionEvent: SwitchSessionConnectedServiceAuthInput['emitSessionEvent'];
+  publishedAccountSwitchServiceIds: ConnectedServiceId[];
   sessionId: string;
   reason: ConnectedServiceSessionAuthSwitchReason;
   runtimeAuthApplyReason?: ConnectedServiceRuntimeAuthApplyReason;
@@ -1680,7 +1682,9 @@ async function emitSwitchEvents(input: Readonly<{
       mode: input.mode,
     };
     if (!shouldCommitAutomaticGroupApplySessionEvent(event, { commitAccountSwitchEvents })) continue;
-    await input.emitSessionEvent(input.sessionId, event);
+    await input.emitSessionEvent(input.sessionId, event, () => {
+      input.publishedAccountSwitchServiceIds.push(serviceId);
+    });
   }
 }
 
@@ -1908,8 +1912,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return await applyConnectedServiceAuthGenerationToTrackedSession(input);
     }
 
+    const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
     const metadataEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
       emitSessionEvent: input.emitSessionEvent,
+      publishedAccountSwitchServiceIds,
       sessionId: input.request.sessionId,
       reason: switchReason,
       runtimeAuthApplyReason: input.runtimeAuthApplyReason,
@@ -1937,6 +1943,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       action: 'metadata_updated',
       normalizedBindings: normalized.normalized,
       continuityByServiceId,
+      ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
       warnings: metadataEvidenceAdmitted
         ? warnings
         : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],
@@ -2321,8 +2328,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
   }));
 
+  const publishedAccountSwitchServiceIds: ConnectedServiceId[] = [];
   const switchEvidenceAdmitted = await admitSettledSwitchEvidence(async () => await emitSwitchEvents({
     emitSessionEvent: input.emitSessionEvent,
+    publishedAccountSwitchServiceIds,
     sessionId: input.request.sessionId,
     reason: switchReason,
     runtimeAuthApplyReason: input.runtimeAuthApplyReason,
@@ -2337,6 +2346,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     action,
     normalizedBindings: normalized.normalized,
     continuityByServiceId,
+    ...(publishedAccountSwitchServiceIds.length > 0 ? { publishedAccountSwitchServiceIds } : {}),
     warnings: switchEvidenceAdmitted
       ? warnings
       : [...warnings, CONNECTED_SERVICE_SWITCH_EVENT_ADMISSION_FAILED_WARNING],

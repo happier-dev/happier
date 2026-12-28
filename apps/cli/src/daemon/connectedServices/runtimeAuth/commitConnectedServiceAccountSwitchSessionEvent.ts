@@ -442,6 +442,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   mutationCustody: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'>;
   sessionId: string;
   event: unknown;
+  onAccountSwitchPublished?: () => void;
 }>): Promise<void> {
   const deferral = parseRuntimeSwitchDeferralEvent(params.event);
   if (deferral) {
@@ -568,4 +569,5 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
       mode: parsed.mode,
     },
   });
+  params.onAccountSwitchPublished?.();
 }

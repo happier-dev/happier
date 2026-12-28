@@ -61,6 +61,8 @@ import { resolveTrackedConnectedServiceSwitchContinuityContext } from './resolve
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { projectConnectedServiceRuntimeAuthRecoveryReport } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
 import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
@@ -529,6 +531,15 @@ describe('switchSessionConnectedServiceAuth', () => {
     const consumed = new Set<string>();
     const sends: string[] = [];
     let restarts = 0;
+    const switchNotices: unknown[] = [];
+    let recoveryResult: unknown;
+    const publishSwitchEvent = async (targetSessionId: string, event: unknown, onAccountSwitchPublished?: () => void) =>
+      await commitConnectedServiceAccountSwitchSessionEvent({
+        sessionId: targetSessionId, event, onAccountSwitchPublished, mutationCustody: { stageTranscriptEvent: async ({ data }) => {
+          if (data?.type === 'connected-service-account-switch') switchNotices.push(data);
+          return { persisted: true, delivered: true };
+        } },
+      });
     let appliedResult: Awaited<ReturnType<typeof applyConnectedServiceAuthGenerationToTrackedSession>> | undefined;
     // Only Home HTTP, binding persistence, and provider/process application are replaced.
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -602,7 +613,7 @@ describe('switchSessionConnectedServiceAuth', () => {
               credentialRevision: replacementSelection.credentialRevision };
             return { signaled: true, completion: { ok: true } };
           },
-          persistSessionBindings: async () => {}, registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+          persistSessionBindings: async () => {}, registerHotApplyTargets: () => {}, emitSessionEvent: publishSwitchEvent,
           hotApply: async () => { adopted(); return { ok: true }; },
           verifyProviderAccountAdoption: async () => verification === 'weak'
             ? { status: 'weakly_verified', providerAccountId: 'provider-B', reason: 'account_email_only' }
@@ -622,9 +633,9 @@ describe('switchSessionConnectedServiceAuth', () => {
     const makeScheduler = () => {
       const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => 1_000, jitterMs: () => 0,
         durableStore: createRecoveryIntentFileStore<RuntimeAuthRecoveryIntent>(join(directory, 'recovery.json')),
-        recover: input => {
+        recover: async input => {
           interruptedOriginId = input.interruptedOriginId;
-          return handleConnectedServiceRuntimeAuthFailureForSession({ ...input, getChildren: () => [tracked], switchCoordinator: coordinator,
+          recoveryResult = await handleConnectedServiceRuntimeAuthFailureForSession({ ...input, getChildren: () => [tracked], switchCoordinator: coordinator,
             resolveRegisteredRuntimeAuthFailureSource: async () => runtime,
             continueAfterRuntimeAuthSwitch: createConnectedServiceContinuationHandler({ credentials, interruptedOriginId,
               resumePromptMode: 'standard', resolveInterruption: () => 'provider_failed_turn',
@@ -633,6 +644,7 @@ describe('switchSessionConnectedServiceAuth', () => {
                   && (intent.status === 'waiting' || intent.status === 'checking' || intent.status === 'resumed_awaiting_proof')),
                 readActiveTurnId: () => tracked.activeTurnId ?? null } }),
           });
+          return recoveryResult;
         },
       });
       return scheduler;
@@ -640,10 +652,18 @@ describe('switchSessionConnectedServiceAuth', () => {
     const first = makeScheduler();
     let replacement: RuntimeAuthRecoveryScheduler | undefined;
     try {
-      await first.beginClassifiedFailure({ reportId: 'runtime-auth-report:primitive-continuation', sessionId, switchesThisTurn: 0, classification: { kind: 'usage_limit', limitCategory: 'usage_limit',
-        quotaScope: 'account', serviceId, profileId: 'A', groupId: 'work', groupGeneration: 1, expectedCredentialRevision: revision,
-        resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
-      await first.wake({ sessionId, reason: 'manual' });
+      const classification = { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', serviceId,
+        profileId: 'A', groupId: 'work', groupGeneration: 1, expectedCredentialRevision: revision, resetsAtMs: null,
+        planType: null, rateLimits: null, source: 'structured_provider_error' } as const;
+      const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId, classification, notify: async () => {
+        await first.beginClassifiedFailure({ reportId: 'runtime-auth-report:primitive-continuation', sessionId, switchesThisTurn: 0, classification });
+        await first.wake({ sessionId, reason: 'manual' });
+        return { ok: true, result: recoveryResult };
+      } });
+      projectConnectedServiceRuntimeAuthRecoveryReport({ report, sendGenericStatusMessage: message => switchNotices.push(message) });
+      expect(switchNotices).toEqual(mode === 'restart_unchanged'
+        ? ['Connected-service account switched; restarting session.']
+        : [expect.objectContaining({ type: 'connected-service-account-switch', groupId: 'work', fromProfileId: 'A', toProfileId: 'B' })]);
       expect(runtime.profileId).toBe('B');
       expect(restarts).toBe(mode === 'hot_apply' ? 0 : 1);
       expect(appliedResult?.ok).toBe(true);

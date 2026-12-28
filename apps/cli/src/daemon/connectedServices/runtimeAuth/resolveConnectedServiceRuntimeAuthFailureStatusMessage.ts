@@ -37,6 +37,7 @@ export function isRetryableConnectedServiceRuntimeAuthFailureReportDelivery(valu
 
 export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
   value: unknown,
+  reportedServiceId?: string | null,
 ): ConnectedServiceRuntimeAuthFailureStatusNote | null {
   const envelope = readRecord(value);
   if (!envelope || envelope.ok !== true) return null;
@@ -189,6 +190,10 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     );
   }
   if (switchResult?.status !== 'switched') return null;
+  if (reportedServiceId && Array.isArray(switchResult.publishedAccountSwitchServiceIds)
+      && switchResult.publishedAccountSwitchServiceIds.includes(reportedServiceId)) {
+    return toStatusNote('switch_attempted_switched', null);
+  }
   const switchedAccount = 'Connected-service account switched';
   const mode = readNonEmptyString(switchResult.mode);
   const message = mode === 'restart_resume'

@@ -2374,6 +2374,7 @@ export async function startDaemonSessionControlRuntime(
         event: unknown;
         logContext: string;
         reasonFallback?: string;
+        onAccountSwitchPublished?: () => void;
       }>,
     ): Promise<void> => {
       return await withSessionAccountContext(input.sessionId, async (accountContext) => {
@@ -2385,6 +2386,7 @@ export async function startDaemonSessionControlRuntime(
               params.daemonSessionMutationCustody,
             sessionId: input.sessionId,
             event: input.event,
+            onAccountSwitchPublished: input.onAccountSwitchPublished,
           });
 
           const record =
@@ -7154,7 +7156,7 @@ export async function startDaemonSessionControlRuntime(
                 return await hotApply(input);
               },
               registerHotApplyTargets: registerHotApplyRuntimeTarget,
-              emitSessionEvent: async (sessionId, event) => {
+              emitSessionEvent: async (sessionId, event, onAccountSwitchPublished) => {
                 if (
                   !shouldCommitAutomaticGroupApplySessionEvent(event, {
                     commitAccountSwitchEvents:
@@ -7170,6 +7172,7 @@ export async function startDaemonSessionControlRuntime(
                     sessionId,
                     event,
                     logContext: 'automatic',
+                    onAccountSwitchPublished,
                   },
                 );
               },
