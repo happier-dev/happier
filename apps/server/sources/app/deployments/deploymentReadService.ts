@@ -1523,12 +1523,17 @@ export async function readDeploymentReceiptsBatchInTx(
     for (const chunk of portableQueryChunks({ values: unrestrictedEnvIds, bindingsPerValue: 1, fixedBindings })) {
         await queryChunk(chunk);
     }
+    const splitLinkEnvironments = new Set<string>();
     if (linkScopedEnvIds.length > 0 && allAllowedLinkIds.size > 0) {
         const linkList = [...allAllowedLinkIds];
         for (const envChunk of portableQueryChunks({ values: linkScopedEnvIds, bindingsPerValue: 1, fixedBindings: fixedBindings + Math.min(linkList.length, 50) })) {
             const scopedLinks = [...new Set(envChunk.flatMap(envId => [...(allowedLinkIdsByEnv.get(envId) ?? [])]))];
             if (!scopedLinks.length) continue;
-            for (const linkChunk of portableQueryChunks({ values: scopedLinks, bindingsPerValue: 1, fixedBindings: fixedBindings + envChunk.length })) {
+            const linkChunks = portableQueryChunks({ values: scopedLinks, bindingsPerValue: 1, fixedBindings: fixedBindings + envChunk.length });
+            if (linkChunks.length > 1) {
+                for (const environmentId of envChunk) splitLinkEnvironments.add(environmentId);
+            }
+            for (const linkChunk of linkChunks) {
                 await queryChunk(envChunk, linkChunk);
             }
         }
@@ -1536,6 +1541,12 @@ export async function readDeploymentReceiptsBatchInTx(
 
     const results = authorizedEnvironments.map(({ environmentId }) => {
         const rows = rowsByEnvironment.get(environmentId) ?? [];
+        if (splitLinkEnvironments.has(environmentId)) {
+            // Each chunk contributes its own top page. Rank the combined candidates before taking the page and cursor.
+            const timestamp = (row: DeploymentReceiptHeaderRow) => row[orderBy]?.getTime() ?? -Infinity;
+            rows.sort((left, right) => timestamp(right) - timestamp(left)
+                || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
+        }
         const hasNext = !input.inProgressOnly && rows.length > limit;
         const selected = rows.slice(0, limit);
         const items = selected.flatMap(row => {

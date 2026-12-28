@@ -4,7 +4,9 @@ import * as privacyKit from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1,
+    DeploymentReceiptListResultV1Schema,
     DeploymentReceiptReadBatchResultV1Schema,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
     encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
@@ -257,6 +259,74 @@ describe('POST /v1/deployments/environments/deployments/read-batch (SQLite compo
             expect(DeploymentReceiptReadBatchResultV1Schema.parse(refused.json())).toEqual({ ok: true, results: [] });
         } finally {
             await authenticated.close();
+        }
+    });
+
+    it.each([2, 20, 1002])('matches single-Environment history with %i granted Links', async linkCount => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+            { serverId, requestKey: randomUUID(), name: 'Shared history', audience: [] }));
+        if (!source.ok) throw new Error(source.error);
+        const artifact = await db.artifact.create({
+            data: {
+                id: randomUUID(), accountId: owner.id, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared Link' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                headerVersion: 1, bodyVersion: 1,
+            },
+        });
+        const versions = { contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const content = { contentArtifactId: artifact.id, ...versions };
+        const environment = await db.deploymentEnvironment.create({
+            data: { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...content },
+        });
+        const prefix = randomUUID();
+        const linkIds = Array.from({ length: linkCount }, (_, index) => prefix + '-' + String(index).padStart(4, '0'));
+        await db.deploymentTargetLink.createMany({ data: linkIds.map((id, index) => ({
+            id, environmentId: environment.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'configured', createdByAccountId: owner.id,
+            predecessorTargetLinkId: linkIds[index - 1], contentArtifactId: index === 0 ? artifact.id : null, ...versions,
+        })) });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
+            accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const id = () => randomUUID().slice(1);
+        const ids = ['0' + id(), '1' + id(), '2' + id(), '3' + id()];
+        await db.deployment.createMany({ data: [
+            { id: ids[0]!, targetLinkId: linkIds[0]!, requestedAt: new Date(500), settledAt: new Date(900) },
+            { id: ids[1]!, targetLinkId: linkIds[0]!, requestedAt: new Date(600), settledAt: new Date(1000) },
+            { id: ids[2]!, targetLinkId: linkIds.at(-1)!, requestedAt: new Date(600), settledAt: new Date(1000) },
+            { id: ids[3]!, targetLinkId: linkIds.at(-1)!, requestedAt: new Date(700), settledAt: new Date(950) },
+        ].map(row => ({ ...row, environmentId: environment.id, operation: 'deploy', state: 'succeeded',
+            requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: owner.id, ...content })) });
+
+        const app = createAuthenticatedTestApp();
+        registerDeploymentRoutes(app);
+        const headers = { 'x-test-user-id': guest.id };
+        try {
+            for (const orderBy of ['requestedAt', 'settledAt'] as const) {
+                const single = await app.inject({
+                    method: 'GET', url: '/v1/deployments/environments/' + environment.id + '/deployments',
+                    query: { serverId, orderBy, limit: '2' }, headers,
+                });
+                expect(single.statusCode, single.body).toBe(200);
+                const page = DeploymentReceiptListResultV1Schema.parse(single.json());
+                if (!page.ok) throw new Error(page.error);
+                expect(page.items.map(row => row.id)).toEqual(orderBy === 'requestedAt' ? [ids[3], ids[2]] : [ids[2], ids[1]]);
+
+                const batch = await app.inject({
+                    method: 'POST', url: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, headers,
+                    payload: { serverId, environmentIds: [environment.id], orderBy, limitPerEnvironment: 2 },
+                });
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(DeploymentReceiptReadBatchResultV1Schema.parse(batch.json())).toEqual({
+                    ok: true, results: [{ environmentId: environment.id, items: page.items, nextCursor: page.nextCursor }],
+                });
+            }
+        } finally {
+            await app.close();
         }
     });
 
