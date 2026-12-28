@@ -17787,8 +17787,9 @@ export async function startDaemonSessionControlRuntime(
             const refusal = readModelSourceRefusal(input.sessionId);
             // Any other turn than the message's own or its repeat is a new message: every account may be tried for it.
             if (refusal && refusal.turnId !== null && refusal.turnId !== input.turnId) {
+              const retrySpentPool = refusal.usedUp && refusal.classification.kind === 'usage_limit';
               Object.assign(refusal, { triedProfileIds: new Set<string>(), resetsAtMs: null, usedUp: false });
-              refusal.classification = { ...refusal.classification, usageLimitRecoveryStartedAtMs: undefined };
+              refusal.classification = { ...refusal.classification, usageLimitRecoveryStartedAtMs: retrySpentPool ? Date.now() : undefined };
             }
             if (refusal) refusal.turnId = input.turnId;
           }

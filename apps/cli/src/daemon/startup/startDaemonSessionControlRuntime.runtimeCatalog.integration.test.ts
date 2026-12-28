@@ -9183,7 +9183,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     await expect.poll(() => failedReports[turn - 1]).toMatchObject({
                         request: {
                             modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(runtimeIssue) },
-                            ...(input ? { usageLimitContinuation: true } : {}),
+                            ...(input?.localId.startsWith('connected-service-continuation:') ? { usageLimitContinuation: true } : {}),
                         },
                         response: { ok: true, result: expect.any(Object) },
                     });
@@ -9793,8 +9793,10 @@ describe('startDaemonSessionControlRuntime', () => {
         { first: 'unreadable', second: 'unreadable', recovered: 'second' },
     ] as const)('checks a waiting pool on request (first $first, second $second)', async ({ first, second, recovered }) => {
         await withSessionsOnPool('direct', false, async ({ refuseCurrentAccount, reportFailedTurn, refreshPoolQuota,
-            readLimitWait, enableLimitWait, readActive, setVendorQuota, vendorQuotaReads, checkLimitNow, readRecoveryStatus, vendorModelRequests }) => {
-            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+            readLimitWait, enableLimitWait, readActive, setVendorQuota, vendorQuotaReads, checkLimitNow, readRecoveryStatus,
+            vendorModelRequests, advancePastPoolCooldown }) => {
+            const resetAtMs = first === 'unreadable'
+                ? undefined : Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
             await refuseCurrentAccount(resetAtMs);
             expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
             await refreshPoolQuota('second', true);
@@ -9835,6 +9837,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus() }).toMatchObject({
                     projection: { status: 'waiting' }, scheduler: 'waiting',
                 }), { timeout: 5000 });
+
+                // A new explicit input has its own attempt, even with no readable allowance.
+                advancePastPoolCooldown();
+                const accountBeforeNewMessage = readActive();
+                vendorModelRequests.length = 0;
+                await refuseCurrentAccount();
+                expect(await reportFailedTurn('pool-session', { text: 'A new question', localId: 'new-question' }))
+                    .toMatchObject({ status: 'pool_used_up' });
+                expect(vendorModelRequests).toEqual(accountBeforeNewMessage === 'first'
+                    ? ['first', 'second'] : ['second', 'first']);
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(1);
             }
         }, true, 'pi');
     }, 90_000);
