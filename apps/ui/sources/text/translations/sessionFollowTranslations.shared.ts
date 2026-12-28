@@ -124,6 +124,7 @@ export const en = {
         "sourceKeyWaiting": "Waiting for encrypted access.",
         "sourceKeyUnavailable": "This computer can't provide encrypted access.",
         "sourceSessionKeyUnavailable": "This session's encrypted access is not available here.",
+        "sourceForbidden": "Some people in the receiving session can't see the other one, so updates can't be sent.",
         "catchUpPending": "Catch-up pending",
         "kindDiscussion": "Discussion",
         "kindWorkflowRun": "Workflow run",

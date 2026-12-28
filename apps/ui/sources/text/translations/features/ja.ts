@@ -18053,6 +18053,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "暗号化アクセスを待っています。",
             "sourceKeyUnavailable": "このコンピューターでは暗号化アクセスを提供できません。",
             "sourceSessionKeyUnavailable": "このセッションの暗号化アクセスはここでは利用できません。",
+            "sourceForbidden": "更新を受け取るセッションに、もう一方のセッションを見られない人がいるため、更新を送れません。",
             "catchUpPending": "追いつき処理を待機中",
             "waitingAuthorizedDevice": "認証済みデバイスを待っています",
             "kindDiscussion": "ディスカッション",

@@ -18140,6 +18140,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "En attente de l’accès chiffré.",
             "sourceKeyUnavailable": "Cet ordinateur ne peut pas fournir d’accès chiffré.",
             "sourceSessionKeyUnavailable": "L’accès chiffré de cette session n’est pas disponible ici.",
+            "sourceForbidden": "Certaines personnes de la session qui reçoit les nouvelles ne peuvent pas voir l’autre. L’envoi est donc impossible.",
             "catchUpPending": "Rattrapage en attente",
             "waitingAuthorizedDevice": "En attente d’un appareil autorisé",
             "kindDiscussion": "Discussion",

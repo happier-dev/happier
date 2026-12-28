@@ -3,12 +3,14 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import * as React from 'react';
-import { View } from 'react-native';
+import { useWindowDimensions, View } from 'react-native';
 
+import { resolveSessionSelectionModalLayout } from '@/components/sessions/selection/resolveSessionSelectionModalLayout';
 import { SessionSelectionList } from '@/components/sessions/selection/SessionSelectionList';
 import { projectSessionSelectionRows } from '@/components/sessions/selection/projectSessionSelectionRows';
 import { Text } from '@/components/ui/text/Text';
 import { Item } from '@/components/ui/lists/Item';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { listExistingSessionFollowTargets, setSessionFollowSource } from '@/sync/api/session/sessionFollowSourcesApi';
@@ -147,7 +149,11 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         homeName: resolveHomeDisplayLabel(homeProfile, fixedAddress.serverId),
     });
     const [saving, setSaving] = React.useState(false);
-    const [failed, setFailed] = React.useState(false);
+    const [failure, setFailure] = React.useState<'forbidden' | 'other' | null>(null);
+    const { width, height } = useWindowDimensions();
+    const listMaxHeight = resolveSessionSelectionModalLayout({
+        windowWidth: width, windowHeight: height, keyboardHeight: useKeyboardHeight(),
+    }).listMaxHeight;
     const [committedRelation, setCommittedRelation] = React.useState<Readonly<{
         sourceSessionId: string;
         destinationSessionId: string;
@@ -277,6 +283,7 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
             emptyStateLabel={t('transcript.selection.sendTo.noResults')}
             rows={rows}
             layout="content"
+            maxHeight={listMaxHeight}
             disabled={saving || committedRelation !== null || !canSelect}
             queryStatus={statusKey ? {
                 testID: 'session-follow-picker-currentness',
@@ -287,12 +294,13 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
                     if (pickerPresentation.canRetryQuery) void querySource.retry();
                 } : undefined,
             } : undefined}
-            error={failed ? { testID: 'session-follow-destination-error', label: t('errors.unknownError') } : undefined}
+            error={failure ? { testID: 'session-follow-destination-error', label: t(failure === 'forbidden'
+                ? 'session.follow.sources.sourceForbidden' : 'errors.unknownError') } : undefined}
             onSelectSession={({ sessionId: destinationSessionId }) => {
                 if (!isServerReachabilityNetworkAllowed() || saving || committedRelation !== null
                     || !canSelect || !destinations.some((candidate) => candidate.id === destinationSessionId)) return;
                 setSaving(true);
-                setFailed(false);
+                setFailure(null);
                 const relation = {
                     serverId: fixedAddress.serverId,
                     sourceSessionId: choosingDestination ? fixedAddress.sessionId : destinationSessionId,
@@ -318,7 +326,7 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
                         return;
                     }
                     setSaving(false);
-                    setFailed(true);
+                    setFailure(result.kind === 'failed' && result.error === 'session_follow_source_forbidden' ? 'forbidden' : 'other');
                 });
             }}
             onRequestClose={props.onClose}

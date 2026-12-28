@@ -18135,6 +18135,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "Oczekiwanie na szyfrowany dostęp.",
             "sourceKeyUnavailable": "Ten komputer nie może zapewnić szyfrowanego dostępu.",
             "sourceSessionKeyUnavailable": "Szyfrowany dostęp do tej sesji jest tu niedostępny.",
+            "sourceForbidden": "Niektóre osoby w sesji odbierającej nie widzą tej drugiej, więc nie można wysyłać aktualizacji.",
             "catchUpPending": "Oczekuje na nadrobienie",
             "waitingAuthorizedDevice": "Oczekiwanie na autoryzowane urządzenie",
             "kindDiscussion": "Dyskusja",

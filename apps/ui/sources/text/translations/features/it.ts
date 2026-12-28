@@ -18112,6 +18112,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "In attesa dell’accesso crittografato.",
             "sourceKeyUnavailable": "Questo computer non può fornire l’accesso crittografato.",
             "sourceSessionKeyUnavailable": "L’accesso crittografato di questa sessione non è disponibile qui.",
+            "sourceForbidden": "Alcune persone della sessione che riceve gli aggiornamenti non possono vedere l’altra, quindi non si possono inviare.",
             "catchUpPending": "Recupero in sospeso",
             "waitingAuthorizedDevice": "In attesa di un dispositivo autorizzato",
             "kindDiscussion": "Discussione",

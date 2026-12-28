@@ -17993,6 +17993,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "正在等待加密访问。",
             "sourceKeyUnavailable": "此计算机无法提供加密访问。",
             "sourceSessionKeyUnavailable": "此会话的加密访问在此处不可用。",
+            "sourceForbidden": "接收更新的会话中有人无法查看另一个会话，因此无法发送更新。",
             "catchUpPending": "待补充更新",
             "waitingAuthorizedDevice": "正在等待已授权的设备",
             "kindDiscussion": "讨论",

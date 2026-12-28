@@ -18098,6 +18098,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "A aguardar acesso encriptado.",
             "sourceKeyUnavailable": "Este computador não consegue fornecer acesso encriptado.",
             "sourceSessionKeyUnavailable": "O acesso encriptado desta sessão não está disponível aqui.",
+            "sourceForbidden": "Algumas pessoas da sessão que recebe as atualizações não podem ver a outra, por isso não é possível enviá-las.",
             "catchUpPending": "Atualização pendente",
             "waitingAuthorizedDevice": "A aguardar um dispositivo autorizado",
             "kindDiscussion": "Discussão",

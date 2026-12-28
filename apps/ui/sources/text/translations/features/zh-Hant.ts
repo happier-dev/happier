@@ -18014,6 +18014,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "正在等待加密存取。",
             "sourceKeyUnavailable": "此電腦無法提供加密存取。",
             "sourceSessionKeyUnavailable": "此工作階段的加密存取在此無法使用。",
+            "sourceForbidden": "接收更新的工作階段中有人無法查看另一個工作階段，因此無法傳送更新。",
             "catchUpPending": "待補充更新",
             "waitingAuthorizedDevice": "正在等待已授權的裝置",
             "kindDiscussion": "討論",

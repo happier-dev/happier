@@ -135,6 +135,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     let failQuery = options.query === 'error';
     let queryReads = 0;
     let failCommit = false;
+    let forbidCommit = false;
     let sourceUnavailable = options.preparation === 'unreachable';
     let committed = false;
     const order: string[] = [];
@@ -183,6 +184,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
             writes.push({ path, body: JSON.parse(String(init.body)) });
             order.push('set');
             if (failCommit) return Response.json({}, { status: 503 });
+            if (forbidCommit) return Response.json({ error: 'session_follow_source_forbidden' }, { status: 403 });
             committed = true;
             return Response.json(SetSessionFollowSourceResponseSchema.parse({ changed: true, source: {
                 sourceSessionId: 'source-a', destinationSessionId: 'destination-a', policy: { preset: 'important' },
@@ -202,7 +204,7 @@ async function pickerHome(options: Readonly<{ query?: 'loading' | 'error'; prepa
     // Preparation independently resolves the exact Runner published by the Home census.
     await sync.refreshMachines();
     return { home, order, writes, queryReads: () => queryReads,
-        allowQuery: () => { failQuery = false; }, failCommit: () => { failCommit = true; },
+        allowQuery: () => { failQuery = false; }, failCommit: () => { failCommit = true; }, forbidCommit: () => { forbidCommit = true; },
         allowSource: () => { sourceUnavailable = false; } };
 }
 
@@ -315,6 +317,22 @@ describe('SessionFollowDestinationPickerModal', () => {
         await vi.waitFor(() => expect(fixture.writes).toEqual([{
             path: '/v2/sessions/destination-a/follows/sessions/source-a', body: { policy: { preset: 'important' } },
         }]));
+    });
+
+    it('says above the rows why the Home refused the pair', async () => {
+        const fixture = await pickerHome();
+        fixture.forbidCommit();
+        const onClose = vi.fn();
+        const screen = await renderScreen(<SessionFollowDestinationPickerModal
+            source={{ serverId: fixture.home.id, sessionId: 'source-a' }} onClose={onClose} />);
+        await waitForChoices(screen);
+        await screen.pressByTestIdAsync('session-follow-destination-option-destination-a');
+        await vi.waitFor(() => expect(screen.findByTestId('session-follow-destination-error')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain(t('session.follow.sources.sourceForbidden'));
+        expect(text.indexOf(t('session.follow.sources.sourceForbidden')))
+            .toBeLessThan(text.indexOf(screen.findByType(SelectionList).props.rootStep.sections[0].options[0].label));
+        expect(onClose).not.toHaveBeenCalled();
     });
 
     it('commits the edge before preparation and keeps a reachable Retry action when preparation waits', async () => {

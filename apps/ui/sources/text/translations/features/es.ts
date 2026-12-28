@@ -18003,6 +18003,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "Esperando el acceso cifrado.",
             "sourceKeyUnavailable": "Este equipo no puede proporcionar acceso cifrado.",
             "sourceSessionKeyUnavailable": "El acceso cifrado de esta sesión no está disponible aquí.",
+            "sourceForbidden": "Algunas personas de la sesión que recibe las novedades no pueden ver la otra, así que no se pueden enviar.",
             "catchUpPending": "Actualización pendiente",
             "waitingAuthorizedDevice": "Esperando un dispositivo autorizado",
             "kindDiscussion": "Discusión",

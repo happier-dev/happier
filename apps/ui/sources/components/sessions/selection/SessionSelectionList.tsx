@@ -232,6 +232,10 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 detail={t('common.retry')} disabled={queryStatus.retryDisabled} onPress={queryStatus.onRetry}
                 accessibilityLiveRegion="polite" /> : queryStatus ? <Text
                 testID={queryStatus.testID} accessibilityLiveRegion="polite">{queryStatus.label}</Text> : null}
+            {/* Above the rows: a long list would push it out of the window. */}
+            {error ? <View style={styles.inset}>
+                <SurfaceStateCard testID={error.testID} kind="error" size="line" title={error.label} accessibilitySemantics="alert" />
+            </View> : null}
             <SelectionList testID={`${props.testID}-list`} rootStep={rootStep}
                 listAccessibilityLabel={props.listAccessibilityLabel}
                 {...(selection ? { selection, selectionMark: 'none' as const } : { selectedOptionId: props.selectedOptionId })}
@@ -265,9 +269,6 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 fillAvailableSpace={props.layout === 'fill'}
                 heightBehavior={heightBehavior}
                 showsVerticalScrollIndicator />
-            {error ? <View style={styles.inset}>
-                <SurfaceStateCard testID={error.testID} kind="error" size="line" title={error.label} accessibilitySemantics="alert" />
-            </View> : null}
         </>
     );
 });

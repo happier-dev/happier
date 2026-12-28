@@ -18105,6 +18105,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "Warten auf verschlüsselten Zugriff.",
             "sourceKeyUnavailable": "Dieser Computer kann keinen verschlüsselten Zugriff bereitstellen.",
             "sourceSessionKeyUnavailable": "Der verschlüsselte Zugriff dieser Session ist hier nicht verfügbar.",
+            "sourceForbidden": "Einige Personen in der empfangenden Session können die andere nicht sehen. Deshalb können keine Updates gesendet werden.",
             "catchUpPending": "Nachholen ausstehend",
             "waitingAuthorizedDevice": "Warten auf ein autorisiertes Gerät",
             "kindDiscussion": "Diskussion",

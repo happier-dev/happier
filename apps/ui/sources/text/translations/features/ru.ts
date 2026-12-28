@@ -18145,6 +18145,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "Ожидание зашифрованного доступа.",
             "sourceKeyUnavailable": "Этот компьютер не может предоставить зашифрованный доступ.",
             "sourceSessionKeyUnavailable": "Зашифрованный доступ к этой сессии здесь недоступен.",
+            "sourceForbidden": "Некоторые участники получающей сессии не видят другую, поэтому обновления отправлять нельзя.",
             "catchUpPending": "Ожидается синхронизация",
             "waitingAuthorizedDevice": "Ожидание авторизованного устройства",
             "kindDiscussion": "Обсуждение",

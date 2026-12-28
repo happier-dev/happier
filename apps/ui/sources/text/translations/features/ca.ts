@@ -18104,6 +18104,7 @@ const sessionFollowTranslations: Pick<Record<
             "sourceKeyWaiting": "Esperant l’accés xifrat.",
             "sourceKeyUnavailable": "Aquest ordinador no pot proporcionar accés xifrat.",
             "sourceSessionKeyUnavailable": "L’accés xifrat d’aquesta sessió no està disponible aquí.",
+            "sourceForbidden": "Algunes persones de la sessió que rep les actualitzacions no poden veure l’altra, així que no s’hi poden enviar.",
             "catchUpPending": "Actualitzacions pendents",
             "waitingAuthorizedDevice": "Esperant un dispositiu autoritzat",
             "kindDiscussion": "Discussió",
