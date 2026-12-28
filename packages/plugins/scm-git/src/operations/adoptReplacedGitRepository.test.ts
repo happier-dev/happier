@@ -124,6 +124,88 @@ describe('adoptReplacedGitRepository', { timeout: 30_000 }, () => {
         for (const path of ['.env', 'notes/new.txt', 'staged.txt']) expect(await present(join(setAside, path)), path).toBe(true);
     });
 
+    it.each(['a repository', 'a linked checkout', 'a repository without commits'] as const)('keeps a staged version that neither HEAD nor the file holds in %s', async (kind) => {
+        const repository = join(root, 'repository');
+        if (kind === 'a repository without commits') await git(root, 'init', '-q', '-b', 'main', target);
+        else await git(root, 'clone', '-q', source, kind === 'a repository' ? target : repository);
+        if (kind === 'a linked checkout') await git(repository, 'worktree', 'add', '-q', '-b', 'other', target);
+        await write(target, { 'README.md': 'staged version\n' });
+        await git(target, 'add', 'README.md');
+        await write(target, { 'README.md': 'edited afterwards\n' });
+        await commit(source, 'newer', { 'README.md': 'two\n' });
+        await replaceTargetWithCopy();
+
+        await adopt();
+
+        const kept = (await git(target, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/before-copy-*')).split('\n');
+        expect(kept).toHaveLength(1);
+        expect(await git(target, 'show', `${kept[0]}:README.md`)).toBe('staged version');
+        expect(await readFile(join(setAside, 'README.md'), 'utf8')).toBe('edited afterwards\n');
+        expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('two\n');
+        expect(await git(target, 'status', '--porcelain')).toBe('');
+    });
+
+    it('keeps an unfinished merge: what was resolved, what was not, and the other side', async () => {
+        await git(root, 'clone', '-q', source, target);
+        await git(target, 'checkout', '-q', '-b', 'theirs');
+        const theirs = await commit(target, 'theirs', { 'README.md': 'theirs\n', 'local.cfg': 'theirs\n' });
+        await git(target, 'checkout', '-q', 'main');
+        await commit(target, 'ours', { 'README.md': 'ours\n', 'local.cfg': 'ours\n' });
+        await git(target, 'merge', '-q', '--no-edit', 'theirs').catch(() => undefined);
+        await git(target, 'branch', '-q', '-D', 'theirs');
+        await write(target, { 'README.md': 'resolved\n' });
+        await git(target, 'add', 'README.md');
+        await write(target, { 'README.md': 'edited afterwards\n' });
+        await replaceTargetWithCopy();
+
+        await adopt();
+
+        const kept = await git(target, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/before-copy-*');
+        expect(await git(target, 'show', `${kept}:README.md`)).toBe('resolved');
+        expect(await git(target, 'show', `${kept}:local.cfg`)).toContain('<<<<<<<');
+        expect(await git(target, 'rev-parse', `${kept}^2`)).toBe(theirs);
+        expect(await git(target, 'status', '--porcelain')).toBe('');
+    });
+
+    it('keeps an unfinished merge outside a sparse checkout and in a submodule that is not checked out', async () => {
+        const pointers = [await commit(source, 'newer', { 'README.md': 'two\n' }), await commit(source, 'newest', { 'README.md': 'three\n' })];
+        const point = async (revision: string) => { await git(target, 'update-index', '--add', '--cacheinfo', `160000,${revision},module`); };
+        await git(root, 'clone', '-q', source, target);
+        await point(await git(source, 'rev-parse', 'HEAD~2'));
+        await commit(target, 'both', { 'outside/file.txt': 'base\n', 'inside/file.txt': 'base\n' });
+        await mkdir(join(target, 'module'));
+        await git(target, 'checkout', '-q', '-b', 'theirs');
+        await point(pointers[0]!);
+        const theirs = await commit(target, 'theirs', { 'outside/file.txt': 'theirs\n' });
+        await git(target, 'checkout', '-q', 'main');
+        await point(pointers[1]!);
+        await commit(target, 'ours', { 'outside/file.txt': 'ours\n' });
+        await git(target, 'sparse-checkout', 'set', '--cone', 'inside');
+        await git(target, 'merge', '-q', '--no-edit', 'theirs').catch(() => undefined);
+        expect(await git(target, 'diff', '--name-only', '--diff-filter=U')).toBe('module\noutside/file.txt');
+        await replaceTargetWithCopy();
+
+        await adopt();
+
+        const kept = await git(target, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/before-copy-*');
+        expect(await git(target, 'show', `${kept}:outside/file.txt`)).toContain('<<<<<<<');
+        expect(await git(target, 'rev-parse', `${kept}:module`)).toBe(pointers[1]);
+        expect(await git(target, 'rev-parse', `${kept}^2`)).toBe(theirs);
+    });
+
+    it('keeps what is staged where it was when the copy brought no repository', async () => {
+        await git(root, 'clone', '-q', source, target);
+        await write(target, { 'README.md': 'staged version\n' });
+        await git(target, 'add', 'README.md');
+        await write(target, { 'README.md': 'edited afterwards\n' });
+        await replaceTargetWithCopy({ withRepository: false });
+
+        await adopt();
+
+        expect(await git(target, 'show', ':README.md')).toBe('staged version');
+        expect(await readFile(join(setAside, 'README.md'), 'utf8')).toBe('edited afterwards\n');
+    });
+
     it('returns the whole repository and leaves every file when the copy brought no repository', async () => {
         await git(root, 'clone', '-q', source, target);
         const head = await commit(target, 'only here', { 'mine.txt': 'mine\n' });
