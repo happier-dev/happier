@@ -26164,7 +26164,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         uncertainEffects: ({ block }) => `${block} остановился, не успев отчитаться. Возможно, он уже изменил рабочее пространство.`,
         uncertainAction: ({ action }) => `${action} могло выполниться. Happier не получил ответа.`,
         acknowledgeEffects: 'Я понимаю, что прежние изменения могли уже произойти',
-        waitingForStop: 'Ожидание остановки или подтверждения',
+        waitingForStop: 'Ожидание остановки',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Запустите или подключите ${machine}: этот запуск можно удалить только после подтверждения остановки.`,
         remainingNotStarted: ({ count }: { count: number }) => `Ещё не запущено шагов: ${count}`,
         startReviewedRun: 'Начать новый проверенный запуск',

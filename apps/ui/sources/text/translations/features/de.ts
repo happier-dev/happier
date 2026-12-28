@@ -25640,7 +25640,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         uncertainEffects: ({ block }) => `${block} hat gestoppt, bevor es berichtet hat. Möglicherweise wurde der Arbeitsbereich bereits verändert.`,
         uncertainAction: ({ action }) => `${action} wurde möglicherweise ausgeführt. Happier hat keine Antwort erhalten.`,
         acknowledgeEffects: 'Mir ist klar, dass frühere Änderungen bereits passiert sein können',
-        waitingForStop: 'Warten auf Stopp oder Bestätigung',
+        waitingForStop: 'Warten auf Stopp',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Starte oder verbinde ${machine}: Erst nach der Stopp-Bestätigung von dort kannst du diesen Lauf löschen.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "Schritt wurde" : "Schritte wurden"} noch nicht gestartet`,
         startReviewedRun: 'Einen geprüften neuen Lauf starten',

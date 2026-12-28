@@ -26142,7 +26142,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         uncertainEffects: ({ block }) => `${block} s’ha aturat abans d’informar. Pot ser que ja hagi canviat l’espai de treball.`,
         uncertainAction: ({ action }) => `${action} potser s’ha executat. Happier no n’ha rebut la resposta.`,
         acknowledgeEffects: 'Entenc que els canvis anteriors ja poden haver passat',
-        waitingForStop: 'Esperant l’aturada o la confirmació',
+        waitingForStop: 'Esperant l’aturada',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Inicia o connecta ${machine}: ha de confirmar l’aturada abans que puguis suprimir aquesta execució.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "pas encara no ha" : "passos encara no han"} començat`,
         startReviewedRun: 'Inicia una execució nova revisada',

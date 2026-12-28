@@ -26110,7 +26110,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         uncertainEffects: ({ block }) => `${block} parou antes de relatar. Ele pode já ter alterado o espaço de trabalho.`,
         uncertainAction: ({ action }) => `${action} pode ter sido executada. O Happier não recebeu a resposta.`,
         acknowledgeEffects: 'Entendo que alterações anteriores podem já ter acontecido',
-        waitingForStop: 'Aguardando a parada ou a confirmação',
+        waitingForStop: 'Aguardando a parada',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Inicie ou conecte ${machine}: é preciso confirmar a parada antes de excluir esta execução.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "etapa ainda não começou" : "etapas ainda não começaram"}`,
         startReviewedRun: 'Iniciar uma nova execução revisada',

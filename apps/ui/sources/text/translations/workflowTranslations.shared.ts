@@ -1171,7 +1171,7 @@ export const en = {
         uncertainEffects: ({ block }: { block: string }) => `${block} stopped before reporting. It may already have changed the workspace.`,
         uncertainAction: ({ action }: { action: string }) => `${action} may have run. Happier did not get its answer.`,
         acknowledgeEffects: 'I understand previous changes may already have happened',
-        waitingForStop: 'Waiting for stop or confirmation',
+        waitingForStop: 'Waiting for stop',
         deleteNeedsMachine: ({ machine }: { machine: string }) => `Start or connect ${machine}: it has to confirm the stop before you can delete this run.`,
         remainingNotStarted: ({ count }: { count: number }) => `${count} ${count === 1 ? "step has" : "steps have"} not started`,
         startReviewedRun: 'Start a reviewed new run',
