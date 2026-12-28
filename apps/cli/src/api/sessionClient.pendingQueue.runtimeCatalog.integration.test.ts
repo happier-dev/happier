@@ -1045,11 +1045,12 @@ describe('ApiSessionClient pending queue materialization', () => {
         const observed = { transcriptSeq: 1, readyEventSeq: 0, agentStateVersion: 0, turn: null };
         const delivered = { ...observed, transcriptSeq: 0 };
         let accepted = false;
+        let rejected = false;
         let blocked = false;
         let sourceReads = 0;
         let admittedContent: SessionMessageContent | undefined;
         const sessionSocket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
-            if (event === 'pending-materialize-next') return accepted || blocked
+            if (event === 'pending-materialize-next') return accepted || rejected || blocked
                 ? { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: blocked ? 1 : 0, pendingVersion: 4 }
                 : { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3,
                     deliveryState: { mode: 'provider', unresolved: true }, message: { id: null, seq: null, localId,
@@ -1058,7 +1059,12 @@ describe('ApiSessionClient pending queue materialization', () => {
             if (event === 'session-pending-admission-settlement-v1') {
                 const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
                 expect(settlement.localId).toBe(localId);
-                if (failure === 'missing_receipt') return { v: 1, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } };
+                if (settlement.decision.kind === 'reject') {
+                    expect(settlement.decision.code).toBe(failure === 'missing_receipt'
+                        ? 'session_input_untrusted_assertion' : 'attachment_unavailable');
+                    rejected = true;
+                    return { v: 1, result: { status: 'rejected', code: settlement.decision.code } };
+                }
                 if (settlement.decision.kind !== 'admit') throw new Error('Expected Follow original admission');
                 const alreadyAdmitted = admittedContent !== undefined;
                 admittedContent = settlement.decision.finalContent;
@@ -1149,9 +1155,12 @@ describe('ApiSessionClient pending queue materialization', () => {
             formatPromptErrorMessage: String, onPromptFailure: error => { failures.push(error); } });
         try {
             if (failure === 'forbidden' || failure === 'missing_receipt') {
-                await vi.waitFor(() => expect(blocked || failure === 'missing_receipt' && sessionSocket.emitWithAck.mock.calls.some(
-                    ([event, payload]) => event === 'session-pending-admission-settlement-v1'
-                        && (payload as { decision?: { kind?: string } }).decision?.kind === 'reject')).toBe(true));
+                await vi.waitFor(() => expect(sessionSocket.emitWithAck).toHaveBeenCalledWith(
+                    'session-pending-admission-settlement-v1', expect.objectContaining({ localId,
+                        decision: expect.objectContaining({ kind: 'reject', code: failure === 'forbidden'
+                            ? 'attachment_unavailable' : 'session_input_untrusted_assertion' }) }),
+                ));
+                expect(blocked).toBe(false);
                 if (failure === 'forbidden') {
                     await vi.waitFor(() => expect(failures).toMatchObject([{
                         status: 'attachment_unavailable',
