@@ -1255,7 +1255,7 @@ describe('workflow container policies', () => {
       } })],
     };
     expect(WorkflowDefinitionSchema.safeParse(definition).success).toBe(true);
-    expect(codesOf(validateWorkflowDefinition(definition))).toContain('invalid_condition');
+    expect(codesOf(validateWorkflowDefinition(definition))).toContain('missing_required_input');
     for (const left of [{ kind: 'input', name: 'label' }, { kind: 'input', name: 'details', path: ['unknown'] }]) {
       const blocks = [textStep('work', 'Work', { onlyWhen: {
         kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value: '-' },
@@ -1276,7 +1276,7 @@ describe('workflow container policies', () => {
     const validated = validateWorkflowDefinition(definition, {
       triggerEvents: [{ event, payloadSchema: { type: 'object', properties: { count: { type: 'integer' } } } }],
     });
-    expect(codesOf(validated)).toContain('invalid_condition');
+    expect(codesOf(validated)).toContain('missing_required_input');
     expect(validateWorkflowDefinition(definition).valid).toBe(true);
   });
 
@@ -1290,7 +1290,7 @@ describe('workflow container policies', () => {
           path: ['periods', 'last', 'value'] }, right: { kind: 'literal', value: '' },
       } })],
     });
-    expect(codesOf(result)).toContain('invalid_condition');
+    expect(codesOf(result)).toContain('missing_required_input');
   });
 
   it('accepts an ordering comparison between homogeneous string literals', () => {

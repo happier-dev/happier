@@ -13,7 +13,7 @@ import {
   readWorkflowActionFieldText,
   writeWorkflowActionFieldText,
 } from './workflowActionTextField';
-import { collectWorkflowFieldIssueTexts } from './workflowIssueText';
+import { collectWorkflowFieldIssueTexts, formatWorkflowIssueText } from './workflowIssueText';
 import { createWorkflowPromptSuggestions } from './workflowPromptSuggestions';
 
 vi.mock('@/text', async () =>
@@ -190,5 +190,13 @@ describe('Action text field seam', () => {
     expect(urlIssueFor([analysis, action])).toBeUndefined();
     expect(urlIssueFor([action, analysis])).toEqual(expect.any(String));
     expect(urlIssueFor([action])).toEqual(expect.any(String));
+  });
+
+  it("says a value is missing without naming the condition's place as a field", () => {
+    const plain = formatWorkflowIssueText({ code: 'missing_required_input', path: '' });
+    for (const place of ['when', 'onlyWhen', 'repetition/stopWhen']) {
+      expect(formatWorkflowIssueText({ code: 'missing_required_input', path: `/blocks/0/${place}` })).toBe(plain);
+    }
+    expect(formatWorkflowIssueText({ code: 'missing_required_input', path: '/blocks/0/input/url' })).not.toBe(plain);
   });
 });

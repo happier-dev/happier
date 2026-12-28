@@ -697,7 +697,8 @@ function validateCondition(
         'A metric series condition must directly guard a notification Action.', blockId));
     } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'
       && isDeclaredNumberOperand(state, current.left)) {
-      state.issues.push(issue('invalid_condition', path, 'A number comparison needs a number.', blockId));
+      const unfinished = /^[\s.-]*$/u.test(current.right.value);
+      state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
     } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;

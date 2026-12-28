@@ -77,6 +77,7 @@ export function formatWorkflowIssueText(
 /** Path segments that place a field rather than name it. */
 const STRUCTURAL_SEGMENTS: ReadonlySet<string> = new Set([
     'blocks', 'branches', 'body', 'then', 'otherwise', 'input', 'inputs', 'repetition', 'evaluator', 'execution',
+    'when', 'onlyWhen', 'stopWhen',
 ]);
 
 /**
