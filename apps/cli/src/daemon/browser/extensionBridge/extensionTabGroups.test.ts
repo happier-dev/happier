@@ -274,6 +274,22 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
+  it('carries the local CLI owner into extension custody without treating cli-global as a Session', async () => {
+    const ext = await connectExtension({ 'cli-global': 'Sentinel must not name a group' });
+    try {
+      const opened = await createExtensionBridgeControlAdapter({ bridge: ext.bridge, custodianAccountId: ACCOUNT }).dispatchCommand({
+        kind: 'openView', commandId: 'open-cli-global', browserSessionId: 'browser-session', viewId: 'view-cli-global', platform: 'web', focus: false,
+        target: { kind: 'externalUrl', targetId: 'target-cli-global', url: 'https://example.test/login' },
+      }, browserCommandScope({ defaultSessionId: 'cli-global', authenticatedLocalRootCustody: {
+        accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' } }));
+
+      expect(opened).toMatchObject({ status: 'dispatched' });
+      const [group] = (await ext.daemonGroups())!;
+      expect(group).not.toHaveProperty('sessionId');
+      expect(group.title).not.toContain('Sentinel must not name a group');
+    } finally { ext.dispose(); }
+  });
+
   it('keeps the name of a group when a later page opens in it without one', async () => {
     const ext = await connectExtension();
     try {

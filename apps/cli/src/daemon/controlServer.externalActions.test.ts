@@ -231,13 +231,15 @@ describe('createDaemonControlApp external Action ingress', () => {
     }, { enablePluginActionRoute: true });
     try {
       for (const origin of [
-        { surface: 'cli' }, { surface: 'cli', defaultSessionId: 'session-1' }, { surface: 'mcp' }, { surface: 'agent' },
+        { surface: 'cli' }, { surface: 'cli', defaultSessionId: 'cli-global' },
+        { surface: 'cli', defaultSessionId: 'session-1' }, { surface: 'mcp' }, { surface: 'agent' },
       ]) await app.inject({
         method: 'POST', url: '/plugins/actions/execute',
         headers: { 'x-happier-daemon-token': 'private-control-token' },
         payload: { actionId: 'action.invoke', input: { action: { pluginId: 'acme.client', localId: 'apply' } }, ...origin },
       });
       expect(custody).toEqual([
+        { serverIdentityId: 'srv_home', accountId: 'account-owner', machineId: 'machine-local', installationId: 'installation-local' },
         { serverIdentityId: 'srv_home', accountId: 'account-owner', machineId: 'machine-local', installationId: 'installation-local' },
         undefined, undefined, undefined,
       ]);

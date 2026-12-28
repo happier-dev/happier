@@ -54,6 +54,7 @@ import {
   TakeoverPreflightRefusalCodeSchema,
 } from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
 import { ExternalSessionTakeoverAdmissionInvariantError } from '@/session/actions/externalSessions/responseErrors';
+import { readCliActionBoundSessionId } from '@/session/actions/resolveCliActionCallerSession';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createDaemonControlRequestLifetime } from './controlRequestLifetime';
@@ -1698,6 +1699,9 @@ export function createDaemonControlApp({
           && await (await import('@/session/actions/createDaemonPluginActionExecutor'))
             .readsDaemonNotificationCatalog(request.actionId, request.input);
         const daemonAccountId = externalActionApi?.currentAccountId;
+        const boundCliSessionId = request.surface === 'cli' && request.defaultSessionId
+          ? readCliActionBoundSessionId(request.defaultSessionId)
+          : null;
         let runtimeAccountId: string | undefined;
         if (notificationOptions && (request.surface === 'mcp' || (request.surface === 'cli' && request.defaultSessionId === 'cli-global'))) {
           // External MCP authenticates the Account even when a Session is its focus.
@@ -1714,7 +1718,7 @@ export function createDaemonControlApp({
           runtimeAccountId = daemonAccountId;
         }
         // A typed command outside a Session is its owner's own; a Session, an Agent or MCP names its requester elsewhere.
-        const authenticatedLocalRootCustody = request.surface === 'cli' && !request.defaultSessionId
+        const authenticatedLocalRootCustody = request.surface === 'cli' && !boundCliSessionId
           ? await readLocalOwnerCustody(signal) : undefined;
         const authority = resolveInvocationAuthority({ credential: 'terminal', surface: request.surface });
 

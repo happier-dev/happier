@@ -194,7 +194,7 @@ export async function executeAppliedDaemonPluginActionWithController(
   try {
     return await executeContributedAction({
       daemonHoldsApprovalWaiter: true,
-      ...(runtimeAccountId || request.actionRequestId ? { approvalContext: {
+      ...(runtimeAccountId || request.actionRequestId || ownerCommand ? { approvalContext: {
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
         ...ownerCommand,
         ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),

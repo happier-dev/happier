@@ -9,6 +9,7 @@ import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { readCliActionBoundSessionId } from '@/session/actions/resolveCliActionCallerSession';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
@@ -39,10 +40,11 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
     ?? requester?.savedSecretOperationContext.machineAdmission;
   const sessionBrowserAccess = context?.authorization?.kind === 'session.browser' ? context.authorization : undefined;
   const sessionBrowserPolicy = sessionBrowserAccess?.sessionId ? sessionBrowserAccess : signedRoot?.browserSessionPolicy;
+  const callerSessionId = context?.defaultSessionId ? readCliActionBoundSessionId(context.defaultSessionId) : null;
   return { signal: context?.signal,
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
     ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
-    ...(context?.defaultSessionId ? { callerSessionId: context.defaultSessionId } : {}),
+    ...(callerSessionId ? { callerSessionId } : {}),
     ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
       actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
         ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,
