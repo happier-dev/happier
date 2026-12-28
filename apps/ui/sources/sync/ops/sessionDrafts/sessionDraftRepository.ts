@@ -235,6 +235,11 @@ export type ExistingSessionDraftPatch = Readonly<{
     }>;
 }>;
 
+export const CURRENT_SESSION_DRAFT_ROUTING_PATCH = {
+    routing: { recipient: { mode: 'manual', recipient: null } },
+    sessionMessaging: null,
+} satisfies ExistingSessionDraftPatch;
+
 export function executionRunLauncherDraftFieldPath(key: string, field: 'text' | 'mentions' | 'attachments' | 'selection') {
     return { kind: 'extension' as const, pluginId: 'happier', fieldId: `executionRunLauncherV1:${encodeURIComponent(key)}:${field}` };
 }

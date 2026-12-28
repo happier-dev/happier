@@ -17,7 +17,7 @@ import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifica
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { resolveScmDiffSummaryDiscussionTarget, selectScmDiffSummaryDiscussionReply } from '@/sync/domains/scm/diffSummary/discussion';
 import { useAskSessionReveal } from '@/components/ui/code/selection/useAskSessionReveal';
-import { getSessionComposerDraftSnapshot, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { CURRENT_SESSION_DRAFT_ROUTING_PATCH, getSessionComposerDraftSnapshot, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ScmDiffSummaryStartOptions, scmDiffSummaryPrerequisiteOf, scmDiffSummaryStartOptionsOf, useOpenExplainChangesSetting, useSummaryModelChoice } from '@/components/sessions/files/comparison/ScmDiffSummaryStartOptions';
 import { applySavedScmDiffSummaryResult } from '@/sync/ops/scmDiffSummary/generate';
@@ -177,7 +177,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     } : undefined, [saved, cwd, bound.isCurrent, scope?.serverId, scope?.accountId, canSend, launch.canLaunchExecutionRuns, props.sessionId, onOpenComposer]);
     const onAskSession = React.useCallback(() => {
         if (!sessionId || !onOpenComposer || !scope || !bound.isCurrent()) return;
-        writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: StrictJsonValueSchema.parse({ mode: 'manual', recipient: null }) } } });
+        writeExistingSessionDraft({ scope, sessionId, patch: CURRENT_SESSION_DRAFT_ROUTING_PATCH });
         onOpenComposer();
     }, [bound.isCurrent, scope?.serverId, scope?.accountId, props.sessionId, onOpenComposer]);
 

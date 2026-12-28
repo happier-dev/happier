@@ -204,7 +204,7 @@ async function pushResultUpdate(serverId: string, revision: number, resultId = '
         getSessionEncryption: () => null, getSession: () => undefined, applyMessages: () => {} });
 }
 
-async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown')) {
+async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown'), onOpenComposer?: () => void) {
     boundary.sessionId = sessionId;
     boundary.saved = saved;
     const home = await addHome(sessionId);
@@ -219,7 +219,7 @@ async function mountProposal(sessionId: string, saved = savedResult(1, 'unknown'
     function Probe() {
         const [enabled, setEnabled] = React.useState(true);
         visibility.setEnabled = setEnabled;
-        latest.current = useSessionCommitPlan({ sessionId: session.id, serverId: home.id, enabled, branch: 'main' });
+        latest.current = useSessionCommitPlan({ sessionId: session.id, serverId: home.id, enabled, branch: 'main', onOpenComposer });
         return null;
     }
     const screen = await renderScreen(<Probe />);
@@ -731,6 +731,48 @@ describe('exact workspace commit plans', () => {
 });
 
 describe('useSessionCommitPlan application progress', () => {
+    it('reopens the existing Session draft with the hook failure and local recipient', async () => {
+        const sessionId = 'ask-session-after-hook-failure';
+        const text = 'My pending question';
+        const hookOutput = 'The fixture rejected the commit';
+        const onOpenComposer = vi.fn();
+        const proposal = savedResult(1, 'unknown');
+        const failed = ScmDiffSummaryResultSchema.parse({ ...proposal, application: {
+            ...proposal.application, status: 'failed', reason: 'hook_failed',
+            steps: [{ groupId: 'g1', state: 'not_published', error: hookOutput }],
+        } });
+        const { home, latest } = await mountProposal(sessionId, failed, onOpenComposer);
+        const scope = latest.current?.binding.scope;
+        if (!scope) throw new Error('Expected the commit proposal to be bound to the Session Home');
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        const { getSessionComposerDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { useSessionRecipientState } = await import('@/components/sessions/agentInput/routing/useSessionRecipientState');
+        await prepareSessionDraftPersistenceStorage();
+        writeExistingSessionDraft({ scope, sessionId, patch: { text,
+            routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'previous-run' } } },
+            sessionMessaging: { kind: 'ask', target: { selector: 'manager' } },
+        }, materializationIntent: 'userEdit' });
+        expect(latest.current?.actions.onAskSession).toBeTypeOf('function');
+        await act(async () => latest.current?.actions.onAskSession?.());
+        expect(onOpenComposer).toHaveBeenCalledTimes(1);
+        const draft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId });
+        expect(draft?.composer.text.value).toContain(text + '\n\n');
+        expect(draft?.composer.text.value).toContain(hookOutput);
+
+        const reopened: { routing?: ReturnType<typeof useSessionRecipientState> } = {};
+        function Composer() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.id);
+            reopened.routing = useSessionRecipientState({ targets: [], autoRecipient: null, accountLifetime: binding,
+                draftPersistence: { sessionId, surface: 'mainComposer' } });
+            return null;
+        }
+        await renderScreen(<Composer />);
+        await vi.waitFor(() => expect(reopened.routing).toMatchObject({
+            recipient: null, didManualOverride: true, sessionMessage: null,
+        }));
+    });
+
     it.each(['session', 'workspace'] as const)('observes approved apply progress and Stop revisions in a mounted %s proposal without an active Action request', async host => {
         const proposal = savedProgressResult(1, 'unknown');
         const { application: _application, ...editable } = proposal;

@@ -806,6 +806,42 @@ describe('SessionWalkthroughView retained offline reading through real Account m
         expect(parseSessionPaneUrlState(params)?.details).toMatchObject({ kind: 'file', path: 'a.ts', changes: selector, view: 'changes' });
         expect(generationCalls()).toEqual([]);
     });
+    it('reopens the existing Session draft when asking after the walkthrough conversation ended', async () => {
+        const sessionId = 'ask-session-after-walkthrough';
+        const text = 'My pending question';
+        const onOpenComposer = vi.fn();
+        boundary.runResponse = ExecutionRunGetResponseSchema.parse({ run: {
+            runId: 'question-generator', callId: 'question-call', sidechainId: 'question-sidechain', intent: 'scm_diff_summary',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'failed', startedAtMs: 100,
+        } });
+        const { screen, home } = await mountWithAccountMarks(sessionId, [], props =>
+            <SessionWalkthroughView {...props} onOpenComposer={onOpenComposer} />);
+        const scope = { serverId: home.id, accountId: 'walkthrough-account' };
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
+        writeExistingSessionDraft({ scope, sessionId, patch: { text,
+            routing: { recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'previous-run' } } },
+            sessionMessaging: { kind: 'ask', target: { selector: 'manager' } },
+        }, materializationIntent: 'userEdit' });
+        await vi.waitFor(() => expect(screen.findByTestId('walkthrough-ask-session')).toBeTruthy());
+        await screen.pressByTestIdAsync('walkthrough-ask-session');
+        expect(onOpenComposer).toHaveBeenCalledTimes(1);
+
+        const reopened: { routing?: ReturnType<typeof useSessionRecipientState> } = {};
+        function Composer() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.id);
+            reopened.routing = useSessionRecipientState({ targets: [], autoRecipient: null, accountLifetime: binding,
+                draftPersistence: { sessionId, surface: 'mainComposer' } });
+            return null;
+        }
+        await renderScreen(<Composer />);
+        await vi.waitFor(() => expect(reopened.routing).toMatchObject({
+            recipient: null, didManualOverride: true, sessionMessage: null,
+        }));
+        expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId })?.composer.text.value).toBe(text);
+    });
+
     it('names disabled execution runs when an online workspace cannot start a walkthrough', async () => {
         const settings = { ...initialStorage.settings, experiments: true, featureToggles: { 'execution.runs': false } };
         const home = await createHome('https://workspace-runs-disabled.example.test', settings);
