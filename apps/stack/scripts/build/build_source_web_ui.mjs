@@ -760,7 +760,10 @@ async function prepareSourceWebUiInputs({ repoDir, outputDir, inventoryPath, ret
     '--conditions=happier-source', '--import',
     pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href, preparationPath,
     ...(inputCacheDir ? [inputCacheDir] : []),
-  ], { cwd: uiProjectDir, env: process.env });
+  ], { cwd: uiProjectDir, env: { ...process.env,
+    // A live App prepares after every edit: keep the translated source, outside the folder Metro watches.
+    ...(artifactStoreDir ? { HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+      HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: `${dirname(artifactStoreDir)}-transforms` } : {}) } });
   if (treesRoot && preparePlugins) await withSourcePluginUiInputCache(treesRoot, prepare);
   else await prepare();
   console.log(`[source-ui] phase=${preparePlugins ? 'plugin-ui-preparation' : 'source-assets-preparation'} elapsedMs=${Math.round(performance.now() - preparationStartedAt)} plugins=${preparePlugins ? plugins.length : 0}`);
