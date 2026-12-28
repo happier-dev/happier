@@ -3087,13 +3087,33 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             } },
         });
     });
-    const restoreRemovedBlock = useEventCallback((current: WorkflowEditorSnapshot, removal: WorkflowBlockRemoval) => {
+    const restoreRemovedBlock = useEventCallback((
+        current: WorkflowEditorSnapshot,
+        removal: WorkflowBlockRemoval,
+        change: NonNullable<ReturnType<typeof history.readLatestChange>>,
+        revision: number,
+    ) => {
         if (!canEditDefinition) return;
-        const draft = restoreWorkflowBlock(current.draft, removal);
-        changeSnapshot({ draft }, t('workflows.editor.undo'));
+        if (history.getRevision() === revision) {
+            history.controls.undo();
+            return;
+        }
+        const restored = restoreWorkflowBlock(current.draft, removal);
+        if (restored === current.draft) return;
+        const { before, after } = change;
+        const finalOutput = current.draft.finalOutput === after.draft.finalOutput
+            || pluginJsonValuesEqual(current.draft.finalOutput, after.draft.finalOutput)
+            ? before.draft.finalOutput : current.draft.finalOutput;
+        const observationFingerprint = current.draft.observationFingerprint === after.draft.observationFingerprint
+            || pluginJsonValuesEqual(current.draft.observationFingerprint, after.draft.observationFingerprint)
+            ? before.draft.observationFingerprint : current.draft.observationFingerprint;
+        changeSnapshot({ draft: { ...restored, finalOutput, observationFingerprint } }, t('workflows.editor.undo'), true, true);
     });
     const onBlockRemoved = useEventCallback((removal: WorkflowBlockRemoval) => {
-        offerRemovalUndo(workflowBlockReferenceLabel(removal.block), current => restoreRemovedBlock(current, removal));
+        const change = history.readLatestChange();
+        if (change === undefined || change.after !== snapshotRef.current) return;
+        const revision = history.getRevision();
+        offerRemovalUndo(workflowBlockReferenceLabel(removal.block), current => restoreRemovedBlock(current, removal, change, revision));
     });
     const restoreRemovedTrigger = useEventCallback((settings: Partial<Pick<WorkflowEditorSnapshot, 'triggers' | 'incompleteTriggers'>>) => {
         const result = editMountedDraft({ expectedDraftRevision: history.getRevision(), settings }, t('workflows.editor.undo'));

@@ -3450,6 +3450,72 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.requests.filter(isAutomationSetWrite)).toHaveLength(0);
     });
 
+    it('restores the deleted report and fingerprint without losing later draft edits', async () => {
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { removeWorkflowBlockAction } = await import('../editor/workflowBlockEditActions');
+        const base = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const producer = base.blocks[0]!;
+        const later = { ...producer, id: 'later' };
+        const finalOutput = { kind: 'result' as const, producer: { blockId: producer.id, scope: { kind: 'current' as const } }, path: [] };
+        const laterReport = { ...finalOutput, producer: { ...finalOutput.producer, blockId: later.id } };
+        const boundary = await serveMountedDraftActionHome({
+            ...base, blocks: [producer, later], finalOutput, observationFingerprint: finalOutput,
+        });
+        const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        const body = () => readBodyProps()!;
+        const draft = () => body().draftStore.get();
+        await waitForHomeGovernance(() => expect(draft().finalOutput).toEqual(finalOutput));
+        const remove = () => act(async () => {
+            removeWorkflowBlockAction({
+                readDraft: draft, onChange: body().onChange, onSelect: () => {},
+                onBlockRemoved: body().onBlockRemoved,
+            }, producer).onSelect();
+        });
+        const undo = () => act(async () => { readPresentationNotice()!.undo!.run(); });
+        try {
+            await remove();
+            expect(draft().blocks.map(block => block.id)).toEqual([later.id]);
+            expect(draft().finalOutput).toBeUndefined();
+            expect(draft().observationFingerprint).toBeUndefined();
+            await undo();
+            expect(draft()).toMatchObject({ finalOutput, observationFingerprint: finalOutput });
+            expect(body().history?.redoLabel).toBeTruthy();
+            await act(async () => { body().history!.redo(); });
+            expect(draft().blocks.map(block => block.id)).toEqual([later.id]);
+            await act(async () => { body().history!.undo(); });
+
+            await remove();
+            const sibling = { ...later, id: 'sibling' };
+            await act(async () => {
+                body().onChange({ ...draft(), blocks: [...draft().blocks, sibling] });
+                const snapshot = body().mountedDraftActions!.getSnapshot()!;
+                await body().mountedDraftActions!.execute('workflow.authoring.draft.edit', {
+                    scope: snapshot.scope, draftId: snapshot.draftId, expectedDraftRevision: snapshot.draftRevision,
+                    ops: [{ kind: 'set_final_output', finalOutput: laterReport }],
+                });
+            });
+            expect(draft().finalOutput).toEqual(laterReport);
+            await undo();
+            expect(draft().blocks.map(block => block.id)).toEqual([producer.id, later.id, sibling.id]);
+            expect(draft()).toMatchObject({ finalOutput: laterReport, observationFingerprint: finalOutput });
+
+            await act(async () => { body().onSave!(); });
+            await waitForHomeGovernance(() => expect(boundary.updates).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(body().saveStatus.kind).toBe('saved'));
+            await screen.unmount();
+            const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+            await waitForHomeGovernance(() => expect(draft())
+                .toMatchObject({ finalOutput: laterReport, observationFingerprint: finalOutput }));
+            await reopened.unmount();
+        } finally {
+            const notice = readPresentationNotice();
+            if (notice?.key.startsWith('workflow-draft-removal:')) retirePresentationNotice(notice.key);
+        }
+    });
+
     it('restores a removed attached trigger through Undo and preserves a later edit', async () => {
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         const boundary = await serveMountedDraftActionHome();
