@@ -108,6 +108,30 @@ describe('SlideTransitionSwitch (discrete adapter)', () => {
         expect(screen.findByTestId('draft-editor')?.props.value).toBe('unsaved edit');
     });
 
+    it('settles the second forward visit after returning to the displayed step', async () => {
+        const { SlideTransitionSwitch } = await import('./SlideTransitionSwitch');
+        const step = (key: 'a' | 'b') => (
+            <SlideTransitionSwitch contentKey={key} direction="forward" reducedMotion={false} testID="switch">
+                {key === 'a' ? <Text testID="step-a">A</Text> : <DraftEditor />}
+            </SlideTransitionSwitch>
+        );
+        const screen = await renderScreen(step('a'));
+        await screen.update(step('b'));
+        const abandoned = springControls.complete;
+        await screen.update(step('a'));
+        // Assigning the shared value cancels the real Reanimated spring.
+        await act(async () => { abandoned?.(false); });
+        springControls.complete = null;
+        expect(screen.findByTestId('switch-next-layer')).toBeNull();
+
+        await screen.update(step('b'));
+        await act(async () => { springControls.complete?.(true); });
+        expect(screen.findByTestId('switch-next-layer')).toBeNull();
+        expect(screen.findByTestId('step-a')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('draft-editor', 'second visit'); });
+        expect(screen.findByTestId('draft-editor')?.props.value).toBe('second visit');
+    });
+
     it('mounts only the current slot when no transition is active', async () => {
         springControls.fireCallbackImmediately = false;
         const { SlideTransitionSwitch } = await import('./SlideTransitionSwitch');

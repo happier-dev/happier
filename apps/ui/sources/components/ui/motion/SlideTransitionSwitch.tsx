@@ -103,7 +103,8 @@ export function SlideTransitionSwitch(props: SlideTransitionSwitchProps): React.
     // concurrent renders from replacing the last committed snapshot.
     React.useLayoutEffect(() => {
         if (isTransitioning) return;
-        if (inFlightTargetRef.current !== null) return;
+        // Returning to the displayed key abandons the target before the spring resets.
+        inFlightTargetRef.current = null;
         displayedChildrenRef.current = props.children;
     }, [props.children, isTransitioning]);
 
