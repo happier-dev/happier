@@ -198,7 +198,7 @@ Default behavior:
 - If `AUTH_GITHUB_ALLOWED_ORGS` is empty → `oauth_user_token` (no org checks happen)
 - If `AUTH_GITHUB_ALLOWED_ORGS` is set → defaults to `github_app`
 
-This means: if you set `AUTH_GITHUB_ALLOWED_ORGS` but you do **not** configure GitHub App mode, users will be treated as **ineligible**. The App's id, private key and installation ids apply after a restart: until then everybody is refused, the Home owner too, and afterwards each person is checked again at their next request.
+This means: if you set `AUTH_GITHUB_ALLOWED_ORGS` but you do **not** configure GitHub App mode, users will be treated as **ineligible**. The App's id, private key and installation ids apply after a restart: until then everybody is refused, the Home owner too, and afterwards everybody it refused is checked again at their next request. People already confirmed are asked again at the next regular re-check; with `AUTH_OFFBOARDING_ENABLED=false` there is none, so a change to the App does not ask them again.
 
 ## GitHub App mode (recommended for org enforcement)
 
