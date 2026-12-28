@@ -528,8 +528,8 @@ function UnavailableLinkSources(props: Readonly<{
     );
 }
 
-function LinkReadFailure({ notice, onRefresh }: Readonly<{
-    notice: TriageSessionLinkedEntriesNoticeV1; onRefresh: () => void;
+function LinkReadFailure({ notice, onRefresh, requestId = readPluginErrorRequestIdV1(notice.error) }: Readonly<{
+    notice: TriageSessionLinkedEntriesNoticeV1; onRefresh: () => void; requestId?: string;
 }>): React.ReactElement {
     const text = usePluginTranslation();
     const error = notice.error;
@@ -538,15 +538,17 @@ function LinkReadFailure({ notice, onRefresh }: Readonly<{
     const connectionRecovery = readTriageSourceFailureRecoveryV1({ code });
     const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
     if (reason !== undefined && code !== undefined) return <SessionLinkFailureLine
-        title={reason} code={code} requestId={readPluginErrorRequestIdV1(error)}
+        title={reason} code={code} requestId={requestId}
         presentation={presentation} connectionRecovery={connectionRecovery} />;
-    return <ActionFailureDetails code={code} message={error?.message} details={error?.details}
-        requestId={readPluginErrorRequestIdV1(error)} inline={{
-            fallback: text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read'),
-            diagnostics: error?.diagnostics,
-            action: error?.retryable === false ? undefined
-                : <TriageFailureLineAction label={text('plugins.triage.surface.refresh', 'Refresh')} onPress={onRefresh} />,
-        }} />;
+    return <Stack gap="xsmall">
+        <ActionFailureDetails code={code} message={error?.message} details={error?.details}
+            requestId={requestId} inline={{
+                fallback: text('plugins.triage.sessionLinks.unavailable', 'Linked entries could not be read'),
+                diagnostics: error?.diagnostics,
+            }} />
+        {error?.retryable === false ? null
+            : <TriageFailureLineAction label={text('plugins.triage.surface.refresh', 'Refresh')} onPress={onRefresh} />}
+    </Stack>;
 }
 
 /**
@@ -590,7 +592,7 @@ export function LinkEntryPicker(props: Readonly<{ sessionId: string; label: stri
     const [query, setQuery] = React.useState('');
     const [linking, setLinking] = React.useState<string | null>(null);
     const [failure, setFailure] = React.useState<PluginActionExecution | null>(null);
-    const { candidates, status, sourceHealth, refresh } = useTriageSessionLinkCandidates(props.sessionId, query);
+    const { candidates, status, sourceHealth, refresh, listFailure } = useTriageSessionLinkCandidates(props.sessionId, query);
     // Healthy rows and search stay; a source that could not be read is named with why, never folded into "no match".
     const unavailable = React.useMemo(() => projectTriageUnavailableLinkSources(sourceHealth), [sourceHealth]);
     const link = React.useCallback((candidate: TriageSessionLinkedEntryCandidateV1) => {
@@ -654,6 +656,9 @@ export function LinkEntryPicker(props: Readonly<{ sessionId: string; label: stri
             )}
             empty={status === 'loading' ? (
                 <LoadingState rows={3} title={text('plugins.triage.sessionLinks.loading', `Reading linked ${TRIAGE_DISPLAY_NAME}`)} />
+            ) : listFailure !== undefined ? (
+                <LinkReadFailure notice={{ sources: [], error: listFailure.error }} requestId={listFailure.error.requestId}
+                    onRefresh={() => { void listFailure.refresh(); }} />
             ) : (
                 <EmptyState
                     layout="line"

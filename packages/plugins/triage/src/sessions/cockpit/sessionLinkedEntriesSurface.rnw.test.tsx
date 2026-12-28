@@ -1653,7 +1653,7 @@ describe('the mounted Session cockpit', () => {
 
     describe('the link picker over a partial relation read', () => {
         /** One PR is in the retained window; `readableKinds` are the kinds the one healthy source could read for links. */
-        async function mountPartialPicker(readableKinds: readonly string[], linkResult: unknown = null): Promise<PluginUiTestkit> {
+        async function mountPartialPicker(readableKinds: readonly string[], linkResult: unknown = null, coldListFailure?: () => boolean): Promise<PluginUiTestkit> {
             const scope = createTriageEphemeralSharedScopeFixture();
             const link = linkRow();
             const observation = testkitObservation({ entryRef: link.entryRef, outcome: {
@@ -1673,25 +1673,43 @@ describe('the mounted Session cockpit', () => {
                     })),
                 },
             };
-            const relation = async () => ({ kind: 'partial', links: [], lanes: [
+            const relation = async () => ({ kind: coldListFailure === undefined ? 'partial' : 'complete', links: [], lanes: [
                 { source: link.entryRef.source, sourceInstanceId: observation.sourceInstanceId, displayLabel: 'Example forge',
                     kindIds: [...readableKinds], health: { kind: 'complete' } },
-                { source: { pluginId: 'acme.ledger', localId: 'acme-ledger' }, sourceInstanceId: '22222222-2222-4222-8222-222222222222',
-                    displayLabel: 'acme/ledger', kindIds: ['issue'],
-                    health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksSourceNotAdmitted' } } },
+                ...(coldListFailure === undefined ? [{ source: { pluginId: 'acme.ledger', localId: 'acme-ledger' },
+                    sourceInstanceId: '22222222-2222-4222-8222-222222222222', displayLabel: 'acme/ledger', kindIds: ['issue'],
+                    health: { kind: 'failed', failure: { class: 'unsupportedContract', code: 'sessionLinksSourceNotAdmitted' } } }] : []),
             ] });
             // The picker is the Popover's content: mounted on its own, the pane's linked rows and header are not around it.
             const picker = defineUiSurface(() => <LinkEntryPicker sessionId={SESSION_ID} label="Link a PR or issue" onLinked={() => undefined} />);
             const harness = createDataHarness({ snapshot: { rows: [], hasMore: false, status: 'ready' } });
             return await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, linkResult, true, null,
                 { scope, readStatus: async () => { throw new Error('No status read is expected here.'); } }, true,
-                async () => listResult, relation, undefined, false, true, picker);
+                async () => {
+                    if (coldListFailure?.()) throw new PluginError({ code: 'unavailable', retryable: true, message: 'Source unavailable',
+                        details: { requestId: 'candidate-read-1' } });
+                    return listResult;
+                }, relation, undefined, false, true, picker);
         }
 
         /** The open picker asks the list window for entries; let that read and the relation read settle. */
         const settlePicker = async (): Promise<void> => {
             for (let turn = 0; turn < 3; turn += 1) await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); });
         };
+
+        it('recovers a failed first candidate read in the open picker', async () => {
+            let fail = true;
+            const fixture = await mountPartialPicker([linkRow().entryRef.kindId], null, () => fail);
+            await settlePicker();
+            const linkReads = actionCalls.filter(call => call.action === 'sessions/read-source-links-v1').length;
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+            await expect(fixture.getByText('unavailable candidate-read-1')).resolves.toBeDefined();
+            fail = false;
+            await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Refresh' })); });
+            await settlePicker();
+            await expect(fixture.getByText('Key settings modals by route')).resolves.toBeDefined();
+            expect(actionCalls.filter(call => call.action === 'sessions/read-source-links-v1')).toHaveLength(linkReads);
+        });
 
         it('shows a typed link refusal in Details and settles without replaying the mutation', async () => {
             const fixture = await mountPartialPicker([linkRow().entryRef.kindId], new PluginError({
