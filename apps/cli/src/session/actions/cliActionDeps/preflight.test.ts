@@ -19,9 +19,10 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '../createCliActionDeps';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import axios from 'axios';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 const { callSessionRpc } = vi.hoisted(() => ({ callSessionRpc: vi.fn() }));
 // Session RPC is the process/network boundary; preserve its neighboring helpers.
@@ -103,6 +104,50 @@ describe('signed exact Execution Run preflight', () => {
       externalActionTarget: options.externalActionTarget,
     }, deleteFromHome: async beforeDelete => await beforeDelete?.() ?? { ok: true, result: { success: true } } });
     expect(result).toMatchObject({ ok: false, errorCode: 'session_directory_unavailable' });
+  });
+
+  it('prepares the managed directory for a guest’s exact retained encrypted Session', async () => {
+    const { params, options } = await fixture('session.delete');
+    const sessionId = 'c123456789012345678901234';
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...options.externalActionExecutionAuthorization,
+      binding: { ...options.externalActionExecutionAuthorization.binding, custodianAccountId: 'owner', accountEncryptionMode: 'e2ee' } });
+    const credentials = params.credentials!;
+    const accountCurrentness = createAccountEncryptionCurrentnessRequestFixture({ ...credentials,
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(11) } });
+    const homeRead = vi.mocked(axios.get).getMockImplementation();
+    if (!homeRead) throw new Error('Fixture Home adapter is unavailable');
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, ...await accountCurrentness() };
+      if (path === `/v2/sessions/${sessionId}`) {
+        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'e2ee' }) } };
+      }
+      return homeRead(url, config);
+    });
+    const requester = await admitRequesterAccountActionContext({ authorization: root, credentials, isCurrent: async () => true,
+      serverId: 'session-home', serverIdentityId: 'session-home', serverHttpBaseUrl: 'https://session-home.test' });
+    if (!requester) throw new Error('Guest sign-in should admit the request without Account keys');
+    onTestFinished(() => requester.dispose());
+    const context: RpcActionExecutorContext = { surface: 'rpc', authority: 'present_user', serverId: 'session-home',
+      externalActionExecutionAuthorization: requester.authorization, externalActionTarget: options.externalActionTarget,
+      // The daemon supplies its retained Session custody, which carries a Session key only.
+      openRequesterSessionHere: async id => id === sessionId ? {
+        material: { mode: 'e2ee', dataEncryptionKey: new Uint8Array(32).fill(44) }, stoppedByPerson: true,
+        directoryKind: 'managed' as const,
+        readProjectWorkspace: async () => { throw new Error('Deletion should not read a Project'); },
+      } : undefined,
+    };
+    const deleteFromHome = vi.fn(async () => ({ ok: true as const, result: { success: true } }));
+    const deps = createCliActionDeps({ ...params, machineActionDirectTargetTransport: { machineId: 'machine',
+      invoke: async () => { throw new Error('Delete must use the native Session transport'); },
+      sessionDelete: async ({ input, sessionMetadata }) => ({ ok: false, errorCode: 'session_directory_unavailable',
+        error: 'session_directory_unavailable', details: { sessionId: input.sessionId, sessionMetadata } }),
+    } });
+    await expect(deps.sessionDelete!({ input: { sessionId }, context, deleteFromHome })).resolves.toMatchObject({
+      ok: false, errorCode: 'session_directory_unavailable', details: { sessionId,
+        sessionMetadata: { sessionDirectoryV1: { v: 1, kind: 'managed' } } },
+    });
+    expect(deleteFromHome).not.toHaveBeenCalled();
   });
 
   it('deletes detached history through the original session delete Action on its exact Machine', async () => {

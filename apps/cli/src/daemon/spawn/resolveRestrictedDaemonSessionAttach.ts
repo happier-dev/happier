@@ -117,6 +117,7 @@ export async function openKeptScopedSession(kept: StoppedScopedSession,
 export type OwnSessionHere = Readonly<{
   material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
   stoppedByPerson: boolean;
+  directoryKind?: 'path' | 'managed';
   readProjectWorkspace: () => Promise<Readonly<{
     resolution: SessionProjectKeyResolutionV1<StartProjectV1['rows']['workspaceRefs'][number]>;
     rows: StartProjectV1['rows'];
@@ -124,7 +125,7 @@ export type OwnSessionHere = Readonly<{
 }>;
 
 /**
- * The key of another encrypted Session that runs here for the same person, for a message their Agent sends to it.
+ * Open the key and retained placement for an encrypted Session that runs here for this requester.
  * It opens as that Session's own start here opens it. Undefined for everybody else's Session, and for one that isn't here.
  * The person's Stop stands in what doesn't open here, so the Machine's own mark says it.
  */
@@ -142,7 +143,8 @@ export async function openOwnSessionHere(input: Readonly<{
     || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
   const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
   if (opened?.material.mode !== 'e2ee') return undefined;
-  return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined, readProjectWorkspace: async () => {
+  return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined,
+    directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
     const { directory, directoryKind } = kept.respawn;
     const project = runsFor.startValues?.project === true
       ? (await (await import('./readScopedSessionStartProject')).readScopedSessionStartProject(home, sessionId, runsFor, signal)).project

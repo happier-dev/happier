@@ -61,11 +61,11 @@ describe('Session control catalog initialization', () => {
     ['a Workflow', { caller: { kind: 'workflowRun' } }, false],
     ['a plugin', { caller: { kind: 'plugin' }, surface: 'plugin' }, false],
     ['the Voice agent', { surface: 'voice' }, false],
-  ] as const)('lets only a person bring their sign-in for a Review or a Run on their own account to a Machine with full access (%s)', (_who, change, allowed) => {
+  ] as const)('lets only a person sign in for Reviews, Runs or deleting their Session on a Machine with full access (%s)', (_who, change, allowed) => {
     if (!catalog) throw new Error('The Action catalog did not initialize');
     const { bringsPersonSignInToFullMachineV1 } = catalog;
     const request = { ...asked, ...change };
-    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'review' }],
+    for (const [actionId, input] of [['session.delete', { sessionId: 's' }], ['execution.run.start', { sessionId: 's', intent: 'review' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'a/b': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }],
@@ -76,7 +76,7 @@ describe('Session control catalog initialization', () => {
     // No other Action about a Session, whoever asks.
     for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }], ['review.start', { sessionId: 's' }],
       ['execution.run.action', { sessionId: 's', runId: 'r', actionId: 'review.new_round' }], ['session.fork', { sessionId: 's' }],
-      ['execution.run.ensure', { sessionId: 's', runId: 'r' }]] as const) {
+      ['execution.run.ensure', { sessionId: 's', runId: 'r' }], ['session.delete', { machineId: 'm', runId: 'r' }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(false);
     }
   });

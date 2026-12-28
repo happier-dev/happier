@@ -29,7 +29,7 @@ afterEach(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-it('deletes only the owning Account detached history through Session delete and keeps the provider conversation', async () => {
+it('lets the guest delete only their own detached history and keeps the provider conversation', async () => {
   directory = await mkdtemp(join(tmpdir(), 'happier-detached-history-delete-'));
   vi.stubEnv('HAPPIER_HOME_DIR', directory);
   reloadConfiguration();
@@ -42,7 +42,7 @@ it('deletes only the owning Account detached history through Session delete and 
     runClass: 'bounded', ioMode: 'request_response', status: 'cancelled', startedAtMs: 1, finishedAtMs: 2,
     resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'codex' }),
       providerSessionId: providerConversation },
-    requesterWorkAttributionV1: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' },
+    requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
   };
   await retainExecutionRunState(run);
   await writeExecutionRunMarker({ pid: process.pid, happySessionId: null, runId: run.runId, callId: run.callId,
@@ -58,14 +58,15 @@ it('deletes only the owning Account detached history through Session delete and 
   });
   const requester = (accountId: string): RpcHandlerContext => ({ signal: new AbortController().signal,
     machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId: 'machine',
-      installationId: 'installation', role: 'manage', encryptionMode: 'plain' } });
+      installationId: 'installation', role: accountId === 'owner' ? 'manage' : 'use', encryptionMode: 'e2ee' } });
   const remove = (runId: string, accountId: string) => rpc.invokeLocal('session.delete', { machineId: 'machine', runId },
     { rpcContext: requester(accountId) });
   expect(await remove(run.runId, 'other-account')).toMatchObject({ ok: false, errorCode: 'session_absent' });
+  expect(await remove(run.runId, 'owner')).toMatchObject({ ok: false, errorCode: 'session_absent' });
   expect(await readRetainedExecutionRunRecord(run.runId)).not.toBeNull();
-  expect(await remove('attached-history', 'owner')).toMatchObject({ ok: false, errorCode: 'session_absent' });
+  expect(await remove('attached-history', 'guest')).toMatchObject({ ok: false, errorCode: 'session_absent' });
   expect(await readRetainedExecutionRunRecord('attached-history')).not.toBeNull();
-  expect(await remove(run.runId, 'owner')).toEqual({ success: true });
+  expect(await remove(run.runId, 'guest')).toEqual({ success: true });
   expect(await readRetainedExecutionRunRecord(run.runId)).toBeNull();
   expect((await listExecutionRunMarkers()).some(marker => marker.runId === run.runId)).toBe(false);
   expect(await manager!.getForRequest(run.runId, null, run.requesterWorkAttributionV1)).toBeNull();

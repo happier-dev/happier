@@ -12,7 +12,7 @@ import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/s
 import { isPermissionModeGrantedV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
@@ -66,23 +66,31 @@ export function createCliSessionLifecycleActionDeps(
       // An admitted immutable id cannot become another Session's tag after deletion.
       const authorization = context.externalActionExecutionAuthorization;
       const sessionId = input.sessionId.trim();
+      const direct = params.machineActionDirectTargetTransport;
+      const admittedMachineId = direct && authorization?.binding.machineId === direct.machineId
+        && authorization.binding.actionId === SESSION_DELETE_ACTION_ID_V1 ? direct.machineId : null;
       const expectedSessionAddress = context.expectedSessionAddress ?? (authorization && isFullSessionId(sessionId)
         ? { serverId: authorization.binding.serverIdentityId, sessionId } : undefined);
+      if (admittedMachineId && direct?.sessionDelete && (!expectedSessionAddress || expectedSessionAddress.sessionId === sessionId)) {
+        // A guest's scoped start already gives this installation the key and directory kind of its exact Session.
+        const kept = await (context as RpcActionExecutorContext).openRequesterSessionHere?.(sessionId, context.signal);
+        if (kept) {
+          kept.material.dataEncryptionKey.fill(0);
+          return direct.sessionDelete({ input: { ...input, sessionId }, context, deleteFromHome,
+            sessionMetadata: kept.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : undefined });
+        }
+      }
       const transport = await resolveTransportForSession(input.sessionId, context.signal,
         { context, actionId: 'session.delete' }, expectedSessionAddress);
       // Home remains the authority for absent Sessions; no native authority is fabricated.
       if (!transport.ok) return transport.code === 'session_not_found'
         ? deleteFromHome() : { ok: false, errorCode: transport.code, error: transport.code };
-      const direct = params.machineActionDirectTargetTransport;
       const metadata = readTransportSessionOwnerMetadata(transport);
       // The receiving Machine already has the signed root for this exact Session.
       // A content view without placement must not bypass its native owner.
-      const admittedMachineId = direct && authorization && authorization.binding.machineId === direct.machineId
-        && authorization.binding.actionId === SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1[0]
-        && expectedSessionAddress?.sessionId === transport.sessionId
-        ? direct.machineId : null;
       const machineId = normalizeStringValue(transport.rawSession.machineId)
-        ?? normalizeStringValue(metadata?.machineId) ?? admittedMachineId;
+        ?? normalizeStringValue(metadata?.machineId)
+        ?? (expectedSessionAddress?.sessionId === transport.sessionId ? admittedMachineId : null);
       if (!machineId) return deleteFromHome(undefined, metadata);
       if (direct?.machineId === machineId) {
         if (!direct.sessionDelete) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };

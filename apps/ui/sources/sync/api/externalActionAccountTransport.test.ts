@@ -1107,11 +1107,12 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';
         let runsWithoutSignIn = true;
+        let accessClass: 'full' | 'restricted' = 'restricted';
         // Like the Home, name the access class and the start only to a request that asks for them.
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, { init }) => {
             const asks = new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
             return { body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
-                ...createPlainMachineRowFixture({ id, accountId: 'custodian' }), ...(asks ? { accessClass: 'full' as const } : {}),
+                ...createPlainMachineRowFixture({ id, accountId: 'custodian' }), ...(asks ? { accessClass } : {}),
                 installationId: 'installation-1', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).publicKey),
                 access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
                     ...(asks && runsWithoutSignIn ? { sessionStart: 'scoped' as const } : {}) },
@@ -1152,6 +1153,7 @@ describe('captured Account Action response decoding', () => {
         const decide = [APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: 'approval-1', decision: 'approve' }] as const;
         // Reading their own kept Runs needs no sign-in on that Machine.
         const listRuns = ['execution.run.list', { sessionId }] as const;
+        const deleteSession = ['session.delete', { sessionId }] as const;
         for (const [actionId] of [...aboutSession, onMachine, decide, listRuns]) {
             homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { status: 403, body: { error: 'credential_scope_denied' } });
         }
@@ -1176,6 +1178,10 @@ describe('captured Account Action response decoding', () => {
             ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
         });
         expect(asked()).toEqual([]);
+        accessClass = 'full';
+        answerFeatures(true);
+        // Full access lets the guest ask the Home to authorize cleanup on this installation.
+        expect(await run(deleteSession)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
         // A detached Review and detached Run still go through to Home for the Machine.
         expect(await run(detachedReview)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
         expect(await run(detachedRun)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
@@ -1187,6 +1193,7 @@ describe('captured Account Action response decoding', () => {
         runsWithoutSignIn = false;
         await run(aboutSession[2]);
         expect(asked()).toEqual([
+            '/v1/actions/session.delete/execution-authorization',
             bindExternalActionExecutionAuthorizationHttpPathV1(REVIEW_START_ACTION_ID_V1),
             bindExternalActionExecutionAuthorizationHttpPathV1(EXECUTION_RUN_START_ACTION_ID_V1),
             `/v1/actions/${onMachine[0]}/execution-authorization`,

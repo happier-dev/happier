@@ -1,5 +1,6 @@
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
+import { SESSION_DELETE_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
@@ -2319,7 +2320,7 @@ export function isActionAboutSessionV1(request: Readonly<{
 
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
- * The Home must report full access. The person may start a Review or their own Run, or continue their kept Run.
+ * The Home must report full access. The person may delete their Session, start a Review or their own Run, or continue their kept Run.
  */
 export function bringsPersonSignInToFullMachineV1(request: Readonly<{
   actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
@@ -2329,11 +2330,12 @@ export function bringsPersonSignInToFullMachineV1(request: Readonly<{
   return request.accessClass === 'full'
     && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
     && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
-    && isBackgroundRunRequestV1(request.actionId)
-    && (readReviewRunRequestV1(request.actionId, request.input) !== null
-      || startsSessionRunOnPersonsAccountV1(request.actionId, request.input)
-      || (isKeptRunContinuationActionIdV1(request.actionId)
-        && request.input !== null && typeof request.input === 'object' && 'resume' in request.input && request.input.resume === true));
+    && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
+      || (isBackgroundRunRequestV1(request.actionId)
+        && (readReviewRunRequestV1(request.actionId, request.input) !== null
+          || startsSessionRunOnPersonsAccountV1(request.actionId, request.input)
+          || (isKeptRunContinuationActionIdV1(request.actionId)
+            && request.input !== null && typeof request.input === 'object' && 'resume' in request.input && request.input.resume === true))));
 }
 
 export function getActionContextualDefaults(
