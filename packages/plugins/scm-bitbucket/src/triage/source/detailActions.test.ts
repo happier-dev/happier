@@ -24,6 +24,7 @@ import {
   BitbucketActivityResultV1Schema,
   BitbucketBuildsResultV1Schema,
   BitbucketCommentsResultV1Schema,
+  BitbucketDiffInputV1Schema,
   BitbucketDiffResultV1Schema,
   BitbucketOverviewResultV1Schema,
 } from './detailContracts.js';
@@ -761,12 +762,20 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     pullRequest.destination.commit.hash = destination;
     pullRequest.source.commit.hash = tip;
     const topic = `${headOid}..${baseOid}`;
+    const currentTopic = `${tip}..${destination}`;
     let prepared = false;
     const { context, requests } = harness(url => {
       if (url === PULL_REQUEST_URL) return { body: prepared ? pullRequest : admittedPullRequest };
       if (url.includes(`/merge-base/${baseOid}..${destination}`)) return { body: { hash: baseOid } };
       if (url.includes(`/merge-base/${headOid}..${tip}`)) return { body: { hash: headOid } };
       if (url.includes(`/merge-base/${topic}`)) return { body: { hash: beforeOid } };
+      if (url.includes(`/merge-base/${currentTopic}`)) return { body: { hash: destination } };
+      if (url.includes(`/diffstat/${currentTopic}`)) {
+        return envelope([{ new: { path: 'current.ts' }, status: 'added', lines_added: 1, lines_removed: 0 }]);
+      }
+      if (url.includes(`/diff/${currentTopic}`)) {
+        return { bodyBytes: 'diff --git a/current.ts b/current.ts\n--- /dev/null\n+++ b/current.ts\n@@ -0,0 +1 @@\n+current\n' };
+      }
       if (url.includes(`/diffstat/${topic}`)) {
         return envelope([{ new: { path: 'example.ts' }, old: { path: 'example.ts' }, status: 'modified', lines_added: 1, lines_removed: 1 }]);
       }
@@ -796,6 +805,12 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
       kind: 'changedFiles',
       rows: [{ path: 'example.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+admitted') } }],
       comparison: { baseOid, headOid, beforeOid, inventory: 'complete', totalFileCount: 1, freshness: 'current' },
+    });
+    const liveInput = BitbucketDiffInputV1Schema.parse(comparison.locator.sourceAction.input);
+    expect(await readBitbucketDiff({ ...liveInput, comparison: true }, context)).toMatchObject({
+      kind: 'changedFiles',
+      rows: [{ path: 'current.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+current') } }],
+      comparison: { baseOid: destination, headOid: tip, beforeOid: destination, inventory: 'complete' },
     });
     expect(requests.some(request => request.url.includes(`/diff/${topic}?topic=true`))).toBe(true);
     expect(requests.filter(request => request.url.includes('/pullrequests/42/diff'))).toHaveLength(0);

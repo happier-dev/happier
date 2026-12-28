@@ -85,6 +85,10 @@ When the file index spans pages, that projection reports the displayed and
 captured file counts. Patch bodies remain readable by the retained comparison
 identity.
 
+In unreleased 0.3, **All changes** opens the current comparison for the same
+admitted pull request. Replaying a Workflow request for that round opens its
+retained comparison by identity.
+
 In unreleased 0.3, **Review new commits** resolves its stored path scope across
 all retained index pages before admitting the round. Missing page coverage or
 an incomplete Git path enumeration makes the baseline unavailable. Missing

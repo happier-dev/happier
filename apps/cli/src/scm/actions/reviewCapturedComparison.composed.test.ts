@@ -48,6 +48,13 @@ import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '@/scm/
 import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints/refs';
 import { retainRepositoryCheckpointTurnEvidence } from '@/scm/checkpoints/sessionEvidence';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { encodeAzureSourceConfiguration } from '../../../../../packages/plugins/scm-azure-devops/src/triage/configuration.js';
+import { AZURE_DEVOPS_CONNECTED_ACCOUNT_ID, AZURE_DEVOPS_TRIAGE_PURPOSE } from '../../../../../packages/plugins/scm-azure-devops/src/triage/descriptor.js';
+import { listAzureDevOpsIterationChanges } from '../../../../../packages/plugins/scm-azure-devops/src/triage/detailActions.js';
+import { buildAzureCollisionScope } from '../../../../../packages/plugins/scm-azure-devops/src/triage/identity.js';
+import { getAzureDevOpsSourceEntryAction } from '../../../../../packages/plugins/scm-azure-devops/src/triage/actions.js';
+import { normalizeAzureDevOpsBaseUrl } from '../../../../../packages/plugins/scm-azure-devops/src/triage/origin.js';
 import { getGithubTriageEntry } from '../../../../../packages/plugins/scm-github/src/triage/operations.js';
 import * as githubModule from '../../../../../packages/plugins/scm-github/src/activate.js';
 import { encodeGithubTriageConfiguration } from '../../../../../packages/plugins/scm-github/src/triage/configuration.js';
@@ -728,6 +735,136 @@ describe('Review captured comparison transport', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   }));
+
+  it('opens the current Azure files for a new round and retains them on workflow replay', async () =>
+    runWithScmAccountScope('azure-review-round', async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'azure-round-' });
+      const cwd = fixture.rootPath;
+      const sessionId = 'azure-review-session';
+      const target = { kind: 'machine', machineId: 'azure-review-machine' } as const;
+      const records = createInMemoryReviewRecordPortV1();
+      const captures = new Set<string>();
+      try {
+        const commit = async (path: string) => {
+          await writeFile(join(cwd, path), path);
+          runScmExecutable(cwd, 'git', ['add', '--', path]);
+          runScmExecutable(cwd, 'git', ['commit', '-m', path]);
+          return runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']).trim();
+        };
+        const beforeOid = fixture.headCommit;
+        const paths = ['first.txt', 'second.txt', 'third.txt'];
+        const heads: string[] = [];
+        for (const path of paths) heads.push(await commit(path));
+        let current = 0;
+        const baseUrl = 'https://dev.azure.com/example';
+        const origin = normalizeAzureDevOpsBaseUrl(baseUrl);
+        if (!origin.ok) throw new Error('Expected Azure origin');
+        const repositoryId = 'f4b7c1a2-3d4e-4f50-9a6b-7c8d9e0f1a2b';
+        const projectId = '5feb1c2d-3e4f-4a5b-8c9d-0e1f2a3b4c5d';
+        const pluginId = 'happier.scm.forge.azure-devops';
+        const account = { service: { pluginId, localId: AZURE_DEVOPS_CONNECTED_ACCOUNT_ID }, accountId: 'azure-account' };
+        const initialInstance = createTriageSourceV1Fixture().configuredInstance;
+        const instance = { ...initialInstance, instance: { ...initialInstance.instance, source: { pluginId, localId: 'azure-devops-forge' } },
+          binding: { purpose: AZURE_DEVOPS_TRIAGE_PURPOSE, account }, localInstanceKey: baseUrl,
+          configuration: encodeAzureSourceConfiguration(origin.origin) };
+        const connection = { account, displayName: 'Example', state: 'connected' as const,
+          connectedAccountOrigins: ['https://dev.azure.com'], connectedAccountBases: [baseUrl] };
+        const services = {
+          connectedAccounts: {
+            async listAccounts() { return { status: 'complete' as const, accounts: [connection] }; },
+            async getBinding(purpose: string) {
+              return { purpose, service: account.service, account, target: { kind: 'account' as const, displayName: 'Example' } };
+            },
+            async materializeListedAccount() { return { kind: 'httpHeaders' as const, headers: { authorization: 'Basic fixture' } }; },
+          },
+          http: {
+            async request({ url }: { url: string }) {
+              const route = new URL(url).pathname;
+              const iteration = /\/iterations\/(\d+)\/changes$/u.exec(route);
+              const body = route.endsWith('/connectionData') ? { authenticatedUser: { id: projectId, providerDisplayName: 'Viewer' }, deploymentType: 'hosted', instanceId: repositoryId }
+                : route.endsWith('/pullrequests/17') ? {
+                  pullRequestId: 17, repository: { id: repositoryId, name: 'checkout', project: { id: projectId, name: 'Project' } },
+                  title: 'Update checkout', status: 'active', createdBy: { id: projectId, displayName: 'Viewer' }, creationDate: '2026-08-01T10:00:00Z',
+                  sourceRefName: 'refs/heads/feature', targetRefName: 'refs/heads/main',
+                  lastMergeTargetCommit: { commitId: beforeOid }, lastMergeSourceCommit: { commitId: heads[current] },
+                } : route.endsWith('/iterations') ? { value: heads.slice(0, current + 1).map((headOid, index) => ({
+                  id: index + 1, sourceRefCommit: { commitId: headOid }, commonRefCommit: { commitId: beforeOid },
+                })) } : iteration ? {
+                  changeEntries: paths.slice(0, Number(iteration[1])).map(path => ({ changeType: 'add', item: { path: '/' + path } })),
+                  nextSkip: 0, nextTop: 0,
+                } : undefined;
+              if (!body) throw new Error('Unexpected Azure route ' + route);
+              return { status: 200, finalUrl: url, headers: { 'content-type': 'application/json' },
+                body: new TextEncoder().encode(JSON.stringify(body)) };
+            },
+          },
+        } as unknown as PluginInvocationContext['services'];
+        const signal = new AbortController().signal;
+        const context = { services, signal, plugin: { id: pluginId, version: '0.0.0' },
+          caller: { kind: 'plugin', pluginId: 'happier.triage' }, surface: 'background' } as const;
+        const collisionScope = buildAzureCollisionScope({ origin: origin.origin, repositoryId });
+        if (!collisionScope) throw new Error('Expected Azure collision scope');
+        const entry = await getAzureDevOpsSourceEntryAction({
+          v: 1, instance, localRef: { kindId: 'pull-request', collisionScope, entryId: '17' },
+          lastKnownLocator: { v: 1, routingToken: 'example/Project/checkout' },
+        }, context as unknown as Parameters<typeof getAzureDevOpsSourceEntryAction>[1]);
+        if (entry.kind !== 'present' || entry.comparisonSource?.kind !== 'pullRequest') throw new Error('Expected the Azure comparison source: ' + JSON.stringify(entry));
+        const source = entry.comparisonSource;
+        const readPullRequestComparisonPage = createPullRequestComparisonPageReader((_action, input) =>
+          listAzureDevOpsIterationChanges(input, context as unknown as PluginInvocationContext));
+        const captureComparison: Parameters<typeof prepareReviewRoundV1>[1]['captureComparison'] = async input => {
+          if (input.comparisonId) {
+            const retained = await readCapturedScmComparison({ ...input, comparisonId: input.comparisonId });
+            if (!retained) throw new Error('Expected retained comparison');
+            return retained.comparison;
+          }
+          if (!input.source) throw new Error('Expected comparison source');
+          const { comparison } = await captureScmComparison({ ...input, source: input.source, readPullRequestComparisonPage });
+          captures.add(comparison.id);
+          return comparison;
+        };
+        const reviewInput = ReviewStartInputSchema.parse({ sessionId, cwd, source,
+          instructions: 'Review the pull request.', reviewers: [reviewer] });
+        const initial = await captureComparison({ cwd, source, sessionId });
+        expect(initial).toMatchObject({ endpoints: { after: heads[0] }, inventory: { files: [{ path: paths[0] }] } });
+        const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+        const first = await records.start({ reviewId: 'azure-review', title: 'Azure Review', sourceKind: 'direct',
+          subjectKind: 'pull_request', reviewerIds, startedAt: 1, reviewedHead: heads[0],
+          comparisonCapture: { target, input: { cwd, source, sessionId, comparisonId: initial.id } } });
+        await records.settle({ ...first.reviewRound, runs: [], outcome: 'completed', finishedAt: 2,
+          reviewerOutcomes: reviewerIds.map(key => ({ key, outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } })) });
+        const executor = createActionExecutor({ reviewRecords: () => records, resolveApiTokenGrantSessionMachineId: async () => target.machineId,
+          scmActionExecute: async request => ScmComparisonCaptureActionOutputSchema.parse(await executeScmActionOperation({
+            actionId: request.actionId, workingDirectory: cwd, input: request.input,
+            authorizeSession: async id => id === sessionId, readPullRequestComparisonPage,
+          })),
+        });
+        const request = { reviewInput, reviewRound: first.reviewRound, previousRoundContext: { scope: 'all_changes' },
+          comparisonCapture: { cwd, source, sessionId, comparisonId: initial.id } };
+        const actionContext = { surface: 'ui', authority: 'present_user', externalActionTarget: target,
+          actionCaller: { kind: 'workflowRun', runId: 'azure-second-round', authorization: reviewWorkflowAuthorization } } as const;
+        current = 1;
+        const second = await executor.execute('review.prepare_round', request, actionContext);
+        expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { comparison: {
+          endpoints: { after: heads[1] }, inventory: { files: [{ path: paths[0] }, { path: paths[1] }] },
+        } } });
+        if (!second.ok) throw new Error(second.error);
+        const prepared = ReviewPreparedRoundV1Schema.parse(second.result);
+        captures.add(prepared.comparisonId!);
+        current = 2;
+        expect(await executor.execute('review.prepare_round', request, actionContext)).toMatchObject({ ok: true, result: {
+          reviewRound: prepared.reviewRound, comparisonId: prepared.comparisonId,
+          comparison: { endpoints: { after: heads[1] }, inventory: { files: [{ path: paths[0] }, { path: paths[1] }] } },
+        } });
+        expect((await records.read(first.reviewRound.reviewId))?.rounds.map(round => round.reviewedHead)).toEqual(heads.slice(0, 2));
+        expect(await captureComparison({ cwd, source, sessionId })).toMatchObject({ endpoints: { after: heads[0] } });
+      } finally {
+        const review = await records.read('azure-review');
+        for (const round of review?.rounds ?? []) if (round.comparisonId) captures.add(round.comparisonId);
+        for (const comparisonId of captures) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }));
 
   it('admits the selected real turn checkpoints without later worktree changes', async () => runWithScmAccountScope('review-capture-turn-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-selected-turn-' });

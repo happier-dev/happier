@@ -196,6 +196,7 @@ export const AzureIterationChangesInputV1Schema = defineProtocolUnion([
   defineProtocolObject({
     ...azureEntryShape,
     comparison: defineProtocolUnion([
+      defineProtocolLiteral(true),
       defineProtocolLiteral('head'),
       defineProtocolObject({ baseOid: CommitOidSchema, headOid: CommitOidSchema }, { policy: 'closed' }),
     ]),
