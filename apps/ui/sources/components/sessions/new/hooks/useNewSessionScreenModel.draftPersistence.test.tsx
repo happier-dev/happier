@@ -1467,6 +1467,47 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
+    it('reopens the explicitly cleared computer without clearing the default from a fresh draft', async () => {
+        useRealDraftRepository.value = true;
+        useRealDraftAutoPersist.value = true;
+        settingsState.useEnhancedSessionWizard = true;
+        const scope = activeServerAccountScopeState.value;
+        if (!scope) throw new Error('Expected the signed-in Account');
+        const adapter = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = '9b5772fc-90dc-4797-a719-a9ebbbbc4c55';
+        const opened = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const wizard = opened.getCurrent();
+        if (wizard.variant !== 'wizard') throw new Error('Expected New Session');
+        const defaultMachine = wizard.wizardProps.machine.selectedMachine?.id;
+        expect(defaultMachine).toBeTruthy();
+        await act(async () => {
+            wizard.wizardProps.footer.promptStore.setPrompt('Review the deployment');
+            wizard.wizardProps.machine.setSelectedMachineId(null);
+        });
+        await act(async () => { persistDraftNowRef.current?.(); });
+        await waitForModelAssertion(() => {
+            expect(adapter.readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                placementExplicit: true,
+                executionTarget: null,
+            });
+        });
+        await opened.unmount();
+
+        const reopened = await renderNewSessionScreenModel(() => {}, { draftId });
+        await settleNewSessionScreenModel();
+        const restored = reopened.getCurrent();
+        if (restored.variant !== 'wizard') throw new Error('Expected the reopened New Session');
+        expect(restored.wizardProps.machine.selectedMachine).toBeNull();
+        await reopened.unmount();
+
+        const fresh = await renderNewSessionScreenModel(() => {}, { draftId: '4e98663a-c5e9-4aea-9f2d-c0bb3e4c037f' });
+        await settleNewSessionScreenModel();
+        const untouched = fresh.getCurrent();
+        if (untouched.variant !== 'wizard') throw new Error('Expected a fresh New Session');
+        expect(untouched.wizardProps.machine.selectedMachine?.id).toBe(defaultMachine);
+    });
+
     it('autosaves a schedule-only Composer edit and restores Create when the draft reopens', async () => {
         useRealDraftRepository.value = true;
         useRealDraftAutoPersist.value = true;

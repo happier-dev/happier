@@ -1460,7 +1460,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requestedManagedMachineSelection: tempSessionData?.managedMachineSelection,
         persistedProjectFilesSource: readSessionPlacementProjectFilesV1(hydratedTempAuthoringDraft?.sessionPlacement).projectFilesSource
             ?? readSessionPlacementProjectFilesV1(hydratedPersistedAuthoringDraft?.sessionPlacement).projectFilesSource,
-        persistedExecutionTarget: hydratedTempAuthoringDraft?.executionTarget ?? hydratedPersistedAuthoringDraft?.executionTarget ?? undefined,
+        persistedExecutionTarget: hydratedTempAuthoringDraft?.executionTarget
+            ?? hydratedPersistedAuthoringDraft?.executionTarget
+            ?? (persistedTargetMatches && persistedDraft?.placementExplicit === true ? null : undefined),
         executionTargetRequestKey: hydratedTempAuthoringDraft?.executionTarget !== undefined || tempSessionData?.managedMachineSelection
             ? (typeof dataId === 'string' ? dataId : null)
             : null,
