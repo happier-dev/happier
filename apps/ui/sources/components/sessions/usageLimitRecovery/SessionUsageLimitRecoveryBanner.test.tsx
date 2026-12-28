@@ -48,7 +48,7 @@ describe('overload recovery countdown', () => {
                 recoveryDecision: 'manual_intervention' },
         });
         const presentation = buildSessionUsageLimitRecoveryPresentation({
-            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed',
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState: null,
             settings: { v: 1, mode: 'auto_wait' }, translate: translateUsageLimitRecoveryPresentationKey,
         });
         if (!presentation) throw new Error('Expected the usage limit card');

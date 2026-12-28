@@ -70,6 +70,7 @@ describe('runtime usage attribution producer → host → ingest', () => {
         const encode = new TextEncoder();
         const unavailable = createUnavailablePluginServices();
         const http: typeof unavailable.http = {
+            ...unavailable.http,
             async request(request) {
                 const url = new URL(request.url);
                 let body: unknown;

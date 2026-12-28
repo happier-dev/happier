@@ -38,7 +38,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { PLUGIN_MANIFEST as databaseWorkbench } from '../../../../../packages/plugins/database-workbench/src/manifest.js';
 import { PLUGIN_MANIFEST as machineServices } from '../../../../../packages/plugins/machine-services/src/manifest.js';
 import { httpRequestActions } from '../../../../../packages/plugins/machine-services/src/httpRequest.js';
@@ -310,7 +310,7 @@ describe('workflow contributed Action leaves', () => {
     const headers = [{ name: 'Authorization', secret: { ref, resourceRevision: 1 } }];
     const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
     const fromRun = (name: string) => ({ kind: 'input' as const, name });
-    const template = (input: WorkflowActionFieldBindingV1[], render: (tokens: string[]) => string): WorkflowActionFieldBindingV1 => {
+    const template = (input: WorkflowActionValueReferenceV1[], render: (tokens: string[]) => string): WorkflowActionFieldBindingV1 => {
       const references = input.map((_, index) => {
         const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
         const label = `value ${index + 1}`;

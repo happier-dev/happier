@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { presentCollectionFilterValues, readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol';
 
 import 'fake-indexeddb/auto';
@@ -104,8 +105,8 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
                 kind: 'qualified' as const, accountId: profile.ref.accountId, status: profile.status, profile,
             })) }],
         };
-        const meter = (meterId: string, utilizationPct: number | null, status: 'ok' | 'unavailable' = 'ok') => ({
-            meterId, label: meterId, utilizationPct, status, used: null, limit: null, resetsAt: null, unit: 'unknown' as const,
+        const meter = (meterId: string, utilizationPct: number | null, status: 'ok' | 'unavailable' = 'ok'): ConnectedServiceQuotaMeterV1 => ({
+            meterId, label: meterId, utilizationPct, status, used: null, limit: null, resetsAt: null, unit: 'unknown', details: {},
         });
         let observedAt = Date.now();
         let meters = [meter('daily', 25)];

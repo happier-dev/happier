@@ -17,7 +17,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happie
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema, McpServerCatalogV1Schema,
-    listMcpServerCatalogSavedSecretRefsV1, type McpServerCatalogRowReadResponseV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+    StoredMcpServerCatalogContentV1Schema, listMcpServerCatalogSavedSecretRefsV1, type McpServerCatalogRowReadResponseV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -149,7 +149,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 if (input.expectedRevision === 'absent') expect(input.sourceSettingsVersion).toBe(version);
                 const revision = input.expectedRevision === 'absent' ? 0 : input.expectedRevision + 1;
                 if (!input.content) throw new Error('Expected MCP catalog content');
-                mcpRow = { status: 'present', content: input.content, revision };
+                mcpRow = { status: 'present', content: StoredMcpServerCatalogContentV1Schema.parse(input.content), revision };
                 return { status: 200, data: { status: 'updated', revision, cursor: revision + 1 } };
             }
             if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
