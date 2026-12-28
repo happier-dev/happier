@@ -304,7 +304,7 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
         scrollTo: () => {},
         useAnimatedRef,
         useAnimatedProps: <T,>(factory: () => T): T => factory(),
-        useAnimatedReaction: (prepare: () => unknown, react: (value: unknown, previous: unknown) => void) => {
+        useAnimatedReaction: <T,>(prepare: () => T, react: (value: T, previous: T | null | undefined) => void) => {
             if (!options.reactiveReactions) {
                 try {
                     react(prepare(), undefined);
@@ -316,13 +316,13 @@ export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions 
             const latest = React.useRef({ prepare, react });
             latest.current = { prepare, react };
             React.useEffect(() => {
-                let previous: unknown = null;
+                let previous: T | null = null;
                 let subscribed = new Set<ReanimatedSharedValue<unknown>>();
                 const listenerId = nextReactionListenerId++;
                 const run = () => {
                     const reads = new Set<ReanimatedSharedValue<unknown>>();
                     readRecorder = reads;
-                    let next: unknown;
+                    let next: T;
                     try { next = latest.current.prepare(); } finally { readRecorder = null; }
                     // Follow exactly what this run read; a value still read keeps its listener so a publish in flight is not revisited.
                     for (const value of subscribed) if (!reads.has(value)) value.removeListener(listenerId);

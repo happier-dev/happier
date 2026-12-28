@@ -196,7 +196,7 @@ async function settle() {
 
 function panel(
   invoke: ReturnType<typeof collector>['invoke'],
-  detail: ReturnType<typeof setUpDetail>,
+  detail: React.ComponentProps<typeof DeploymentTelemetryPanel>['detail'],
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
     'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>> & { announcedOfflineMachineId?: string },
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,

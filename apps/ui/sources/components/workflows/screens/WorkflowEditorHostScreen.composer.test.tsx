@@ -31,6 +31,8 @@ import {
     serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowResolvedInputsV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { removeWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -1361,8 +1363,10 @@ describe('editor workflow composer', () => {
                 await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).not.toBe('Known good control'));
                 const draft = body().props.draftStore.get();
                 await act(async () => body().props.onChange({ ...draft, blocks: [{ ...draft.blocks[0]!, id: 'revised' }] }));
-                await act(async () => body().props.onSave());
-                await waitForHomeGovernance(() => expect(body().props.saveStatus.kind).toBe('saved'));
+                const save = body().props.onSave;
+                if (!save) throw new Error('Expected the repository Workflow save control');
+                await act(async () => { await save(); });
+                await waitForHomeGovernance(() => expect(body().props.saveStatus?.kind).toBe('saved'));
                 const persisted = await readFile(join(rootPath, controlPath), 'utf8');
                 expect(persisted).toContain('id: revised');
                 expect(persisted).not.toMatch(/^(title|description):/m);
@@ -1929,7 +1933,7 @@ describe('editor workflow composer', () => {
         try {
             await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowBlockListEditor).length).toBeGreaterThan(0));
             const body = () => screen.findByType(WorkflowEditorBody);
-            const current = body().props.draftStore.get();
+            const current: WorkflowEditorDraft = body().props.draftStore.get();
             await act(async () => {
                 body().props.onChange({ ...current, blocks: current.blocks.map(block =>
                     block.kind === 'if' && block.id === 'check' && block.when.kind === 'compare'
@@ -2353,10 +2357,11 @@ describe('editor workflow composer', () => {
         const seed = { seededFromRunId: sourceRunId, sourceAttemptId: 'original-review' };
         const pin = { occurrencePath: { blockId: 'prepare', scope: [] }, output: 'Pinned input' };
         const historicalSeed = { seededFromRunId: earlierRunId, sourceAttemptId: `test-review-${earlierRunId}` };
+        const historicalInputs: WorkflowResolvedInputsV1 = cleared ? { notify: true } : { branch: 'maintenance' };
         const historicalExecutionSeed = {
             kind: 'test_step', fromOccurrencePath: occurrencePath,
             source: { ...historicalSeed, definition, frozenChildren: {},
-                inputs: cleared ? { notify: true } : { branch: 'maintenance' }, facts: [] },
+                inputs: historicalInputs, facts: [] },
             mockOutputs: [pin],
         } satisfies WorkflowRunExecutionSeedV1;
         const debugRunSeedId = storeWorkflowDebugRunSeed({
@@ -2524,7 +2529,7 @@ describe('editor workflow composer', () => {
                     expect(screen.findByTestId('workflow-editor-step-io-test-step')?.props.disabled).toBe(true);
                     expect(startRequests()).toHaveLength(0);
                     rejectEarlierHistory = false;
-                    await act(async () => retry());
+                    await act(async () => { await retry(); });
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${earlierRunId}`));
                 }
             }

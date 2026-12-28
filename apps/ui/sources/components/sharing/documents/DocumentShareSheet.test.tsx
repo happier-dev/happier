@@ -2554,7 +2554,7 @@ describe('DocumentShareSheet', () => {
         host.previewAssociationRows = Array.from({ length: previewCount }, (_, index) => {
             const id = index === 0 ? previewId : `preview-${index}`;
             const artifact = storedArtifact(id);
-            if (previewCount > 1) host.workflowPublications.set(id, { ...artifact, updatedAt: index + 1,
+            if (previewCount > 1) host.workflowPublications.set(id, { ...artifact, access: 'owner', updatedAt: index + 1,
                 ...projectArtifactStoredKind(deriveArtifactStoredKindV1(host.document.header)) });
             const row = encodePluginCollectionLogicalValueV1({ contract, value: { id, repo: repo.ref },
                 isValidLogicalValue: value => value.id === id, encryptionMode: 'plain', writePolicy: null,

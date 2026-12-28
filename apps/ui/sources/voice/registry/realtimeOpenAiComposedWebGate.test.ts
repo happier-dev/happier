@@ -2531,7 +2531,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
       machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0, actionId: 'session.message.send', execute,
     });
-    const metadata = { path: '/tmp/checks', machineId: OPENAI_CREDENTIAL_MACHINE_ID, summary: { text: title, updatedAt: 1 } };
+    const metadata = { path: '/tmp/checks', host: 'happier.test', machineId: OPENAI_CREDENTIAL_MACHINE_ID, summary: { text: title, updatedAt: 1 } };
     sessionHttp.replaceSession(recipientId, createPlainSessionCurrentProjectionRecordFixture({
       id: recipientId, active: true, activeAt: Date.now(), metadata,
     }));

@@ -98,7 +98,7 @@ it.each(['saved', 'new'] as const)('keeps Starts actions and zoom reachable on a
     function Editor() {
         const back = usePageBackControl('workflow-back', () => {});
         return <NavigationBackChromeProvider control={back}>
-            <WorkflowEditorBody draftStore={draftStore} view="flow" onChangeView={() => {}}
+            <WorkflowEditorBody draftStore={draftStore} view="flow" machineName="Desktop" onChangeView={() => {}}
                 onChange={() => {}} selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
                 currentWorkflowRef={source === 'new' ? null : 'workflow-id'} onSave={() => {}} onRunNow={() => {}}
                 triggersSentence={<WorkflowTriggerSection testIDPrefix="workflow-editor" presentation="sentence"

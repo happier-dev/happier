@@ -2096,7 +2096,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
     it('shows the same localized charge title in the consent row and beside Start', async () => {
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
-        reviewProfileIds.deepsec = 'happier.review.deepsec/review';
+        reviewProfileIds = { ...reviewProfileIds, deepsec: 'happier.review.deepsec/review' };
         reviewCostConsent = {
             optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges',
             text: { title: { key: 'bundledPlugins.reviewDeepsec.text.acceptCharges', fallback: 'Accept DeepSec charges' } },

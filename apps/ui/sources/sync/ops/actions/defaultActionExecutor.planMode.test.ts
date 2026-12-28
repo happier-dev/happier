@@ -4133,7 +4133,7 @@ describe('default Action executor mode and catalog contracts', () => {
     const sessionId = 'revoked-machine-session';
     const machineId = 'revoked-machine';
     const revokedAt = Date.now();
-    const metadata = { machineId, path: '/repo', host: 'tester.local', sessionDirectoryV1: { v: 1, kind: 'managed' } };
+    const metadata = { machineId, path: '/repo', host: 'tester.local', sessionDirectoryV1: { v: 1, kind: 'managed' } as const };
     installSession(sessionId, { machineId }, serverId, 1,
       { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), archivedAt: revokedAt });
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'alice',

@@ -899,19 +899,21 @@ describe('mounted managed configurator', () => {
     let hold: ReturnType<typeof createDeferred<void>> | null = null;
     const empty = { network: [], duration: [], image: [], location: [], size: [] };
     let plan = 'hobby';
+    const unexpectedHostCall = (): never => { throw new Error('Unexpected host boundary in Vercel options'); };
     const vercel = testDuration ? await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: {
-      connectedAccounts: { async materialize(_purpose, request) {
+      connectedAccounts: { getBinding: unexpectedHostCall, requestSelection: unexpectedHostCall, listAccounts: unexpectedHostCall,
+        materializeListedAccount: unexpectedHostCall, watch: unexpectedHostCall, async materialize(_purpose, request) {
         return request.kind === 'environment'
           ? { kind: 'environment', env: { VERCEL_TEAM_ID: 'team_duration', VERCEL_PROJECT_ID: 'prj_duration' } }
           : { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } };
       } },
-      http: { async request({ url }) {
+      http: createPluginHttpFixture({ async request({ url }) {
         const path = new URL(url).pathname;
         const body = path === '/v9/projects/prj_duration' ? { id: 'prj_duration' }
           : path === '/v2/teams/team_duration' ? { id: 'team_duration', billing: { plan } } : null;
         if (!body) throw new Error(`Unexpected Vercel endpoint: ${path}`);
         return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
-      } },
+      } }),
     } }) : null;
     if (vercel) onTestFinished(() => vercel.dispose());
     await answer('machines.provisioners.options', async (input) => {
@@ -1894,7 +1896,7 @@ describe('mounted managed configurator', () => {
             selectedMachineId: null, selectedMachine: null, selectedPath: '/tmp',
             draftScope: accountLifetime.scope, targetAccountScope: accountLifetime.scope, targetServerId: serverId,
             allowedTargetServerIds: [serverId], setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
-            selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+            selectedProfileId: null, profileMap: new Map(),
             agentType: 'codex', backendTarget: agent, spawnBackendTarget: agent, permissionMode: 'default', modelMode: 'default',
             promptStore, resumeSessionId: '', agentNewSessionOptions: null,
             machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },

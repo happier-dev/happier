@@ -39,6 +39,7 @@ import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import * as Clipboard from 'expo-clipboard';
 import { Linking } from 'react-native';
+import { act, renderHook } from '@/dev/testkit';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -105,7 +106,7 @@ it('advertises bundled plugin UI and projects the packaged Tasks aliases in Demo
     expect(readServerEnabledBit(features, 'plugins.ui.reactNativeBundles')).toBe(true);
     const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
     const tasks = Object.values(projection?.surfacePlacementsById ?? {}).find(placement =>
-        placement.binding.container === 'appPage' && placement.binding.destination.pluginId === triage.id
+        placement.binding.kind === 'destination' && placement.binding.container === 'appPage' && placement.binding.destination.pluginId === triage.id
         && placement.binding.destination.localId === 'tasks');
     expect(tasks?.routeAliases?.map(alias => alias.pathname)).toEqual(['/zen', '/zen/new', '/zen/view', '/zen/[id]']);
 });
@@ -330,7 +331,7 @@ it('applies and resets the mounted Session, Workflow, Discussion and Settings vi
     } = await import('@/sync/ops/actions/scopeActionFamily');
     const { resolveSessionListViewContextDefaults } = await import('@/components/sessions/shell/search/sessionListViewFilters');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { DEFAULT_WORKFLOW_LIST_FILTER_V1 } = await import('@happier-dev/protocol/workflows/listing/workflowListFilterV1');
+    const { useWorkflowLibraryView } = await import('@/components/workflows/library/useWorkflowLibraryView');
     const { DEFAULT_WORKFLOW_RUN_LIST_FILTER_V1 } = await import('@happier-dev/protocol/workflows/listing/workflowRunListFilterV1');
     const { DEFAULT_DISCUSSION_LIST_FILTER_V1 } = await import('@happier-dev/protocol/discussions/listing/discussionListFilterV1');
     const viewContext = { kind: 'global' } as const;
@@ -343,7 +344,7 @@ it('applies and resets the mounted Session, Workflow, Discussion and Settings vi
     onTestFinished(registerSessionListScopeActionOwner(() => ({
         filters: sessionFilters, viewContext, viewContextKey: contextKey, corpusStorage: 'active', retentionScopeKey: 'demo',
         includeInactive: false, queryEnabled: true, followingAvailable: false, sourceAvailable: false,
-        homeOptions: [], fixedHomeServerIds: [], spacesReady: true, spaceSettingsScope: scope, selectedSpaceId, coverage,
+        homeOptions: [], fixedHomeServerIds: new Set<string>(), spacesReady: true, spaceSettingsScope: scope, selectedSpaceId, coverage,
         updateFilters: next => { sessionFilters = typeof next === 'function' ? next(sessionFilters) : next; },
         resetFilters: () => { sessionFilters = defaults; },
     })));
@@ -354,17 +355,12 @@ it('applies and resets the mounted Session, Workflow, Discussion and Settings vi
     expect(sessionFilters).toEqual(defaults);
 
     const filterResult = { coverage, matchedCount: 0 };
-    let libraryQuery = '';
-    onTestFinished(registerWorkflowViewScopeActionOwner(() => ({
-        kind: 'library', lifetime, focused: true, view: 'all', filters: DEFAULT_WORKFLOW_LIST_FILTER_V1,
-        searchQuery: libraryQuery, offeredViews: ['all'], visibleKeys: [], filterResult, selectedSpaceId,
-        update: patch => { libraryQuery = patch.searchQuery ?? ''; return true; },
-        reset: () => { libraryQuery = ''; return true; },
-    })));
-    await action('workflow.library.view.set', filters);
+    const library = await renderHook(() => useWorkflowLibraryView(true, false));
+    onTestFinished(() => library.unmount());
+    await act(async () => { await action('workflow.library.view.set', filters); });
     expect(await action('workflow.library.view.get', {})).toMatchObject({ result: filters });
-    await action('workflow.library.view.reset', {});
-    expect(libraryQuery).toBe('');
+    await act(async () => { await action('workflow.library.view.reset', {}); });
+    expect(library.getCurrent().searchQuery).toBe('');
 
     let runQuery = '';
     onTestFinished(registerWorkflowViewScopeActionOwner(() => ({

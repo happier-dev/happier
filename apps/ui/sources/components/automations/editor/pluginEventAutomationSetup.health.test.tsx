@@ -16,6 +16,7 @@ import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { PluginAvailabilityActionHttpPathsV1, type PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
+import type { ActionsService, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -560,8 +561,10 @@ it.each([
     rpc.respond = request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
         ? { ok: true, inputSchema: event.setupAction.inputSchema } : undefined;
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
-    const execute = async (_actionId: string, input: unknown) => {
-        expect(machineId).toBeDefined();
+    const unexpectedActionCall = (): never => { throw new Error('Unexpected host Action call in Machine presence setup'); };
+    const execute = async (id: string, input: unknown): Promise<PluginActionResultById['machines.presence.read']> => {
+        if (id !== 'machines.presence.read') return unexpectedActionCall();
+        if (machineId === undefined) throw new Error('Expected the watched Machine for confirmed setup');
         expect(input).toEqual({ serverId: source.serverId, machineId });
         return { kind: 'present', machineId, transitions: { v: 1, revision: 7,
             offline: { revision: 7, occurredAt: 1000 }, online: null }, occurrences: [] };
@@ -573,9 +576,18 @@ it.each([
         accountLifetime: { scope: { serverId: source.serverId, accountId: 'presence-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) },
         loadCurrentProjection: async () => inputs, present: ({ form }) => presentForm(form),
-        dispatch: async ({ input }) => ({ ok: true, result: await kit.invokeAction(actionId, input, {
-            surface: 'ui', services: { actions: { execute } },
-        }) }),
+        dispatch: async ({ input }) => {
+            if (input === undefined) throw new Error('Expected the setup Action input');
+            return { ok: true, result: await kit.invokeAction(actionId, input, {
+                surface: 'ui', services: { actions: {
+                    // This host boundary handles one Action from the SDK's overloaded execute method.
+                    execute: execute as ActionsService['execute'],
+                    observe: unexpectedActionCall, executeAdmittedTargetedOperation: unexpectedActionCall,
+                    observeAdmittedTargetedOperation: unexpectedActionCall, executeWithExecutionOrigin: unexpectedActionCall,
+                    executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
+                } },
+            }) };
+        },
     });
     const form = await Promise.race([presented, setup.then(() => null)]);
     try {

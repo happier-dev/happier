@@ -67,7 +67,8 @@ describe('accepted composer handoff with a browser draft conflict', () => {
             expect(abandoned).toEqual([{ currentness, localId }]);
             expect(reopened.restoreSubmittedComposerDraft({ scope, address: ref, currentness: abandoned[0]!.currentness })).toBe(true);
             expect(reopened.getSessionComposerDraftSnapshot(scope, ref)?.composer.text.value).toBe(text);
-            return { status: 'rejected' as const, reason: { errorCode: 'session_input_machine_binding_unavailable' } };
+            return { status: 'rejected', reason: { type: 'rejected', errorCode: 'session_input_machine_binding_unavailable',
+                callerSurface: 'session_composer', destination: 'sessionAgent' } } as const;
         });
         const submission = submitComposerSnapshot({
             snapshot: {

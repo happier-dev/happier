@@ -3253,8 +3253,8 @@ describe('BrowserShell', () => {
     };
     let state = { ...initial, viewsById: { ...initial.viewsById, [view.viewId]: view } };
     const onViewAttached = vi.fn(() => undefined);
-    const browserRecording = { state: createBrowserRecordingState(),
-      recordingCapabilities: { ...availableRecordingCapabilities, supportedAdapterKinds: ['streamedBrowserSurface'] as const },
+    const browserRecording: React.ComponentProps<typeof BrowserShell>['browserRecording'] = { state: createBrowserRecordingState(),
+      recordingCapabilities: { ...availableRecordingCapabilities, supportedAdapterKinds: ['streamedBrowserSurface'] },
       enabled: true, onViewAttached };
     const shell = () => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
       onCommand={vi.fn()} browserRecording={browserRecording} testID="browser-shell" />;
@@ -3302,11 +3302,11 @@ describe('BrowserShell', () => {
         platform="web"
         state={state}
         onCommand={vi.fn()}
+        nowMs={() => 10_000}
         browserRecording={{
           state: createBrowserRecordingState(),
           recordingCapabilities: availableRecordingCapabilities,
           enabled: true,
-          nowMs: () => 10_000,
           isCaptureSourceAvailable: () => true,
           onStartRecording,
         }}
@@ -3373,11 +3373,11 @@ describe('BrowserShell', () => {
         platform="web"
         state={state}
         onCommand={vi.fn()}
+        nowMs={() => 12_300}
         browserRecording={{
           state: recordingState,
           recordingCapabilities: availableRecordingCapabilities,
           enabled: true,
-          nowMs: () => 12_300,
           onStartRecording: vi.fn(),
           onStopRecording,
           onCancelRecording,

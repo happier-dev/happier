@@ -2928,10 +2928,10 @@ describe('workflow editor body', () => {
         const harness = await loadHarness();
         const { StyleSheet } = await import('react-native');
         const drawn = (screen: Awaited<ReturnType<typeof renderBody>>, testID: string) => {
-            let node: { parent: unknown; props?: Record<string, unknown> } | null = screen.findByTestId(testID) as never;
+            let node = screen.findByTestId(testID);
             expect(node).not.toBeNull();
-            for (; node; node = node.parent as typeof node) {
-                if ((StyleSheet.flatten(node.props?.style as never) as { display?: string } | undefined)?.display === 'none') return false;
+            for (; node; node = node.parent) {
+                if ((StyleSheet.flatten(node.props.style) as { display?: string } | undefined)?.display === 'none') return false;
             }
             return true;
         };

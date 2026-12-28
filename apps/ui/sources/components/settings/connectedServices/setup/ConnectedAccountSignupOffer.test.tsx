@@ -191,10 +191,10 @@ describe('ConnectedAccountSignupOffer', () => {
       screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
     ).not.toHaveLength(0);
     await act(async () => {
-      await screen.findByTestId('connect-sheet:signup:create').props.onPress();
+      await screen.findByTestId('connect-sheet:signup:create')!.props.onPress();
     });
     await act(async () => {
-      await screen.findByTestId('connect-sheet:signup:plain').props.onPress();
+      await screen.pressByTestIdAsync('connect-sheet:signup:plain');
     });
     expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
       'https://railway.com/?referralCode=hcloud',
@@ -222,7 +222,7 @@ describe('ConnectedAccountSignupOffer', () => {
       screen.findAllHostsByTestId('connect-sheet:signup:benefit'),
     ).toHaveLength(0);
     await act(async () => {
-      await screen.findByTestId('connect-sheet:signup:create').props.onPress();
+      await screen.findByTestId('connect-sheet:signup:create')!.props.onPress();
     });
     expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
       'https://railway.com/',
