@@ -32,3 +32,13 @@ export function readGithubCheckOutcomeV1(
   if (observation.conclusion != null && NEUTRAL_CONCLUSIONS.has(observation.conclusion)) return 'neutral';
   return 'unknown';
 }
+
+/** Cancelled and stale required runs do not satisfy GitHub merge requirements. */
+export function readGithubMergeCheckOutcomeV1(
+  observation: Readonly<{ status: string; conclusion?: string | null; required?: boolean | null }>,
+): ReturnType<typeof readGithubCheckOutcomeV1> {
+  const outcome = readGithubCheckOutcomeV1(observation);
+  return outcome === 'neutral' && observation.required === true
+    && (observation.conclusion === 'cancelled' || observation.conclusion === 'stale')
+    ? 'failed' : outcome;
+}

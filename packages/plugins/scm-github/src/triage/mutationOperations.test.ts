@@ -1558,9 +1558,13 @@ describe('fresh merge requirement admission', () => {
     expect(stub.requests.filter((request) => new URL(request.url).pathname === GRAPHQL_PATH)).toHaveLength(1);
   });
 
-  it('admits an eligible native BLOCKED check and review only with their complete exact acknowledgement', async () => {
+  it.each(['FAILURE', 'CANCELLED', 'STALE'])('requires acknowledgement of a required %s check alongside the review', async (conclusion) => {
     const setup = { reads: [pullRequestBody({ mergeableState: 'blocked' }), pullRequestBody({ merged: true, state: 'closed' })],
-      mergeStatus: { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', ...withChecks([failedRequiredCheck()]) },
+      mergeStatus: { mergeStateStatus: 'BLOCKED', reviewDecision: 'REVIEW_REQUIRED', ...withChecks([
+        { ...failedRequiredCheck(), conclusion },
+        { ...failedRequiredCheck('Skipped check'), id: 'skipped-check', conclusion: 'SKIPPED' },
+        { ...failedRequiredCheck('Neutral check'), id: 'neutral-check', conclusion: 'NEUTRAL' },
+      ]) },
       branchRules: json([{ type: 'required_status_checks', ruleset_id: 42 }, {
         type: 'pull_request', ruleset_id: 42, parameters: { required_review_thread_resolution: false },
       }]) };
@@ -1575,7 +1579,7 @@ describe('fresh merge requirement admission', () => {
 
     const partial = transportFor(setup);
     expect(await mergeGithubPullRequestAction(mergeInput({ intent: 'withoutWaiting',
-      skippedRequirements: expectedRequirements.slice(0, 1) }), partial.context))
+      skippedRequirements: expectedRequirements.slice(1) }), partial.context))
       .toMatchObject({ kind: 'refused', reason: 'requirements_changed', outcome: { unmetRequirements: expectedRequirements } });
     expect(writes(partial)).toHaveLength(0);
 

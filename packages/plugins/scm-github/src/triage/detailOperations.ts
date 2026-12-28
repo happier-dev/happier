@@ -70,7 +70,7 @@ import { readGithubIssue, readGithubPullRequest, type GithubPullRequestReadV1 } 
 import { mapGithubMergeability } from './mapping/state.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { readGithubPullRequestChecks } from './checks.js';
-import { readGithubCheckOutcomeV1 } from './checkOutcome.js';
+import { readGithubCheckOutcomeV1, readGithubMergeCheckOutcomeV1 } from './checkOutcome.js';
 import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
 import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
 import { classifyGithubTransportFailure, classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
@@ -1406,7 +1406,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
     projectionTruncated ||= identifier?.truncated === true;
     const name = text(observation.name);
     if (!id || !name || identifier?.truncated) { projectionTruncated = true; continue; }
-    const state = readGithubCheckOutcomeV1(observation);
+    const state = readGithubMergeCheckOutcomeV1(observation);
     const detailsUrl = projectGithubDetailWebUrlV1(observation.detailsUrl);
     checkRows.push({ id, name, state, required: observation.required ?? null,
       ...(detailsUrl === null ? {} : { detailsUrl }),
@@ -1453,7 +1453,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   const superseded = surface?.observation?.state === 'superseded';
   const requiredCheckBlocker = surface?.observations.some((row) => {
     if (row.required !== true) return false;
-    const outcome = readGithubCheckOutcomeV1(row);
+    const outcome = readGithubMergeCheckOutcomeV1(row);
     return outcome === 'pending' || outcome === 'failed';
   }) ?? false;
   const reviewBlocker = decision === 'review-required' || decision === 'changes-requested';
