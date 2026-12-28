@@ -8,8 +8,7 @@ import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIND, AutomationTemplateEnvelopeSchema, LegacyEncryptedAutomationTemplateEnvelopeSchema, LegacyPlainAutomationTemplateEnvelopeSchema } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { type AutomationEventFilterPayloadSchemaValidationIssueV1 } from '@happier-dev/protocol/automations/event';
 
-import { computeNextDueAtForAutomation } from "./automationSchedulingService";
-import { CronExpressionParser } from 'cron-parser';
+import { computeNextDueAtForAutomation, parseAutomationCronExpression } from "./automationSchedulingService";
 
 import type {
     AutomationLegacyTemplateEnvelopeAdmission,
@@ -253,7 +252,7 @@ export function assertHostedDataViewSchedule(schedule: Readonly<{
     }
     let fields;
     try {
-        fields = CronExpressionParser.parse(schedule.scheduleExpr, { tz: 'UTC' }).fields;
+        fields = parseAutomationCronExpression(schedule.scheduleExpr, 'UTC').fields;
     } catch {
         throw new AutomationValidationError('Hosted Data View cron schedule is invalid');
     }
