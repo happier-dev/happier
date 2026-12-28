@@ -21,8 +21,12 @@ describe('Session shared browser consumer', () => {
             if (request.method === RPC_METHODS.DAEMON_WORKSPACE_FILES_LIST) return { ok: true, paths: ['src/nested/file.ts'], truncated: false };
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
                 const path = (request.payload as { path: string }).path;
-                return { success: true, truncated: false, gitIgnoreAvailable: true, entries: path === rootPath
-                    ? [{ name: 'src', type: 'directory' }] : [] };
+                const entries = path === rootPath
+                    ? [{ name: 'src', type: 'directory' }]
+                    : path === `${rootPath}/src`
+                        ? [{ name: 'nested', type: 'directory' }]
+                        : [];
+                return { success: true, truncated: false, gitIgnoreAvailable: true, entries };
             }
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
@@ -133,8 +137,12 @@ describe('Session shared browser consumer', () => {
         const { screen } = await render();
         await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
         const { RepositoryTreeToolbar } = await import('@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar');
-        if (view === 'media') await act(async () => { screen.findAllByType(RepositoryTreeToolbar)[0]!.props.media.onSelect(); });
-        const shown = view === 'media' ? 'session-media-pane' : 'repository-tree-row-src';
+        if (view === 'media') {
+            await act(async () => { screen.findAllByType(RepositoryTreeToolbar)[0]!.props.media.onSelect(); });
+        } else {
+            await screen.pressByTestIdAsync('repository-tree-row-src');
+        }
+        const shown = view === 'media' ? 'session-media-pane' : 'repository-tree-row-src_nested';
         await vi.waitFor(() => expect(screen.findByTestId(shown)).toBeTruthy());
 
         await act(async () => { await publish(false); });

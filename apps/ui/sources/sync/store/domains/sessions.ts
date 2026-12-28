@@ -890,7 +890,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         return { ...state, reviewCommentsDraftsByWorkspaceCacheKey: drafts };
     });
     const resolveWorkspaceTargetForSessionInStore = (sessionId: string) =>
-        resolveWorkspaceTargetForSessionFromState(get(), sessionId);
+        resolveWorkspaceTargetForSessionFromState(get(), sessionId, { includeOffline: true });
     const resolveSessionScmScope = (sessionId: string, serverId?: string | null): WorkspaceScopeBase | null =>
         resolveSessionScmScopeFromState(get(), sessionId, serverId);
     const ensureProjectManagerSession = (sessionId: string): void => {
