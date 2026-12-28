@@ -340,7 +340,8 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const railWidthPx = railShown ? APP_RAIL_WIDTH_PX : 0;
     const foldWidthPx = resolveFoldAlignedSidebarWidthPx({
         foldMetrics,
-        sidebarStartPx: horizontalSafeArea.left + railWidthPx,
+        horizontalSafeArea,
+        railWidthPx: showSidebar ? railWidthPx : 0,
     });
     const editorWidthWithList = windowWidth - horizontalSafeArea.left - horizontalSafeArea.right
         - railWidthPx - (foldWidthPx ?? effectiveSidebarWidthPx) - 2 * APP_SHELL_SHEET_INSET_PX;

@@ -8,6 +8,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ScaledSize } from 'react-native';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
+import type { WindowFoldMetrics } from '@/utils/platform/windowFoldMetrics';
+import { HorizontalSafeAreaProvider } from '../safeArea/HorizontalSafeArea';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSharedProjectsColumnModel } from '@/components/projects/projectsColumnModelContext';
@@ -27,6 +29,7 @@ const hoistedState = vi.hoisted(() => ({
     activeListMounts: new Set<number>(),
     retainedReaders: new Set<number>(),
     arrivalProjections: 0,
+    foldMetrics: null as WindowFoldMetrics | null,
     isDesktopHost: false,
     startDesktopWindowDragging: vi.fn(),
     getDesktopWindowChromePolicy: vi.fn(async () => ({ strategy: 'none' })),
@@ -34,6 +37,10 @@ const hoistedState = vi.hoisted(() => ({
     listenDesktopWindowState: vi.fn<(handler: (state: DesktopWindowState) => void) => Promise<() => Promise<void>>>(
         async () => async () => {},
     ),
+}));
+
+vi.mock('@/utils/platform/useWindowFoldMetrics', () => ({
+    useWindowFoldMetrics: () => hoistedState.foldMetrics,
 }));
 
 function readWindowDimensions() {
@@ -297,6 +304,7 @@ beforeEach(() => {
         navigationPresentation: 'rail' } }, true);
 });
 afterEach(async () => {
+    hoistedState.foldMetrics = null;
     hoistedState.isDesktopHost = false;
     hoistedState.startDesktopWindowDragging.mockReset();
     hoistedState.getDesktopWindowChromePolicy.mockReset();
@@ -318,6 +326,31 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('SidebarNavigator real sidebar render stability', () => {
+    it.each(['rail', 'sidebarTop', 'sidebarBottom'] as const)('ends the navigation column at the crease in %s and restores the preferred width', async (navigationPresentation) => {
+        hoistedState.mockWindowDimensions = { width: 1001, height: 800, scale: 1, fontScale: 1 };
+        storage.getState().applyLocalSettings({ navigationPresentation });
+        const screen = await renderScreen(<HorizontalSafeAreaProvider value={{ left: 84, right: 0, padded: true }}>
+            <AppPaneProvider><SidebarNavigator /></AppPaneProvider>
+        </HorizontalSafeAreaProvider>);
+        const width = () => screen.findByType(AppShellMaterialFrame).props.sidebarWidth;
+        const preferred = width();
+        await act(async () => {
+            hoistedState.foldMetrics = {
+                width: 1000, height: 800, hasFoldDivision: true, verticalBarEdge: 'leading',
+                divisions: [{ x: 500, y: 0, width: 0, height: 800 }],
+            };
+            publishWindowDimensions({ width: 1000 });
+        });
+        expect(Boolean(screen.findHostByTestId('app-rail'))).toBe(navigationPresentation === 'rail');
+        const columnStart = navigationPresentation === 'rail' ? 84 + APP_RAIL_WIDTH_PX : 0;
+        expect(columnStart + width()).toBe(500);
+        await act(async () => {
+            hoistedState.foldMetrics = null;
+            publishWindowDimensions({ width: 1001 });
+        });
+        expect(width()).toBe(preferred);
+    });
+
     it('keeps an expand control visible for persisted 0.2 collapsed settings in the new default', async () => {
         // The real 0.2 registry at e5f186288996 persists this boolean without a navigation placement.
         clearPersistenceStorage();
