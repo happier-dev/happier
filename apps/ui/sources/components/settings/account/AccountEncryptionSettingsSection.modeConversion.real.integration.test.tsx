@@ -2567,6 +2567,35 @@ it('does not turn encryption on for a person who left the page before the cloud 
     });
 });
 
+it('deletes no cloud computer for a person who left the page before the Home answered the switch', async () => {
+    await withHomeComputer(async ({ press, screen, row, mode }) => {
+        const held = Promise.withResolvers<void>();
+        let asked = false;
+        setRuntimeFetch(async (input, init) => {
+            const response = await homeFetch(input, init);
+            if (init?.method === 'POST' && new URL(String(input)).pathname === '/v1/account/encryption/migrate') {
+                asked = true;
+                await held.promise;
+            }
+            return response;
+        });
+        try {
+            const { work } = await press();
+            await vi.waitFor(() => expect(asked).toBe(true), { timeout: 15_000 });
+            await screen.unmount();
+            held.resolve();
+            // Without the stop the work never ends: it deletes the computer and waits for it to be gone.
+            await Promise.race([work, vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 30_000 })]);
+            expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
+            expect(migrations).toEqual([400]);
+            expect(await mode()).toBe('plain');
+        } finally {
+            held.resolve();
+            setRuntimeFetch(homeFetch);
+        }
+    });
+});
+
 it('turns encryption on when the Account keeps a Workflow occurrence that was skipped', async () => {
     await withCurrentAccount(async fixture => {
         const { accountId } = fixture.scope;

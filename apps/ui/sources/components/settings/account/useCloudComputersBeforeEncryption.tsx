@@ -47,6 +47,9 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
 
     /** The question of turning encryption on. Without computers or cloud runs, or when they can't be read, it is the Action's ordinary one. */
     const confirmSwitch = React.useCallback<ConfirmationPresenter>(async question => {
+        // From here on, leaving the page also stops what the yes was for, even while the Home hasn't answered yet.
+        work.current?.abort();
+        work.current = new AbortController();
         answers.current = new Map();
         cloudRunsPresets.current = [];
         const lifetime = captureActiveServerAccountScopeLifetime();
@@ -69,8 +72,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         const { scope } = lifetime;
         const agreed = answers.current;
         answers.current = new Map();
-        const leaving = new AbortController();
-        work.current?.abort();
+        const leaving = work.current ?? new AbortController();
         work.current = leaving;
         const retired = lifetime.onRetire(() => leaving.abort());
         let changed = () => {};
