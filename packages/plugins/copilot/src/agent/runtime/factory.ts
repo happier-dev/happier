@@ -44,7 +44,7 @@ function createCopilotAcpOptions(
       sessionUpdates: {
         ...COPILOT_ACP_RUNTIME_DEFINITION.sessionUpdates,
         projectTerminalEvidence: evidence => projectCopilotTerminalEvidence(evidence, prepared.connectedServiceId),
-        projectOutputDiagnostic: text => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId),
+        projectOutputDiagnostic: (text, turn) => projectCopilotOutputDiagnostic(text, prepared.connectedServiceId, turn?.hasNativeMessageId),
       },
     },
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedCopilotTranscriptSource(environment),

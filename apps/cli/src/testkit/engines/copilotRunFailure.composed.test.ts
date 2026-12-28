@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import {
@@ -70,4 +71,37 @@ describe('the reason a bounded Copilot Run failed', () => {
       }
     });
   });
+});
+
+describe('Copilot terminal provider notices', () => {
+  // Copilot 1.0.129 ACP recording copilot-refused and the exhausted 429 probe.
+  const retry = 'Info: Request failed due to a transient API error. Retrying...';
+  const authentication = 'Error: Authentication failed with provider at http://127.0.0.1:43507/v1 (HTTP 401).\n'
+    + '  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.';
+  const throttled = 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 56.98 seconds) Last error: 429 Too many requests per minute.';
+  const chunk = (text: string, messageId?: string) => ({
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+      ...(messageId === undefined ? {} : { messageId }) },
+  });
+
+  it.each([
+    { title: 'authentication refusal', chunks: [chunk(retry), chunk(retry), chunk(authentication)], kind: 'failed' },
+    { title: 'exhausted rate limit', chunks: [chunk(retry), chunk(throttled)], kind: 'failed' },
+    { title: 'recovered retry', chunks: [chunk(retry), chunk('SAYBACK.', 'native-model-answer')], kind: 'completed' },
+    { title: 'model quoting the refusal', chunks: [chunk(authentication, 'native-model-answer')], kind: 'completed' },
+    { title: 'ordinary text without a message id', chunks: [chunk('Error: a typo in the example.')], kind: 'completed' },
+  ])('reports a $title to the Workflow reader', ({ chunks, kind }) =>
+    withRecordedCopilotEngine(() => [...chunks, { stopReason: 'end_turn' }])(async engine => {
+      const run = await startRun(engine, 'Report what happened.', { workflowRunId: 'workflow-copilot-refusal' });
+      try {
+        await run.outcome();
+        const publicRun = run.readRun()!;
+        const input = publicRun.inputTurns!.last!;
+        const observation = await observeWorkflowDetachedExecutionRunInput({
+          runId: publicRun.runId, localInputId: input.inputIds[0]!, get: run.readRunResponse,
+        });
+        expect(observation).toMatchObject({ kind });
+        if (kind === 'failed') expect(observation).not.toHaveProperty('result');
+      } finally { await run.dispose(); }
+    }));
 });

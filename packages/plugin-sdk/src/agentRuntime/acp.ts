@@ -446,6 +446,8 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       providerSessionId: string | null;
       turnText?: string;
       stopReason?: string;
+      /** At least one chunk in the final segment carried a native message identifier. */
+      hasNativeMessageId?: boolean;
     }>): PluginDiagnosticData | null;
     /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
     projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;

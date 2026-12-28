@@ -121,6 +121,7 @@ export function handleAgentMessageChunk(
     ctx.emit({
       type: 'model-output',
       textDelta: text,
+      ...(typeof update.messageId === 'string' && update.messageId ? { messageId: update.messageId } : {}),
     });
     refreshMessageIdleTimeout(ctx);
     return { handled: true };

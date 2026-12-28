@@ -302,7 +302,7 @@ type ActiveTurn = {
   submissionSettled: boolean;
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
   submissionSettlement?: Promise<void>;
-  assistantSegmentText: string;
+  assistantSegment: { text: string; hasNativeMessageId?: true };
   assistantMessageId?: string;
   outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
@@ -1144,8 +1144,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return outcome.diagnostic ?? turn.outputFailureNotice.diagnostic;
     }
     return outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
-      ? outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegmentText, {
+      ? outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegment.text, {
         providerSessionId, turnText: turn.assistantTurnText,
+        ...turn.assistantSegment.hasNativeMessageId && { hasNativeMessageId: true },
         ...(outcome?.stopReason ? { stopReason: outcome.stopReason } : {}),
       }) : null;
   };
@@ -1189,7 +1190,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     logger.warn(`[${dependencies.agentId}] Continuing the turn after a transient Agent failure`, { code: failure.code });
     publish({ kind: 'turn-progress', turnId: turn.turnId, retry: { attempt: turn.failureContinuations, reason: 'server_error' } });
     // The continued answer is judged on its own output.
-    turn.assistantSegmentText = '';
+    turn.assistantSegment = { text: '' };
     return decision.prompt;
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
@@ -1425,7 +1426,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       subagent?.kind === 'childTool' ? subagent.launchToolCallId : undefined,
     );
     if (!subagentSidechainId && turn) {
-      turn.assistantSegmentText = '';
+      turn.assistantSegment = { text: '' };
     }
     if (input.success) {
       const toolName = subagent?.kind === 'launch'
@@ -1490,10 +1491,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
         if (text.trim()) turn.hasVisibleOutput = true;
-        const notice = outputFailureCodec && text && !turn.assistantSegmentText
+        const notice = outputFailureCodec && text && !turn.assistantSegment.text
           ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
         if (outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
-          turn.assistantSegmentText += text;
+          turn.assistantSegment.text += text;
+          if (message.messageId) turn.assistantSegment.hasNativeMessageId = true;
           turn.assistantTurnText += text;
         }
         // Only the native end_turn can confirm that this was a standalone failure notice.
@@ -1804,7 +1806,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ...(inheritedAuthority ? { causalPermissionAuthority: inheritedAuthority } : {}),
         ...parent, delivery: cause?.parent.delivery ?? 'newTurn',
         turnId: randomUUID(), cancelCause: null, submissionSettled: true,
-        assistantSegmentText: '', assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0, providerCheckpoint: null,
+        assistantSegment: { text: '' }, assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0, providerCheckpoint: null,
         providerCheckpointAmbiguous: false,
       };
       activeTurn = turn;
@@ -1838,7 +1840,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     signal: dependencies.signal,
     resolveRequestId: (toolCallId) => {
       if (!activeTurn) return null;
-      activeTurn.assistantSegmentText = '';
+      activeTurn.assistantSegment = { text: '' };
       return `acp:${JSON.stringify([activeTurn.turnId, toolCallId])}`;
     },
     resolveTurnId: () => activeTurn?.turnId ?? null,
@@ -3198,7 +3200,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ? {} : { followsSessionPolicy: true as const }),
         cancelCause: null,
         submissionSettled: false,
-        assistantSegmentText: '',
+        assistantSegment: { text: '' },
         assistantTurnText: '',
         settledToolCallIds: new Set(),
         failureContinuations: 0,
@@ -3690,7 +3692,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     // host's turn invariant maps it onto the Session turn that runner admitted.
     if (request.kind === 'resume' && backend.hasResumedHeldPrompt() && !activeTurn) {
       const turn: ActiveTurn = { turnId: randomUUID(), delivery: 'newTurn', cancelCause: null,
-        submissionSettled: true, assistantSegmentText: '', assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0,
+        submissionSettled: true, assistantSegment: { text: '' }, assistantTurnText: '', settledToolCallIds: new Set(), failureContinuations: 0,
         providerCheckpoint: null, providerCheckpointAmbiguous: false };
       activeTurn = turn;
       publish({ kind: 'turn-start', turnId: turn.turnId, startedBy: 'provider' });

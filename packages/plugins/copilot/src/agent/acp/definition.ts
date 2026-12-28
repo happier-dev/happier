@@ -2,7 +2,7 @@ import { STATUS_CODES } from 'node:http';
 import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
-import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions, type AgentAcpTerminalEvidence } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
@@ -25,12 +25,21 @@ export function projectCopilotTerminalEvidence(evidence: AgentAcpTerminalEvidenc
   });
 }
 
-export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?: string): PluginDiagnosticData | null {
-  const nativeText = text.trim();
+export function projectCopilotOutputDiagnostic(
+  text: string,
+  connectedServiceId?: string,
+  hasNativeMessageId?: boolean,
+): PluginDiagnosticData | null {
+  // Copilot tags model answers, including answers that quote its exact error text.
+  if (hasNativeMessageId) return null;
+  const nativeText = text.trim().replace(/^(?:Info: Request failed due to a transient API error\. Retrying\.\.\.[ \t\r\n]*)+/, '');
+  const authentication = /^Error: Authentication failed with provider at https?:\/\/[^ \t\r\n]+ \(HTTP 401\)\.\r?\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN\.$/;
+  if (authentication.test(nativeText)) {
+    return buildAgentProviderAuthDiagnostic(redactBugReportSensitiveText(nativeText).slice(0, 1_000));
+  }
   // Copilot CLI 1.0.129 appends the upstream code to its terminal error-as-answer.
   const coded = /^Error: ([45]\d{2}) [^\r\n]+ \(code: ([a-z0-9_]+)\)$/.exec(nativeText);
-  // Its retry summary drops the upstream code. Require both the native wrapper and an
-  // explicit exhausted-credit message, since temporary 429s use the same wrapper.
+  // The terminal retry summary drops the upstream code. Its cause distinguishes quota from throttling.
   const retriesExhausted = /^Error: Failed to get response from the AI model; retried \d+ times \(total retry wait time: \d+(?:\.\d+)? seconds\) Last error: 429 ([^\r\n]+)$/.exec(nativeText);
   const spentAllowance = retriesExhausted?.[1] === 'Your inference allowance is depleted.'
     || retriesExhausted?.[1].startsWith('You exceeded your current quota, please check your plan and billing details.');
@@ -42,6 +51,13 @@ export function projectCopilotOutputDiagnostic(text: string, connectedServiceId?
       limitCategory: 'usage_limit',
       quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
       ...(quotaScope === 'unknown' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
+      ...(connectedServiceId ? { connectedServiceId } : {}),
+    });
+  }
+  if (retriesExhausted) {
+    return buildAgentProviderLimitDiagnostic({
+      message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
+      limitCategory: 'rate_limit',
       ...(connectedServiceId ? { connectedServiceId } : {}),
     });
   }
@@ -96,8 +112,8 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
         || typeof description !== 'string' || typeof prompt !== 'string') return null;
       return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
     },
-    projectOutputDiagnostic(text) {
-      return projectCopilotOutputDiagnostic(text);
+    projectOutputDiagnostic(text, turn) {
+      return projectCopilotOutputDiagnostic(text, undefined, turn?.hasNativeMessageId);
     },
   },
   history: { forkCommand: {

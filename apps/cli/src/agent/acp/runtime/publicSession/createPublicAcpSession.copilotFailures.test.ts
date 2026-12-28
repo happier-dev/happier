@@ -22,7 +22,7 @@ it.each([
   { kind: 'execution', reply: QUOTA_REPLY, failed: true, quota: true },
   { kind: 'create', reply: RETRIED_429 + 'Your inference allowance is depleted.', failed: true, quota: true },
   { kind: 'create', reply: RETRIED_429 + 'You exceeded your current quota, please check your plan and billing details.', failed: true, quota: true },
-  { kind: 'create', reply: RETRIED_429 + 'Too Many Requests', failed: false },
+  { kind: 'create', reply: RETRIED_429 + 'Too Many Requests', failed: true, rateLimited: true },
   { kind: 'create', reply: 'Error: 429 Too Many Requests', failed: true },
   { kind: 'create', reply: `"${QUOTA_REPLY}"`, failed: false },
   { kind: 'create', reply: 'The server replied Error: 400 Bad Request.', failed: false },
@@ -33,6 +33,8 @@ it.each([
   await withTempDir('copilot-acp-failure-', async directory => {
     const expectedDiagnostic = 'quota' in scenario ? { code: 'provider_usage_limit', details: {
       usageLimit: { limitCategory: 'usage_limit', quotaScope: 'account' },
+    } } : 'rateLimited' in scenario ? { code: 'provider_endpoint_rate_limited', details: {
+      failureCause: { phase: 'turn', failureReason: 'rate_limit' },
     } } : { code: 'acp_turn_failed', details: {
       failureCause: { providerErrorCode: reply.startsWith('Error: 429') ? 429 : 400, phase: 'turn' },
     } };
