@@ -187,9 +187,13 @@ describe('useSessionListRowInteractions', () => {
     async function renderMutableInteractions(value: UseSessionListRowInteractionsInput) {
         const hook = await renderHook((next: UseSessionListRowInteractionsInput) => useSessionListRowInteractions(next), { initialProps: value });
         const tree = (await import('./drop-resolution/buildSessionListTreeRows')).buildSessionListTreeRows({ items: value.listItems ?? [] });
-        const rowsByHome = new Map([...tree.rowMetadataById.values()].filter(row => row.serverId).map(row => [row.serverId, row]));
-        for (const sourceRow of rowsByHome.values()) await waitForHomeGovernance(() => {
-                const source = hook.getCurrent().prepareTreeRowSource(sourceRow.rowId);
+        // A list without headings keeps its Sessions beside the tree; their Homes settle the same way.
+        const rowIdByHome = new Map([
+            ...[...tree.unrootedSessionsByRowId].map(([rowId, item]) => [item.serverId, rowId] as const),
+            ...[...tree.rowMetadataById.values()].map(row => [row.serverId, row.rowId] as const),
+        ].filter(([serverId]) => serverId));
+        for (const rowId of rowIdByHome.values()) await waitForHomeGovernance(() => {
+                const source = hook.getCurrent().prepareTreeRowSource(rowId);
                 expect(source).not.toBeNull();
                 source?.dispose();
             });
