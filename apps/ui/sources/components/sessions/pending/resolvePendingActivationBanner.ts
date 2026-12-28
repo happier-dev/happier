@@ -17,7 +17,7 @@ export type PendingActivationBannerPresentation = Readonly<{
     holdReason?: PendingMessage['pendingActivationHoldReason'];
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
-    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine';
+    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine' | 'session.pendingActivation.queued.title';
     detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail';
 }>;
 
@@ -151,6 +151,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
         return {
             // A guest's message wakes the owner's computer; they read its name only where they see it.
             kind: input.machineReachable === false ? 'waiting_offline' : !canStart && input.machineReachable ? 'waking' : 'waiting',
+            // Without a share of the computer they can't know whether it is on, so nothing here may promise a start.
+            ...(!canStart && input.machineReachable === null ? { titleKey: 'session.pendingActivation.queued.title' as const } : {}),
             row,
             primaryAction: null,
             secondaryAction: row ? 'keep_queued' : null,

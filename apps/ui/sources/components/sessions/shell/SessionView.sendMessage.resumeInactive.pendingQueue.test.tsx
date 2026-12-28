@@ -3720,6 +3720,24 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { name: 'a guest who can’t see the computer', own: false, title: 'queued', detail: 'waiting' },
+        { name: 'the owner, whose Session runs on somebody else’s computer', own: true, title: 'waiting_offline', detail: 'waiting_offline' },
+    ] as const)('never says "Starting" to $name while that computer is off', async ({ own, title, detail }) => {
+        updateSession(own ? { access: createSessionAccessFixture('owner') }
+            : { access: createSessionAccessFixture('edit'), accessLevel: 'edit', ownerAccountId: 'alice', ownerMetadataView: null });
+        await act(async () => { storage.getState().applyMachines(own ? [createMachineFixture({ id: 'm-target', storageMode: 'plain', active: false,
+            activeAt: 1, access: { custodian: { accountId: 'alice', displayName: 'Alice Martin' }, role: 'use', resourceMode: 'plain',
+                accessState: 'ready', sessionStart: 'scoped' } as never })] : [], true, { sourceServerId: runtime.serverId }); });
+        const screen = await renderSessionView();
+        try {
+            await publishDurablePendingState(durablePendingRow('queued-row', 'enqueue'),
+                { requestId: 'queued-row', requestedAt: 300, status: 'waiting' });
+            expect(queueLine(screen)).toMatchObject({ text: `session.pendingActivation.${title}.title`,
+                detail: `session.pendingActivation.${detail}.body` });
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps Resume for a person’s own stopped Session on somebody else’s computer', async () => {
         updateSession({ access: createSessionAccessFixture('owner') });
         await act(async () => { storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true,
