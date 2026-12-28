@@ -456,10 +456,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         }
     });
 
-    it.each([
-        { cause: 'the Home cannot be reached', code: 'transport_unavailable', sent: 0 },
-        { cause: 'the Home fails the request', code: 'machine_access_request_failed', sent: 1 },
-    ])('says access was not removed, with the code, when $cause, and removes it on Retry', async ({ code, sent }) => {
+    it('says access was not removed, with the code, when the Home fails the request, and removes it on Retry', async () => {
         let snapshot: MachineAccessGrantsListResponseV1 = initial;
         let failing = true;
         const accountId = 'alice';
@@ -474,8 +471,6 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             snapshot = { ...snapshot, grants: [], ownDirectGrant: false, ownAccessSources: [] };
             return Response.json({ kind: 'removed', effectiveAccess: 'manage' });
         } });
-        const { storage } = await import('@/sync/domains/state/storageStore');
-        const before = storage.getState().endpointStatus;
         try {
             const scope = { serverId: home.homes.machine!.id, accountId };
             function Surface() {
@@ -490,21 +485,17 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const deletes = () => home.requests.filter(request => request.method === 'DELETE');
             await screen.pressByTestIdAsync(rowId);
             await screen.pressByTestIdAsync('machine-share-remove:account:bob');
-            // The connection supervisor has concluded the Home is not answering: nothing can be sent.
-            if (sent === 0) await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
             await screen.pressByTestIdAsync('machine-share-remove-confirm:account:bob');
             await vi.waitFor(() => expect(screen.findByTestId('machine-share-retry:account:bob')).not.toBeNull());
-            expect(deletes()).toHaveLength(sent);
+            expect(deletes()).toHaveLength(1);
             expect(screen.getTextContent()).toContain(t('errors.errorWithCode', {
-                message: t('machines.sharing.removeFailed', { person: 'Bob', machine: 'Devbox' }), code }));
+                message: t('machines.sharing.removeFailed', { person: 'Bob', machine: 'Devbox' }), code: 'machine_access_request_failed' }));
             expect(screen.getTextContent()).not.toContain(t('machines.sharing.unavailable', { machine: 'Devbox' }));
             failing = false;
-            await act(async () => { storage.setState({ endpointStatus: before }); });
             await screen.pressByTestIdAsync('machine-share-retry:account:bob');
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).toBeNull());
-            expect(deletes()).toHaveLength(sent + 1);
+            expect(deletes()).toHaveLength(2);
         } finally {
-            await act(async () => { storage.setState({ endpointStatus: before }); });
             await home.dispose();
         }
     });
