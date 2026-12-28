@@ -362,6 +362,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         testID: `${idPrefix}${ns}-publish-to-store`, label: adapter.publishToStore.label, onSelect: adapter.publishToStore.onOpen });
     if (handoffs.length) sections.push({ kind: 'static', id: 'handoffs', options: handoffs });
 
-    return { id: shareSheetStepId(ns), ...(model.editable ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
+    return { id: shareSheetStepId(ns), // The field shows where the owner lists somebody to add, or the adapter answers it itself.
+        ...(model.editable && (model.directory.sections.length > 0 || adapter.searchPlaceholder) ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
         autoFocusFirstOption: false, disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections, helpInFooter };
 }

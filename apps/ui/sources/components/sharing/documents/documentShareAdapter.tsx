@@ -4,7 +4,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { artifactKindIsTextDocumentV1, artifactKindRequiresTextBodyV1, getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
@@ -98,9 +98,9 @@ function documentViewLabel(artifactId: string, kind: DocumentShareKind): string 
         : t('shareSheet.documents.levels.canUse');
 }
 
-/** Deployment Link guests can only read; the Environment owner decides writes. */
+/** Deployment Link guests can only read; the Environment owner decides writes. Kinds never shared by name have no level to change. */
 export function documentShareOffersOnlyView(kind: DocumentShareKind | undefined): boolean {
-    return kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
+    return kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 || !getArtifactKindPolicyV1(kind).peopleSharingAllowed;
 }
 
 /** One recipient-level vocabulary for the sheet and compact document summaries. */

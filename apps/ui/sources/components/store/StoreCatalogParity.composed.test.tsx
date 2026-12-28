@@ -3354,6 +3354,35 @@ it('offers what a Crew uses to the person it was just shared with, and shares on
     await sheet.unmount();
 });
 
+it('shares what a Crew uses only with people who still have the Crew', async () => {
+    const { fixture, scope, crewId } = await publishCrew('crew-share-removed');
+    const { DocumentShareSheet } = await import('@/components/sharing/documents/DocumentShareSheet');
+    const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+    const sheet = await renderScreen(<DocumentShareSheet artifactId={crewId} kind="crew.v1" scope={scope} />);
+    const shared = () => sheet.findAllByType(ShareSheet)[0]!.props;
+    const offer = () => shared().adapter.sections({ idPrefix: '', editable: true, onExpand: () => {}, directoryKind: null })
+        .leading?.find((section: { id: string }) => section.id === 'linked-documents');
+    const recipients = (artifactId: string) => fixture.boundary.readGrants(artifactId).map(grant => grant.principal);
+    const stays = { kind: 'account', accountId: 'bob' };
+    const removed = { kind: 'account', accountId: 'carol' };
+    await waitForHomeGovernance(() => expect(shared().model.editable).toBe(true));
+    for (const principal of [stays, removed]) await act(async () => { shared().actions.addPrincipal(principal); });
+    await waitForHomeGovernance(() => expect(recipients(crewId)).toEqual([stays, removed]));
+    await waitForHomeGovernance(() => expect(offer()?.options).toHaveLength(3));
+    await waitForHomeGovernance(() => expect(shared().model.grants).toHaveLength(2));
+    await act(async () => { shared().actions.requestRemove(removed); });
+    await act(async () => { shared().actions.confirmRemove(removed); });
+    await waitForHomeGovernance(() => expect(shared().model.grants).toHaveLength(1));
+
+    const used = () => fixture.boundary.list().filter(artifact => artifact.id !== crewId && recipients(artifact.id).length > 0);
+    await act(async () => { offer().options[0].onSelect(); });
+    // Share all: the Role, then the Session preset once it is a document of its own.
+    await waitForHomeGovernance(() => expect(used()).toHaveLength(2));
+    await waitForHomeGovernance(() => expect(offer().options.every((option: { onSelect?: unknown }) => option.onSelect === undefined)).toBe(true));
+    expect(used().map(artifact => recipients(artifact.id))).toEqual([[stays], [stays]]);
+    await sheet.unmount();
+});
+
 it('shows who is in a Crew on its Store listing and on the sheet that publishes it', async () => {
     const { scope, crewId, reference, publication } = await publishCrew('crew-listing');
     const listing = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);

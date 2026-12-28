@@ -48,6 +48,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
 import { resetScopedHomeActionExecutorsForTests } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
+import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -1210,6 +1211,73 @@ describe('DocumentShareSheet', () => {
         ]);
         expect(host.automationQueries).toHaveLength(1);
         await hook.unmount();
+    });
+
+    it('offers a profile’s linked Workflows only for new recipients who still have the profile', async () => {
+        host.document = { header: { kind: 'approval-profile.v1', name: 'Release' },
+            body: JSON.stringify({ kind: 'approval-profile.v1', profile: { name: 'Release' } }) };
+        host.grants = [];
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const hook = await renderHook(() => useDocumentShareController({ artifactId: 'profile-1', kind: 'approval-profile.v1',
+            scope: { serverId: host.serverId, accountId: 'owner' }, reviewLinked: true }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+        const stays = { kind: 'team' as const, teamId: 'studio' };
+        const removed = { kind: 'account' as const, accountId: 'ana' };
+        for (const principal of [stays, removed]) await act(async () => hook.getCurrent().actions.addPrincipal(principal));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().linked?.audience).toEqual([stays, removed]));
+        for (const [principal, left] of [[removed, [stays]], [stays, []]] as const) {
+            await act(async () => hook.getCurrent().actions.requestRemove(principal));
+            await act(async () => hook.getCurrent().actions.confirmRemove(principal));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().model.grants).toHaveLength(left.length));
+            expect(hook.getCurrent().linked?.audience).toEqual(left);
+        }
+        await hook.unmount();
+    });
+
+    it('gives a linked Workflow to nobody who was removed while it is being shared', async () => {
+        host.document = { header: { kind: 'approval-profile.v1', name: 'Release' },
+            body: JSON.stringify({ kind: 'approval-profile.v1', profile: { name: 'Release' } }) };
+        host.grants = [];
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const { WorkflowAttachedTriggerV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
+        host.attachedWorkflows = [WorkflowAttachedTriggerV1Schema.parse({
+            automationId: 'linked-release', triggerId: 'release-check', workflowDefinitionId: LINKED_WORKFLOW_ID,
+            workflowAccess: { ownerAccountId: 'owner', access: 'owner' }, relation: 'direct', enabled: true, revision: 1,
+            summary: { kind: 'action', phase: 'before', actionIds: ['deployments.deploy'] },
+            setUpBy: { accountId: 'owner', displayName: null },
+        })];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="profile-1" kind="approval-profile.v1" />);
+        const sheet = () => screen.findAllByType(ShareSheet)[0]!.props;
+        await waitForHomeGovernance(() => expect(sheet().model.editable).toBe(true));
+        const stays = { kind: 'team' as const, teamId: 'studio' };
+        const removed = { kind: 'account' as const, accountId: 'ana' };
+        for (const principal of [stays, removed]) await act(async () => sheet().actions.addPrincipal(principal));
+        const share = `document-share-linked-workflow-share:${LINKED_WORKFLOW_ID}`;
+        await waitForHomeGovernance(() => expect(sheet().model.grants).toHaveLength(2));
+        await waitForHomeGovernance(() => expect(screen.findByTestId(share)).not.toBeNull());
+
+        const linkedGrants = () => host.requests.filter(request => request.method === 'PUT' && request.body?.artifactId === LINKED_WORKFLOW_ID)
+            .map(request => request.body?.principal);
+        host.reviewedMissingAudience = [stays, removed];
+        const first = createDeferred<void>();
+        host.grantGate = first.promise;
+        await screen.pressByTestIdAsync(share);
+        await waitForHomeGovernance(() => expect(linkedGrants()).toEqual([stays]));
+        await act(async () => sheet().actions.requestRemove(removed));
+        await act(async () => sheet().actions.confirmRemove(removed));
+        await waitForHomeGovernance(() => expect(sheet().model.grants).toHaveLength(1));
+        host.reviewedMissingAudience = undefined;
+        const reads = host.requests.length;
+        host.grantGate = null;
+        await act(async () => { first.resolve(); await first.promise; });
+        // The share ends with its own fresh read of who has the Workflow.
+        await waitForHomeGovernance(() => expect(host.requests.length).toBeGreaterThan(reads));
+        await flushHookEffects();
+        expect(linkedGrants()).toEqual([stays]);
+        await screen.unmount();
     });
 
     it('offers the profile’s linked Workflows to its new recipients in the opened sheet, sharing one only when chosen', async () => {
@@ -2574,6 +2642,22 @@ describe('DocumentShareSheet', () => {
         ]);
         expect(host.signedInShare?.audience).toBe('signed_in');
         expect(screen.findHostByTestId('document-share-signed-in-link-url')?.props.value).toContain('/share/artifact/');
+    });
+
+    it.each([THEME_ARTIFACT_KIND, 'design_preview.v1'])('offers no way to add people to a %s, and keeps the Store and removal', async kind => {
+        host.document = { header: { kind, title: 'Garden' }, body: '{}' };
+        host.grants = [{ ...ana, accessLevel: 'view' }];
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} name="Garden" />);
+        await settle();
+        expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull();
+        expect(screen.findAll(node => node.props?.testID === 'document-share-search')).toEqual([]);
+        expect(screen.findByTestId('document-share-invite')).toBeNull();
+        expect(renderedTestIds(screen, 'document-share-browse:')).toEqual([]);
+        expect(renderedTestIds(screen, 'document-share-level:account:ana:')).toEqual([]);
+        await screen.pressByTestIdAsync('document-share-remove:account:ana');
+        await screen.pressByTestIdAsync('document-share-remove-confirm:account:ana');
+        await settle();
+        expect(host.grants).toEqual([]);
     });
 
     it('lists a workflow\'s grants with the document labels and the Team-run rule', async () => {

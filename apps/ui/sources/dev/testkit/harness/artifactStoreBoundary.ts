@@ -6,7 +6,7 @@ import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactKindWri
     deriveArtifactStoredKindV1, doesArtifactIndexedKindMatchV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema,
-    ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
+    ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantMutationResponseV1Schema,
     ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema,
     type ArtifactAccessGrantRowV1, type ArtifactAccessLevelV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -559,6 +559,17 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 if (changed) publish(row);
                 return Promise.resolve(json(ArtifactAccessGrantMutationResponseV1Schema.parse({ artifactId: row.id,
                     ownerAccountId: row.ownerAccountId, access: 'owner', grants: [...selected.values()], changed })));
+            }
+            if (grantsTarget && method === 'DELETE') {
+                const row = rows.get(decodeURIComponent(grantsTarget[1]!));
+                if (!row || row.ownerAccountId !== callerAccountId) return Promise.resolve(json({ error: 'artifact_access_forbidden' }, 403));
+                const input = ArtifactAccessGrantRemoveInputV1Schema.safeParse(parseBody(init));
+                if (!input.success || input.data.artifactId !== row.id) return Promise.resolve(json({ error: 'Invalid parameters' }, 400));
+                const selected = grants.get(row.id);
+                const changed = selected?.delete(principalKey(input.data.principal)) ?? false;
+                if (changed) publish(row);
+                return Promise.resolve(json(ArtifactAccessGrantMutationResponseV1Schema.parse({ artifactId: row.id,
+                    ownerAccountId: row.ownerAccountId, access: 'owner', grants: [...selected?.values() ?? []], changed })));
             }
             if (method === 'DELETE') {
                 const target = /^\/v1\/artifacts\/([^/]+)(?:\/revision\/(\d+)\/(\d+))?$/.exec(url.pathname);

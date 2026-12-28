@@ -225,7 +225,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         selectionMark="none"
         listAccessibilityLabel={adapter.title} testID={`${testID}:list`}
         inputTestID={idPrefix ? `${testID}:${adapter.namespace}-search` : `${adapter.namespace}-search`}
-        {...(peopleComposition && model.editable ? { inputPlacement: 'field' as const, inputAside: <host.Button emphasis="secondary"
+        {...(peopleComposition && rootStep.inputPlaceholder !== undefined ? { inputPlacement: 'field' as const, inputAside: <host.Button emphasis="secondary"
             label={host.text('shareSheet.invite')} testID={`${idPrefix}${adapter.namespace}-invite`} onPress={invite}
             loading={inviting} disabled={inviting} /> } : {})}
         autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}

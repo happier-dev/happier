@@ -72,6 +72,8 @@ function LinkedDocumentShareRun(
     artifactId: string;
     kind: DocumentShareKind;
     audience: readonly PrincipalRefV1[];
+    /** Asked before each person: somebody removed since Share was pressed gets nothing. */
+    stillWanted(principal: PrincipalRefV1): boolean;
     onSettled(outcome: DocumentAudienceShareResult): void;
   }>,
 ): null {
@@ -83,13 +85,15 @@ function LinkedDocumentShareRun(
   });
   const settled = React.useRef(props.onSettled);
   settled.current = props.onSettled;
+  const stillWanted = React.useRef(props.stillWanted);
+  stillWanted.current = props.stillWanted;
   const started = React.useRef(false);
   const { missingAudience, shareMissingAudience, issue, loading } = review;
   React.useEffect(() => {
     if (started.current) return;
     if (missingAudience !== undefined) {
       started.current = true;
-      void shareMissingAudience().then((result) => settled.current(result));
+      void shareMissingAudience((principal) => stillWanted.current(principal)).then((result) => settled.current(result));
     } else if (issue && !loading) {
       started.current = true;
       settled.current({ ok: false, shared: NO_AUDIENCE, error: issue });
@@ -173,6 +177,8 @@ export function useLinkedDocumentShareOffer(
     () => JSON.stringify(audience.map(sharePrincipalKey)),
     [audience],
   );
+  const latestAudience = React.useRef(audience);
+  latestAudience.current = audience;
   const ofCrew = input.kind === CREW_ARTIFACT_KIND_V1;
   const rows = linked?.rows ?? NO_DOCUMENTS;
   const workflowRefs = React.useMemo(
@@ -277,6 +283,7 @@ export function useLinkedDocumentShareOffer(
         artifactId={artifactId}
         kind={active.kind}
         audience={audience}
+        stillWanted={(principal) => latestAudience.current.some((row) => sharePrincipalKey(row) === sharePrincipalKey(principal))}
         onSettled={(outcome) => settle(active.ref, outcome)}
       />
     ) : 'presetId' in active ? (
