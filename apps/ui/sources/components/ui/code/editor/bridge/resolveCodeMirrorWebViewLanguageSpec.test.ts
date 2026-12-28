@@ -4,13 +4,13 @@ import { resolveCodeMirrorWebViewLanguageSpec } from './resolveCodeMirrorWebView
 
 describe('resolveCodeMirrorWebViewLanguageSpec', () => {
     it('maps TS/JS variants to javascript with typescript flag', () => {
-        expect(resolveCodeMirrorWebViewLanguageSpec('typescript')).toEqual({ id: 'javascript', typescript: true });
-        expect(resolveCodeMirrorWebViewLanguageSpec('ts')).toEqual({ id: 'javascript', typescript: true });
-        expect(resolveCodeMirrorWebViewLanguageSpec('tsx')).toEqual({ id: 'javascript', typescript: true });
+        expect(resolveCodeMirrorWebViewLanguageSpec('typescript')).toEqual({ id: 'javascript', typescript: true, jsx: false });
+        expect(resolveCodeMirrorWebViewLanguageSpec('ts')).toEqual({ id: 'javascript', typescript: true, jsx: false });
+        expect(resolveCodeMirrorWebViewLanguageSpec('tsx')).toEqual({ id: 'javascript', typescript: true, jsx: true });
 
-        expect(resolveCodeMirrorWebViewLanguageSpec('javascript')).toEqual({ id: 'javascript', typescript: false });
-        expect(resolveCodeMirrorWebViewLanguageSpec('js')).toEqual({ id: 'javascript', typescript: false });
-        expect(resolveCodeMirrorWebViewLanguageSpec('jsx')).toEqual({ id: 'javascript', typescript: false });
+        expect(resolveCodeMirrorWebViewLanguageSpec('javascript')).toEqual({ id: 'javascript', typescript: false, jsx: false });
+        expect(resolveCodeMirrorWebViewLanguageSpec('js')).toEqual({ id: 'javascript', typescript: false, jsx: false });
+        expect(resolveCodeMirrorWebViewLanguageSpec('jsx')).toEqual({ id: 'javascript', typescript: false, jsx: true });
     });
 
     it('maps common structured languages', () => {

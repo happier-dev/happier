@@ -19,6 +19,7 @@ import { CodeMirrorWebViewSurface } from '../surfaces/CodeMirrorWebViewSurface.n
 import type { CodeEditorHandle } from '../codeEditorTypes';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import { renderScreen } from '@/dev/testkit';
+import { getFileLanguageFromPath } from '@/utils/code/fileLanguage';
 import { useWorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
 
 const nativeBoundary = vi.hoisted(() => ({
@@ -229,6 +230,20 @@ describe('native CodeMirror WebView line endings', () => {
         expect(bridge.messages.filter(message => message.type === 'docChanged').map(message => message.payload.doc))
             .toEqual([typed]);
         expect(language.syntaxTree(bridge.getView().state).toString()).toContain('TypeAliasDeclaration');
+    });
+
+    it('parses JSX in JSX and TSX files, also after switching from a file without it', () => {
+        const bridge = bootBridge();
+        cleanup = bridge.cleanup;
+        const doc = 'const view = <Row title="one">two</Row>;';
+        const parsed = (path: string) => {
+            bridge.send('init', { doc, language: resolveCodeMirrorWebViewLanguageSpec(getFileLanguageFromPath(path)) });
+            return language.syntaxTree(bridge.getView().state).toString();
+        };
+        for (const [plain, withJsx] of [['a.js', 'a.jsx'], ['a.ts', 'a.tsx']] as const) {
+            expect(parsed(plain)).not.toContain('JSXElement');
+            expect(parsed(withJsx)).toContain('JSXElement');
+        }
     });
 
     it('conditionally replaces at the engine after typing interleaves with the caller snapshot', async () => {

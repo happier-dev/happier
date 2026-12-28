@@ -248,7 +248,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
       function sameLanguageSpec(left, right) {
         return left === right || (
           left && right && typeof left === 'object' && typeof right === 'object'
-          && left.id === right.id && left.typescript === right.typescript
+          && left.id === right.id && left.typescript === right.typescript && left.jsx === right.jsx
         );
       }
 
@@ -257,8 +257,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
 
         if (typeof lang === 'string') {
           const v = (lang || '').toLowerCase();
-          if (v === 'typescript' || v === 'ts' || v === 'tsx') return mod.javascript({ typescript: true });
-          if (v === 'javascript' || v === 'js' || v === 'jsx') return mod.javascript({ typescript: false });
+          if (v === 'typescript' || v === 'ts' || v === 'tsx') return mod.javascript({ typescript: true, jsx: v === 'tsx' });
+          if (v === 'javascript' || v === 'js' || v === 'jsx') return mod.javascript({ typescript: false, jsx: v === 'jsx' });
           if (v === 'json' || v === 'jsonc' || v === 'json5') return mod.json ? mod.json() : null;
           if (v === 'markdown' || v === 'md' || v === 'mdx') return mod.markdown ? mod.markdown() : null;
           if (v === 'python' || v === 'py') return mod.python ? mod.python() : null;
@@ -268,8 +268,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         if (typeof lang === 'object') {
           const id = String(lang.id || '').toLowerCase();
           if (id === 'javascript') {
-            const ts = lang.typescript === true;
-            return mod.javascript ? mod.javascript({ typescript: ts }) : null;
+            return mod.javascript ? mod.javascript({ typescript: lang.typescript === true, jsx: lang.jsx === true }) : null;
           }
           const fn = mod[id];
           return typeof fn === 'function' ? fn() : null;
