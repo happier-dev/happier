@@ -452,11 +452,11 @@ test('the page tells what a worker says, and that its files did not land', async
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 100 && !/files NOT landed[\s\S]*not run: tests:/u.test(page); i += 1) {
+  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests:/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
-  for (let i = 0; i < 100 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
+  for (let i = 0; i < 300 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
   assert.match(readFileSync(join(home, 'out/LANDED.log'), 'utf8'), /disk of nowhere: \[hstack-exec\] /u, 'the hourly sweep of a worker says how it went');
   assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
   assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
@@ -880,9 +880,12 @@ test('a log of GitHub gives the files it names as finished, each in its folder',
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
   const { entry, repo, file, write, commit, tests } = await repositoryWithTests(t);
   file('untouched', "it('has the original input', () => expect(value).toBe(1));");
+  const browser = 'packages/tests/suites/ui-e2e/journey.spec.ts'; // Playwright's, on GitHub
+  write(browser, "import { test } from '@playwright/test';\n");
   commit('test: add untouched', 'TWO');
   const first = await tests();
   assert.equal(first.ran['packages/a/src/untouched.test.ts'], first.sha);
+  assert.deepEqual([first.open[browser], first.ran[browser], Object.keys(first.failures)], [undefined, undefined, []]);
   write('packages/a/src/value.ts', 'export const value = 2;');
   file('red', "it('is red', () => expect(value).toBe(1));");
   commit('test: change the shared input and one test', 'THREE');

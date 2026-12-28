@@ -480,7 +480,8 @@ export async function tests({ entry, sha, tell, only }) {
   const listed = revision => new Set(lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages', 'scripts')).filter(path => SOURCE.test(path)));
   const known = listed(sha);
   const read = file => revisionOf(sha).text(file);
-  const isTest = file => TEST.test(file) || NODE_TEST.test(file);
+  // The browser journeys need Playwright and run on GitHub.
+  const isTest = file => !file.startsWith('packages/tests/suites/ui-e2e/') && (TEST.test(file) || NODE_TEST.test(file));
   entry.open ??= {};
   entry.ran ??= {};
   entry.notRun ??= [];
@@ -507,8 +508,8 @@ export async function tests({ entry, sha, tell, only }) {
     if (!changed.length) entry.notRun.push('tests: no edited test files at this commit');
     entry.sha = entry.at = sha;
   }
-  for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file)) delete list[file];
-  const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) }, sha, 'tests', read);
+  for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file) || !isTest(file)) delete list[file];
+  const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && isTest(failure.file) }, sha, 'tests', read);
   if (moved || removed.length) tell({ events: removed });
   const integrationNode = file => NODE_TEST.test(file) && isIntegrationTestFile(file);
   const waiting = Object.keys(entry.open).filter(waits);
