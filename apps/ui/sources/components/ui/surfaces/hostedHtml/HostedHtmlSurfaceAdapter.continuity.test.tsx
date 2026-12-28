@@ -6,6 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
 import * as hostedDocument from '@/components/plugins/hostedWeb/buildHostedHtmlDocument';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
@@ -415,4 +416,103 @@ it('mounts the physical caller frame synchronously without extra loading commits
     } finally {
         await screen.unmount();
     }
+});
+
+it('retains the document and its global watch while a contextual Resource follows its binding', async () => {
+    const source = artifactHtmlBundleFromBodyV1('<main>Resource preview</main>');
+    const digest = `sha256:${'a'.repeat(64)}` as const;
+    const pluginId = 'acme.preview';
+    const localIds = ['status', 'global'] as const;
+    const resources = localIds.map(localId => ({ pluginId, localId }));
+    const requestedCapabilities = { hostMethods: ['watchResource'], resources };
+    let occurrenceId = 'first';
+    const opened: Array<{ occurrenceId: string; resourceId: string }> = [];
+    const closed: string[] = [];
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'viewer-home', accountId: 'viewer-account', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: ['watchResource'],
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+        createRequestController: (publishResourceEvent, mount) => createSessionCallerHostedHtmlRequestController({
+            sessionId: 'session-a', serverId: 'viewer-home', serverIdentityId: 'viewer-home', accountId: 'viewer-account',
+            surfaceTarget: mount?.target,
+            executeHostAction: async () => ({ ok: true, result: null }),
+            isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
+            pluginTarget: {
+                machineId: 'machine-a', serverId: 'viewer-home', isCurrent: () => true,
+                get projection() {
+                    return {
+                        ...EMPTY_PLUGIN_UI_PROJECTION,
+                        installedPackagesById: {
+                            [pluginId]: { id: pluginId, displayName: 'Preview', enabled: true, occurrenceId,
+                                source: { kind: 'localPath', locator: pluginId } },
+                        },
+                        resourcesById: Object.fromEntries(localIds.map(id => [`${pluginId}/${id}`, {
+                            pluginId, id, digest, contentType: 'application/json', resourceKind: 'config',
+                            path: `${id}.json`, scope: id === 'global' ? 'global' : 'session',
+                        }])),
+                    };
+                },
+            },
+            publishResourceEvent, notify: () => {},
+            watchResource: {
+                open: async (_machine, request) => {
+                    if (!('callerPluginId' in request) || !('localId' in request.resource)) throw new Error('Expected plugin Resource');
+                    opened.push({ occurrenceId: request.expectedCallerOccurrenceId!, resourceId: request.resource.localId });
+                    return { supported: true, result: { ok: true, subscriptionId: request.subscriptionId, digest } };
+                },
+                next: async (_machine, { signal }) => new Promise(resolve => {
+                    signal?.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+                }),
+                close: async (_machine, request) => { closed.push(request.subscriptionId); },
+            },
+        }),
+    };
+    const render = (headOid: string) => <HostedHtmlSurfaceAdapter
+        sessionId="session-a" title="Resource preview" recordRevision="initial" approvalSubject="preview"
+        source={source} requestedCapabilities={requestedCapabilities}
+        target={{ kind: 'session', sessionId: 'session-a', headOid }} runtime={runtime} />;
+    const screen = await renderScreen(render('abc123'));
+    const frame = await waitForCallerFrame();
+    const document = screen.tree.findByType('BrowserViewFrame').props.document;
+    const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+    if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+    const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+    const transport = frame.webMessageBridge as Readonly<{
+        attachHostMessages: (send: (message: unknown) => void) => (() => void);
+        onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+    }>;
+    const posted: unknown[] = [];
+    const detach = transport.attachHostMessages(message => posted.push(message));
+    let sequence = 0;
+    const send = (kind: string, payload: unknown) => transport.onMessage(
+        { data: { version: 1, identity, sequence: ++sequence, kind, payload }, origin: 'null' } as MessageEvent,
+        { consumeTransientActivation: () => false },
+    );
+    const watch = async (localId: typeof localIds[number], subscriptionId: string = localId) => {
+        const response = await send('hostApi', {
+            wireVersion: 1, kind: 'subscribe', identity, requestId: `watch-${sequence}`, subscriptionId, method: 'watchResource',
+            payload: { resource: { pluginId, localId } },
+        });
+        expect(response).toMatchObject({ payload: { kind: 'result', result: { subscriptionId } } });
+    };
+    const expired = () => posted.filter(message => JSON.stringify(message).includes('expired_resource'));
+    try {
+        await send('ready', { ready: true });
+        await send('hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        await watch('status');
+        await watch('global');
+
+        await screen.update(render('abc123'));
+        expect(closed).toHaveLength(0);
+
+        await screen.update(render('def456'));
+        expect(screen.tree.findByType('BrowserViewFrame').props.document).toBe(document);
+        expect(closed).toHaveLength(1);
+        expect(expired()).toHaveLength(1);
+
+        occurrenceId = 'second';
+        await watch('status', 'reopened');
+        expect(opened.at(-1)).toEqual({ occurrenceId: 'second', resourceId: 'status' });
+        expect(expired()).toHaveLength(1);
+    } finally { detach(); }
 });
