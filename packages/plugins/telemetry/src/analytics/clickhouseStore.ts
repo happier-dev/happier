@@ -4,7 +4,7 @@ import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attri
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -458,7 +458,8 @@ export function createClickHouseAnalyticsStore(options: {
                     actor_id AS actor, utm_medium, ${referrerHostname} AS host,
                     if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
                     FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
-                const { postKeys, postWindows, goalEvents } = attribution;
+                const { postKeys, goalEvents } = attribution;
+                const postWindows = resolveReferralPostWindows(input);
                 const selected: Bindings = postWindows ? {
                     postKeys: postWindows.map(window => window.postKey),
                     postStarts: postWindows.map(window => window.since),

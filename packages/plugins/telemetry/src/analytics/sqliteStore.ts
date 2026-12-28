@@ -8,7 +8,7 @@ import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
@@ -267,7 +267,8 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                         SELECT *, rowid AS sourceOrder, ${referrerAuthority} AS authority FROM analyticsEvents
                         WHERE ${where} AND (name = '${pageview}' OR name IN (SELECT value FROM json_each(?)))
                     ))`;
-                const { postKeys, postWindows, goalEvents } = attribution;
+                const { postKeys, goalEvents } = attribution;
+                const postWindows = resolveReferralPostWindows(input);
                 const selectionParam = postWindows ?? postKeys;
                 const rows = await database.query<ReferralAttributionRow>(referralAttributionSql(source,
                     "COUNT(DISTINCT NULLIF(actor, ''))", postWindows

@@ -43,6 +43,10 @@ export function discoveredReferralPostLimit(attribution: NonNullable<ReferralQue
     return { maximumPosts: TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.maximumAttributionPosts(attribution.goalEvents) };
 }
 
+export function resolveReferralPostWindows({ attribution, since }: ReferralQuery) {
+    return attribution?.postWindows?.map(post => ({ postKey: post.postKey, since: post.since ?? since }));
+}
+
 export function projectReferralAttribution(input: ReferralQuery & { attribution: NonNullable<ReferralQuery['attribution']> },
     rows: readonly ReferralAttributionRow[]): ReturnType<typeof result.parse> {
     const channelRows: ReferralChannelRow[] = [];

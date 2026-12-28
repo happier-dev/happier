@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import { readPostSiteVisits } from '../../../social/src/posting.js';
 import { scheduledPosts } from '../../../social/src/postRecords.js';
 import { readWeeklyLearningDocument } from '../../../social/src/workflows.js';
@@ -486,6 +487,27 @@ function storeContract(open: () => Promise<StoreFixture>) {
         for (const visits of [await read([newer]), await read([older, newer]), await read([older, newer], true)]) {
             expect.soft(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1, goals: [{ event: 'subscription', count: 1 }] });
         }
+    });
+
+    it('uses the query start for a requested post without its own start', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'older', at: start, name: '$pageview', actorId: 'visitor', properties: { happier_post: 'older' } },
+            { id: 'early-newer', at: start + 1, name: '$pageview', actorId: 'visitor', properties: { happier_post: 'newer' } },
+            { id: 'goal', at: start + 3, name: 'subscription', actorId: 'visitor' },
+        ]);
+        const query = (postWindows: { postKey: string; since?: number }[]) => {
+            const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse({
+                serverId: 'home', environmentId: 'site', since: start, until: now,
+                attribution: { postWindows, goalEvents: ['subscription'] },
+            });
+            return store.queryReferralChannels({ ...parsed, partition });
+        };
+        const older = { postKey: 'older', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] };
+        const newer = { postKey: 'newer', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] };
+        expect((await query([{ postKey: 'newer', since: start + 2 }])).attribution?.posts).toEqual([newer]);
+        expect((await query([{ postKey: 'older' }, { postKey: 'newer', since: start + 2 }])).attribution?.posts)
+            .toEqual([older, newer]);
     });
 
     it('attributes equal-time goals to the last landing across sequential ingests', async () => {

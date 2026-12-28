@@ -69,7 +69,8 @@ const webVitalsInput = {
 };
 const referralAttribution = z.strictObject({
     postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
-    postWindows: z.optional(z.array(z.strictObject({ postKey: boundedText(128), since: integer })).check(z.minLength(1))),
+    /** A post without a start uses the enclosing query window. */
+    postWindows: z.optional(z.array(z.strictObject({ postKey: boundedText(128), since: z.optional(integer) })).check(z.minLength(1))),
     /** Empty reads each post's visits alone. */
     goalEvents: z.array(conversionGoalEvent),
 }).check(z.refine(({ postKeys, postWindows, goalEvents }) => {

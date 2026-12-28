@@ -290,11 +290,13 @@ function attributedPost(row: SavedPostValue, before: number): AttributedPost | n
 }
 
 type SiteAttribution = NonNullable<ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse>['attribution']>;
+type SitePostWindow = Required<NonNullable<SiteAttribution['postWindows']>[number]>;
+type SiteVisitSelection = Pick<SiteAttribution, 'postKeys'> & { postWindows?: SitePostWindow[] };
+
 type SiteVisitReader = Readonly<{
     signal: AbortSignal;
     invokedAtMs: number;
-    readSiteAnalytics(siteId: string, window: { since: number; until: number },
-        selection: Pick<SiteAttribution, 'postKeys' | 'postWindows'>): Promise<unknown>;
+    readSiteAnalytics(siteId: string, window: { since: number; until: number }, selection: SiteVisitSelection): Promise<unknown>;
 }>;
 
 function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitReader {
