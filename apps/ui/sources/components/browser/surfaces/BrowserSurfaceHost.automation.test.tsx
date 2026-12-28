@@ -64,7 +64,8 @@ vi.mock('@/components/browser/BrowserShell', async () => {
 });
 
 vi.mock('./BrowserPluginSurfacePlacements', () => ({
-    BrowserPluginSurfacePlacements: () => null,
+    BrowserPluginSurfacePlacements: (props: Readonly<{ render(panels: null, toggles: readonly []): unknown }>) =>
+        props.render(null, []),
 }));
 
 const target = {

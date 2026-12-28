@@ -28,7 +28,7 @@ import { BrowserStreamedSurfaceRuntimeHost } from '@/components/browser/streamed
 import { useBrowserDiagnosticsRuntime } from '@/components/browser/diagnostics/useBrowserDiagnosticsRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { BrowserLaunchpadOpenTargetOptions } from '@/components/browser/launchpad/BrowserLaunchpad';
-import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
@@ -205,11 +205,6 @@ function resolveUrlOrigin(value: string | null | undefined): string | null {
     }
 }
 
-const SURFACE_FEATURES = [
-    'browser.viewTargets', 'browser.diagnostics', 'browser.context', 'browser.automation', 'browser.recording',
-] as const;
-const SURFACE_FEATURES_WITH_BROWSER = ['browser', ...SURFACE_FEATURES] as const;
-
 function createPresentationSlot(props: Readonly<{
     presentationSlotId?: string;
     visible?: boolean;
@@ -369,18 +364,20 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const featureScope = browserSurfaceFeatureScope(props.pluginBrowserActionContext?.serverId
         ?? props.pluginAccountLifetime?.scope.serverId ?? borrowedAccountLifetime?.scope.serverId
         ?? props.localServicePreviewServerId);
-    const decisions = useFeatureDecisions(
-        props.browserFeatureDecision ? SURFACE_FEATURES : SURFACE_FEATURES_WITH_BROWSER,
-        featureScope,
-    );
-    const browserFeatureDecision = props.browserFeatureDecision ?? decisions.browser ?? null;
+    const browserDecision = useFeatureDecision(props.browserFeatureDecision === undefined ? 'browser' : null, featureScope);
+    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', featureScope);
+    const diagnosticsDecision = useFeatureDecision('browser.diagnostics', featureScope);
+    const contextDecision = useFeatureDecision('browser.context', featureScope);
+    const automationDecision = useFeatureDecision('browser.automation', featureScope);
+    const recordingDecision = useFeatureDecision('browser.recording', featureScope);
+    const browserFeatureDecision = props.browserFeatureDecision === undefined ? browserDecision : props.browserFeatureDecision;
     const policy = props.policy ?? {
         browserEnabled: browserFeatureDecision?.state === 'enabled',
-        viewTargetsEnabled: decisions['browser.viewTargets']?.state === 'enabled',
-        diagnosticsEnabled: decisions['browser.diagnostics']?.state === 'enabled',
-        contextEnabled: decisions['browser.context']?.state === 'enabled',
-        automationEnabled: decisions['browser.automation']?.state === 'enabled',
-        recordingEnabled: decisions['browser.recording']?.state === 'enabled',
+        viewTargetsEnabled: viewTargetsDecision?.state === 'enabled',
+        diagnosticsEnabled: diagnosticsDecision?.state === 'enabled',
+        contextEnabled: contextDecision?.state === 'enabled',
+        automationEnabled: automationDecision?.state === 'enabled',
+        recordingEnabled: recordingDecision?.state === 'enabled',
     };
     const desktopWebViewAvailability = useDesktopWebViewNativeAvailability({
         platform: props.platform,

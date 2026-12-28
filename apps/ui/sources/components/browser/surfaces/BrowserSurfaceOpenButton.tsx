@@ -1,15 +1,13 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 
 import { browserSurfaceFeatureScope, resolveBrowserSurfaceUnavailableReason } from './browserSurfaceAvailability';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-
-const LAUNCHER_FEATURES = ['browser', 'browser.viewTargets'] as const;
 
 /**
  * Opens the browser's launchpad in Details. The canonical `IconButton` (plain), so it has the
@@ -28,10 +26,12 @@ export function BrowserSurfaceOpenButton(props: Readonly<{
     interactiveTargetGapPx?: number;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const decisions = useFeatureDecisions(LAUNCHER_FEATURES, browserSurfaceFeatureScope(props.serverId));
+    const featureScope = browserSurfaceFeatureScope(props.serverId);
+    const browserDecision = useFeatureDecision('browser', featureScope);
+    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', featureScope);
     const disabledReason = resolveBrowserSurfaceUnavailableReason({
-        browserEnabled: decisions.browser?.state === 'enabled',
-        viewTargetsEnabled: decisions['browser.viewTargets']?.state === 'enabled',
+        browserEnabled: browserDecision?.state === 'enabled',
+        viewTargetsEnabled: viewTargetsDecision?.state === 'enabled',
     });
     const disabled = disabledReason !== null;
     const label = disabled ? t('browserSurface.openDisabledA11y') : t('browserSurface.openA11y');
