@@ -1532,6 +1532,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
     redirect?: 'error';
     reuseVerifiedHttps?: boolean;
     force?: boolean;
+    timeoutMs?: number;
     signal?: AbortSignal;
 }>): Promise<HomeEndpointIdentityVerification> {
     throwIfAborted(target.signal);
@@ -1567,6 +1568,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
         runtimeOrigin: target.runtimeOrigin,
         serverId,
         force: target.force,
+        timeoutMs: target.timeoutMs,
         redirect: target.redirect,
         certificateEndpoint: target.certificateEndpoint,
         signal: target.signal,

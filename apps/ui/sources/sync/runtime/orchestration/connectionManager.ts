@@ -928,6 +928,8 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
         // preparation below waits on this Home's readiness verdict.
         coldRestore?.discovery.abort();
         coldRestore?.admission.supersede();
+        // The same for a switch still asking a silent Home, also when another Home was chosen since.
+        switchAdmission?.supersede();
         if (certificateChange) {
             abortServerFetches();
             const credentials = readHomeCredentialObservation(snapshot.serverId);
@@ -1293,6 +1295,8 @@ async function restoreTransportToActiveServer(
                 unsubscribe();
                 admissionSignal.removeEventListener('abort', retire);
             });
+            // The Home was silent for the whole window: its Account read would only wait for the same answer again.
+            if (features.status === 'error' && features.reason === 'timeout') throw new ServerScopedTransportUnavailableError();
             const current = getActiveServerSnapshot();
             if (current.generation !== snapshot.generation) {
                 const observed = features.status === 'ready' ? features.features.homeConnectionDescriptor : undefined;

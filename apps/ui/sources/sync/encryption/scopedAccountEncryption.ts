@@ -18,6 +18,7 @@ import {
     getServerProfileById,
     resolveServerProfileScopeIdForIdentifier,
 } from '@/sync/domains/server/serverProfiles';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHomeAdmissionRequestRejection, type HomeAdmissionReadObservation } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -274,6 +275,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         usage: 'identity',
                         ...(seedSocketBootWitness ? { seedSocketBootWitness: true } : {}),
                         ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}),
+                        // Opening the Home waits for this read; one that drops packets never answers it.
+                        ...(onAdmission ? { timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS } : {}),
                     });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
