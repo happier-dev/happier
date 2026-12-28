@@ -723,9 +723,18 @@ describe('executeHomeAuthentication native mTLS', () => {
     it('prepares Team mTLS, stores only opaque Team custody, and opens the safe server URL', async () => {
         const onExternalAuthStarted = vi.fn();
         const onAuthenticated = vi.fn();
+        const gateway = 'https://edge.example.test:8443/happier';
+        const preparedPath = '/v1/auth/mtls/start?admissionReference=mtls-admission-1';
+        boundary.request.mockResolvedValueOnce(Response.json({
+            startUrl: preparedPath, admissionReference: 'mtls-admission-1',
+        }));
+        const gatewayTarget = {
+            ...target,
+            descriptor: { ...target.descriptor, endpoints: [{ kind: 'https' as const, url: gateway }] },
+        };
 
         await executeHomeAuthentication({
-            request,
+            request: { ...request, authority: { purpose: 'home', target: gatewayTarget }, intendedHome: gatewayTarget },
             loginWithCredentials: vi.fn(),
             returnTo: '/teams/team-1/sign-in?target=srv_home_team',
             teamAdmission: { teamId: 'team-1', invitationToken: 'invitation-secret', origin: 'home' },
@@ -733,7 +742,7 @@ describe('executeHomeAuthentication native mTLS', () => {
             onExternalAuthStarted,
         });
 
-        expect(boundary.request).toHaveBeenCalledWith('https://edge.example.test/v1/auth/mtls/start', expect.objectContaining({
+        expect(boundary.request).toHaveBeenCalledWith(`${gateway}/v1/auth/mtls/start`, expect.objectContaining({
             method: 'POST',
             body: expect.any(String),
         }), expect.any(Function));
@@ -748,13 +757,14 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(new Headers(init?.headers).has('authorization')).toBe(false);
         }
         const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(
-            credentialTarget.serverUrl, { serverId: credentialTarget.serverId },
+            gateway, { serverId: credentialTarget.serverId },
         );
         expect(pending).toEqual({
             value: {
                 provider: 'mtls',
                 proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
                 ...credentialTarget,
+                serverUrl: gateway,
                 teamContinuation: {
                     v: 1,
                     purpose: 'team_admission',
@@ -769,7 +779,7 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect(JSON.stringify(pending)).not.toContain('invitation-secret');
         expect(teamStart.proofHash).toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
         expect(String(boundary.openUrl.mock.calls[0]?.[0])).not.toContain(pending.value!.proof!);
-        expect(boundary.openUrl).toHaveBeenCalledWith('https://edge.example.test/v1/auth/mtls/start/browser?reference=opaque');
+        expect(boundary.openUrl).toHaveBeenCalledWith(`${gateway}${preparedPath}`);
         expect(onExternalAuthStarted).toHaveBeenCalledTimes(1);
         expect(onAuthenticated).not.toHaveBeenCalled();
     });

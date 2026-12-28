@@ -740,6 +740,10 @@ enrolls the Account's post-quantum keys and acknowledges them for this computer,
 as `happier auth recovery-key login` does. Both need the recovery key, and
 Sessions cannot start on this computer without them.
 
+In 0.3 development, the Team and Account preparations at
+`POST /v1/auth/mtls/start` return `startUrl` as a path and query relative to
+the selected Home base, including its port and mount path.
+
 In 0.3 development, signed-in certificate Connect and Replace also use this
 handoff. The authenticated `POST /v1/auth/mtls/start` binds the Account, link
 intent, current link, initiating proof hash, Home and allowlisted return URL.

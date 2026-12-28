@@ -1303,8 +1303,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         const browser = async (purpose: string, upn: string) => {
             const prepared = await start(purpose);
             expect(prepared.statusCode, prepared.body).toBe(200);
-            const startUrl = new URL(prepared.json().startUrl);
-            expect(`${startUrl.origin}${startUrl.pathname}`).toBe(`${gateway}/v1/auth/mtls/start`);
+            const preparedPath = prepared.json().startUrl;
+            expect(preparedPath).toMatch(/^\/v1\/auth\/mtls\/start\?/);
+            const startUrl = new URL(`.${preparedPath}`, `${gateway}/`);
             expect(startUrl.searchParams.has("proofHash")).toBe(false);
             const wrongPurpose = new URL(startUrl);
             wrongPurpose.searchParams.set("purpose", "mtls_account_enrollment");
@@ -2088,12 +2089,11 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(prepared.statusCode, prepared.body).toBe(200);
         const preparation = prepared.json() as { startUrl: string; admissionReference: string };
         expect(preparation.admissionReference.length).toBeGreaterThan(10);
-        expect(new URL(preparation.startUrl).protocol).toBe("https:");
+        expect(preparation.startUrl).toMatch(/^\/v1\/auth\/mtls\/start\?/);
         expect(preparation.startUrl).not.toContain(invitationToken);
         expect(preparation.startUrl).toContain(encodeURIComponent(preparation.admissionReference));
 
-        const preparedStartUrl = new URL(preparation.startUrl);
-        const started = await app.inject({ method: "GET", url: `${preparedStartUrl.pathname}${preparedStartUrl.search}` });
+        const started = await app.inject({ method: "GET", url: preparation.startUrl });
         expect(started.statusCode, started.body).toBe(302);
         const completeUrl = String(started.headers.location);
         expect(completeUrl).not.toContain(invitationToken);
@@ -2322,8 +2322,7 @@ describe("authRoutes (mTLS) (integration)", () => {
             where: { key: `mtls_claim_${expiring.admissionReference}` },
             data: { expiresAt: new Date(Date.now() - 1) },
         });
-        const expiringStartUrl = new URL(expiring.startUrl);
-        const expired = await app.inject({ method: "GET", url: `${expiringStartUrl.pathname}${expiringStartUrl.search}` });
+        const expired = await app.inject({ method: "GET", url: expiring.startUrl });
         expect(expired.statusCode).toBe(302);
         expect(expired.headers.location).toBe("happier://auth/return?error=invalid-code");
         expect(await db.teamMembership.findUnique({
@@ -2332,8 +2331,7 @@ describe("authRoutes (mTLS) (integration)", () => {
 
         const revokedSource = await createInvitation();
         const revokedPreparation = (await prepare(revokedSource.token)).json() as { startUrl: string; admissionReference: string };
-        const revokedStartUrl = new URL(revokedPreparation.startUrl);
-        const revokedStart = await app.inject({ method: "GET", url: `${revokedStartUrl.pathname}${revokedStartUrl.search}` });
+        const revokedStart = await app.inject({ method: "GET", url: revokedPreparation.startUrl });
         await db.teamInvitation.update({ where: { id: revokedSource.invitation.id }, data: { revokedAt: new Date() } });
         const accountCountBeforeRevokedCompletion = await db.account.count();
         const revokedHeaders = {
@@ -2476,8 +2474,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         });
         expect(prepared.statusCode, prepared.body).toBe(200);
         const preparation = prepared.json() as { startUrl: string; admissionReference: string };
-        const directStartUrl = new URL(preparation.startUrl);
-        expect(directStartUrl.origin).toBe("https://gateway.example.test:8443");
+        expect(preparation.startUrl).toMatch(/^\/v1\/auth\/mtls\/start\?/);
+        const directStartUrl = new URL(`.${preparation.startUrl}`, "https://gateway.example.test:9443/happier/");
+        expect(directStartUrl.origin).toBe("https://gateway.example.test:9443");
         expect(directStartUrl.pathname).toBe("/happier/v1/auth/mtls/start");
         // Exercise the upstream path after the gateway strips its public mount.
         const gatewayUpstreamPath = (url: URL) => `${url.pathname.slice("/happier".length)}${url.search}`;

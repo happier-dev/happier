@@ -68,6 +68,8 @@ import {
 import { readRequestHomeEnv, readRequestHomeGovernancePolicy, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
 
+const MTLS_BROWSER_START_PATH = "/v1/auth/mtls/start";
+
 const MTLS_STEP_UP_REQUEST_SCHEMA = z.discriminatedUnion("purpose", [
     z.strictObject({
         purpose: z.literal("account_encryption_first_key"),
@@ -339,7 +341,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
     };
 
     app.post(
-        "/v1/auth/mtls/start",
+        MTLS_BROWSER_START_PATH,
         {
             onRequest: captureIngressHomePolicy,
             preHandler: async (request, reply) => {
@@ -365,16 +367,14 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const requestHomeEnv = await readRequestHomeEnv(request);
             const body = request.body;
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
-            const publicBaseUrl = resolveMtlsPublicGateway(requestHomeEnv);
-            if (!publicBaseUrl || ("teamId" in body && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv }))) {
+            if (!resolveMtlsPublicGateway(requestHomeEnv) || ("teamId" in body && !await isTeamMembershipAdmissionEnabled({ env: requestHomeEnv }))) {
                 return reply.code(403).send({ error: "not-eligible" });
             }
             if (!isAllowedReturnTo({ returnTo: body.returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
-            const startUrl = buildPublicHomeUrl(publicBaseUrl, "/v1/auth/mtls/start");
-            startUrl.searchParams.set("returnTo", body.returnTo);
-            if (body.purpose) startUrl.searchParams.set("purpose", body.purpose);
+            const startQuery = new URLSearchParams({ returnTo: body.returnTo });
+            if (body.purpose) startQuery.set("purpose", body.purpose);
             if (!("teamId" in body)) {
                 const prepared = await inTx(async tx => {
                     const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
@@ -393,8 +393,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         ? reply.code(409).send({ error: "identity-changed" })
                         : reply.code(403).send({ error: "not-eligible" });
                 }
-                startUrl.searchParams.set("handoffReference", prepared.reference);
-                return reply.send({ startUrl: startUrl.toString() });
+                startQuery.set("handoffReference", prepared.reference);
+                return reply.send({ startUrl: `${MTLS_BROWSER_START_PATH}?${startQuery}` });
             }
             const prepared = await inTx(async (tx) => {
                 const invitation = body.admission?.kind === "team_invitation"
@@ -420,16 +420,16 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             });
             if (!prepared) return reply.code(403).send({ error: "not-eligible" });
             const admissionReference = prepared;
-            startUrl.searchParams.set("admissionReference", admissionReference);
+            startQuery.set("admissionReference", admissionReference);
             return reply.send({
-                startUrl: startUrl.toString(),
+                startUrl: `${MTLS_BROWSER_START_PATH}?${startQuery}`,
                 admissionReference,
             });
         },
     );
 
     app.get(
-        "/v1/auth/mtls/start",
+        MTLS_BROWSER_START_PATH,
         {
             onRequest: requireCertificateEntry,
             schema: {
