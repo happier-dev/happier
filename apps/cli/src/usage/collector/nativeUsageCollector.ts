@@ -97,8 +97,9 @@ function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCove
 }
 
 /** Each change costs a walk over the source's saved position and its waiting rows, which grow with its history.
- * While Agents keep writing, reading rests this many times as long as it took, so it uses a tenth of a core at most. */
-const READ_REST_FACTOR = 9;
+ * While Agents keep writing, reading rests this many times as long as it took, so it uses a thirtieth of a core at most;
+ * a cheaper read only comes more often. */
+const READ_REST_FACTOR = 29;
 
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
     let sources: NativeUsageCaptureSource[] = [];

@@ -1335,7 +1335,7 @@ describe('consented native accounting collector', () => {
             discoverSources: async () => [{ agent: { pluginId: 'fixture.agent', localId: 'agent' },
                 source: { kind: 'fixture' }, sourceKey: 'root', root: directory, supported: true }],
             resolveRoot: async () => { throw new Error('No root edit'); },
-            // The Agent's server is the external boundary: it refuses only after a wait, so the next read rests nine times as long.
+            // The Agent's server is the external boundary: it refuses only after a wait, so the next read rests far longer.
             readAccounting: async () => {
                 if (readable) return { ok: true, value: { outcome: 'unchanged' } };
                 await delay(1_000);

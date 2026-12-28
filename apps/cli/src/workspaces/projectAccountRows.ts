@@ -891,8 +891,7 @@ export async function mutateProjectAccountOrganization(input: ReadInput & Readon
     const observedSnapshot = input.expectedRevision === undefined ? input.installedSnapshot ?? heldSlot?.read() : null;
     if (observedSnapshot) {
       // An admitted row this mutation would leave intact needs no fresh read or write.
-      const heldIdentity = buildProjectAccountRowPhysicalKeyV1(key);
-      const observedRow = observedSnapshot.organizations.find(value => buildProjectAccountRowPhysicalKeyV1(value.key) === heldIdentity);
+      const observedRow = observedSnapshot.organizations.find(value => value.key.projectKey === key.projectKey && value.key.serverId === key.serverId);
       if (observedRow && isDeepStrictEqual(await input.mutate(observedRow.value, observedSnapshot.accountMode), observedRow.value)) {
         await assertRequesterCurrent(input);
         return { status: 'updated', key, revision: observedRow.revision, value: observedRow.value };
