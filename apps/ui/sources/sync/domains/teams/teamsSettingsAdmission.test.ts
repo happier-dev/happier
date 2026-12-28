@@ -115,7 +115,9 @@ describe('resolveTeamsSettingsAdmission', () => {
             serverIds: ['home_a', 'home_b'],
             snapshotsByServerId: {
                 home_a: readySnapshot(true),
-                home_b: { status: 'unsupported', reason: snapshotReason },
+                home_b: snapshotReason === 'invalid_payload'
+                    ? { status: 'unsupported', reason: snapshotReason, cause: 'schema' }
+                    : { status: 'unsupported', reason: snapshotReason },
             },
         });
 

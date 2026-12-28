@@ -149,7 +149,7 @@ describe('workflow final output accessibility', () => {
         { branchId: 'internal-second', label: t('workflows.page.inspector.lane', { position: 2 }) },
     ])('names $branchId in both pickers and retains its label when reopened', async ({ branchId, label }) => {
         const document = { text: 'Run checks', references: [], attachments: [] };
-        const step = (id: string) => ({ kind: 'step' as const, id, document });
+        const step = (id: string) => ({ kind: 'step' as const, id, document, input: [], result: { kind: 'text' as const } });
         const draft = createWorkflowEditorDraft({ draftId: 'parallel-output', blocks: [
             { kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
                 { id: 'internal-qa', name: 'QA_checks', blocks: [step('qa-check')] },

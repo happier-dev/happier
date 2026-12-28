@@ -26,11 +26,15 @@ describe('createChangedFilesReviewDiffStateSource', () => {
         const source = createChangedFilesReviewDiffStateSource();
         const iterate = Map.prototype[Symbol.iterator];
         let entries = 0;
-        const spy = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function* (this: Map<unknown, unknown>) {
-            for (const entry of iterate.call(this)) {
-                if (typeof entry[0] === 'string' && entry[0].startsWith('fixture/')) entries++;
-                yield entry;
-            }
+        const spy = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation(function (this: Map<unknown, unknown>) {
+            const iterator = iterate.call(this);
+            const next = iterator.next.bind(iterator);
+            iterator.next = () => {
+                const entry = next();
+                if (!entry.done && typeof entry.value[0] === 'string' && entry.value[0].startsWith('fixture/')) entries++;
+                return entry;
+            };
+            return iterator;
         });
         try {
             for (let index = 0; index < count; index++) {

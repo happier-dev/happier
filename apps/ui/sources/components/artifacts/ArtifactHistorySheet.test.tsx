@@ -48,7 +48,7 @@ const artifact: DecryptedArtifact = { id: 'document', title: 'Notes', isDecrypte
     header: { title: 'Notes' }, rawHeader: { title: 'Notes' }, headerVersion: 3, bodyVersion: 3, seq: 3,
     body: 'Current notes', createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
 /** The Home's stored row: only what it keeps, never the App's opened document. */
-const storedHead = { id: 'document', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner',
+const storedHead: Parameters<ReturnType<typeof createArtifactStoreBoundary>['replaceStoredRow']>[0] = { id: 'document', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner',
     publicAudience: 'none', header: encodePlainArtifactStoredContent({ title: 'Notes' }),
     body: encodePlainArtifactStoredContent({ body: 'Current notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, encryptionMode: 'plain' };
 const revisions = { retentionCount: 10, revisions: [3, 2, 1].map(bodyVersion => ({ bodyVersion,

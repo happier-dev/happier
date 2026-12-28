@@ -28,7 +28,7 @@ describe('workflow prompt reference scope', () => {
     });
 
     it('offers the answer and receipt as distinct references for an Agent with images', () => {
-        const picture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+        const picture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true as const };
         const draft = createWorkflowEditorDraft({ draftId: 'picture-answer', blocks: [
             step('picture'), { ...step('read'), imageInputs: [picture] }, step('consumer'),
         ] });

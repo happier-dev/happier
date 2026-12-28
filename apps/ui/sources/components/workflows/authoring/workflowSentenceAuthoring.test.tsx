@@ -319,7 +319,8 @@ it('undoes and redoes each Quick Sentence Decision filter as one authored row', 
             };
             const expectConfigured = () => {
                 expect(section().props.incomplete?.state.pending).toHaveLength(0);
-                expect(section().props.draft.adds.map(row => row.trigger)).toEqual([
+                const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = section().props.draft;
+                expect(draft.adds.map(row => row.trigger)).toEqual([
                     expect.objectContaining({ filter: expect.objectContaining({ all: [
                         expect.objectContaining({ field: '/attentionKind', value: 'decision' }),
                         expect.objectContaining({ field: '/launchProfileId', value: 'review-profile' }),

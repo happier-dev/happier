@@ -10751,7 +10751,7 @@ describe('PluginSurfacePlacementHost', () => {
         if (appCarriesViewer) {
             const { loadVitestPackageForNodeRequire } = await import('@/dev/vitestRnShim');
             // Resolve lazy Metro requires to the same real workspace modules used by Vitest.
-            await Promise.all(graph.executable.hostModules
+            await Promise.all((graph.executable.hostModules ?? [])
                 .filter(specifier => specifier.startsWith('@happier-dev/'))
                 .map(async specifier => onTestFinished(await loadVitestPackageForNodeRequire(specifier))));
             const { Asset } = await import('expo-asset');
@@ -10792,7 +10792,7 @@ describe('PluginSurfacePlacementHost', () => {
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: {
                     machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
-                    plugins: { enabled: true, ui: { enabled: true, reactNativeBundles: { enabled: true } } },
+                    plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } },
                 } }));
             }
             if (path === '/v1/machines') return Response.json([sharedRow]);

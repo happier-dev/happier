@@ -2328,12 +2328,13 @@ describe('ProjectScriptsBody setup row', () => {
     shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
       setupReadiness: { kind: 'unknown', code: 'project_setup_success_unavailable' } };
     const screen = await render('widget', 'scripts.setup');
-    if (published.domainRef?.kind !== 'projectCommand') throw new Error('Expected the setup attachment');
+    const { domainRef } = published;
+    if (domainRef?.kind !== 'projectCommand') throw new Error('Expected the setup attachment');
     await act(async () => {
       actionOperationStore.mergeSnapshots({ serverId: workspace.serverId, snapshots: [{
         ...published,
         scope: { accountId: 'account-1', machineId: workspace.machineId },
-        domainRef: { ...published.domainRef, serverId: workspace.serverId, machineId: workspace.machineId,
+        domainRef: { ...domainRef, serverId: workspace.serverId, machineId: workspace.machineId,
           workspaceRefId: workspace.workspaceId, sourceWorkspace: workspace },
       }] });
     });

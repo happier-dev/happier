@@ -1124,12 +1124,13 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
     if (otherHome) {
       const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
       const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
-      const change = buildConnectedServicesAccountChangeV1({ pluginId: 'happier.deploy.vercel', localId: 'vercel' });
+      const { entityId } = buildConnectedServicesAccountChangeV1({ pluginId: 'happier.deploy.vercel', localId: 'vercel' });
+      if (!entityId) throw new Error('Expected a change for the selected service');
       await view.pressByTestIdAsync('newApp.auto.useSetup');
       await waitForHomeGovernance(() => expect(view.findByTestId('newApp.nameField')).toBeTruthy());
       catalogTargets = [{ ...targets[0]!, title: 'Updated target' }];
       await act(async () => {
-        publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
+        publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] }, 'socket');
       });
       const back = view.findAllByType('ModalChromeFacts')[0]?.props.chrome.back;
       await act(async () => back.onPress());
@@ -1152,7 +1153,7 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
       });
 
       await act(async () => {
-        publishHomeAccountChangeWake(otherHome, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
+        publishHomeAccountChangeWake(otherHome, { t: 'account-change', changeKinds: ['account'], entityIds: [entityId] }, 'socket');
       });
       await adjust('Keep the same target');
       expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
@@ -1448,7 +1449,7 @@ it('F2: canonical answers and adjustment notes each start one checked run with z
   const { TransientQuestionForm } = await import('@/components/appShell/plugins/TransientQuestionForm');
   let current!: ReturnType<typeof useNewAppAutoSuggestions>;
   function Harness() {
-    current = useNewAppAutoSuggestions({ serverId: fixture.home.id, active: true });
+    current = useNewAppAutoSuggestions({ serverId: fixture.home.id, active: true, projectSourceId: null });
     return current.questions ? <TransientQuestionForm questions={current.questions.questions}
       onAnswer={current.answerQuestions} onCancel={current.backToDescription} /> : null;
   }
