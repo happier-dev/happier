@@ -18,6 +18,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
@@ -127,11 +128,13 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
         };
     }, [close, props.serverId, props.sessionId, snapshot]);
 
+    const isSessionVisible = useSessionRecordingVisibility();
     const chooser = React.useMemo(() => {
         const ownerSections = facts === undefined ? [] : buildPutUnderChooserSections({
             sessions: snapshot.sessions,
             sessionId: props.sessionId,
             facts,
+            isSessionVisible,
         });
         const leadingOptions: SelectionListOption[] = [];
         const sections = ownerSections.flatMap(section => {
@@ -162,7 +165,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
             return rows.length > 0 ? [{ id: section.id, title: section.title, rows }] : [];
         });
         return { leadingOptions, sections };
-    }, [facts, props.sessionId, snapshot.sessions, theme.colors.text.secondary]);
+    }, [facts, isSessionVisible, props.sessionId, snapshot.sessions, theme.colors.text.secondary]);
 
     const onSelect = React.useCallback((optionId: string) => {
         if (busy) return;
@@ -254,8 +257,13 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
 
     const title = React.useMemo(() => {
         const self = snapshot.sessions[props.sessionId];
-        return self ? t('entityDragDrop.chooser.putUnderTitle', { item: sessionDisplayTitle(readSessionPresentationInputDisplay(self), readSessionPresentationServerId(self)) }) : t('sessionWork.putUnder.title');
-    }, [props.sessionId, snapshot.sessions]);
+        if (!self || !isSessionVisible({ serverId: snapshot.serverId, sessionId: props.sessionId })) {
+            return t('sessionWork.putUnder.title');
+        }
+        return t('entityDragDrop.chooser.putUnderTitle', {
+            item: sessionDisplayTitle(readSessionPresentationInputDisplay(self), readSessionPresentationServerId(self)),
+        });
+    }, [isSessionVisible, props.sessionId, snapshot.serverId, snapshot.sessions]);
     const chrome = React.useMemo(() => ({
         kind: 'card' as const,
         title,

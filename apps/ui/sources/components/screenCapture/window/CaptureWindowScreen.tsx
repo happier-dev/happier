@@ -605,6 +605,7 @@ export function CaptureWindowScreen(props: Readonly<{
                     open={choosing && (phase === 'opening' || phase === 'open')}
                     anchorRef={chipRef}
                     boundaryRef={paperRef}
+                    readPageAcrossWindow
                     readPage={props.chooser.readPage}
                     selected={props.chooser.selected}
                     title={t('screenCapture.chooser.title')}

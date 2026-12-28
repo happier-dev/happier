@@ -16,6 +16,9 @@ import { rememberCaptureSessionPick } from './resolveCaptureDefaultTarget';
 import { createNativeScreenCaptureAction } from '@/sync/ops/actions/screenCaptureActions';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+
 const original = storage.getState();
 const homes = createHomeGovernanceHarness();
 beforeAll(async () => { await loadSyncSingletonForTests(); await prepareSessionDraftPersistenceStorage(); });
@@ -31,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     resetSessionSurfaceVisibilityForTests(); sessionMruState.set('order', []);
+    setScreenSharingPrivacyActive(false);
     resetSessionDraftRepositoryForTests();
     await homes.reset();
     storage.setState(original, true);
@@ -46,6 +50,24 @@ describe('readCaptureSessionChooserTarget', () => {
         await expect(readCaptureSessionChooserTarget({ targetSession: { serverId: 'home-a', sessionId: 'same' } }))
             .resolves.toMatchObject({ address: { serverId: 'home-a', sessionId: 'same' }, row: { label: 'Home A' } });
     });
+    it('omits a private Home-qualified destination before the capture chooser searches, counts and pages', async () => {
+        storage.setState({
+            settings: { ...original.settings, sessionListHiddenTagIdsWhileRecording: { 'home-a': ['secret'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey('home-a', 'same')]: { sessionId: 'same', tagIds: ['secret'] },
+            },
+        });
+        setFocusedSessionId('same', 'home-a');
+        const read = (query: string, offset = 0) => readCaptureSessionChooser({ kind: 'page', query, offset, limit: 1 });
+        await expect(read('')).resolves.toMatchObject({ rows: [{ label: 'Home A' }], total: 2 });
+        setScreenSharingPrivacyActive(true);
+        await expect(read('Home A')).resolves.toEqual({ rows: [], total: 0 });
+        await expect(read('')).resolves.toMatchObject({ rows: [{ label: 'Home B', address: { serverId: 'home-b' } }], total: 1 });
+        await expect(read('', 1)).resolves.toEqual({ rows: [], total: 1 });
+        setScreenSharingPrivacyActive(false);
+        await expect(read('Home A')).resolves.toMatchObject({ rows: [{ label: 'Home A' }], total: 1 });
+    });
+
     it('opens the remembered Session on its own bound Home while another Home stays active', async () => {
         const active = await homes.addHome({ name: 'Active', serverUrl: 'https://capture-active.test', accountId: 'alice' });
         const bound = await homes.addHome({ name: 'Bound', serverUrl: 'https://capture-bound.test', accountId: 'bob', active: false });

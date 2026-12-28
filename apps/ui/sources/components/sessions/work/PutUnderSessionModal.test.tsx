@@ -36,6 +36,9 @@ import { t } from '@/text';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+
 async function captureDisplayedChoice(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
     return vi.waitFor(() => {
         const props = screen.root.findByType<typeof SelectionList>(SelectionList).props;
@@ -122,7 +125,7 @@ describe('PutUnderSessionModal captured scope', () => {
         if (!state.settingsScope) throw new Error('Expected the picker Home settings scope');
         state.applySettingsForScope(state.settingsScope, { ...state.settings, actionsSettingsV1 }, 2);
     });
-    afterEach(async () => { standardCleanup(); await account?.dispose(); retireActiveServerAccountScopeLifetime(); getStorage().setState(previous, true); });
+    afterEach(async () => { standardCleanup(); setScreenSharingPrivacyActive(false); await account?.dispose(); retireActiveServerAccountScopeLifetime(); getStorage().setState(previous, true); });
 
     it('keeps Top level first, then offers Bots before leads and ordinary Sessions', async () => {
         const state = getStorage().getState();
@@ -142,6 +145,27 @@ describe('PutUnderSessionModal captured scope', () => {
             expect(options.find(option => option.id === 'peer')?.subtitle).toBeTruthy();
         });
         expect(screen.findByTestId('session-put-under-note')).not.toBeNull();
+    });
+
+    it('hides a tagged lead from the open chooser and restores it when sharing stops', async () => {
+        const home = account.home.id;
+        const state = getStorage().getState();
+        getStorage().setState({
+            settings: { ...state.settings, sessionListHiddenTagIdsWhileRecording: { [home]: ['secret'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey(home, 'lead')]: { sessionId: 'lead', tagIds: ['secret'] },
+            },
+            sessions: { ...state.sessions, peer: createSessionFixture({ id: 'peer', serverId: home }) },
+        });
+        const screen = await renderScreen(<PutUnderSessionModal sessionId="worker" serverId={home} onClose={vi.fn()} />);
+        const choices = () => screen.root.findByType<typeof SelectionList>(SelectionList).props.rootStep.sections
+            .flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
+        await captureDisplayedChoice(screen, 'lead');
+        await act(async () => setScreenSharingPrivacyActive(true));
+        expect(choices()).toContain('peer');
+        expect(choices()).not.toContain('lead');
+        await act(async () => setScreenSharingPrivacyActive(false));
+        expect(choices()).toContain('lead');
     });
 
     it('uses the held sidebar identity for unopened candidates without reading Session content', async () => {

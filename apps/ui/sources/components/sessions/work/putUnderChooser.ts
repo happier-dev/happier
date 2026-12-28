@@ -4,6 +4,7 @@ import { describeSessionListDropReason } from '@/components/sessions/shell/dropP
 import { readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readSessionPresentationRecord, readSessionPresentationInputDisplay,
     readSessionPresentationInputSource, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import type { SessionManagerEligibilitySnapshot } from '@/sync/ops/relations/sessionManagerEligibility';
 import { t } from '@/text';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -29,11 +30,15 @@ export function buildPutUnderChooserSections(input: Readonly<{
     sessions: Readonly<Record<string, SessionRelationRecord>>;
     sessionId: string;
     facts: SessionManagerEligibilitySnapshot | null;
+    isSessionVisible?: SessionRecordingVisibility;
 }>): readonly PutUnderChooserSection[] {
     const self = input.sessions[input.sessionId];
     if (!self) return [];
     const currentLeadId = input.facts?.currentManagerSessionId;
     const candidates = listPutUnderCandidateOptions(input.sessions, { id: readSessionPresentationRecord(self).id, serverId: self.serverId }, input.facts)
+        .filter(({ candidate, input: source }) => input.isSessionVisible?.({
+            serverId: source.serverId, sessionId: candidate.id,
+        }) ?? true)
         .map(({ candidate, input: source, eligibility }) => {
             const display = readSessionPresentationInputDisplay(source);
             const session = readPutUnderCandidatePresentation(source);
