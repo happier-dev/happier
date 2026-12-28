@@ -77,8 +77,8 @@ it('offers exact Setup recovery and lets an agent open the same retained operati
   const screen = await renderMountedCurrentUiContext(<TeamSetupPageView
     {...recovery}
     navigationContextKey="setup-actions"
-    header={null} teamName="Acme" selection={createMachineAdministrationTargetSelectionFixture()}
-    machineId="machine-a" machineLabel="Mac" homeDir={null}
+    header={null} teamName="Acme" homeServerId={scope.serverId} selection={createMachineAdministrationTargetSelectionFixture()}
+    machineId="machine-a" machineLabel="Mac"
     run={{ kind: 'stopped', operationId: 'setup-operation', failure: {
       ok: false, errorCode: 'native_effect_failed', error: 'Registry rate limited',
     } }}
@@ -117,8 +117,8 @@ it('lets an agent open the same Source binding review on the adopted checkout', 
   const rootPath = '/home/mara/code/acme-web-adopted';
   const screen = await renderMountedCurrentUiContext(<TeamSetupPageView
     navigationContextKey="setup-bindings"
-    header={null} teamName="Acme" selection={createMachineAdministrationTargetSelectionFixture()}
-    machineId="devbox" machineLabel="Mac" homeDir={null}
+    header={null} teamName="Acme" homeServerId={scope.serverId} selection={createMachineAdministrationTargetSelectionFixture()}
+    machineId="devbox" machineLabel="Mac"
     run={{ kind: 'idle' }} canRun onRun={vi.fn()} onOpenOperation={vi.fn()}
     sources={{ loading: false, failure: null, onRetry: vi.fn() }}
     hasPreset={false} machinePlan={null} repositories={[source]} repositoryFreeSources={[]}
@@ -250,8 +250,10 @@ it.each([false, true])('lists shared keys and mirrors any Source link to the age
     );
     expect(screen.findByTestId('team-setup-empty')).toBeNull();
     if (!includeSource) return;
+    const sourceHome = encodeURIComponent(resolveServerProfileScopeIdForIdentifier(serverId));
+    const sourceHref = `/projects/sources?source=team-notes&serverId=${sourceHome}`;
     await screen.pressByTestIdAsync('team-setup-source:team-notes');
-    expect(navigation.push).toHaveBeenLastCalledWith('/projects/sources?source=team-notes');
+    expect(navigation.push).toHaveBeenLastCalledWith(sourceHref);
     navigation.push.mockClear();
     const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -261,7 +263,7 @@ it.each([false, true])('lists shared keys and mirrors any Source link to the age
     expect(await createDefaultActionExecutor().execute(
       ACTION_ID_FAMILIES_V1.current_ui_context[1], { commandId: source!.id }, { surface: 'agent' },
     )).toMatchObject({ ok: true });
-    expect(navigation.push).toHaveBeenCalledExactlyOnceWith('/projects/sources?source=team-notes');
+    expect(navigation.push).toHaveBeenCalledExactlyOnceWith(sourceHref);
   } finally {
     await screen.unmount();
   }

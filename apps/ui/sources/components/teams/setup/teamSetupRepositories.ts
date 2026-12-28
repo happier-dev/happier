@@ -30,6 +30,7 @@ export function buildTeamSetupRepository(
   target: TeamSetupRepositoryTarget,
   adoptedPath: string | null,
   checkout: WorkspaceRefV1 | null = null,
+  occupiedPaths?: readonly string[],
 ): TeamSetupRepository | null {
   const subject = { kind: 'source' as const, source };
   const base: ProjectOpenChoiceState = {
@@ -49,7 +50,7 @@ export function buildTeamSetupRepository(
   } else if (checkout) {
     state = { ...base, use: 'existing', checkoutId: checkout.id, checkouts: [checkout] };
   } else {
-    const destination = suggestProjectOpenDestination(base);
+    const destination = suggestProjectOpenDestination(base, occupiedPaths);
     if (!destination) return null;
     state = { ...base, destination };
   }

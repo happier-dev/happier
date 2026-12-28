@@ -158,10 +158,11 @@ function SetupFrame(props: Readonly<{ done?: boolean }>) {
       <TeamSetupPageView
         header={<TeamSetupHeader context={{ team: TEAM, address: ADDRESS, homeName: HOME_NAME }} lead />}
         teamName={TEAM.name}
+        homeServerId={ADDRESS.serverId}
         selection={SELECTION}
         machineId={MACHINE_ID}
         machineLabel={MACHINE_LABEL}
-        homeDir="/Users/leo"
+        destinations={new Map(REPOSITORIES.map(source => [source.id, `/Users/leo/src/${source.repository?.repository.nameWithOwner.split('/').pop()}`]))}
         run={props.done ? { kind: 'done', operationId: null, completed: true } : { kind: 'idle' }}
         canRun={!props.done}
         onRun={noop}

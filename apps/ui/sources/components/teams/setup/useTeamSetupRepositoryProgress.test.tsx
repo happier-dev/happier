@@ -262,8 +262,8 @@ describe('selected Team batch progress', () => {
             execute: approve,
         });
         const view = () => <ModalProvider><ItemList pageColumn="wide"><TeamSetupPageView
-            header={null} teamName="Team" selection={createMachineAdministrationTargetSelectionFixture()}
-            machineId={query.machineId} machineLabel="Member Machine" homeDir="/home/member"
+            header={null} teamName="Team" homeServerId={query.serverId} selection={createMachineAdministrationTargetSelectionFixture()}
+            machineId={query.machineId} machineLabel="Member Machine"
             run={{ kind: 'done', completed: false, operationId: null }} canRun={false} onRun={vi.fn()}
             onOpenOperation={vi.fn()} sources={{ loading: false, failure: null, onRetry: vi.fn() }}
             hasPreset={false} machinePlan={null} repositories={repositories} repositoryFreeSources={[]}
@@ -336,8 +336,8 @@ describe('selected Team batch progress', () => {
             machineId: query.machineId, actionId: 'projects.inspect', tokenEpoch: 0, requesterInvocation: 'none', execute: inspect,
         });
         const view = () => <ItemList pageColumn="wide"><TeamSetupPageView
-            header={null} teamName="Team" selection={createMachineAdministrationTargetSelectionFixture()}
-            machineId={query.machineId} machineLabel="Member Machine" homeDir="/home/member"
+            header={null} teamName="Team" homeServerId={query.serverId} selection={createMachineAdministrationTargetSelectionFixture()}
+            machineId={query.machineId} machineLabel="Member Machine"
             run={{ kind: 'idle' }} canRun={false} onRun={vi.fn()} onOpenOperation={vi.fn()}
             sources={{ loading: false, failure: null, onRetry: vi.fn() }}
             hasPreset={false} machinePlan={null} repositories={[source]} repositoryFreeSources={[]} checkouts={checkouts}
@@ -390,8 +390,8 @@ describe('selected Team batch progress', () => {
             },
         });
         const screen = await renderScreen(<ItemList pageColumn="wide"><TeamSetupPageView
-            header={null} teamName="Team" selection={createMachineAdministrationTargetSelectionFixture()}
-            machineId={query.machineId} machineLabel="Member Machine" homeDir="/home/member"
+            header={null} teamName="Team" homeServerId={query.serverId} selection={createMachineAdministrationTargetSelectionFixture()}
+            machineId={query.machineId} machineLabel="Member Machine"
             run={{ kind: 'idle' }} canRun onRun={vi.fn()} onOpenOperation={vi.fn()} onStartSession={vi.fn()}
             sources={{ loading: false, failure: null, onRetry: vi.fn() }} arriving={false}
             hasPreset={false} machinePlan={null} repositories={[source]} repositoryFreeSources={[]}

@@ -45,10 +45,10 @@ function view(overrides: Partial<ViewProps>): React.ReactElement {
   const props: ViewProps = {
     header: null,
     teamName: 'Acme',
+    homeServerId: 'server-1',
     selection: createMachineAdministrationTargetSelectionFixture(),
     machineId: 'devbox',
     machineLabel: 'devbox',
-    homeDir: '/home/mara',
     run: { kind: 'idle' },
     canRun: true,
     onRun: vi.fn(),

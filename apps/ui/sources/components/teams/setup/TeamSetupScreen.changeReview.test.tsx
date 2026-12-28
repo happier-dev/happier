@@ -92,10 +92,10 @@ it('lets an agent open the same Machine Setup review the changed-preset control 
       navigationContextKey="setup-preset-review"
       header={null}
       teamName="Acme"
+      homeServerId="server-1"
       selection={createMachineAdministrationTargetSelectionFixture()}
       machineId="devbox"
       machineLabel="Devbox"
-      homeDir={null}
       run={{ kind: 'idle' }}
       canRun
       onRun={vi.fn()}

@@ -72,6 +72,7 @@ export { projectCheckoutParentPath } from '@happier-dev/protocol/projects/openPr
 
 export function suggestProjectOpenDestination(
   state: Pick<ProjectOpenChoiceState, 'machineId' | 'machineHomeDir' | 'subject' | 'checkouts'>,
+  occupiedPaths?: readonly string[],
 ): string {
   if (!state.subject || !state.machineHomeDir) return '';
   const name = state.subject.kind === 'source'
@@ -81,7 +82,7 @@ export function suggestProjectOpenDestination(
       ? resolveWorkspacePathBasenameV1(state.subject.workspace.rootPath) : null;
   if (!name) return '';
   const clone = suggestProjectOpenCloneDestinationV1({
-    machineId: state.machineId, homeDir: state.machineHomeDir, name, checkouts: state.checkouts,
+    machineId: state.machineId, homeDir: state.machineHomeDir, name, checkouts: state.checkouts, occupiedPaths,
   });
   return `${clone.destinationParentPath}/${clone.destinationDirectoryName}`;
 }

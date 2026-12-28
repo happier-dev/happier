@@ -42,10 +42,10 @@ function view(overrides: Partial<ViewProps>): React.ReactElement {
   const props: ViewProps = {
     header: null,
     teamName: 'Acme',
+    homeServerId: 'server-1',
     selection: createMachineAdministrationTargetSelectionFixture(),
     machineId: 'devbox',
     machineLabel: 'devbox',
-    homeDir: '/home/mara',
     run: { kind: 'idle' },
     canRun: true,
     onRun: vi.fn(),
@@ -159,11 +159,11 @@ it('keeps a folder search failure visible with its reason', async () => {
 });
 
 it('ends a finished setup on another-machine instead of a disabled Set up button', async () => {
-  const onSetUpAnother = vi.fn();
-  const screen = await renderScreen(view({ run: { kind: 'done', operationId: 'op-1', completed: true }, canRun: false, onSetUpAnother }));
+  const onReturnToReview = vi.fn();
+  const screen = await renderScreen(view({ run: { kind: 'done', operationId: 'op-1', completed: true }, canRun: false, onReturnToReview }));
   expect(screen.findByTestId('team-setup-run')).toBeNull();
   // Repositories are opened by then; finding clones belongs to the review before a run.
   expect(screen.findByTestId('team-setup-find-clones')).toBeNull();
   await screen.pressByTestIdAsync('team-setup-another-run');
-  expect(onSetUpAnother).toHaveBeenCalledOnce();
+  expect(onReturnToReview).toHaveBeenCalledOnce();
 });
