@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "EntraテナントIDまたはドメイン",
   "plugins.channelEmail.text.applicationClientId": "アプリケーションのクライアントID",
   "plugins.channelEmail.text.applicationClientSecret": "アプリケーションのクライアントシークレット",
-  "plugins.channelEmail.text.emailImapSmtp": "メールアカウント",
+  "plugins.channelEmail.text.emailImapSmtp": "メール",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "メールボックスにログインすると、Happier がメールを読み書きできます。IMAP と SMTP に対応したプロバイダーで使えます。",
   "plugins.channelEmail.text.appPasswordWithResend": "Resend併用のアプリパスワード",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Entra アプリ経由の Microsoft 365（Resend あり）",

@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "ID tenant Entra o dominio",
   "plugins.channelEmail.text.applicationClientId": "ID client dell’applicazione",
   "plugins.channelEmail.text.applicationClientSecret": "Segreto client dell’applicazione",
-  "plugins.channelEmail.text.emailImapSmtp": "Account email",
+  "plugins.channelEmail.text.emailImapSmtp": "Email",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "Accedi a una casella così Happier può leggere e inviare posta. Funziona con ogni provider che offre IMAP e SMTP.",
   "plugins.channelEmail.text.appPasswordWithResend": "Password per l’app con Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 tramite un’app Entra, con Resend",

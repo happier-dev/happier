@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "ID o domini del tenant d’Entra",
   "plugins.channelEmail.text.applicationClientId": "ID de client de l’aplicació",
   "plugins.channelEmail.text.applicationClientSecret": "Secret de client de l’aplicació",
-  "plugins.channelEmail.text.emailImapSmtp": "Compte de correu",
+  "plugins.channelEmail.text.emailImapSmtp": "Correu",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "Inicia sessió en una bústia perquè Happier pugui llegir i enviar correu. Funciona amb qualsevol proveïdor que ofereixi IMAP i SMTP.",
   "plugins.channelEmail.text.appPasswordWithResend": "Contrasenya d’aplicació amb Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 mitjançant una app d’Entra, amb Resend",

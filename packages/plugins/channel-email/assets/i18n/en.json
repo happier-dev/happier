@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "Entra tenant ID or domain",
   "plugins.channelEmail.text.applicationClientId": "Application client ID",
   "plugins.channelEmail.text.applicationClientSecret": "Application client secret",
-  "plugins.channelEmail.text.emailImapSmtp": "Email account",
+  "plugins.channelEmail.text.emailImapSmtp": "Email",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "Sign in to a mailbox so Happier can read and send mail. Works with any provider that offers IMAP and SMTP.",
   "plugins.channelEmail.text.appPasswordWithResend": "App password with Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 through an Entra app, with Resend",

@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "Entra 租用戶 ID 或網域",
   "plugins.channelEmail.text.applicationClientId": "應用程式用戶端 ID",
   "plugins.channelEmail.text.applicationClientSecret": "應用程式用戶端密鑰",
-  "plugins.channelEmail.text.emailImapSmtp": "郵件帳戶",
+  "plugins.channelEmail.text.emailImapSmtp": "郵件",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "登入信箱，讓 Happier 可以收發郵件。適用於任何提供 IMAP 和 SMTP 的服務商。",
   "plugins.channelEmail.text.appPasswordWithResend": "應用程式密碼搭配 Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "透過 Entra 應用程式使用 Microsoft 365，搭配 Resend",

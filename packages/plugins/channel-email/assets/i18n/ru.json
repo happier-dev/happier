@@ -57,7 +57,7 @@
   "plugins.channelEmail.text.entraTenantIdOrDomain": "Идентификатор или домен тенанта Entra",
   "plugins.channelEmail.text.applicationClientId": "Идентификатор клиента приложения",
   "plugins.channelEmail.text.applicationClientSecret": "Секрет клиента приложения",
-  "plugins.channelEmail.text.emailImapSmtp": "Почтовый аккаунт",
+  "plugins.channelEmail.text.emailImapSmtp": "Почта",
   "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd": "Войдите в почтовый ящик, чтобы Happier мог читать и отправлять почту. Подходит любой провайдер с IMAP и SMTP.",
   "plugins.channelEmail.text.appPasswordWithResend": "Пароль приложения с Resend",
   "plugins.channelEmail.text.microsoftAppOnlyWithResend": "Microsoft 365 через приложение Entra, с Resend",

@@ -323,7 +323,7 @@ const microsoftMode = {
 };
 
 export const imapSmtpConnectedAccountDescriptor = {
-  declaration: { title: { key: 'plugins.channelEmail.text.emailImapSmtp', fallback: 'Email account' }, description: { key: 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd', fallback: 'Sign in to a mailbox so Happier can read and send mail. Works with any provider that offers IMAP and SMTP.' },
+  declaration: { title: { key: 'plugins.channelEmail.text.emailImapSmtp', fallback: 'Email' }, description: { key: 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd', fallback: 'Sign in to a mailbox so Happier can read and send mail. Works with any provider that offers IMAP and SMTP.' },
     authentication: { defaultModeId: 'password', modes: [
       passwordMode,
       microsoftMode,
