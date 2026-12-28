@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -642,7 +643,7 @@ describe('ProviderConnectionAuthoringScreen', () => {
             const menu = () => screen.findAllByType(DropdownMenu)
                 .find(item => item.props.testID === 'provider-gateway-slot:openai-upstream:menu')!;
             await React.act(async () => menu().props.onOpenChange(true));
-            expect(menu().props.items.map(item => item.title)).toContain('Addressed subscription');
+            expect(menu().props.items.map((item: DropdownMenuItem) => item.title)).toContain('Addressed subscription');
             await React.act(async () => menu().props.onOpenChange(false));
             await screen.pressByTestIdAsync('settings-provider-authoring-connect');
             await waitForHomeGovernance(() => expect(foreign.writes).toBe(1));

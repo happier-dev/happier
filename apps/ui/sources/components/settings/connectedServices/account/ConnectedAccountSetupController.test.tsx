@@ -2421,8 +2421,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     : null,
             },
             configuration: {
-                admit: async ({ target }) => ({ status: 'ready',
-                    snapshot: { target, revision: 'configuration-1', values: {}, getSecret: async () => null } }),
+                admit: async ({ service, mode }) => ({ status: 'ready',
+                    snapshot: { target: { kind: 'service', service, modeId: mode.id },
+                        revision: 'configuration-1', values: {}, getSecret: async () => null } }),
                 isCurrent: () => true,
                 destroyAttempt: () => {},
             },

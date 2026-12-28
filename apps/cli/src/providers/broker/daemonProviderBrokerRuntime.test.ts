@@ -3365,7 +3365,12 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
           if (!request.connectedPoolShare) throw new Error('Missing pool share');
           const { teamId, resourceId, modelId, sourceRevision } = request.connectedPoolShare;
           const share = await shareAdmission.admit({ teamId, resourceId, source: connectedPoolSource, route: 'brokered' });
-          const projected = await projectConnectedAccountCatalog({ request, registry, observeModels,
+          const { application: requestedApplication, currentSelection, ...projectionRequest } = request;
+          if (!requestedApplication || !('implementationIdentity' in requestedApplication) || currentSelection) {
+            throw new Error('Expected a registered Connected Account pool projection');
+          }
+          const projected = await projectConnectedAccountCatalog({
+            request: { ...projectionRequest, application: requestedApplication }, registry, observeModels,
             readBrokerSelection: resolver.readBrokerSelection, resolveSelection: bindingOwner.resolveBindingIntentSelection,
             pickPoolAccount: pickSharedPoolAccount(share, { modelId, sourceRevision, reportQuotaExhaustion: true }), poolModel: { modelId, sourceRevision } });
           return { ok: true, result: projected.error ? { status: 'error', error: projected.error,
@@ -3386,6 +3391,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       }, application);
       const offer = (await readOffer('gpt-5')).resources[0]!.providerModels[0]!;
       expect(offer).toMatchObject({ selection: { modelId: 'gpt-5' }, availability: 'available' });
+      if (!('implementationIdentity' in offer.application)) throw new Error('Expected the registered broker application');
       expect(observed).toEqual(mode === 'plain' ? ['first', 'added-later', 'second'] : ['first', 'second']);
       observed.length = 0;
       const admitted: string[] = [];

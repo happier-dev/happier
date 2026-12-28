@@ -368,7 +368,7 @@ describe('production Runner broker readiness', () => {
       expect(admitTeamCredentialSourceModelRowsV1(projected)).toMatchObject({ status: 'success' });
       const group = projected.groups[0];
       const row = group?.rows[0];
-      if (!group?.sourceRevision || !row?.application || !group.sourceAuthority) throw new Error(`Expected authoritative external Provider row: ${JSON.stringify(projected)}`);
+      if (!group?.sourceRevision || !row?.application || !('implementationIdentity' in row.application) || !group.sourceAuthority) throw new Error(`Expected authoritative external Provider row: ${JSON.stringify(projected)}`);
       const selection = { v: 1 as const, resourceId: 'resource-1', brokerMachineId: 'broker-machine', revision: 9, application: row.application, sourceRevision: group.sourceRevision };
       const resource = TeamCredentialResourceSummaryV1Schema.parse({
         id: selection.resourceId, teamId: 'team-1', custodianAccountId: 'custodian', sourceOwnerDisplayName: null,

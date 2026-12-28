@@ -18,7 +18,8 @@ import {
 import {
     DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
 import {
-    serializeModelVisibilityRefV1, type SessionModelSelectionV1} from '@happier-dev/protocol/providers/selection/v1';
+    serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -1492,8 +1493,8 @@ describe('NewSessionFavoriteModelsDetail', () => {
             }],
         }];
         const entry = createBuiltInEntry('claude', 'Claude');
-        let persistedSelection: SessionModelSelectionV1 = selection;
-        const onSelectFavoriteModel = vi.fn((_entry: ResolvedBackendCatalogEntry, selected: SessionModelSelectionV1) => {
+        let persistedSelection: SessionModelSelection = favorite.selection;
+        const onSelectFavoriteModel = vi.fn((_entry: ResolvedBackendCatalogEntry, selected: SessionModelSelection) => {
             persistedSelection = selected;
         });
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
@@ -1520,7 +1521,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect.soft(onSelectFavoriteModel).not.toHaveBeenCalled();
         await screen.update(view('reopened'));
         expect(optionPickerOverlayProps.at(-1)?.selectedValue).toBe(favoriteOptionValue(agentTargetKey, modelId, 'pc_work'));
-        persistedSelection = nativeSelection;
+        persistedSelection = nativeFavorite.selection;
         await screen.update(view('native'));
         const nativePicker = optionPickerOverlayProps.at(-1);
         expect(nativePicker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model')).toBe(true);

@@ -27,7 +27,6 @@ installDisconnectedServerSocketBoundary();
 const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { useSetting } = await import('@/sync/store/hooks');
-const { getAgentCore } = await import('@/agents/catalog/catalog');
 const { ConnectedServicesProviderStateSharingDisclosure, ConnectedServicesProviderStateSharingSettingsView } = await import('./ConnectedServicesProviderStateSharingSettings');
 const { ProviderStateSharingRows } = await import('./ProviderStateSharingRow');
 const { resolveProviderStateSharingAgents } = await import('./providerStateSharingSettings');
@@ -116,7 +115,7 @@ function SharingControls({ perAgent }: Readonly<{ perAgent: boolean }>) {
     const settings = useSetting('connectedServicesProviderStateSharingSettingsV1');
     return perAgent
         ? <ProviderStateSharingRows agentId="codex"
-            capability={getAgentCore('codex')?.connectedServices?.providerStateSharing} settings={settings} />
+            capability={resolveProviderStateSharingAgents(['codex'])[0]?.capability} settings={settings} />
         : <ConnectedServicesProviderStateSharingDisclosure settings={settings} agentIds={['codex']} />;
 }
 async function startSharing(perAgent: boolean) {

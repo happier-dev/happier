@@ -6,6 +6,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
@@ -33,11 +34,9 @@ const thinking = {
 };
 
 function row(modelId: string, name: string, managed = false) {
-  const ref = {
-    agentTargetKey: AGENT,
-    providerConnectionId: managed ? null : connectionId,
-    modelId: managed ? `managed/${modelId}` : modelId,
-  };
+  const ref = managed
+    ? { agentTargetKey: AGENT, providerConnectionId: null, modelId: `managed/${modelId}` }
+    : { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId };
   return {
     ref,
     descriptor: { id: modelId, name, modelOptions: [thinking] },
@@ -47,7 +46,7 @@ function row(modelId: string, name: string, managed = false) {
       result: {
         status: 'experimental' as const,
         selectedProtocol: 'openai-responses' as const,
-        reasons: ['compatibility_evidence_missing' as const],
+        reasons: ['compatibility_evidence_missing'],
         confirmationScope: { kind: 'connection' as const },
       },
       compatibilityFingerprint: `compatibility:v1:${modelId}`,
@@ -57,7 +56,7 @@ function row(modelId: string, name: string, managed = false) {
     catalog: { stale: false },
     loadState: 'unknown' as const,
     visibility: 'visible' as const,
-  };
+  } satisfies DaemonProviderModelProjectionRowV1;
 }
 
 function groups(rows: Array<Omit<ReturnType<typeof row>, 'descriptor'> & { descriptor: ProviderModelDescriptorV1 }>) {

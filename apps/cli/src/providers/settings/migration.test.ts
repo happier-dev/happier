@@ -624,7 +624,9 @@ describe('migrateProviderSettings', () => {
     if (record.definition.kind !== 'inline') throw new Error(record.definition.kind);
     const { envVarRequirements, extraEnvironmentVariables } = record.definition.profile;
     expect(extraEnvironmentVariables).toMatchObject([{ name: 'SERVICE_TOKEN', value: '${OPENAI_API_KEY}' }]);
-    expect(capturePresetSecretBindingsV1({ requirements: envVarRequirements, bindings: record.secretBindings }))
+    expect(capturePresetSecretBindingsV1({ requirements: envVarRequirements, bindings: Object.fromEntries(
+      Object.entries(record.secretBindings).filter((entry): entry is [string, string] => entry[1] !== null),
+    ) }))
       .toMatchObject({ ok: true, admitted: { bindings: { OPENAI_API_KEY: { ref: retainedPrivateSecretRef } } } });
   });
 

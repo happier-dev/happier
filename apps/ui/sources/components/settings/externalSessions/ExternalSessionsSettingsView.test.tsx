@@ -288,7 +288,7 @@ async function renderSettingsView(element: React.ReactElement, loadedSessions?: 
         ...(effectBoundary.contextSelections ? { contextSelectionsV1: effectBoundary.contextSelections } : {}) };
     await account.restore({ accountId: 'account-1', serverIdentityId: 'srv_external_settings',
         machines: effectBoundary.machines, settings,
-        features: createRootLayoutFeaturesResponse({ features: { sessions: { direct: { enabled: true } } } }), });
+        features: createRootLayoutFeaturesResponse({}), });
     installSettingsBoundary('account-1', settings);
     if (loadedSessions) {
         const { storage } = await import('@/sync/domains/state/storage');

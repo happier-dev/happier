@@ -390,7 +390,10 @@ describe('current runtime membership replacement', () => {
             const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, id: `${label}-${crypto.randomUUID()}`,
                 createdByAccountId: actorAccountId, role: 'data', sourceKind: 'plugin', pluginId: 'example.deploy', contributionLocalId: 'database',
                 targetKind: 'database', state: 'provisioned', ...await artifact('deployment-target-link.v1', actorAccountId) } });
-            if (scope.kind === 'team') for (const ref of [environment, link]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            if (scope.kind === 'team') for (const ref of [environment, link]) {
+                if (!ref.contentArtifactId) throw new Error('Expected the seeded Team content Artifact');
+                await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            }
             return { environment, link };
         }
         const accountScope = { kind: 'account' as const, accountId: owner.id };

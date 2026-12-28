@@ -609,7 +609,7 @@ describe('core e2e: encrypted legacy profile migration', () => {
       timeoutMs: 90_000,
     });
     expect(freshPreview.status).toBe('success');
-    if (freshPreview.status !== 'success') throw new Error('Expected refreshed migration preview');
+    if (freshPreview.status !== 'success' || !('sourceFingerprint' in freshPreview)) throw new Error('Expected refreshed migration preview');
     const confirmed = await callEncryptedMachineRpc({
       rpc,
       machineId: migrationMachineId,

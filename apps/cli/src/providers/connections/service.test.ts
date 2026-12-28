@@ -375,7 +375,7 @@ function harness(options: Readonly<{
       'probe-observation:v1:fixture-current-facts',
     ),
   }));
-  const discoveryCandidates = vi.fn<NonNullable<ProviderConnectionServiceDeps['discoveryCandidates']>>(async () => [{
+  const discoveryCandidate = {
     v: 1 as const,
     machineId: 'machine-a',
     contributionKey,
@@ -385,7 +385,8 @@ function harness(options: Readonly<{
     evidence: { kind: 'attributed_listener' as const },
     ownership: 'adopted' as const,
     connection: { status: 'enable_default' as const },
-  }]);
+  };
+  const discoveryCandidates = vi.fn<NonNullable<ProviderConnectionServiceDeps['discoveryCandidates']>>(async () => [discoveryCandidate]);
   const localInstallations = vi.fn<NonNullable<ProviderConnectionServiceDeps['localInstallations']>>(async () => ({ status: 'complete', installations: [{
     v: 1 as const,
     machineId: 'machine-a',
@@ -459,7 +460,7 @@ function harness(options: Readonly<{
   });
   return {
     service, loadSnapshot, updateProviderSettings, collectDnsEvidence, runtimeSummary, compatibilitySummary,
-    acquireCompatibilityProjection, discoveryCandidates, localInstallations, refreshOnEnable,
+    acquireCompatibilityProjection, discoveryCandidate, discoveryCandidates, localInstallations, refreshOnEnable,
     startManagedProviderRuntime,
     resolveManagedPurposeBindingIntent,
     providersByContributionKey,
@@ -2142,10 +2143,8 @@ describe('provider connection service', () => {
 
   it('retains all valid discovery summaries instead of truncating at an arbitrary count', async () => {
     const h = harness();
-    const candidate = (await h.discoveryCandidates())[0];
-    if (!candidate) throw new Error('expected discovery fixture');
     h.discoveryCandidates.mockResolvedValue(Array.from({ length: 257 }, (_, index) => ({
-      ...candidate,
+      ...h.discoveryCandidate,
       normalizedEndpointUrl: `http://127.0.0.1:${10_000 + index}/`,
     })));
     await expect(h.service.describe({ machineId: 'machine-a' })).resolves.toMatchObject({

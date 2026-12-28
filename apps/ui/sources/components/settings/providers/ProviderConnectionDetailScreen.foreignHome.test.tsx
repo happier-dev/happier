@@ -133,7 +133,9 @@ describe('Provider Detail addressed Account custody', () => {
         const index = await renderHook(() => useConnectedServicesIndex({ agents: 'cached', gateways: true }));
         await waitForHomeGovernance(() => expect(index.getCurrent().gateways).toContainEqual(
             expect.objectContaining({ connectionId: gateway.id })));
-        followRoute(index.getCurrent().gateways.find(row => row.connectionId === gateway.id)!.detailRoute);
+        const detailRoute = index.getCurrent().gateways?.find(row => row.connectionId === gateway.id)?.detailRoute;
+        if (!detailRoute) throw new Error('Expected the foreign Home gateway detail route');
+        followRoute(detailRoute);
         const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
         const screen = await renderScreen(<NavigationBoundary><ConnectedServiceGatewayPage /></NavigationBoundary>);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(gateway.displayName));

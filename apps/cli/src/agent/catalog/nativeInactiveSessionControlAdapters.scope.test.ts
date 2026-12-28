@@ -390,7 +390,8 @@ describe('admitted inactive daemon launch scope', () => {
     get.mockImplementation(async (url, config) => {
       const response = await previousGet(url, config);
       if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') return response;
-      const data = response.data as { accounts: Array<{ ref: { accountId: string } }> };
+      if (!response || typeof response !== 'object' || !('data' in response)) throw new Error('Expected the qualified account list response');
+      const data = QualifiedConnectedAccountListResponseV4Schema.parse(response.data);
       return { ...response, data: { ...data, accounts: data.accounts.filter(row => row.ref.accountId !== 'b') } };
     });
     try {

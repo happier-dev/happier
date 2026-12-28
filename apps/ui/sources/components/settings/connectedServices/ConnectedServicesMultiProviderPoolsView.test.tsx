@@ -80,7 +80,7 @@ async function mountPool(fixtureId: string, route: 'saved' | 'new' = 'saved') {
         waivedActions: ['settings.set'],
         ...(route === 'new' ? {
             features: createRootLayoutFeaturesResponse({
-                capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+                capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
             }),
             httpAnswers: {
                 '/v1/account/profile': { body: { ...profileDefaults, id: fixtureId, connectedAccountGroupsV4: [{

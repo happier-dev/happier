@@ -77,8 +77,12 @@ it('observes native Muse models through its published managed account declaratio
       resolveSelection: purposes.resolveBindingIntentSelection,
       request: { machineId: 'machine', agentTargetKey, connectedAccountTarget: { kind: 'account', account } },
       readModelProjection: async request => {
+        const { application, currentSelection, ...projectionRequest } = request;
+        if ((application && !('implementationIdentity' in application)) || currentSelection) {
+          throw new Error('Expected an unselected Connected Account projection');
+        }
         const projection = await projectConnectedAccountCatalog({ registry, observeModels,
-          resolveSelection: purposes.resolveBindingIntentSelection, request });
+          resolveSelection: purposes.resolveBindingIntentSelection, request: { ...projectionRequest, application } });
         return DaemonProviderModelProjectionResponseV1Schema.parse(projection.error ? { status: 'error', error: projection.error }
           : { status: 'success', agentTargetKey: request.agentTargetKey, groups: projection.groups });
       },

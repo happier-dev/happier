@@ -87,14 +87,19 @@ describe('managed JavaScript package executable', () => {
                 checklists: { [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [] },
                 buildContext: async () => ({ cliSnapshot: null }),
             });
-            const id = source.installId;
+            const descriptor = projectManagedJavaScriptPackageInstallableDescriptor({
+                definition, source, pluginId: manifest.id, manifestPath: contribution.manifestPath,
+            });
+            const executable = descriptor?.binary.commands[0];
+            if (!descriptor || !executable) throw new Error('Expected the managed package executable');
+            const id = descriptor.capabilityId;
             const detect = async (includeLatestVersion: boolean) => (await service.detect({
                 requests: [{ id, params: { includeLatestVersion, onlyIfInstalled: true } }],
             })).results[id];
             const packageRoot = join(home, 'tools', 'providers', id, 'current', 'workspace', 'node_modules', source.packageName);
             await mkdir(packageRoot, { recursive: true });
             await writeFile(join(packageRoot, 'package.json'), JSON.stringify({
-                name: source.packageName, version: '1.2.3', bin: { [definition.executable]: 'server.cjs' },
+                name: source.packageName, version: '1.2.3', bin: { [executable]: 'server.cjs' },
             }));
             await writeFile(join(packageRoot, 'server.cjs'), 'process.exit(0);');
             const registry = vi.fn(async () => Response.json({ version: '1.3.0' }));

@@ -335,7 +335,7 @@ describe('useNewSessionPreflightModelsState', () => {
     const option = JSON.stringify([entry.backendTargetKey, null, 'model-a']);
     const findPicker = () => screen.tree.root.findByType(OptionPickerOverlay);
     await waitForHomeGovernance(() => {
-      const rows = findPicker().props.options as Array<{ value: string; disabled?: boolean }>;
+      const rows = findPicker().props.options;
       const row = rows.find(row => row.value === option);
       expect(row).toBeDefined();
       expect(row?.disabled ?? false).toBe(false);

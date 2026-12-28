@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -201,7 +202,7 @@ it('lists CodeRabbit accounts for the Review Home and addresses Connect to the s
     const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
     const features = (serverIdentityId: string) => createRootLayoutFeaturesResponse({
         features: { connectedServices: { enabled: true }, providers: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId }, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+        capabilities: { serverIdentity: { serverIdentityId }, connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
     });
     await account.restore({
         features: features('srv_review_focused'), serverIdentityId: 'srv_review_focused',
@@ -241,7 +242,7 @@ it('lists CodeRabbit accounts for the Review Home and addresses Connect to the s
     expect(screen.findAllByType(ExactModelChoicePicker)).toHaveLength(0);
     expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: 'srv_review_focused', accountId: 'account-a' });
     await open();
-    const items = openMenu()!.props.items;
+    const items: readonly DropdownMenuItem[] = openMenu()!.props.items;
     expect(items.map(item => item.title)).toContain('Work CodeRabbit');
     expect(items.map(item => item.title)).not.toContain('Focused CodeRabbit');
     const work = items.find(item => item.title === 'Work CodeRabbit')!;
@@ -257,7 +258,7 @@ it('lists CodeRabbit accounts for the Review Home and addresses Connect to the s
     expect(current.modelSelection).toBeUndefined();
 
     await open();
-    const add = openMenu()!.props.items.find(item => item.testID === `${field}:add-account`)!;
+    const add = openMenu()!.props.items.find((item: DropdownMenuItem) => item.testID === `${field}:add-account`)!;
     await act(async () => openMenu()!.props.onSelect(add.id));
     await waitForHomeGovernance(() => {
         expect(screen.findAllByType(ConnectSheetContent)[0]?.props.request.scope).toEqual({

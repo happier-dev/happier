@@ -494,7 +494,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         expect(materialize).not.toHaveBeenCalled();
 
         expect(await removeSessionMarkerIfOwned({
-          ...marker, replacementHostPid: replacementMarker.pid,
+          trackingKey: marker.trackingKey, happySessionId: marker.happySessionId, replacementHostPid: replacementMarker.pid,
         })).toBe(true);
         await expect(requestSessionProviderInputAdmission({
           callRpc, ...scope, action: 'clear', applicationSettled: true,

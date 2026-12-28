@@ -192,7 +192,7 @@ describe('ProviderModelManagerPage', () => {
                 showHidden
                 grouping={{
                     ...grouping,
-                    defaultRef: { agentTargetKey, providerConnectionId: connectionId, modelId: 'm101' },
+                    defaultRef: { providerConnectionId: connectionId, modelId: 'm101' },
                     favoriteRefs: [{ agentTargetKey, providerConnectionId: connectionId, modelId: 'm208' }],
                 }}
                 onSetVisibility={() => {}}

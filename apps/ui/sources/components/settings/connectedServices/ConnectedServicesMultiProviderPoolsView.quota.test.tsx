@@ -45,7 +45,7 @@ it('shows the selected weekly limit and only warns when the exhausted limit is i
     };
     const profiles = [{ ref }];
     const now = Date.now();
-    const meter = { status: 'ok' as const, unit: 'requests' as const, limit: 100, resetsAt: now + 600_000, details: { limitCategory: 'usage_limit' } };
+    const meter = { status: 'ok' as const, unit: 'requests' as const, limit: 100, resetsAt: now + 600_000, details: { limitCategory: 'usage_limit' as const } };
     const snapshot = { ...quotaTestSnapshot, ref, fetchedAt: now, meters: [
         { ...meter, meterId: 'five-hour', label: 'Five hours', used: 100, utilizationPct: 100, remainingPct: 0 },
         { ...meter, meterId: 'weekly', label: 'Weekly', used: 25, utilizationPct: 25, remainingPct: 75 },
@@ -55,7 +55,7 @@ it('shows the selected weekly limit and only warns when the exhausted limit is i
         accountId: 'pool-limits',
         features: createRootLayoutFeaturesResponse({
             features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
-            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
         }),
         settings: { multiProviderPoolsV1: [pool], featureToggles: { connectedServices: true, 'connectedServices.quotas': true } },
         httpAnswers: {

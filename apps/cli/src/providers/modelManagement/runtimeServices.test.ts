@@ -1810,6 +1810,7 @@ describe('runtime provider model-management composition', () => {
       const diagnostic = admitTeamCredentialSourceModelRowsV1(response);
       if (diagnostic.status !== 'success' || !diagnostic.rows[0]) throw new Error('Expected diagnostic Pool model');
       const produced = diagnostic.rows[0];
+      if (!('implementationIdentity' in produced.row.application)) throw new Error('Expected the registered Connected Account application');
       expect(produced.row).toMatchObject({ confidence: 'account_unverified', sources: { static: true, probe: false } });
       const sourceEligibility = { machineId: fixture.machineId, teamId: 'team', resourceId: 'resource',
         expectedResourceRevision: 1, source: eligibilityRequest.source, application: produced.row.application,

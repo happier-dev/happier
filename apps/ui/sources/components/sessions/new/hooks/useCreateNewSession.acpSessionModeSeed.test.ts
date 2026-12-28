@@ -2376,7 +2376,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         React.createElement(NewSessionEmbeddedHostProvider, { host, children }) });
       try {
         await vi.waitFor(() => expect(hook.getCurrent().pluginSettings.ready).toBe(true));
-        expect(hook.getCurrent().pluginSettings.snapshot?.account.codexBackendMode).toBe(scopedMode ?? 'appServer');
+        expect(hook.getCurrent().pluginSettings.snapshot?.account?.codexBackendMode).toBe(scopedMode ?? 'appServer');
         await act(async () => { await hook.getCurrent().launch.handleCreateSession(); });
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
           executionTarget: { serverId: target.serverId, machineId: 'm1' },
