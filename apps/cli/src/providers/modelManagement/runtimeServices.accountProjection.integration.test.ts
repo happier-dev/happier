@@ -17,6 +17,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
+import { createAccountConnectionModelProjectionRequest } from '@/providers/broker/applicationProjection';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
 import { createAccountScopedProviderModelProjectionReader } from './remoteProjection';
@@ -598,10 +599,12 @@ it('uses the selected worker Agent when the personal hub cannot activate that Ag
     expect(defaultRow, JSON.stringify(defaultRow)).toMatchObject({ status: 'success', groups: [{ rows: expect.arrayContaining([expect.objectContaining({
       descriptor: { id: 'retained-probe', name: 'retained-probe' }, catalog: { stale: true, staleAt: refreshedAt },
     })]) }] });
-    const sourceOnly = await hubServices.projectModels({ machineId: hub.machineId,
-      agentTargetKey: worker.agentTargetKey, sourceCatalog: true,
-      providerConnection: { connectionId: ProviderConnectionIdSchema.parse('run-gateway'),
-        expectedConnectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint }, refreshPolicy: 'current_only' });
+    const sourceOnly = await hubServices.projectModels({
+      ...createAccountConnectionModelProjectionRequest({ machineId: hub.machineId,
+        agentTargetKey: worker.agentTargetKey, connectionId: request.sourceConnectionId,
+        expectedConnectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint, refreshPolicy: 'current_only' }),
+      sourceCatalog: true,
+    });
     expect(sourceOnly).toMatchObject({ status: 'success' });
     expect(sourceOnly.status === 'success' && sourceOnly.groups.flatMap(group => group.rows).map(row => row.ref.modelId)).not.toContain('retained-probe');
     const staleLaunch = await createRuntimeProviderSpawnAuthorizationAttempt({ selection: { ...selection, ref: retainedRef }, machineId: workerId,
@@ -614,7 +617,7 @@ it('uses the selected worker Agent when the personal hub cannot activate that Ag
       currentSelection: { ...retainedRef, modelId: 'never-listed' } });
     expect(freeform, JSON.stringify(freeform)).toMatchObject({ status: 'success', currentSelectionRecovery: null,
       groups: [{ rows: expect.arrayContaining([expect.objectContaining({ descriptor: { id: 'never-listed', name: 'never-listed' },
-        confidence: 'manual', catalog: { stale: true }, loadState: 'unknown' })]) }] });
+        confidence: 'manual', catalog: { stale: true, selectionRecovery: true }, loadState: 'unknown' })]) }] });
   } finally { await hub.cleanup(); await worker.cleanup(); }
 }));
 
