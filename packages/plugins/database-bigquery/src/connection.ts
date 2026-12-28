@@ -185,6 +185,8 @@ function jobParams(endpoint: Endpoint) {
 async function queryPage(endpoint: Endpoint, job: string, page: { pageToken?: string; offset: string }, rows?: number,
     signal?: AbortSignal): Promise<Record<string, unknown>> {
     const query = jobParams(endpoint);
+    // Keep the full TIMESTAMP precision in calendar form for result consumers.
+    query.set('formatOptions.timestampOutputFormat', 'ISO8601_STRING');
     if (rows !== undefined) query.set('maxResults', String(rows));
     if (page.pageToken) query.set('pageToken', page.pageToken);
     else if (page.offset !== '0') query.set('startIndex', page.offset);

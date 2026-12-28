@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema, DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
+import { projectDatabaseViewChartRows } from '../../analytics-views/src/viewSeries.js';
 import type { bigQueryEngine as BigQueryEngine } from './connection.js';
 
 const matches = import.meta.glob<{ bigQueryEngine: typeof BigQueryEngine }>('./connection.ts');
@@ -25,6 +26,7 @@ type JobRequest = Readonly<{
 
 function boundary(options: {
     location?: string;
+    timestampPages?: boolean;
     billing?: 'on-demand' | 'capacity' | 'unavailable';
     statementType?: 'SELECT' | 'DELETE';
     dryRunAccuracy?: 'PRECISE' | 'UPPER_BOUND' | 'LOWER_BOUND' | 'UNKNOWN';
@@ -87,6 +89,18 @@ function boundary(options: {
             }
             if (options.failAfterSubmit) return Response.json({ jobComplete: true, errors: [{ reason: 'backendError' }] });
             const next = url.searchParams.get('pageToken') === 'provider-next';
+            if (options.timestampPages) {
+                const iso = url.searchParams.get('formatOptions.timestampOutputFormat') === 'ISO8601_STRING';
+                const timestamps = next
+                    ? iso ? ['2026-10-31T00:00:00.000000Z', '2026-11-01T00:00:00.000001Z'] : ['1.7934048E9', '1.793491200000001E9']
+                    : iso ? ['2026-10-30T00:00:00.000000Z'] : ['1793318400.000000'];
+                return Response.json({
+                    jobComplete: true,
+                    schema: { fields: [{ name: 'period', type: 'TIMESTAMP' }, { name: 'value', type: 'INTEGER' }, { name: 'local_date', type: 'DATE' }] },
+                    rows: timestamps.map(value => ({ f: [{ v: value }, { v: '42' }, { v: '2026-10-30' }] })),
+                    ...(next ? {} : { pageToken: 'provider-next' }),
+                });
+            }
             return Response.json({
                 jobComplete: true,
                 schema: { fields: [{ name: 'value', type: 'INTEGER' }] },
@@ -107,6 +121,31 @@ function boundary(options: {
 }
 
 describe('BigQuery over the vendor REST boundary', () => {
+    it('maps paged BigQuery timestamps to chart days without rounding a misaligned instant', async () => {
+        boundary({ timestampPages: true });
+        const runtime = adapter();
+        const connection = await runtime.open({ connectionString: 'bigquery://fixture@fixture-project?location=EU', access: 'read' });
+        const request = { ...input, statement: { ...input.statement, sql: 'SELECT period, value, local_date FROM fixture.periods' } };
+        const first = await runtime.execute(connection, request);
+        if (!first.ok || first.operation !== 'statement.run') throw new Error('Expected the first statement page');
+        const result = first.results[0]!;
+        const mapping = { periodColumn: 'period', measureColumn: 'value', granularity: 'day' } as const;
+        const observedAtMs = Date.UTC(2026, 10, 2);
+        expect(projectDatabaseViewChartRows({ mapping, observedAtMs, result }))
+            .toMatchObject({ rows: [{ key: '2026-10-30T00:00:00.000Z', value: 42 }] });
+        expect(result.rows[0]?.cells[2]).toEqual({ type: 'temporal', value: '2026-10-30', nativeType: 'DATE' });
+        const next = !result.completeness.complete && result.completeness.continuation;
+        if (!next || next.kind !== 'provider') throw new Error('Expected the next provider page');
+        const page = await runtime.execute(connection, { ...request, pricing: next.request });
+        if (!page.ok || page.operation !== 'statement.run') throw new Error('Expected the next statement page');
+        const nextResult = page.results[0]!;
+        expect(projectDatabaseViewChartRows({ mapping, observedAtMs, result: { ...nextResult, rows: nextResult.rows.slice(0, 1) } }))
+            .toMatchObject({ rows: [{ key: '2026-10-31T00:00:00.000Z', value: 42 }] });
+        expect(nextResult.rows[1]?.cells[0]).toMatchObject({ value: '2026-11-01T00:00:00.000001Z' });
+        expect(projectDatabaseViewChartRows({ mapping, observedAtMs, result: nextResult }))
+            .toEqual({ unavailable: 'period_start_unaligned' });
+    });
+
     it('shows an estimate, submits the exact ceiling, reports billed bytes, and never starts a second job while paging', async () => {
         const calls = boundary({ dryRunAccuracy: 'UPPER_BOUND' });
         const runtime = adapter();
