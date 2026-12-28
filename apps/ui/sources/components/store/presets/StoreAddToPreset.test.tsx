@@ -5,6 +5,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ManagedMachinePresetListInputV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginSettingSetupObservation } from '@/components/settings/plugins/model/pluginSettingSetupObservation';
 import type { StorePresetChoice } from './StoreAddToPreset';
@@ -283,10 +284,12 @@ it('reads one of two preset pages on open and keeps both pages after Load more',
         setup: { scripts: [{ body: 'echo ready' }] },
     }));
     home.answer(serverId, '/v1/machines/presets/list', { select: raw => {
-        const { cursor } = raw as { cursor?: string };
-        return { body: cursor === 'next'
-            ? { kind: 'listed', presets: presets.slice(50) }
-            : { kind: 'listed', presets: presets.slice(0, 50), cursor: 'next' } };
+        // The Home pages only a list that names a limit.
+        const { cursor, limit } = ManagedMachinePresetListInputV1Schema.parse(raw);
+        const rest = cursor === 'next' ? presets.slice(50) : presets;
+        return { body: limit === undefined || rest.length <= limit
+            ? { kind: 'listed', presets: rest }
+            : { kind: 'listed', presets: rest.slice(0, limit), cursor: 'next' } };
     } });
     const onChoose = vi.fn();
     const screen = await renderScreen(<StoreAddToPresetButton serverId={serverId} item={item} name="Google Chrome"

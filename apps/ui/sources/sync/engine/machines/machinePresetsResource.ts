@@ -1,4 +1,4 @@
-import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, type ManagedMachinePresetRevisionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, MANAGED_MACHINE_PRESET_PAGE_SIZE_V1, type ManagedMachinePresetRevisionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -149,7 +149,7 @@ function load(serverId: string, entry: Entry, mode: ReadMode = 'refresh') {
         }
         if (projection === 'content') return client.list(options);
         if (projection === 'page') {
-            const result = await client.listPage({ ...options, cursor });
+            const result = await client.listPage({ ...options, limit: MANAGED_MACHINE_PRESET_PAGE_SIZE_V1, cursor });
             if (result.kind === 'failed') return result;
             if (result.value.kind !== 'listed') return { kind: 'failed' as const, code: 'invalid_action_output' };
             const held = cursor === undefined ? null : entry.snapshot.value;

@@ -275,7 +275,7 @@ export const ManagedMachinePresetCreateInputV1Schema = lazyZodSchema(() => z.omi
   createManagedMachinePresetV1BaseSchema(PluginJsonValueV2Schema), { revision: true, archivedAt: true, sharedWithTeamScope: true },
 ).check(z.refine(hasValidPresetParts, { message: 'A Preset requires complete creation or setup.' })));
 export const ManagedMachinePresetGetInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), id: id() }));
-/** Team Shared requests one page of presets from the collection owner. */
+/** One page of a full preset list. */
 export const MANAGED_MACHINE_PRESET_PAGE_SIZE_V1 = 50;
 export const ManagedMachinePresetListInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), owner: z.optional(ManagedMachinePresetOwnerV1Schema),
@@ -285,8 +285,8 @@ export const ManagedMachinePresetListInputV1Schema = lazyZodSchema(() => z.stric
   ids: z.optional(z.array(id())),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(MANAGED_MACHINE_PRESET_PAGE_SIZE_V1))),
   includeArchived: z.optional(z.boolean()), cursor: z.optional(id()),
-}).check(z.refine(input => input.limit === undefined || (input.sharedWithTeamId !== undefined && input.projection === undefined),
-  { message: 'A preset page limit requires a Team full-list request' }))
+}).check(z.refine(input => input.limit === undefined || input.projection === undefined,
+  { message: 'A preset page limit requires a full-list request' }))
   .check(z.refine(input => input.ids === undefined || input.projection === 'revisions',
     { message: 'Preset ids filter the revision projection' }))
   .check(z.refine(input => input.projection !== 'count' || input.cursor === undefined,
