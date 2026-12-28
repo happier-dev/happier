@@ -61,10 +61,17 @@ export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEven
 export type CaptureDatabaseEndpoint = Readonly<{ engine: string; hostname: string; port: number; database: string }>;
 export type CaptureDatabaseBinding = CaptureDatabaseEndpoint & Readonly<{ subject: AutomationDatabaseFindingSubjectV1 }>;
 
+/** Saved addresses and exported observations may spell one IPv6 address differently. */
+function endpointHostname(hostname: string): string {
+    const plain = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const address = `http://[${plain}]/`;
+    return plain.includes(':') && URL.canParse(address) ? new URL(address).hostname.slice(1, -1) : plain;
+}
+
 /** Use the same opaque endpoint identity in the collector's exported observations and binding projection. */
 export function databaseEndpointKey(endpoint: CaptureDatabaseEndpoint): string {
     return computeCanonicalDomainSeparatedDigest('happier.telemetry.database-endpoint.v1', [
-        endpoint.engine, endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, ''), String(endpoint.port), endpoint.database,
+        endpoint.engine, endpointHostname(endpoint.hostname), String(endpoint.port), endpoint.database,
     ]);
 }
 

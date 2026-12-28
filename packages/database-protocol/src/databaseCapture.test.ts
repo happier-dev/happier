@@ -57,4 +57,11 @@ describe('canonical capture transport', () => {
         const project = { serverId: 'home', machineId: 'machine', projectId: 'project' };
         expect(capture.DatabaseCaptureConfigureInputV1Schema.safeParse({ project, enabled: true, retry: true }).success).toBe(false);
     });
+
+    it('gives every spelling of one IPv6 address the same endpoint', () => {
+        const key = (hostname: string) => capture.databaseEndpointKey({ engine: 'postgresql', hostname, port: 5432, database: 'app' });
+        expect(key('2001:0DB8:0000:0000:0000:0000:0000:0001')).toBe(key('[2001:db8::1]'));
+        expect(key('2001:db8::2')).not.toBe(key('2001:db8::1'));
+        expect(key('fe80::1%eth0')).not.toBe(key('fe80::1%eth1'));
+    });
 });
