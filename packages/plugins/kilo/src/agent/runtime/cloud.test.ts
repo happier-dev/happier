@@ -200,11 +200,6 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({
       kind: 'environment', selection: { repository },
     });
-    for (const invalid of [{ repo: 'owner/..', branch: 'main' }, { repo: 'owner/repo', branch: 'feature/.invalid' }]) {
-      expect(sessions.resolveCloudSourceDescriptor?.({
-        kind: 'environment', selection: { repository: invalid },
-      })).toBeNull();
-    }
     assert.ok(runtimeDescriptorV1, 'Expected a Kilo Cloud repository descriptor');
     expect(runtimeDescriptorV1).toEqual(request.runtimeDescriptorV1);
     const session = await sessions.open({ ...request, runtimeDescriptorV1 }, context);
@@ -216,6 +211,36 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     expect(observe.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ kind: 'provider-session-id' }));
     await session.dispose();
     await activation.dispose();
+  });
+
+  it.each(['release+hotfix', 'release@2026'])('forwards the selected branch %s unchanged to Cloud start', async branch => {
+    const { activation, sessions, context, spawn } = await fixture();
+    try {
+      const repository = { ...request.runtimeDescriptorV1.agent.repository, branch };
+      const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { repository } });
+      assert.ok(runtimeDescriptorV1, 'Expected the selected branch to resolve to a Cloud descriptor');
+      const session = await sessions.open({ ...request, runtimeDescriptorV1 }, context);
+      try {
+        await session.send(input);
+        expect(spawn.mock.calls[0]?.[0].args).toEqual([
+          '--pure', 'cloud', 'start', '--repo', repository.repo, '--repo-type', 'github',
+          '--branch', branch, '--prompt-stdin', '--stream',
+        ]);
+      } finally { await session.dispose(); }
+    } finally { await activation.dispose(); }
+  });
+
+  it('rejects invalid repository names and branch lengths, padding and segments before Cloud start', async () => {
+    const { activation, sessions } = await fixture();
+    try {
+      const resolve = (repo: string, branch: string) =>
+        sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { repository: { repo, branch } } });
+      expect(resolve('owner/..', 'main')).toBeNull();
+      for (const branch of [' main ', 'feature/.hidden', 'feature.lock/topic', 'a'.repeat(256)]) {
+        expect(resolve('owner/repo', branch)).toBeNull();
+      }
+      expect(resolve('owner/repo', 'a'.repeat(255))).toBeTruthy();
+    } finally { await activation.dispose(); }
   });
 
   it('streams only the submitted prompt’s assistant output before committing the exact result', async () => {
