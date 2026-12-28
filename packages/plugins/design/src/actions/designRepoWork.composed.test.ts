@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, measureExternalActionResultResponseEnvelopeUtf8BytesV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
@@ -14,7 +14,7 @@ import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handl
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
 import { configuration } from '../../../../../apps/cli/src/configuration';
-import { isExternalActionRequestWithinLimit } from '../../../../protocol/src/actions/externalActionApi';
+import { isExternalActionRequestWithinLimit, prepareExternalActionResponseEnvelopeV1 } from '../../../../protocol/src/actions/externalActionApi';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
@@ -26,7 +26,7 @@ import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
 import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
+import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoAssetChunkResultSchema, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
 const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' } as const;
@@ -1297,6 +1297,58 @@ it.each([
         await account.dispose();
         await daemon.dispose();
     }
+});
+
+it('keeps the public response within its limit when transfer paths displace inline images', async () => {
+    const io = await checkout();
+    const prefix = createDesignPackageAssetV1('image/png', new Uint8Array(17 * 1024 * 1024).fill(31));
+    const middle = Array.from({ length: 96 }, (_, index) =>
+        createDesignPackageAssetV1('image/png', new Uint8Array(512).fill(index)));
+    const tiny = createDesignPackageAssetV1('image/png', Uint8Array.of(42));
+    const large = createDesignPackageAssetV1('image/png', new Uint8Array(2 * 1024 * 1024).fill(65));
+    const assets = [prefix, ...middle, tiny, large];
+    const seededWork = DesignWorkV1Schema.parse({ ...work, roots: [], nodes: {}, frames: {},
+        assets: assets.map(asset => asset.assetId) });
+    await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work: seededWork, media: { assets } });
+    const manifestFile = join(root, ref.path);
+    const manifest = decodeDesignRepoManifest(await readFile(manifestFile)).value;
+    const { media, mediaTransferPaths, designSystemRef, ...base } = await openDesignRepoWork(io.port, ref, { includeAssets: true });
+    const initialMedia = encodeDesignRepoActionMedia({ assets: assets.slice(0, -1), fontFaces: media?.fontFaces });
+    // Leave room for one deferred row with the inline prefix nearly full. Opening the transfer
+    // adds a path per asset and forces the final fit to recalculate the remaining choices.
+    const padding = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
+        - measureExternalActionResultResponseEnvelopeUtf8BytesV1({ ...base, media: initialMedia }) - 512;
+    expect(padding).toBeGreaterThan(0);
+    await writeFile(manifestFile, encodeDesignRepoManifest({ ...manifest, title: manifest.title + 'x'.repeat(padding) }));
+
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { ...io.transfers, admitCheckout: async () => io.admit(),
+            readDotenv: async () => undefined, listDotenv: async () => undefined },
+    } });
+    try {
+        const invoke = async (input: JsonValue) => {
+            const result = await daemon.invokeAction(DESIGN_ACTION_IDS.repoRead, input, { surface: 'plugin' });
+            const prepared = prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: DESIGN_ACTION_IDS.repoRead,
+                requestId: 'repository-media', execution: { ok: true, result } });
+            const { execution } = prepared.response;
+            if (!execution.ok) throw new Error(execution.errorCode);
+            expect(prepared.byteLength).toBeLessThanOrEqual(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+            return execution.result;
+        };
+        const { media: transported } = DesignRepoReadResultSchema.parse(await invoke({ ref, includeAssets: true }));
+        expect(transported?.assets.find(asset => asset.assetId === large.assetId)).toHaveProperty('transfer');
+        expect(transported?.assets.find(asset => asset.assetId === tiny.assetId)).toHaveProperty('base64');
+        expect(transported?.assets.some(asset => 'transfer' in asset && asset.assetId !== large.assetId)).toBe(true);
+        const resolved = await resolveDesignRepoActionMedia(transported!,
+            async assetChunk => DesignRepoAssetChunkResultSchema.parse(await invoke({ ref, assetChunk })),
+            async assetTransferClose => { await invoke({ ref, assetTransferClose }); });
+        expect(resolved.assets.size).toBe(assets.length);
+        for (const asset of assets) {
+            const recovered = resolved.assets.get(asset.assetId);
+            expect(recovered?.mime).toBe(asset.mime);
+            expect(computeSha256HexDigest(recovered!.bytes)).toBe(computeSha256HexDigest(asset.bytes));
+        }
+    } finally { await daemon.dispose(); }
 });
 
 it('fills a repository template with an existing large image while its bytes stay in the checkout', async () => {
