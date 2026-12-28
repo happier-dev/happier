@@ -43,11 +43,13 @@ it('leaves a vendor plugin with no Happier listing out of Bot template selection
     expect(hook.getCurrent().onlySource).toBeNull();
 });
 
-it.each(['open', 'add', 'bundled', 'picker'] as const)('opens the %s Store entry without installing the plugin', async path => {
+it.each(['open', 'add', 'bundled', 'picker', 'standalone'] as const)('opens the %s Store entry without installing the plugin', async path => {
     const serverUrl = `https://store-bot-${path}.test`;
     const sourceUrl = `${serverUrl}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
-    const catalog = createRegistryPluginCatalogFixture({ sourceUrl, entries: [
+    const catalog = path === 'standalone' ? { v: 1, kind: 'happier-catalog', items: [{ summary: {
+        sourceId, kind: 'botTemplate', itemId: 'gardener', title: 'Garden', version: '1',
+    } }] } : createRegistryPluginCatalogFixture({ sourceUrl, entries: [
         { pluginId: 'garden.bot', title: 'Garden', botTemplates: [
             { id: 'gardener', path: './templates/garden.json' },
             ...(path === 'picker' ? [{ id: 'grower', path: './templates/grower.json' }] : []),
@@ -56,7 +58,7 @@ it.each(['open', 'add', 'bundled', 'picker'] as const)('opens the %s Store entry
     ] });
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, { key: 'registry-sources',
         value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Garden catalog', format: 'happier-catalog',
-            kinds: ['plugin'], url: sourceUrl, enabled: true, addedAt: 1 }] } }, 'updated', {
+            kinds: [path === 'standalone' ? 'botTemplate' : 'plugin'], url: sourceUrl, enabled: true, addedAt: 1 }] } }, 'updated', {
         handleRequest: async href => href === '/catalog.json' ? Response.json(catalog) : null,
     });
     onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
@@ -101,8 +103,10 @@ it.each(['open', 'add', 'bundled', 'picker'] as const)('opens the %s Store entry
             throw error;
         });
     const row = screen.findAllByType(Directory).flatMap(node => node.props.rows).find(row => row.title === 'Garden')!;
-    expect(screen.findAllByType(Directory).map(node => node.props.label)).toEqual(['botTemplates.sharedWithYou', 'botTemplates.fromStore']);
-    expect(row.facts?.extra).toEqual(['Sample', '1.2.3']);
+    if (path !== 'standalone') {
+        expect(screen.findAllByType(Directory).map(node => node.props.label)).toEqual(['botTemplates.sharedWithYou', 'botTemplates.fromStore']);
+        expect(row.facts?.extra).toEqual(['Sample', '1.2.3']);
+    }
     expect(fixture.requests.some(request => request.path.includes('.tgz'))).toBe(false);
     await act(async () => {
         for (const node of screen.root.findAll(candidate => typeof candidate.props.onScroll === 'function' && typeof candidate.props.onLayout === 'function')) {
@@ -110,6 +114,12 @@ it.each(['open', 'add', 'bundled', 'picker'] as const)('opens the %s Store entry
             node.props.onContentSizeChange?.(900, 4000);
         }
     });
+    if (path === 'standalone') {
+        const make = screen.findAllByType(RoundButton).find(button => button.props.testID === `store.kind.bot.row.${row.key}.make`);
+        expect(make?.props.title).toBe('botTemplateRecipient.makeOwn');
+        expect(make?.props.accessibilityLabel).toBe('botTemplateRecipient.makeOwn: Garden');
+        return;
+    }
     await waitForHomeGovernance(() => {
         expect(screen.getTextContent()).toContain('Sample');
         expect(screen.getTextContent()).toContain('1.2.3');

@@ -4,6 +4,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { t } from '@/text';
 
 import type { DirectoryRow } from './StoreKindPage';
 
@@ -27,16 +28,19 @@ export function useStoreBotCardAnatomy(): CollectionAnatomy<DirectoryRow> {
         ...base.card,
         markBesideTitle: true,
         footer: {
-          render: (row: DirectoryRow) => (
-            <RoundButton
-              testID={`store.kind.bot.row.${row.key}.make`}
-              size="small"
-              display="secondary"
-              title={row.addLabel ?? ''}
-              accessibilityLabel={`${row.addLabel ?? ''}: ${row.title}`}
-              onPress={row.add ?? row.open}
-            />
-          ),
+          render: (row: DirectoryRow) => {
+            const label = row.addLabel ?? t('botTemplateRecipient.makeOwn');
+            return (
+              <RoundButton
+                testID={`store.kind.bot.row.${row.key}.make`}
+                size="small"
+                display="secondary"
+                title={label}
+                accessibilityLabel={`${label}: ${row.title}`}
+                onPress={row.add ?? row.open}
+              />
+            );
+          },
           heightAtNormalText: HAPPIER_PAGE_METRICS.smallControlHeightPx,
         },
       },
