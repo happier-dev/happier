@@ -478,7 +478,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     // projection determines whether they are sendable.
     const participantComposerAttachmentEntriesById = participantComposerPresentation.attachmentEntriesById;
     const attachmentsUploadConfig = useAttachmentsUploadConfig();
-    const attachmentsUploadsFeatureEnabled = useFeatureEnabled('attachments.uploads');
+    const attachmentsUploadsFeatureEnabled = useFeatureEnabled('attachments.uploads', { scopeKind: 'spawn', serverId: participantServerId });
     const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(props.sessionId ?? '', participantServerId, 'attachment');
     const attachmentsUploadsShown = sessionAttachmentsAllowed && attachmentsUploadsFeatureEnabled
         && composerAccountLifetime !== null;

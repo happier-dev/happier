@@ -6,6 +6,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import type { sync as syncInstance } from '@/sync/sync';
 import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { Modal } from '@/modal';
 import * as serverScopedMachineRpc from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { t } from '@/text';
@@ -89,6 +93,7 @@ const participantAccountBindingState = vi.hoisted(() => ({
     }>>(),
 }));
 const pluginSurfaceHostSpy = vi.hoisted(() => vi.fn());
+const participantFeatureFixture = vi.hoisted(() => ({ useHomeSnapshots: false }));
 
 const issueAttachmentCatalogEntry = {
     id: 'acme.issues/issue',
@@ -429,15 +434,19 @@ vi.mock('@/components/plugins/surfaces/PluginContextualResourceStoreProvider', (
 vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
     useSessionMachineTarget: () => ({ machineId: 'machine-1' }),
 }));
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (featureId: string) => featureId === 'attachments.uploads',
-}));
+vi.mock('@/hooks/server/useFeatureEnabled', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/server/useFeatureEnabled')>();
+    return {
+        useFeatureEnabled: (...args: Parameters<typeof actual.useFeatureEnabled>) => participantFeatureFixture.useHomeSnapshots
+            ? actual.useFeatureEnabled(...args)
+            : args[0] === 'attachments.uploads',
+    };
+});
 vi.mock('@/components/sessions/files/useSessionFileUploadAvailability', () => ({
     useSessionFileUploadAvailability: () => true,
 }));
-vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
-    AttachmentFilePicker: () => null,
-}));
+vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () =>
+    import('@/components/sessions/attachments/AttachmentFilePicker.web'));
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/scope/useServerCredentialAccountScopes')>(),
     useServerCredentialAccountScopeBindings: (serverIds: readonly string[]) => new Map(serverIds.map(serverId => {
@@ -565,6 +574,61 @@ describe('SessionParticipantComposer', () => {
             }),
         ));
         expect(sessionExecutionRunSendSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('uses the Run Home for the picker and drop/paste intake (Run uploads enabled: %s)', async (runUploadsEnabled) => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const focusedHome = await selectActiveTestHomeForTests('https://focused-attachments.test');
+        const runHome = await upsertServerProfile({ serverUrl: 'https://run-attachments.test', name: 'Run Home' });
+        for (const [serverId, enabled] of [[focusedHome.id, !runUploadsEnabled], [runHome.id, runUploadsEnabled]] as const) {
+            primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+                features: createRootLayoutFeaturesResponse({ features: { attachments: { uploads: { enabled } } } }),
+            } });
+        }
+        participantFeatureFixture.useHomeSnapshots = true;
+        const scope = { serverId: runHome.id, accountId: 'account-1', sessionId: 's1', occurrenceId: 'run-home-attachments' };
+        const screen = await renderScreen(<SessionParticipantComposer
+            sessionId={scope.sessionId}
+            serverId={scope.serverId}
+            canSendMessages
+            recipient={{ kind: 'execution_run', runId: 'run_1' }}
+            draftOccurrenceId={scope.occurrenceId}
+        />);
+        try {
+            const readInput = () => agentInputSpy.mock.lastCall?.[0] as {
+                extraActionChips: readonly AgentInputExtraActionChip[];
+                onAttachmentsAdded?: (files: readonly File[]) => void;
+            };
+            const picker = screen.tree.root.findAllByType('input');
+            const attach = readInput().extraActionChips.find(chip => chip.key === 'attachments-add');
+            if (runUploadsEnabled) {
+                expect(attach).toBeDefined();
+                expect(picker).toHaveLength(1);
+                const intake = readInput().onAttachmentsAdded;
+                expect(intake).toBeTypeOf('function');
+                const pick = new File(['pick'], 'picked.txt');
+                const drop = new File(['drop'], 'dropped.txt');
+                const paste = new File(['paste'], 'pasted.txt');
+                await act(async () => {
+                    picker[0].props.onChange({ target: { files: [pick], value: pick.name } });
+                    intake?.([drop]);
+                    intake?.([paste]);
+                });
+                expect(readSessionAttachmentDrafts(scope).map(draft => draft.source))
+                    .toEqual([pick, drop, paste].map(file => ({ kind: 'web', file })));
+            } else {
+                expect(attach).toBeUndefined();
+                expect(picker).toHaveLength(0);
+                expect(readInput().onAttachmentsAdded).toBeUndefined();
+                expect(readSessionAttachmentDrafts(scope)).toEqual([]);
+            }
+        } finally {
+            await screen.unmount();
+            participantFeatureFixture.useHomeSnapshots = false;
+            clearSessionAttachmentDrafts(scope);
+            deleteServerFeaturesSnapshot({ serverId: runHome.id });
+            deleteServerFeaturesSnapshot({ serverId: focusedHome.id });
+        }
     });
 
     it('uploads an immediately attached file through the ordinary Session transfer owner before admitting the exact Run input', async () => {
