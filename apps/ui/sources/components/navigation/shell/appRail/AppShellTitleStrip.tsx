@@ -106,7 +106,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
         if (props.navigation) { props.navigation.forward(); return; }
         const result = runGuardedNavigation(() => {
             (globalThis as { history?: { forward?: () => void } }).history?.forward?.();
-        }, 'history');
+        });
         if (result !== true) fireAndForget(result, { tag: 'AppShellTitleStrip.forward' });
     }, [props.navigation]);
     const mac = useDesktopWindowChromePolicy().strategy === 'native-macos-traffic-lights';

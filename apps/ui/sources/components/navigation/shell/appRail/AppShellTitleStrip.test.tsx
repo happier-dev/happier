@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { readHitFrameReach } from '@/dev/testkit/harness/hitFrameReach';
+import { trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
+import { clearActiveUnsavedChangesGuard, setActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 
 import { installNavigationShellCommonModuleMocks } from '../navigationShellTestHelpers';
@@ -97,6 +99,38 @@ describe('AppShellTitleStrip', () => {
         expect(navigation.forward).toHaveBeenCalledOnce();
         expect(navigation.openHref).toHaveBeenCalledWith('/');
         expect(router.push).not.toHaveBeenCalled();
+    });
+    it('follows browser Forward after discarding a draft with its own Back action', async () => {
+        const history = {
+            state: null as unknown,
+            replaceState(state: unknown) { this.state = state; },
+            pushState: (_state: unknown) => {},
+            forward: vi.fn(),
+        };
+        const stopTracking = trackBrowserHistoryNavigation(history, () => {});
+        // The tracked push updates the first entry before adding a Forward destination.
+        history.pushState({});
+        stopTracking();
+        vi.stubGlobal('history', history);
+        const onHistoryLeave = vi.fn();
+        setActiveUnsavedChangesGuard({
+            isDirtyRef: { current: true },
+            requestDecision: async () => 'discard',
+            onHistoryLeave,
+            tag: 'title-strip-editor-test',
+        });
+        try {
+            const screen = await renderScreen(
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} />,
+            );
+            expect(screen.findByTestId('app-shell-forward')?.props.disabled).toBe(false);
+            await screen.pressByTestIdAsync('app-shell-forward');
+            expect(history.forward).toHaveBeenCalledOnce();
+            expect(onHistoryLeave).not.toHaveBeenCalled();
+        } finally {
+            clearActiveUnsavedChangesGuard();
+            vi.unstubAllGlobals();
+        }
     });
     it('leads with the Happier logo, which opens the home screen, then the column toggle, back and forward', async () => {
         const { AppShellTitleStrip } = await import('./AppShellTitleStrip');

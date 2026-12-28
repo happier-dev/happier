@@ -452,7 +452,7 @@ export function WorkspaceProvider(props: Readonly<{
         const step = (direction: -1 | 1) => {
             if (!isCurrentUiOwner()) return;
             if (browser) adapter.step(direction);
-            else guardTraversal(direction, () => adapter.step(direction), 'history',
+            else guardTraversal(direction, () => adapter.step(direction), direction === -1 ? 'history' : undefined,
                 stepWorkspaceNavigation(adapter.history, direction).entry ?? undefined);
         };
         const mounted = { adapter, keepsTab, step, browser, initialized: false, projectedHref: null as string | null,

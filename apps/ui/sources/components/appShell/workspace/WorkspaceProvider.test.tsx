@@ -3286,7 +3286,7 @@ describe('consumed workspace navigation owner', () => {
         expect(draft(second).text).toBe('second tab draft');
     });
 
-    it.each(['home', 'back', 'forward'] as const)('continues the title strip %s through the real workspace after one discard decision', async (operation) => {
+    it.each(['home', 'back', 'forward'] as const)('keeps the editor on cancel and follows the title strip %s on discard', async (operation) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => <>
             {React.createElement('WorkspaceOwner', { navigation })}
@@ -3296,11 +3296,24 @@ describe('consumed workspace navigation owner', () => {
         await act(async () => { navigation().openHref('/session/A2?serverId=home-a'); navigation().openHref('/session/A3?serverId=home-a'); });
         if (operation === 'forward') await act(async () => { navigation().back(); });
         boundary.mirrors = [];
-        const requestDecision = vi.fn(async () => 'discard' as const);
-        setActiveUnsavedChangesGuard({ isDirtyRef: { current: true }, requestDecision, tag: 'title-strip-owner-test' });
-        await screen.pressByTestIdAsync(operation === 'home' ? 'app-shell-logo' : `app-shell-${operation}`);
+        const requestDecision = vi.fn<ActiveUnsavedChangesGuard['requestDecision']>()
+            .mockResolvedValueOnce('keepEditing')
+            .mockResolvedValueOnce('discard');
+        const isDirtyRef = { current: true };
+        const onHistoryLeave = vi.fn(() => navigation().back());
+        setActiveUnsavedChangesGuard({ isDirtyRef, requestDecision, onHistoryLeave, tag: 'title-strip-owner-test' });
+        const control = operation === 'home' ? 'app-shell-logo' : `app-shell-${operation}`;
+        const editor = navigation().state;
+        await screen.pressByTestIdAsync(control);
         expect(requestDecision).toHaveBeenCalledOnce();
+        expect(navigation().state).toBe(editor);
+        expect(isDirtyRef.current).toBe(true);
+        expect(boundary.mirrors).toEqual([]);
+
+        await screen.pressByTestIdAsync(control);
+        expect(requestDecision).toHaveBeenCalledTimes(2);
         expect(boundary.mirrors).toEqual([operation === 'home' ? '/' : `/session/${operation === 'back' ? 'A2' : 'A3'}?serverId=home-a`]);
+        expect(onHistoryLeave).toHaveBeenCalledTimes(operation === 'back' ? 1 : 0);
     });
     it.each([false, true])('opens Bot template Review while retaining its Session (phone=%s)', async phone => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
