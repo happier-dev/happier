@@ -537,6 +537,11 @@ describe('one managed configuration receipt projection', () => {
         // A sentence never says "Runs on Unknown": an unnamed controller is the computer that manages it.
         expect(receipt.cost).toEqual({ kind: 'local', computer: t('managedMachines.receipt.managingComputer'), meters: [] });
     });
+    it('reports no failed check for a container that has neither a chosen size nor a measurement', () => {
+        const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Docker', controllerName: 'Build Mac',
+            reviewedFacts: { ...localFacts, nativeFacts: { image: localFacts.nativeFacts.image } } });
+        expect(receipt.cost).toEqual({ kind: 'local', computer: 'Build Mac', meters: [] });
+    });
     it('names a pool-backed controller as the pool and checks no single machine\'s headroom', () => {
         const sentence = t('machinePresets.controllerPoolIn', { pool: 'Build servers' });
         const receipt = buildManagedConfigurationReceipt({ launch, providerTitle: 'Docker', reviewedFacts: localFacts,

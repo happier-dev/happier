@@ -273,7 +273,9 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
             // An unnamed controller is "the computer that manages it" in the cost's sentences, never "Unknown".
             : cost.kind === 'local' ? describeLocalCost({ computer: input.pooledController ? input.pooledController.sentenceName
                 : input.controllerName === null ? null : input.controllerName ?? t('managedMachines.receipt.managingComputer'), size,
-                resources: input.created ? undefined : facts?.localResources, omitHeadroom: input.created === true || !!input.pooledController || input.headroomUnreadable === true })
+                resources: input.created ? undefined : facts?.localResources, omitHeadroom: input.created === true || !!input.pooledController || input.headroomUnreadable === true
+                    // A container has no size of its own: with no measurement either, there was nothing to compare.
+                    || facts !== undefined && !size && !facts.localResources })
                 // Without any billing fact no one can be named as the biller (a local VM is billed by no one).
                 : cost };
 }
