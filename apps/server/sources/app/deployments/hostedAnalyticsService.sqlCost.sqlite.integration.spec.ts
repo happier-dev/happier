@@ -8,10 +8,10 @@ import * as artifactStoredContent from '@/app/artifacts/artifactStoredContent';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
-import { pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
+import { observePrismaRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import * as deploymentEnvironmentService from './deploymentEnvironmentService';
 import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition } from './hostedAnalyticsPartitionReads';
@@ -46,8 +46,6 @@ const env = {
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
     }),
 };
-
-const claimRangeBindLimit = portableQueryMaxChunkSize({ bindingsPerValue: 2, compoundSelectsPerValue: 1 });
 
 function meteredIngest(limit: number, publish?: (environmentId: string) => void) {
     const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
@@ -602,7 +600,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         }
     });
 
-    it('uses the owner and claim ranges to recover a different event at the monthly cap', async () => {
+    it('uses the charged owner to recover a different event at the monthly cap', async () => {
         const f = await createEnvironmentFixture();
         const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
         plans.plans[0].limits.hostedAnalyticsEventsPerMonth = 1;
@@ -646,7 +644,46 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         expect(probes).toBe(probesAfterSettlement);
     });
 
-    it('bounds claim reads and attempts admission once at a settled cap', async () => {
+    it('returns only this payer’s current-period claim from the quota recovery read', async () => {
+        const f = await createEnvironmentFixture();
+        installClaimRecoveryStore();
+        const service = meteredIngest(1);
+        expect(await ingestEvents(service, f.key, ['lost'])).toMatchObject({ status: 503 });
+
+        const prefix = `${hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.projectSourceId, f.environmentId))}event:`;
+        const own = await db.simpleCache.findFirstOrThrow({ where: { key: { startsWith: prefix } } });
+        const monthStart = new Date(Date.UTC(own.createdAt.getUTCFullYear(), own.createdAt.getUTCMonth(), 1));
+        await db.simpleCache.update({ where: { key: own.key }, data: { createdAt: monthStart } });
+        const foreignValue = own.value.replace(`:account:${f.ownerId}:`, `:account:${randomUUID()}:`);
+        const rows = Array.from({ length: 96 }, (_, i) => ({
+            key: prefix + createHash('sha256').update(`foreign-${i}`).digest('hex'),
+            value: foreignValue,
+            createdAt: monthStart,
+        }));
+        await db.simpleCache.createMany({ data: [...rows, {
+            key: prefix + createHash('sha256').update('previous-month').digest('hex'),
+            value: own.value,
+            createdAt: new Date(monthStart.getTime() - 1),
+        }] });
+
+        const reads: unknown[] = [];
+        const stop = observePrismaRequests(db, { after: (request, result) => {
+            if (request.action === 'queryRaw' && /FROM ["`]SimpleCache["`]\s+WHERE ["`]key["`] >=/u.test(request.rawSql ?? '')) {
+                reads.push(result);
+            }
+        } });
+        try {
+            expect(await ingestEvents(service, f.key, ['refused'])).toMatchObject({
+                status: 429, body: { code: 'hosted_analytics_events_limit', current: 1 },
+            });
+        } finally {
+            stop();
+        }
+        expect(reads.map(read => Array.isArray(read) ? read.length : read)).toEqual([1]);
+        expect(reads).toEqual([[expect.objectContaining({ key: own.key })]]);
+    });
+
+    it('uses one indexed claim range and attempts admission once at a settled cap', async () => {
         const f = await createEnvironmentFixture();
         const service = meteredIngest(1);
         expect(await ingestEvents(service, f.key, ['stored'])).toMatchObject({ status: 200, body: { accepted: 1 } });
@@ -658,7 +695,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         const counts = [];
         const environmentIds = [f.environmentId];
         const provider = getDbProviderFromEnv(process.env, 'postgres');
-        for (const size of [2, 20, claimRangeBindLimit, claimRangeBindLimit + 1]) {
+        for (const size of [2, 20]) {
             const rows = Array.from({ length: size - environmentIds.length }, () => ({
                 id: randomUUID(),
                 projectSourceId: f.projectSourceId,
@@ -690,34 +727,25 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             });
 
             if (provider === 'sqlite' || provider === 'postgres') {
-                expect(captured).toHaveLength(Math.ceil(size / claimRangeBindLimit));
-                const sqliteBounds = environmentIds.flatMap(id => {
-                    const prefix = `${hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.projectSourceId, id))}event:`;
-                    return [prefix, prefix + 'g'];
-                });
-                let indexedRanges = 0;
-                for (const { query, params } of captured) {
-                    if (provider === 'sqlite') {
-                        const bounds = sqliteBounds.splice(0, (query.match(/\?/gu) ?? []).length);
-                        const plan = await db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${query}`, ...bounds);
-                        expect(plan.some(({ detail }) => /SCAN .*SimpleCache/u.test(detail))).toBe(false);
-                        indexedRanges += plan.filter(({ detail }) =>
-                            /SEARCH .*SimpleCache.*USING INDEX.*key>\? AND key<\?/u.test(detail)).length;
-                    } else {
-                        const plan = await db.$queryRawUnsafe<unknown[]>(`EXPLAIN (FORMAT JSON) ${query}`, ...params);
-                        const json = JSON.stringify(plan);
-                        expect(json).not.toContain('"Node Type":"Seq Scan"');
-                        indexedRanges += (json.match(/"Index Cond":/gu) ?? []).length;
-                    }
+                expect(captured).toHaveLength(1);
+                const { query, params } = captured[0]!;
+                if (provider === 'sqlite') {
+                    const plan = await db.$queryRawUnsafe<{ detail: string }[]>(
+                        `EXPLAIN QUERY PLAN ${query}`, `account:${f.ownerId}`, 0, Date.UTC(3000, 0),
+                    );
+                    expect(plan.some(({ detail }) => /SCAN .*SimpleCache/u.test(detail))).toBe(false);
+                    expect(plan.map(({ detail }) => detail).join(' ')).toContain('SimpleCache_hosted_analytics_payer_createdAt_idx');
+                } else {
+                    const plan = await db.$queryRawUnsafe<unknown[]>(`EXPLAIN (FORMAT JSON) ${query}`, ...params);
+                    const json = JSON.stringify(plan);
+                    expect(json).not.toContain('"Node Type":"Seq Scan"');
+                    expect(json).toContain('SimpleCache_hosted_analytics_payer_createdAt_idx');
                 }
-                expect(indexedRanges).toBe(size);
             }
         }
         expect(counts).toEqual([
             { environments: 2, claimReads: 2, bucketUpdates: 1, sql: expect.any(Number) },
             { environments: 20, claimReads: 2, bucketUpdates: 1, sql: counts[0]?.sql },
-            { environments: claimRangeBindLimit, claimReads: 2, bucketUpdates: 1, sql: counts[0]?.sql },
-            { environments: claimRangeBindLimit + 1, claimReads: 3, bucketUpdates: 1, sql: (counts[0]?.sql ?? 0) + 1 },
         ]);
     });
 
@@ -759,11 +787,9 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
         store.terminalInsert = store.lastInsert;
         store.rejectInsert = false;
 
-        // Pause the first refusal before it enumerates the payer's Environments.
-        const pause = pauseSqliteRequest(request => request.model === 'DeploymentEnvironment'
-            && request.action === 'findMany' && typeof request.args === 'object' && request.args !== null
-            && 'where' in request.args && typeof request.args.where === 'object' && request.args.where !== null
-            && 'projectSourceId' in request.args.where);
+        // Pause the first refusal just before it reads open claims.
+        const pause = pauseSqliteRequest(request => request.action === 'queryRaw'
+            && /FROM ["`]SimpleCache["`]\s+WHERE ["`]key["`] >=/u.test(request.rawSql ?? ''));
         const waiting = ingestEvents(service, f.key, ['replacement']);
         try {
             await Promise.race([pause.reached, waiting.then(() => {

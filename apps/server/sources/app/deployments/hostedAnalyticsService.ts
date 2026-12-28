@@ -16,12 +16,11 @@ import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfigu
 import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { readHostedUsageBucketInTx, releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
-import { readLiveOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { db, getDbProviderFromEnv } from '@/storage/db';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
+import { sqlTimestampParam, storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from '@/storage/updateRowsFromValues';
 import { log } from '@/utils/logging/log';
 import type { DeploymentAuthentication } from './deploymentAdmission';
@@ -30,6 +29,7 @@ import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import {
     createHostedAnalyticsPartitionReads,
+    hostedAnalyticsInFlightKeyRange,
     hostedAnalyticsInFlightPrefix,
     hostedAnalyticsPartition,
     hostedAnalyticsQuiescencePrefix,
@@ -154,73 +154,83 @@ async function settleSubmittedClaims(
 }
 
 async function settleLimitedAnalyticsClaims(
-    owner: ProjectSourceOwnerV1, bucket: HostedUsageBucketKey, clickhouse: AnalyticsStore, now: Date,
+    bucket: HostedUsageBucketKey, clickhouse: AnalyticsStore, now: Date,
     publishCommittedChange: (environmentId: string) => void,
 ): Promise<boolean> {
-    const { sql, identifier } = storageSql();
+    const { sql, identifier, dialect } = storageSql();
     const cacheKey = identifier('key');
-    const cacheTable = identifier('SimpleCache');
+    const value = identifier('value');
+    const createdAtColumn = identifier('createdAt');
+    const { start, end } = hostedAnalyticsInFlightKeyRange;
+    const monthStart = new Date(`${bucket.period}-01T00:00:00.000Z`);
+    const monthEnd = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1));
+    // Keep these expressions and the literal key bounds in sync with the claim payer indexes.
+    const keyRange = sql.sql`${cacheKey} >= ${sql.raw(`'${start}'`)} AND ${cacheKey} < ${sql.raw(`'${end}'`)}`;
+    // Skip the deadline and the 36-character submission UUID. Older values end at the payer ID.
+    let payer;
+    if (dialect === 'postgres') {
+        payer = sql.sql`split_part(substr(${value}, strpos(${value}, ':') + 38), ':"', 1)`;
+    } else if (dialect === 'sqlite') {
+        const tail = sql.sql`substr(${value}, instr(${value}, ':') + 38)`;
+        payer = sql.sql`substr(${tail}, 1, instr(${tail} || ':"', ':"') - 1)`;
+    } else {
+        payer = identifier('hostedAnalyticsClaimPayer');
+    }
+    const rows = await db.$queryRaw<(Omit<ClaimRow, 'createdAt'> & {
+        createdAt: Date | bigint | number | string;
+    })[]>(sql.sql`
+        SELECT ${cacheKey}, ${value}, ${createdAtColumn} FROM ${identifier('SimpleCache')}
+        WHERE ${keyRange}
+          AND ${payer} = ${`${bucket.ownerKind}:${bucket.ownerId}`}
+          AND ${createdAtColumn} >= ${sqlTimestampParam(sql, dialect, monthStart)}
+          AND ${createdAtColumn} < ${sqlTimestampParam(sql, dialect, monthEnd)}
+    `);
+
+    type EventClaim = ClaimRow & { eventId: string };
+    const scopes = new Map<string, { id: string; submissions: Map<string, EventClaim[]> }>();
     let sawCandidate = false;
-    const sources = await inReadSnapshot(tx => readLiveOwnedProjectSourceIdsInTx(tx, owner), { singleStatementRead: true });
-    for (const sourceIds of portableQueryChunks({ values: sources.map(source => source.id), bindingsPerValue: 1 })) {
-        const environments = await db.deploymentEnvironment.findMany({
-            where: { projectSourceId: { in: [...sourceIds] }, deletedAt: null },
-            select: { id: true, projectSourceId: true },
-        });
-        const partitions = environments.map(({ id, projectSourceId }) => {
-            const partition = hostedAnalyticsPartition(projectSourceId, id);
-            return { id, partition, prefix: `${hostedAnalyticsInFlightPrefix(partition)}event:` };
-        });
-        for (const batch of portableQueryChunks({ values: partitions, bindingsPerValue: 2, compoundSelectsPerValue: 1 })) {
-            const scopes = new Map(batch.map(scope => [scope.prefix, {
-                ...scope, submissions: new Map<string, (ClaimRow & { eventId: string })[]>(),
-            }]));
-            // Separate UNION ALL arms let the planner use the primary key for every hex range.
-            const ranges = batch.map(({ prefix }) => sql.sql`
-                SELECT ${cacheKey}, ${identifier('value')}, ${identifier('createdAt')} FROM ${cacheTable}
-                WHERE ${cacheKey} >= ${prefix} AND ${cacheKey} < ${prefix + 'g'}
-            `);
-            const rows = await db.$queryRaw<(Omit<ClaimRow, 'createdAt'> & {
-                createdAt: Date | bigint | number | string;
-            })[]>(sql.join(ranges, ' UNION ALL '));
-            for (const row of rows) {
-                if (!/^[a-f0-9]{64}$/u.test(row.key.slice(-64))) continue;
-                const scope = scopes.get(row.key.slice(0, -64));
-                if (!scope) continue;
-                const createdAt = new Date(storedDateTimestamp(row.createdAt));
-                if (formatUtcUsagePeriod(createdAt) !== bucket.period) continue;
-                const claim = readSubmittedClaim(row.value);
-                if (claim.owner?.ownerKind !== bucket.ownerKind || claim.owner.ownerId !== bucket.ownerId) continue;
-                sawCandidate = true;
-                if (claim.eventId === undefined) continue;
-                const event = { ...row, createdAt, eventId: claim.eventId };
-                const claims = scope.submissions.get(claim.submission);
-                if (claims) claims.push(event);
-                else scope.submissions.set(claim.submission, [event]);
-            }
-            for (const { id, partition, submissions } of scopes.values()) {
-                if (!submissions.size) continue;
-                const refunded: ClaimRow[] = [];
-                const confirmed: ClaimRow[] = [];
-                for (const [submission, claims] of submissions) {
-                    try {
-                        const insert = submittedInsert(submission);
-                        if (!await clickhouse.hasQuiescentInserts([insert])) continue;
-                        const written = await clickhouse.existingEventIds(partition, claims.map(claim => claim.eventId));
-                        // A stored row could predate an expired submission that never reached the store.
-                        // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
-                        const terminal = written.size > 0 && await clickhouse
-                            .hasQuiescentInserts([{ queryId: insert.queryId }]).catch(() => false);
-                        refunded.push(...claims.filter(claim => !written.has(claim.eventId)));
-                        if (terminal) confirmed.push(...claims.filter(claim => written.has(claim.eventId)));
-                    } catch {
-                        log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
-                    }
-                }
-                const confirmedCount = await settleSubmittedClaims(id, refunded, confirmed, now, true);
-                if (confirmedCount) publishCommittedChange(id);
+    for (const row of rows) {
+        if (!row.key.startsWith(start)) continue;
+        const match = /^source:([^:]+):([^:]+):event:[a-f0-9]{64}$/u.exec(row.key.slice(start.length));
+        if (!match) continue;
+        const createdAt = new Date(storedDateTimestamp(row.createdAt));
+        if (formatUtcUsagePeriod(createdAt) !== bucket.period) continue;
+        const claim = readSubmittedClaim(row.value);
+        if (claim.owner?.ownerKind !== bucket.ownerKind || claim.owner.ownerId !== bucket.ownerId) continue;
+        sawCandidate = true;
+        if (claim.eventId === undefined) continue;
+        const [, sourceId, id] = match;
+        const partition = hostedAnalyticsPartition(sourceId!, id!);
+        let scope = scopes.get(partition);
+        if (!scope) {
+            scope = { id: id!, submissions: new Map() };
+            scopes.set(partition, scope);
+        }
+        const event = { ...row, createdAt, eventId: claim.eventId };
+        const claims = scope.submissions.get(claim.submission);
+        if (claims) claims.push(event);
+        else scope.submissions.set(claim.submission, [event]);
+    }
+    for (const [partition, { id, submissions }] of scopes) {
+        const refunded: ClaimRow[] = [];
+        const confirmed: ClaimRow[] = [];
+        for (const [submission, claims] of submissions) {
+            try {
+                const insert = submittedInsert(submission);
+                if (!await clickhouse.hasQuiescentInserts([insert])) continue;
+                const written = await clickhouse.existingEventIds(partition, claims.map(claim => claim.eventId));
+                // A stored row could predate an expired submission that never reached the store.
+                // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
+                const terminal = written.size > 0 && await clickhouse
+                    .hasQuiescentInserts([{ queryId: insert.queryId }]).catch(() => false);
+                refunded.push(...claims.filter(claim => !written.has(claim.eventId)));
+                if (terminal) confirmed.push(...claims.filter(claim => written.has(claim.eventId)));
+            } catch {
+                log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
             }
         }
+        const confirmedCount = await settleSubmittedClaims(id, refunded, confirmed, now, true);
+        if (confirmedCount) publishCommittedChange(id);
     }
     return sawCandidate;
 }
@@ -604,7 +614,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         if (admission.kind === 'limited') {
             let retry = true;
             try {
-                const sawCandidate = await settleLimitedAnalyticsClaims(owner, key, clickhouse, now, publishCommittedChange);
+                const sawCandidate = await settleLimitedAnalyticsClaims(key, clickhouse, now, publishCommittedChange);
                 if (!sawCandidate) {
                     // A concurrent recovery can remove the last claim before our scan.
                     // Check whether it freed room before retrying the atomic admission.

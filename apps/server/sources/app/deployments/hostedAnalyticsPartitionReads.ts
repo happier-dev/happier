@@ -2,12 +2,17 @@ import { readAnalyticsFunnel, type createClickHouseAnalyticsStore } from '@happi
 
 const hostedPrefix = 'hosted:';
 
+export const hostedAnalyticsInFlightKeyRange = {
+    start: 'hosted-analytics.inflight.v1:',
+    end: 'hosted-analytics.inflight.v2:',
+} as const;
+
 export function hostedAnalyticsPartition(projectSourceId: string, environmentId: string): string {
     return `${hostedPrefix}source:${projectSourceId}:${environmentId}`;
 }
 
 export function hostedAnalyticsInFlightPrefix(partition: string): string {
-    return `hosted-analytics.inflight.v1:${partition.slice(hostedPrefix.length)}:`;
+    return `${hostedAnalyticsInFlightKeyRange.start}${partition.slice(hostedPrefix.length)}:`;
 }
 
 export function hostedAnalyticsQuiescencePrefix(partition: string): string {

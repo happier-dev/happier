@@ -26,7 +26,7 @@ import { computeDeploymentTransitionRequestDigestV1, signMachineInstallationProo
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
-import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -101,6 +101,27 @@ async function fixture(verified = true, existingOwnerId?: string) {
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Row = { partition: string; id: string; actor_id: string; name: string; at: number };
+async function prepareAnalyticsMove(f: Fixture, accountId: string, teamId: string) {
+    // Prepare the successor's Environment custody before invoking the ordinary Source Move.
+    const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, accountId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
+        name: 'Retained analytics', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+    }, 'Retained analytics'));
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: accountId, installationId: randomUUID(),
+        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'Retained analytics', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/retainer', happyHomeDir: '/home/retainer/.happier' }),
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+    } });
+    await db.artifactGrant.create({ data: { artifactId: content.contentArtifactId, principalKind: 'team',
+        teamId: teamId, accessLevel: 'admin', createdByAccountId: accountId } });
+    await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
+        teamId: teamId, accessLevel: 'admin', createdByAccountId: accountId } });
+    await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
+        ...content, createdByAccountId: accountId, controllerMachineId: machine.id, referencedSavedSecretRevisions: [],
+    } });
+}
+
 describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP boundary', () => {
     let harness: LightSqliteHarness;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
@@ -1031,24 +1052,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
         failInsert = false;
 
-        // Prepare the successor's Environment custody before invoking the ordinary Source Move.
-        const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, retainer.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
-            name: 'Retained analytics', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
-        }, 'Retained analytics'));
-        const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: retainer.id, installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
-            metadata: encodePlainMachineStoredContent({ host: 'Retained analytics', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/home/retainer', happyHomeDir: '/home/retainer/.happier' }),
-            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        } });
-        await db.artifactGrant.create({ data: { artifactId: content.contentArtifactId, principalKind: 'team',
-            teamId: team.id, accessLevel: 'admin', createdByAccountId: retainer.id } });
-        await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
-            teamId: team.id, accessLevel: 'admin', createdByAccountId: retainer.id } });
-        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: {
-            ...content, createdByAccountId: retainer.id, controllerMachineId: machine.id, referencedSavedSecretRevisions: [],
-        } });
+        await prepareAnalyticsMove(f, retainer.id, team.id);
         const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId }, select: { revision: true } });
         const owner = { kind: 'team', teamId: team.id };
         const moved = await inTx(tx => updateProjectSourceInTx(tx, f.ownerId, {
@@ -1115,6 +1119,79 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(removed.statusCode, removed.body).toBe(200);
         expect(rows.size).toBe(0);
     });
+
+    it.each(['Account to Team', 'Team to Account', 'Source deletion'] as const)(
+        'recovers the original payer’s last unit after %s', async transition => {
+            vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
+            await start();
+            const f = await fixture(false);
+            const sibling = await fixture(false, f.ownerId);
+            const accountOwner = { kind: 'account', accountId: f.ownerId } as const;
+            const team = await db.team.create({ data: {
+                name: 'Analytics Team', paidSeats: 1,
+                memberships: { create: { accountId: f.ownerId, role: 'owner', status: 'active' } },
+            } });
+            const teamOwner = { kind: 'team', teamId: team.id } as const;
+            const teamUsage = () => db.hostedUsageBucket.findFirst({ where: {
+                ownerKind: 'team', ownerId: team.id, metric: 'analytics_events',
+            } });
+            const moveToTeam = async (target: Fixture) => {
+                const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: target.sourceId } });
+                expect(await inTx(tx => updateProjectSourceInTx(tx, target.ownerId, {
+                    serverId, sourceId: target.sourceId, expectedRevision: revision, patch: { owner: teamOwner },
+                }))).toMatchObject({ ok: true, source: { owner: teamOwner } });
+            };
+            const fromTeam = transition === 'Team to Account';
+            const originalUsage = fromTeam ? teamUsage : () => usage(f);
+            const destinationUsage = fromTeam ? () => usage(f) : teamUsage;
+            if (transition !== 'Source deletion') await prepareAnalyticsMove(f, f.ownerId, team.id);
+            if (fromTeam) {
+                await prepareAnalyticsMove(sibling, f.ownerId, team.id);
+                await moveToTeam(f);
+                await moveToTeam(sibling);
+            }
+
+            const send = (target: Fixture, ...ids: string[]) =>
+                ingest(target, {}, ids.map(id => ({ id, name: 'purchase', actorId })));
+            expect((await send(f, 'seed-one', 'seed-two')).statusCode).toBe(200);
+            failInsert = true;
+            expect((await send(f, 'lost')).statusCode).toBe(503);
+            terminalInsertIds.add(lastInsertId);
+            failInsert = false;
+            expect(await originalUsage()).toMatchObject({ reserved: 0, settled: 3 });
+            expect(rows.size).toBe(2);
+
+            if (transition === 'Source deletion') {
+                const { revision } = await db.projectSource.findUniqueOrThrow({ where: { id: f.sourceId } });
+                expect(await inTx(tx => deleteProjectSourceInTx(tx, f.ownerId, {
+                    serverId, sourceId: f.sourceId, expectedRevision: revision,
+                }))).toMatchObject({ ok: true });
+            } else if (fromTeam) {
+                // Source Move only supports Account to Team. Exercise Analytics against the persisted reverse ownership change.
+                await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: accountOwner } });
+            } else {
+                await moveToTeam(f);
+            }
+
+            const replacement = await send(sibling, 'replacement');
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ accepted: 1 });
+            const overLimit = await send(sibling, 'over-limit');
+            expect(overLimit.statusCode).toBe(429);
+            expect(overLimit.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+            expect([...rows.values()].map(row => row.id)).toEqual(['seed-one', 'seed-two', 'replacement']);
+
+            if (transition !== 'Source deletion') {
+                expect(await destinationUsage()).toBeNull();
+                const replay = await send(f, 'lost');
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ accepted: 1 });
+                expect((await send(f, 'lost')).json()).toMatchObject({ ok: true, accepted: 0 });
+                expect(await destinationUsage()).toMatchObject({ reserved: 0, settled: 1 });
+            }
+            expect(await originalUsage()).toMatchObject({ reserved: 0, settled: 3 });
+        },
+    );
 
     it('refuses oversized public payloads without reserving or writing any events', async () => {
         await start();

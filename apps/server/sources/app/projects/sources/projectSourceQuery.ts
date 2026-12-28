@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { isTeamPrincipalRoleV1 } from '@happier-dev/protocol/teams';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ProjectSourceOwnerV1, ProjectSourcesFailureV1, ProjectSourcesListInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { ProjectSourcesFailureV1, ProjectSourcesListInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveTeamActorContextsInTx, type TeamActorContext, type TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
@@ -41,11 +41,6 @@ export function readAccountOwnedProjectSourceIdsInTx(tx: Tx, accountId: string):
 /** The Sources a Team owns, deleted ones included. */
 export function readTeamOwnedProjectSourceIdsInTx(tx: Tx, teamId: string): Promise<Array<{ id: string }>> {
     return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'team', teamId })}`;
-}
-
-/** Live-owned Sources use the existing owner containment index where available. */
-export function readLiveOwnedProjectSourceIdsInTx(tx: Tx, owner: ProjectSourceOwnerV1): Promise<Array<{ id: string }>> {
-    return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${column('deletedAt')} IS NULL AND ${contains('owner', owner)}`;
 }
 
 /** Find retained sources with direct grants or setup attribution for the erased Account. */
