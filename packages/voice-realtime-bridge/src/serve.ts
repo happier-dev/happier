@@ -104,30 +104,16 @@ const openAiVoiceIds = {
   clara: 'alloy', nora: 'nova', milo: 'echo', lina: 'shimmer', hugo: 'onyx',
 } satisfies Record<HappierVoicePersonaId, string>;
 
-export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
-  const read = (name: string, fallback?: string) => {
+function createEnvReader(env: NodeJS.ProcessEnv) {
+  return (name: string, fallback?: string) => {
     const value = env[name]?.trim() ?? fallback;
     if (!value) throw new Error(`${name} is required`);
     return value;
   };
-  const portInput = read('PORT', '3090');
-  const port = Number(portInput);
-  if (!/^\d+$/.test(portInput) || port < 1 || port > 65535) throw new Error('PORT must be an integer from 1 to 65535');
-  const host = read('HOST', '0.0.0.0');
-  const verifyLease = createLeaseVerifier(read('VOICE_BRIDGE_SIGNING_SECRET'));
-  const internalSecret = read('VOICE_BRIDGE_INTERNAL_SECRET');
-  const leaseCallbacks = createVoiceLeaseHttpCallbacks(read('VOICE_BRIDGE_SERVER_INTERNAL_URL'), internalSecret);
-  const limits = { ...defaultVoiceBridgeLimits };
-  for (const key of Object.keys(limits) as Array<keyof VoiceBridgeLimits>) {
-    const variable = 'VOICE_BRIDGE_' + key.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
-    const value = env[variable];
-    if (value === undefined) continue;
-    const parsed = Number(value.trim());
-    if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(parsed) || parsed <= 0) {
-      throw new Error(`${variable} must be a positive integer`);
-    }
-    limits[key] = parsed;
-  }
+}
+
+export function createVoiceRealtimeProvidersFromEnv(env: NodeJS.ProcessEnv, sttKeyterms?: readonly string[]) {
+  const read = createEnvReader(env);
   const endpoint = (name: string, protocols: readonly string[], path = '') => {
     if (env[name] === undefined) return undefined;
     const url = URL.parse(read(name));
@@ -141,34 +127,7 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     return url.href;
   };
   const sttUrl = endpoint('VOICE_BRIDGE_STT_URL', ['ws:', 'wss:']);
-  const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY'), ...(sttUrl === undefined ? {} : { url: sttUrl }) });
-  const decimal = (name: string, required = false) => {
-    const raw = env[name];
-    if (raw === undefined && !required) return undefined;
-    const value = Number(raw?.trim());
-    if (!raw?.trim() || !Number.isFinite(value) || value < 0) throw new Error(`${name} must be a nonnegative number`);
-    return value;
-  };
-  const maxDollars = decimal('VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE');
-  let maxTokens: number | undefined;
-  if (env.VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE !== undefined) {
-    const tokenInput = read('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE');
-    maxTokens = Number(tokenInput);
-    if (!/^\d+$/.test(tokenInput) || !Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
-      throw new Error('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE must be a positive integer');
-    }
-  }
-  const providerBudget: VoiceProviderBudget = {
-    ...(maxTokens === undefined ? {} : { maxTokens }),
-    ...(maxDollars === undefined ? {} : { maxDollars, prices: {
-      inputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
-      outputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
-      cachedInputPerMillionTokens: decimal('VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS', true)!,
-      sttPerMinute: decimal('VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE', true)!,
-      ttsPerMillionCharacters: decimal('VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS', true)!,
-    } }),
-  };
-
+  const stt = createDeepgramStt({ apiKey: read('DEEPGRAM_API_KEY'), ...(sttKeyterms === undefined ? {} : { keyterms: sttKeyterms }), ...(sttUrl === undefined ? {} : { url: sttUrl }) });
   const llmProvider = read('VOICE_BRIDGE_LLM_PROVIDER', 'gemini');
   if (llmProvider !== 'gemini' && llmProvider !== 'openai') {
     throw new Error('VOICE_BRIDGE_LLM_PROVIDER must be gemini or openai');
@@ -199,6 +158,64 @@ export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
     ? createCartesiaTts({ apiKey: ttsKey, ...ttsEndpoint, voiceId: personaId === defaultHappierVoicePersonaId ? defaultVoice : cartesiaVoiceIds[personaId] })
     : { synthesize: createOpenAiTts({ apiKey: ttsKey, ...ttsEndpoint, voice: personaId === defaultHappierVoicePersonaId ? defaultVoice : openAiVoiceIds[personaId] }) };
 
+  return { stt, llm, ttsForPersona, llmProvider, ttsProvider, model, nativeGemini };
+}
+
+function readProviderRate(env: NodeJS.ProcessEnv, name: string) {
+  const raw = env[name]?.trim();
+  const value = Number(raw);
+  if (!raw || !Number.isFinite(value) || value < 0) throw new Error(`${name} must be a nonnegative number`);
+  return value;
+}
+
+export function readVoiceBridgeSpeechRates(env: NodeJS.ProcessEnv) {
+  return {
+    sttPerMinute: readProviderRate(env, 'VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE'),
+    ttsPerMillionCharacters: readProviderRate(env, 'VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS'),
+  };
+}
+
+export function createVoiceRealtimeBridgeFromEnv(env: NodeJS.ProcessEnv) {
+  const read = createEnvReader(env);
+  const portInput = read('PORT', '3090');
+  const port = Number(portInput);
+  if (!/^\d+$/.test(portInput) || port < 1 || port > 65535) throw new Error('PORT must be an integer from 1 to 65535');
+  const host = read('HOST', '0.0.0.0');
+  const verifyLease = createLeaseVerifier(read('VOICE_BRIDGE_SIGNING_SECRET'));
+  const internalSecret = read('VOICE_BRIDGE_INTERNAL_SECRET');
+  const leaseCallbacks = createVoiceLeaseHttpCallbacks(read('VOICE_BRIDGE_SERVER_INTERNAL_URL'), internalSecret);
+  const limits = { ...defaultVoiceBridgeLimits };
+  for (const key of Object.keys(limits) as Array<keyof VoiceBridgeLimits>) {
+    const variable = 'VOICE_BRIDGE_' + key.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+    const value = env[variable];
+    if (value === undefined) continue;
+    const parsed = Number(value.trim());
+    if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+      throw new Error(`${variable} must be a positive integer`);
+    }
+    limits[key] = parsed;
+  }
+  const maxDollars = env.VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE === undefined
+    ? undefined : readProviderRate(env, 'VOICE_BRIDGE_MAX_PROVIDER_DOLLARS_PER_LEASE');
+  let maxTokens: number | undefined;
+  if (env.VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE !== undefined) {
+    const tokenInput = read('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE');
+    maxTokens = Number(tokenInput);
+    if (!/^\d+$/.test(tokenInput) || !Number.isSafeInteger(maxTokens) || maxTokens <= 0) {
+      throw new Error('VOICE_BRIDGE_MAX_PROVIDER_TOKENS_PER_LEASE must be a positive integer');
+    }
+  }
+  const providerBudget: VoiceProviderBudget = {
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(maxDollars === undefined ? {} : { maxDollars, prices: {
+      inputPerMillionTokens: readProviderRate(env, 'VOICE_BRIDGE_LLM_INPUT_DOLLARS_PER_MILLION_TOKENS'),
+      outputPerMillionTokens: readProviderRate(env, 'VOICE_BRIDGE_LLM_OUTPUT_DOLLARS_PER_MILLION_TOKENS'),
+      cachedInputPerMillionTokens: readProviderRate(env, 'VOICE_BRIDGE_LLM_CACHED_INPUT_DOLLARS_PER_MILLION_TOKENS'),
+      ...readVoiceBridgeSpeechRates(env),
+    } }),
+  };
+
+  const { stt, llm, ttsForPersona, model, nativeGemini } = createVoiceRealtimeProvidersFromEnv(env);
   // Gemini 3.5 Flash-Lite prices text, image and audio at the same input rate.
   const pricedMedia = model.replace(/^models\//, '') === geminiFlashLiteModel && providerBudget.prices !== undefined;
   return {

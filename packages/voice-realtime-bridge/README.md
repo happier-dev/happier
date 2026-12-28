@@ -185,12 +185,14 @@ end of speech. The CLI uses these files to measure speech accuracy and replays
 them at microphone speed. Supply the selected provider keys in the environment.
 
 ```bash
-node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --live --wav-dir /path/to/recordings --llm openai --tts openai > /tmp/voice-live.json
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --live --wav-dir /path/to/recordings > /tmp/voice-live.json
 ```
 
-The example requires `DEEPGRAM_API_KEY` and `OPENAI_API_KEY`. Select
-`--llm gemini` to use `GEMINI_API_KEY`, or `--tts cartesia` to use
-`CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. `--concurrency 10` runs ten
+The benchmark uses the bridge's provider configuration and defaults to
+Deepgram, native Gemini Flash-Lite, and Cartesia. The default route requires
+`DEEPGRAM_API_KEY`, `GEMINI_API_KEY`, and `CARTESIA_API_KEY`. Use
+`--llm openai` or `--tts openai` to override the corresponding provider
+and supply `OPENAI_API_KEY`. `--concurrency 10` runs ten
 simultaneous loopback scenarios on the same host process. `--rounds N` repeats
 the corpus. Network shaping is applied outside the CLI to the loopback path
 before the mobile-profile run.
@@ -203,7 +205,12 @@ with real Happier session tools and approval. The deterministic run validates
 the harness and its timing boundaries.
 
 Pass `--cpu-bandwidth-usd-hour` with the host's amortized rate to see a provider
-cost estimate. Once the live run's actual expenses are available, put total
+cost estimate when the configured model has a known price. Supply the selected
+speech routes' rates in `VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE` and
+`VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS`. The model estimate
+uses the product's model price catalog and the final reported usage of each
+completed model request. Requests without final usage are omitted from this
+estimate. Once the live run's actual expenses are available, put total
 USD by category in an invoice JSON object with `stt`, `llm`, `tts`, and
 `cpuBandwidth` keys. Reconcile the saved report offline.
 

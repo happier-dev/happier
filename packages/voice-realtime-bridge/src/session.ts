@@ -11,7 +11,7 @@ import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedPro
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
 type MediaMessage = Extract<Message, { role: 'user' | 'tool' }>;
-type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs: number; text: string }[] };
+type Output = { id: string; message: Extract<Message, { role: 'assistant' }>; segments: { endMs?: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
 // Stay below the OpenAI speech fallback's 4,096-character request limit.
@@ -334,17 +334,18 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         usage.ttsCharacters += text.length;
         const transcript = (segments.length && !continuedWord ? ' ' : '') + text;
         const startBytes = bytes;
-        const segment = { endMs: startBytes / 48, text: transcript };
+        const segment: Output['segments'][number] = { text: transcript };
         send('response.output_audio_transcript.delta', { ...fields, delta: transcript });
         for await (const pcm of tts.synthesize(text, signal)) {
           if (signal.aborted) break;
           if (pcm.byteLength === 0) continue;
           if (bytes === startBytes) segments.push(segment);
           bytes += pcm.byteLength;
-          segment.endMs = bytes / 48;
           playingResponseId = id;
           send('response.output_audio.delta', { ...fields, delta: toBufferView(pcm).toString('base64') });
         }
+        // Only a completed synthesis tells us where the whole text segment ends.
+        if (!signal.aborted && bytes > startBytes) segment.endMs = bytes / 48;
       }).catch(error => {
         if (signal.aborted) return;
         if (error instanceof TtsProviderRejection) return stop(error.code);
@@ -749,7 +750,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           const endMs = event.audio_end_ms;
           if (!output || typeof endMs !== 'number' || !Number.isInteger(endMs) || endMs < 0 || event.content_index !== 0) throw new Error();
           if (active?.id === output.id) cancel(output.id);
-          output.segments = output.segments.filter(segment => segment.endMs <= endMs);
+          output.segments = output.segments.filter(segment => segment.endMs !== undefined && segment.endMs <= endMs);
           output.message.content = output.segments.map(segment => segment.text).join('');
           messageBytesCache.delete(output.message);
           send('conversation.item.truncated', {

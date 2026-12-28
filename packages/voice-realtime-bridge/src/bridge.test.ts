@@ -1053,10 +1053,10 @@ it('keeps both tool results together when the user speaks before the tools finis
 });
 
 it.each([
-  { trigger: 'speech onset', budget: { maxTokens: 4096 } },
-  { trigger: 'response.cancel', budget: { maxTokens: 4096 } },
-  { trigger: 'response.cancel', budget: undefined },
-])('aborts both upstream transports on $trigger with budget $budget and keeps only heard audio', async ({ trigger, budget }) => {
+  { heardMs: 200, trigger: 'speech onset', budget: { maxTokens: 4096 } },
+  { heardMs: 100, trigger: 'response.cancel', budget: { maxTokens: 4096 } },
+  { heardMs: 100, trigger: 'response.cancel', budget: undefined },
+])('aborts both upstream transports on $trigger with budget $budget and keeps only complete speech in $heardMs ms of heard audio', async ({ trigger, budget, heardMs }) => {
   const maxLlmOutputTokens = 1024;
   const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, budget);
   f.mode('interrupt');
@@ -1076,8 +1076,8 @@ it.each([
   expect(client.ws.readyState).toBe(WebSocket.OPEN);
   expect(client.events.filter(event => event.type === 'error')).toEqual([]);
   client.send({ type: 'response.cancel', response_id: audio.response_id });
-  client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: 100 });
-  await client.event('conversation.item.truncated');
+  client.send({ type: 'conversation.item.truncate', item_id: audio.item_id, content_index: 0, audio_end_ms: heardMs });
+  expect(await client.event('conversation.item.truncated')).toMatchObject({ transcript: 'First sentence.' });
   f.mode('text');
   if (trigger === 'speech onset') client.send(commit);
   else client.send(user);
