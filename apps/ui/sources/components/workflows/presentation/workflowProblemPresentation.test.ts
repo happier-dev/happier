@@ -224,11 +224,12 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(failed, 'start').message).toBe('workflows.problem.machineSetupFailed');
     });
 
-    it('explains why Start cannot create a deployment Environment on the shared computer', () => {
-        const code = 'placement_cannot_create_deployment_environment';
+    it.each([
+        ['placement_cannot_create_deployment_environment', 'workflows.problem.placementCannotCreateDeploymentEnvironment'],
+        ['placement_requires_own_computer', 'workflows.problem.placementRequiresOwnComputer'],
+    ])('presents the %s refusal on Start', (code, message) => {
         const refused = new WorkflowActionError({ message: code, rawCode: code });
-        expect(resolveWorkflowProblemPresentation(refused, 'start').message)
-            .toBe('workflows.problem.placementCannotCreateDeploymentEnvironment');
+        expect(resolveWorkflowProblemPresentation(refused, 'start')).toMatchObject({ message, accessibilitySemantics: 'alert' });
     });
 
     it('names the Machine Pool that is full or gone, on a failed Run and on a refused start', () => {

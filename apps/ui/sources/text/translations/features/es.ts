@@ -26221,6 +26221,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         projectFilesCloneSourceUnavailable: 'Esta carpeta no tiene ningún repositorio que Happier pueda clonar. Elige otra carpeta u otra forma de traer los archivos del proyecto.',
         placementCannotReadPrivateSessionPreset: 'Elige una máquina que pueda abrir el preajuste de sesión privado que usa este flujo de trabajo.',
         placementCannotCreateDeploymentEnvironment: 'Solo puedes configurar una aplicación nueva en tu propio ordenador. Aquí puedes desplegar una que ya exista.',
+        placementRequiresOwnComputer: 'Este paso necesita uno de tus ordenadores. Inicia el flujo de trabajo desde allí.',
         placementCannotUseProvider: "Este paso usa un modelo de un proveedor que no se puede utilizar en este ordenador. En los ajustes del proveedor, actívalo para este ordenador o para todos, o elige otro modelo para el paso. Una pasarela no se puede utilizar en un ordenador creado solo para el flujo de trabajo, porque sus cuentas no van con él.",
         placementCannotOpenSetupSecrets: "La configuración de este preajuste usa secretos guardados. Una máquina que se inicia sin las claves de tu cuenta no puede abrirlos. Quítalos de la configuración o elige otra máquina.",
         placementCannotInstallSetupApps: "La configuración de este preajuste instala una app. Una máquina que se inicia sin las claves de tu cuenta todavía no puede hacerlo. Quita la app de la configuración o elige otra máquina.",

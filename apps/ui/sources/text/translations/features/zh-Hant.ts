@@ -26179,6 +26179,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         projectFilesCloneSourceUnavailable: '這個資料夾沒有 Happier 可以複製的儲存庫。請選擇其他資料夾，或用其他方式匯入專案檔案。',
         placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementCannotCreateDeploymentEnvironment: '只能在自己的電腦上設定新應用程式。你可以在這裡部署現有的應用程式。',
+        placementRequiresOwnComputer: '此步驟需要使用你自己的電腦。請在該電腦上啟動工作流程。',
         placementCannotUseProvider: "此步驟使用的模型來自一個無法在這部電腦上使用的供應商。請在供應商設定中為這部電腦或所有電腦啟用它，或為此步驟選擇其他模型。閘道無法在僅為工作流程建立的電腦上使用，因為它的帳號不會一同帶過去。",
         placementCannotOpenSetupSecrets: "此預設的設定使用了已儲存的密鑰。沒有你帳號金鑰就啟動的機器無法開啟它們。請從設定中移除，或選擇其他機器。",
         placementCannotInstallSetupApps: "此預設的設定會安裝應用程式。沒有你帳號金鑰就啟動的機器目前還做不到。請從設定中移除該應用程式，或選擇其他機器。",

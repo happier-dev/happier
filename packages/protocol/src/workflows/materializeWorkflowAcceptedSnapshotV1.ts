@@ -775,24 +775,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   });
   if (!forest.ok) return forest;
   const { definitions } = forest;
-  if (!replay && (input.sessionContentPlacement || input.holdsOnlyRunKey)) {
-    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement, input.holdsOnlyRunKey);
-    if (refusal) return { ok: false, error: refusal };
-  }
-
-  // Session and originless admissions cannot substitute for a Discussion context owner.
-  if (purpose === 'run' && !input.context.origin?.discussion) {
-    for (const definition of definitions.values()) {
-      if (readWorkflowContextConsumerV1(definition, 'discussion')) return invalidInput();
-    }
-  }
-  // Context belongs to the Run's frozen origin even across nested Workflow frames.
-  if (purpose === 'run' && !input.context.origin?.originSessionId) {
-    for (const definition of definitions.values()) {
-      if (readWorkflowContextConsumerV1(definition, 'session')) return invalidInput();
-    }
-  }
-
   const concrete = new Map<string, WorkflowDefinitionV1>();
   // Reused child definitions may bind different immutable inputs at each parent use.
   // Enumerate those admitted values, while invocation identity stays with its ordinary frame.
@@ -831,6 +813,36 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }
     }
   }
+  if (!replay && (input.sessionContentPlacement || input.holdsOnlyRunKey)) {
+    const inputsByDefinition = input.holdsOnlyRunKey
+      ? new Map([...definitions].map(([key, definition]) => [definition, sourceInputs.get(key) ?? []] as const))
+      : undefined;
+    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement,
+      inputsByDefinition && {
+        machineId: input.context.machineId,
+        readActionMachineIds: (definition, leaf) => {
+          const machineId = leaf.input.machineId;
+          if (!machineId) return [];
+          return (inputsByDefinition.get(definition) ?? []).flatMap(inputs =>
+            bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { machineId } },
+              { inputs, origin: input.context.origin }, purpose).map(bound => bound.machineId));
+        },
+      });
+    if (refusal) return { ok: false, error: refusal };
+  }
+  // Session and originless admissions cannot substitute for a Discussion context owner.
+  if (purpose === 'run' && !input.context.origin?.discussion) {
+    for (const definition of definitions.values()) {
+      if (readWorkflowContextConsumerV1(definition, 'discussion')) return invalidInput();
+    }
+  }
+  // Context belongs to the Run's frozen origin even across nested Workflow frames.
+  if (purpose === 'run' && !input.context.origin?.originSessionId) {
+    for (const definition of definitions.values()) {
+      if (readWorkflowContextConsumerV1(definition, 'session')) return invalidInput();
+    }
+  }
+
   const materializedLeaves: WorkflowMaterializedLeafV1[] = [];
   const fixPermissions: AgentPermissionIntentV1[] = [];
   const materializedLeafByKey = new Map<string, WorkflowMaterializedLeafV1>();

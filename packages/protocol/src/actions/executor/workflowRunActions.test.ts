@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.js';
 import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
-import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
 import { projectDeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -551,6 +552,71 @@ describe('shared Account workflow run owner', () => {
         code: 'placement_cannot_create_deployment_environment', details: { blockId: 'release' },
       });
     }
+  });
+
+  it.each([
+    { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, refusedMachine: 'step-machine' },
+    { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, refusedMachine: 'steering-machine' },
+    { actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1, refusedMachine: 'step-machine' },
+  ])('refuses $actionId on $refusedMachine for a Run-only coordinator before Start', async ({ actionId, refusedMachine }) => {
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const plain = await currentRunAccountFixture('plain');
+    const retained = retainedRunKeyFixture(encryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+      runId, birth: { runDataKey: base64.encodeBase64(retained.runCrypto.runDataKey), dataEncryptionKey: retained.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('shared_run_fixture_key_unavailable');
+
+    const start = (account: { encryption: WorkflowRunAccountEncryptionV1; census: typeof census },
+      machineId: { kind: string; value?: string; [field: string]: unknown },
+      from?: { inputs?: unknown; blocks?: unknown[]; values?: Record<string, unknown> }) => {
+      const project = { machineId: 'steering-machine', directory: '/repo' };
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (operation.prepareAdmission) return { run: null, keyCensus: account.census };
+          throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => account.encryption, randomBytes,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }) });
+      const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: project.machineId, project } };
+      const fields = actionId === MACHINE_VITALS_GET_ACTION_ID_V1 ? { machineId }
+        : { homeId: { kind: 'literal', value: 'home' }, machineId };
+      const targetId = machineId.kind === 'literal' ? machineId.value : from?.values?.computer;
+      const applyTargets = { kind: 'literal', value: [{ homeId: 'home', machineId: targetId,
+        desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: {} }],
+      }] };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, inputs: from?.values,
+        source: { kind: 'inline', definition: { version: 1, inputs: from?.inputs, blocks: [
+          ...(from?.blocks ?? []),
+          { kind: 'action', id: 'machine-action', actionId, input: { ...fields,
+            ...(actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 ? { targets: applyTargets } : {}) } },
+        ] } } });
+      return owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    };
+    const shared = { encryption: held, census };
+    const literal = (value: string) => ({ kind: 'literal', value });
+    await expect(start(plain, literal('step-machine'))).resolves.toBeDefined();
+    if (actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1) {
+      await expect(start(shared, literal('steering-machine'))).resolves.toBeDefined();
+    }
+    if (actionId === MACHINE_VITALS_GET_ACTION_ID_V1) {
+      await expect(start(shared, { kind: 'result', producer: { blockId: 'pick', scope: { kind: 'current' } }, path: [] }, {
+        blocks: [{ kind: 'wait', id: 'pick', document: { text: 'Which computer?' },
+          result: { kind: 'json', schema: { type: 'string' } } }],
+      })).resolves.toBeDefined();
+    }
+    const error = { code: 'placement_requires_own_computer', details: { blockId: 'machine-action' } };
+    await expect(start(shared, literal(refusedMachine))).rejects.toMatchObject(error);
+    await expect(start(shared, { kind: 'input', name: 'computer' }, {
+      inputs: [{ name: 'computer', valueType: 'string', required: true }], values: { computer: refusedMachine },
+    })).rejects.toMatchObject(error);
   });
 
   it.each([

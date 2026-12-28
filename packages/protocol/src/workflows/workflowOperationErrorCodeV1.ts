@@ -68,7 +68,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
   'placement_cannot_read_private_session_preset', 'placement_cannot_use_provider',
-  'placement_cannot_create_deployment_environment',
+  'placement_cannot_create_deployment_environment', 'placement_requires_own_computer',
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;

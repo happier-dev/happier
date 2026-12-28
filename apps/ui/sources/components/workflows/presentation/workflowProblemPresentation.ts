@@ -184,6 +184,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_create_deployment_environment: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_requires_own_computer: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_use_provider: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_open_setup_secrets: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_install_setup_apps: { repair: 'none', accessibilitySemantics: 'alert' },

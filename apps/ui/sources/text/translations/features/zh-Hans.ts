@@ -26158,6 +26158,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         projectFilesCloneSourceUnavailable: '此文件夹中没有 Happier 可以克隆的仓库。请选择其他文件夹，或换一种方式导入项目文件。',
         placementCannotReadPrivateSessionPreset: '请选择能够打开此工作流所用私有会话预设的机器。',
         placementCannotCreateDeploymentEnvironment: '只能在自己的电脑上设置新应用。你可以在这里部署已有应用。',
+        placementRequiresOwnComputer: '此步骤需要使用你自己的电脑。请在该电脑上启动工作流。',
         placementCannotUseProvider: "此步骤使用的模型来自一个无法在这台电脑上使用的提供商。请在提供商设置中为这台电脑或所有电脑启用它，或为此步骤选择其他模型。网关无法在仅为工作流创建的电脑上使用，因为它的账号不会一同带过去。",
         placementCannotOpenSetupSecrets: "此预设的设置使用了已保存的密钥。没有你账户密钥就启动的机器无法打开它们。请从设置中移除，或选择其他机器。",
         placementCannotInstallSetupApps: "此预设的设置会安装应用。没有你账户密钥就启动的机器暂时做不到。请从设置中移除该应用，或选择其他机器。",

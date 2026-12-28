@@ -26310,6 +26310,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         projectFilesCloneSourceUnavailable: 'W tym folderze nie ma repozytorium, które Happier może sklonować. Wybierz inny folder lub inny sposób przeniesienia plików projektu.',
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementCannotCreateDeploymentEnvironment: 'Nową aplikację możesz skonfigurować tylko na swoim komputerze. Tutaj możesz wdrożyć istniejącą aplikację.',
+        placementRequiresOwnComputer: 'Ten krok wymaga Twojego komputera. Uruchom przepływ pracy na tym komputerze.',
         placementCannotUseProvider: "Ten krok używa modelu od dostawcy, którego nie można używać na tym komputerze. W ustawieniach dostawcy włącz go dla tego komputera lub dla wszystkich albo wybierz inny model dla kroku. Bramy nie można używać na komputerze utworzonym tylko dla przepływu pracy, ponieważ jej konta nie są tam przenoszone.",
         placementCannotOpenSetupSecrets: "Konfiguracja tego ustawienia używa zapisanych sekretów. Maszyna, która startuje bez kluczy Twojego konta, nie może ich otworzyć. Usuń je z konfiguracji albo wybierz inną maszynę.",
         placementCannotInstallSetupApps: "Konfiguracja tego ustawienia instaluje aplikację. Maszyna, która startuje bez kluczy Twojego konta, jeszcze tego nie potrafi. Usuń aplikację z konfiguracji albo wybierz inną maszynę.",

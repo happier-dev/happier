@@ -192,6 +192,7 @@ const STEP_REFUSAL_KEYS = {
   placement_requires_session_machine: 'workflows.problem.placementRequiresSessionMachine',
   placement_cannot_read_private_session_preset: 'workflows.problem.placementCannotReadPrivateSessionPreset',
   placement_cannot_create_deployment_environment: 'workflows.problem.placementCannotCreateDeploymentEnvironment',
+  placement_requires_own_computer: 'workflows.problem.placementRequiresOwnComputer',
 } as const satisfies Record<NonNullable<ReturnType<typeof readWorkflowSessionContentPlacementRefusalV1>>['code'], TranslationKeyNoParams>;
 const SETUP_REFUSAL_KEYS = {
   placement_cannot_open_setup_secrets: 'workflows.problem.placementCannotOpenSetupSecrets',
