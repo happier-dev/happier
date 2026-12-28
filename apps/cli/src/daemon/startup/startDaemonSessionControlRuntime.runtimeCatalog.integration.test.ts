@@ -7707,7 +7707,11 @@ describe('startDaemonSessionControlRuntime', () => {
             })
             .mockImplementationOnce(async () => {
                 current = quotaRecoverySuccessor;
-                return { status: 'switched' };
+                return {
+                    status: 'switched',
+                    activeProfileId: quotaRecoverySuccessor.account.accountId,
+                    generation: quotaRecoverySuccessor.group.generation,
+                };
             });
         const fetchAccountProfile = vi.spyOn(axios, 'get').mockResolvedValue({
             status: 200,
@@ -7827,7 +7831,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         },
                     },
                 },
-            })).resolves.toEqual({ status: 'current_unchanged', accountExhausted: true });
+            })).resolves.toEqual({ status: 'current_changed', accountExhausted: true });
             expect(qualifiedRequestAuthSwitchAfterClassifiedFailureMock)
                 .toHaveBeenCalledTimes(2);
             for (const callIndex of [1, 2] as const) {
@@ -7850,6 +7854,196 @@ describe('startDaemonSessionControlRuntime', () => {
             await runtime.stopControlServer();
         }
     });
+
+    it.each(['switched', 'unchanged', 'output begun'] as const)(
+        'handles a Pi quota refusal on the requester pool when %s', async scenario => {
+            const directory = await mkdtemp(join(tmpdir(), 'happier-pi-requester-pool-'));
+            onTestFinished(() => rm(directory, { recursive: true, force: true }));
+            const { PI_REQUEST_AUTH_DECLARED_PURPOSES, PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } =
+                await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/purposes');
+            const { buildPiRequestAuthExtensionSource } =
+                await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/source');
+            const { pathToFileURL } = await import('node:url');
+            const purpose = PI_REQUEST_AUTH_DECLARED_PURPOSES['openai-codex'];
+            const materialization = PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS['openai-codex'];
+            const service = CODEX_QUALIFIED_SERVICE;
+            const groupId = 'two-accounts';
+            const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+            const attribution = { accountId: 'requester', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+            const sessionId = 'requester-pi-session';
+            const tracked: TrackedSession = {
+                trackingKey: legacyPidSessionTrackingKey(7791), pid: 7791, startedBy: 'daemon', happySessionId: sessionId,
+                requesterWorkAttributionV1: attribution,
+            };
+            const api = { getAccountEncryptionMode: async () => 'plain' as const } as never;
+            const requester = {
+                bootstrap: { attribution, credentials: { token: 'requester-token', encryption: null },
+                    serverHttpBaseUrl: 'https://home.example.test', getBoundSessionId: () => sessionId },
+                api, isCurrent: async () => true, dispose: async () => {},
+                activeServerDir: directory, connectedServicesMaterializationBaseDir: directory,
+                connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+                connectedServiceRefreshCoordinator: {
+                    prepareConnectedServiceAuthGroupCandidateForSwitch: async () => ({ status: 'ready' }),
+                },
+                readAccountSettingsSnapshot: () => ({ settings: {} }),
+            } as unknown as RequesterSessionRuntimeContext;
+
+            const ref = { service, groupId };
+            let group = QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref, incarnation: 'incarnation', displayName: 'Two accounts',
+                policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: scenario !== 'unchanged' },
+                activeConnectedAccountId: 'first', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+                members: ['first', 'second'].map((connectedAccountId, priority) => ({
+                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                })),
+            });
+            const { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator: createCoordinator } =
+                await vi.importActual<typeof import('../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator')>(
+                    '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator');
+            const previousFactory = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.getMockImplementation()!;
+            onTestFinished(() => { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(previousFactory); });
+            // Stand in for Home's account storage. The production recovery and pool coordinator run together.
+            createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(options => createCoordinator({
+                ...options,
+                probeQuotaSnapshotsForGroup: undefined,
+                api: {
+                    readGroup: async () => group,
+                    listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+                        accounts: ['first', 'second'].map(accountId => ({ ref: { service, accountId }, status: 'connected',
+                            authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+                            configurationReady: true, configurationRevision: null, scopes: [] })),
+                    }),
+                    updateRuntimeState: async ({ token, patch }) => {
+                        expect(token).toBe('requester-token');
+                        group = QualifiedConnectedAccountGroupV4Schema.parse({ ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
+                            members: group.members.map(member => ({ ...member, state: patch.runtimeState.memberStates?.find(
+                                update => 'connectedAccountId' in member && 'connectedAccountId' in update
+                                    && update.connectedAccountId === member.connectedAccountId)?.state ?? member.state })),
+                        });
+                        return group;
+                    },
+                    setActiveAccount: async ({ token, mutation }) => {
+                        expect(token).toBe('requester-token');
+                        if (!('connectedAccountId' in mutation)) throw new Error('Expected a requester account');
+                        group = { ...group, activeConnectedAccountId: mutation.connectedAccountId, generation: group.generation + 1 };
+                        return group;
+                    },
+                },
+            }));
+            const runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine', serverId: 'home', externalActionAccountId: 'custodian',
+                credentials: { token: 'custodian-token', encryption: null }, api,
+                resolveRequesterSessionRuntimeContext: async (id, owner) =>
+                    id === sessionId && owner?.accountId === 'requester' ? requester : null,
+                releaseRequesterSessionRuntimeContext: async () => {},
+                connectedServicesMaterializationBaseDir: directory,
+                getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+                resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+                spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+                getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+                onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            });
+            try {
+                const requestAuth = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].connectedAccountRequestAuth;
+                if (!requestAuth) throw new Error('Expected the daemon request-auth service');
+                const binding = { purpose, target: { kind: 'group' as const, ...ref } };
+                const use = { purpose, materialization };
+                const lookups: string[] = [];
+                const quotaOutcomes: string[] = [];
+                const subject = {
+                    subjectId: 'agent-session:requester-pi', parentSessionId: sessionId,
+                    bindingAuthority: {
+                        accountId: attribution.accountId,
+                        resolveCurrentBinding: async () => group.activeConnectedAccountId ? {
+                            account: { service, accountId: group.activeConnectedAccountId },
+                            group: { groupId, generation: group.generation }, credentialRevision,
+                        } : null,
+                        materializeHeaders: async ({ resolved }) => ({
+                            headers: { authorization: `Bearer fixture-${resolved.account.accountId}` }, facts: {},
+                        }),
+                    },
+                    isCurrent: () => true, registerRedaction: () => {},
+                    resolvePurposeUse: () => ({ binding, use }), listPurposeUses: () => [{ binding, use }],
+                } satisfies ConnectedAccountRequestAuthSubject;
+
+                const fixtureUrl = pathToFileURL(join(directory, 'pi-ai.mjs')).href;
+                await writeFile(new URL(fixtureUrl), `
+                    import { PassThrough } from 'node:stream';
+                    export let fixture;
+                    export function setFixture(value) { fixture = value; }
+                    export function builtinProviders() { return [fixture.provider]; }
+                    export function createAssistantMessageEventStream() {
+                        const stream = new PassThrough({ objectMode: true });
+                        return { push: stream.write.bind(stream), end: stream.end.bind(stream),
+                            [Symbol.asyncIterator]: stream[Symbol.asyncIterator].bind(stream) };
+                    }
+                `);
+                const extensionUrl = pathToFileURL(join(directory, 'request-auth.mjs'));
+                await writeFile(extensionUrl, buildPiRequestAuthExtensionSource({
+                    purposes: { 'openai-codex': purpose },
+                    requestAuthClientSource: `
+                        import { fixture } from ${JSON.stringify(fixtureUrl)};
+                        const lookupConnectedAccountRequestAuth = () => fixture.lookup();
+                        const reportConnectedAccountQuotaFailure = input => fixture.reportQuota(input);
+                    `,
+                }).replaceAll('"@earendil-works/pi-ai"', JSON.stringify(fixtureUrl))
+                    .replaceAll('"@earendil-works/pi-ai/providers/all"', JSON.stringify(fixtureUrl)));
+                const { setFixture } = await import(fixtureUrl);
+                const attempts: string[] = [];
+                const refusal = { type: 'error', reason: 'error', error: {
+                    role: 'assistant', api: 'openai-codex-responses', provider: 'openai-codex',
+                    content: [], stopReason: 'error', errorMessage: 'You have hit your ChatGPT usage limit.',
+                } };
+                const started = { type: 'start' };
+                const done = { type: 'done' };
+                const model = { provider: 'openai-codex', baseUrl: materialization.origin };
+                async function* vendor(_model: typeof model, _context: unknown, options: {
+                    apiKey: string; onPayload: (payload: unknown, model: unknown) => Promise<unknown>;
+                    onResponse: (response: { status: number; headers: Record<string, string> }, model: unknown) => Promise<void>;
+                }) {
+                    attempts.push(options.apiKey);
+                    await options.onPayload({ model: 'test-model' }, model);
+                    if (options.apiKey === 'fixture-second') {
+                        yield done;
+                    } else {
+                        await options.onResponse({ status: 429, headers: {} }, model);
+                        if (scenario === 'output begun') yield started;
+                        yield refusal;
+                    }
+                }
+                setFixture({
+                    provider: { id: model.provider, baseUrl: model.baseUrl, stream: vendor, streamSimple: vendor },
+                    lookup: async () => {
+                        const lease = await requestAuth.lookupRequestAuth({ subject, purpose });
+                        lookups.push(lease.credentialContext.account.accountId);
+                        return lease;
+                    },
+                    reportQuota: async ({ credentialContext, normalizedFailure, signal }: Parameters<typeof requestAuth.reportQuotaFailure>[0]['request']
+                        & { signal?: AbortSignal }) => {
+                        const outcome = await requestAuth.reportQuotaFailure({ subject, request: { credentialContext, normalizedFailure }, signal });
+                        quotaOutcomes.push(outcome.status);
+                        return outcome;
+                    },
+                });
+                const extension = await import(extensionUrl.href);
+                const providers: { stream(model: unknown, context: unknown): AsyncIterable<unknown> }[] = [];
+                await extension.default({ registerProvider: (provider: typeof providers[number]) => providers.push(provider) });
+                const events = [];
+                for await (const event of providers[0]!.stream(model, { messages: [] })) events.push(event);
+
+                const switched = scenario === 'switched';
+                expect(group.activeConnectedAccountId).toBe(switched ? 'second' : 'first');
+                expect(quotaOutcomes).toEqual(scenario === 'output begun' ? [] : [switched ? 'current_changed' : 'current_unchanged']);
+                expect(lookups).toEqual(switched ? ['first', 'second'] : ['first']);
+                expect(attempts).toEqual(switched ? ['fixture-first', 'fixture-second'] : ['fixture-first']);
+                expect(events).toEqual(switched ? [done] : scenario === 'output begun' ? [started, refusal] : [refusal]);
+            } finally {
+                await runtime.stopControlServer();
+            }
+        },
+    );
 
     it('keeps a genuine qualified currentness change replayable but rejects an operational resolver failure', async () => {
         const binding = {

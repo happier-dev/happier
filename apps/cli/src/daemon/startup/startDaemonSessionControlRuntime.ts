@@ -3172,7 +3172,8 @@ export async function startDaemonSessionControlRuntime(
           return { status: 'denied' };
         }
         if (!legacyServiceId) {
-          return { status: 'current_unchanged',
+          return {
+            status: 'accountChanged' in recovery && recovery.accountChanged ? 'current_changed' : 'current_unchanged',
             ...('accountExhausted' in recovery && recovery.accountExhausted ? { accountExhausted: true } : {}),
           };
         }
