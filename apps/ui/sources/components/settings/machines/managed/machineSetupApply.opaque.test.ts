@@ -8,6 +8,7 @@ import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happi
 import { prepareTeamSetupPlan, runTeamSetupPlan } from '@/components/teams/setup/teamSetupPlan';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { storage } from '@/sync/domains/state/storage';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import { prepareMachineSetupSourcesApplyInput } from './machineSetupReview';
@@ -113,6 +114,59 @@ it('reviews exactly the scripts the Plan will run, including a retained copy thi
         .find(group => group.kind === 'commands');
     expect(commands?.lines.map(line => line.operand)).toEqual(['Script 2', '$ printf TEAM']);
     expect(countMachineSetupTargetChanges(prepared.input.targets[0]!, prepared.sourcePresentations?.[0])).toBe(2);
+});
+
+it.each([
+    { title: 'matching retained toolchain', retainedRevision: 4, retainedPresetRevision: 3, toolchain: true, expected: 'opened' },
+    { title: 'stale Machine revision', retainedRevision: 3, retainedPresetRevision: 3, toolchain: true, expected: 'refused' },
+    { title: 'different preset revision', retainedRevision: 4, retainedPresetRevision: 2, toolchain: true, expected: 'refused' },
+    { title: 'script-only review', retainedRevision: 4, retainedPresetRevision: 3, toolchain: false, expected: 'script' },
+])('reviews Reapply with $title and no Plan projection', async ({ retainedRevision, retainedPresetRevision, toolchain, expected }) => {
+    const homeId = 'retained-home';
+    const serverId = 'retained-home-route';
+    const machineId = 'retained-computer';
+    const setup = { toolchain: { adapterId: 'mise' as const, config: '[tools]' }, scripts: [{ body: 'printf retained' }] };
+    const source = { kind: 'accountPresetOpaque' as const, presetId: 'attached', presetRevision: 3, setupRevision: 1,
+        contentEncryptionMode: 'plain' as const };
+    const direct = { kind: 'direct' as const, setup: {} };
+    const sources = [source, direct];
+    const machine = createMachineFixture({ id: machineId, metadata: { ...createMachineFixture().metadata!,
+        setup: { version: 1, revision: retainedRevision, exclusions: [], sources: [
+            { ...source, kind: 'accountPreset', presetRevision: retainedPresetRevision, setup }, direct,
+        ] } } });
+    const { machineRecordsByServerId, machineListByServerId } = storage.getState();
+    storage.setState({
+        machineListByServerId: { ...machineListByServerId, [serverId]: [machine] },
+        machineRecordsByServerId: { ...machineRecordsByServerId, [serverId]: { [machineId]: machine } },
+    });
+    try {
+        const executeAction = createFrontDoorActionExecute({ execute: async (_id, input) => {
+            const request = MachineSetupPlanInputV1Schema.parse(input);
+            return { ok: true, result: MachineSetupPlanResultV1Schema.parse({
+                desiredRevision: 4, sources: request.sources, resolvedSources: [null, direct], exclusions: [], support: [], recipePlans: [],
+                review: { target: { homeId, machineId }, administratorRequired: null, downtime: 'unknown',
+                    steps: [{ planIndex: 0, stepId: 'script:0', label: scriptLabel(1) }],
+                    presetUpdateEffects: { toolchain, scripts: [{ sourceIndex: 0, scriptIndex: 0 }] } },
+            }) };
+        }, executeConfirmed: async () => { throw new Error('Review must not apply'); } });
+        const prepared = await prepareMachineSetupSourcesApplyInput({ executeAction, context: { surface: 'ui', serverId },
+            homeId, machineId, combined: false, isCurrent: () => true, targets: [{ homeId, machineId, desiredRevision: 4, sources }] });
+        if (expected === 'refused') {
+            expect(prepared).toMatchObject({ ok: false, errorCode: 'managed_response_invalid' });
+            return;
+        }
+        expect(prepared.ok).toBe(true);
+        if (!prepared.ok) return;
+        expect(prepared.input.targets[0]?.sources).toEqual(sources);
+        expect(prepared.sourcePresentations?.[0]?.scripts).toEqual([{ body: 'printf retained' }]);
+        expect(prepared.sourcePresentations?.[0]?.sources[0]).toMatchObject({ kind: 'opened',
+            source: { setup: { scripts: setup.scripts } } });
+        const presentation = prepared.sourcePresentations?.[0]?.sources[0];
+        expect(presentation?.kind === 'opened' ? presentation.source.setup.toolchain : undefined)
+            .toEqual(expected === 'opened' ? setup.toolchain : undefined);
+    } finally {
+        storage.setState({ machineRecordsByServerId, machineListByServerId });
+    }
 });
 
 it('derives and sends exact appChildren on the first saved-preset Plan so existing-Project catalog apps admit setupAppReadPurpose', async () => {

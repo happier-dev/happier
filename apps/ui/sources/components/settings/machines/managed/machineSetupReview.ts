@@ -1,7 +1,8 @@
-import { machineSetupApplyTargetFromPlanV1, MachineSetupPlanResultV1Schema, MachineSetupCombinedPlanResultV1Schema,
+import { machineSetupApplyTargetFromPlanV1, machineSetupSourceApplyOriginKeyV1, MachineSetupPlanResultV1Schema, MachineSetupCombinedPlanResultV1Schema,
     type MachineSetupAppChildV1, type MachineSetupApplyInputV1, type MachineSetupCombinedPlanResultV1,
     type MachineSetupPlanResultV1, type MachineSetupPlanInputV1, type MachineSetupPlanUnavailableTargetV1, type MachineSetupSourceApplyV1,
     type MachineSetupPlanReviewV1, type MachineSetupRemoveInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { readRetainedManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { type MachineSetupSourceV1, reviewMachineSetupSourceChangeV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { MachineSetupReviewedStepV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -9,6 +10,8 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import {
     openManagedMachineSetupPlanSourcesV1,
     type ManagedMachineSetupSourcePresentationV1,
@@ -108,6 +111,7 @@ export function reviewMachineSetupPlanScripts(review: MachineSetupPlanScriptRevi
 /** Open this viewer's copies of a Plan, then review exactly the scripts it runs: the one path every Setup review uses. */
 export async function openMachineSetupPlanScriptReview(params: Readonly<{
     serverId?: string; accountId?: string; signal?: AbortSignal; requireAddresses: boolean;
+    retainedTarget?: Readonly<{ machineId: string; desiredRevision: number }>;
     plan: Pick<MachineSetupPlanResultV1, 'sources' | 'resolvedSources'> & Readonly<{ review?: MachineSetupPlanScriptReviewFacts }>;
 }>): Promise<ReturnType<typeof reviewMachineSetupPlanScripts>> {
     const presentations = await openManagedMachineSetupPlanSourcesV1({
@@ -115,7 +119,23 @@ export async function openMachineSetupPlanScriptReview(params: Readonly<{
         ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
         plan: params.plan, ...(params.signal ? { signal: params.signal } : {}),
     });
-    return reviewMachineSetupPlanScripts(params.plan.review, presentations, params.requireAddresses);
+    const { plan, retainedTarget, serverId } = params;
+    const needsRetainedCopy = presentations.some((entry, index) => entry.kind === 'unavailable'
+        && entry.source.kind === 'accountPresetOpaque' && plan.resolvedSources?.[index] == null);
+    const setup = needsRetainedCopy && retainedTarget && serverId
+        ? resolveServerScopedMachine(storage.getState(), serverId, retainedTarget.machineId)?.metadata?.setup : undefined;
+    if (!setup || !retainedTarget || setup.revision !== retainedTarget.desiredRevision) {
+        return reviewMachineSetupPlanScripts(plan.review, presentations, params.requireAddresses);
+    }
+    const retained = readRetainedManagedOpaqueSetupSourcesV1(plan.sources, setup.sources);
+    const withRetained = presentations.map((entry, index): ManagedMachineSetupSourcePresentationV1 => {
+        if (entry.kind !== 'unavailable' || entry.source.kind !== 'accountPresetOpaque' || plan.resolvedSources?.[index] != null) return entry;
+        const source = retained.get(machineSetupSourceApplyOriginKeyV1(entry.source));
+        return source?.kind === 'accountPreset'
+            && (entry.source.setupRevision === undefined || source.setupRevision === entry.source.setupRevision)
+            ? { kind: 'opened', source } : entry;
+    });
+    return reviewMachineSetupPlanScripts(plan.review, withRetained, params.requireAddresses);
 }
 
 function unavailableMachineSetupTargets(targets: readonly MachineSetupPlanUnavailableTargetV1[]): ActionExecuteFailure {
@@ -197,6 +217,7 @@ export async function prepareMachineSetupSourcesApplyInput(params: Readonly<{
             ...(typeof params.context.serverId === 'string' ? { serverId: params.context.serverId } : {}),
             ...(typeof params.context.expectedAccountId === 'string' ? { accountId: params.context.expectedAccountId } : {}),
             plan, requireAddresses: expected.candidatePreset !== undefined,
+            ...(expected.homeId === params.homeId ? { retainedTarget: expected } : {}),
             ...(params.context.signal ? { signal: params.context.signal } : {}),
         }),
     ));
