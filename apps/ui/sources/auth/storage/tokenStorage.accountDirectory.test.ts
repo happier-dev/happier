@@ -744,6 +744,13 @@ describe('TokenStorage Account Directory namespaces', () => {
         await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('google')).resolves.toEqual({
             kind: 'absent',
         });
+        // A return that names its target is matched by that target alone.
+        await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('github', first)).resolves.toEqual({
+            kind: 'matched',
+            pending: first,
+        });
+        await expect(TokenStorage.resolvePendingAccountDirectoryAuthCustody('github', { ...first, serverIdentityId: 'directory-other' }))
+            .resolves.toEqual({ kind: 'absent' });
     });
 
     it('persists only the canonical pre-redirect Directory target fields without inventing a server pending handle', async () => {

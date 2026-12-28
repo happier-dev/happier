@@ -1082,11 +1082,11 @@ function OAuthProviderReturnBody() {
             const exactCallbackDirectoryTarget = callbackDirectoryEndpoint && callbackDirectoryIdentity
                 ? { endpoint: callbackDirectoryEndpoint, serverIdentityId: callbackDirectoryIdentity }
                 : null;
-            const exactCallbackPending = resolvedDirectoryReturn && exactCallbackDirectoryTarget
-                ? await TokenStorage.getPendingAccountDirectoryAuth(exactCallbackDirectoryTarget, { includeExpired: true })
+            const exactCallbackCustody = resolvedDirectoryReturn && exactCallbackDirectoryTarget
+                ? await TokenStorage.resolvePendingAccountDirectoryAuthCustody(providerId, exactCallbackDirectoryTarget)
                 : null;
-            const directoryCustody = exactCallbackPending
-                ? { kind: 'matched' as const, pending: exactCallbackPending }
+            const directoryCustody = exactCallbackCustody && exactCallbackCustody.kind !== 'absent'
+                ? exactCallbackCustody
                 : resolvedDirectoryReturn && !exactCallbackDirectoryTarget && providerId
                     ? await TokenStorage.resolvePendingAccountDirectoryAuthCustody(providerId)
                     : resolvedDirectoryReturn

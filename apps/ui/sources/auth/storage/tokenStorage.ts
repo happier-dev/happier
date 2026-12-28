@@ -2801,7 +2801,17 @@ async function getPendingAccountDirectoryAuthValue(
 
 async function resolvePendingAccountDirectoryAuthCustodyValue(
     provider: string,
+    target?: PendingAccountDirectoryAuthTarget,
 ): Promise<PendingAccountDirectoryAuthCustodyResolution> {
+    if (target) {
+        try {
+            const pending = await getPendingAccountDirectoryAuthValue(target, { includeExpired: true });
+            return pending ? { kind: 'matched', pending } : { kind: 'absent' };
+        } catch (error) {
+            if (error instanceof AccountDirectoryStorageReadError) return { kind: error.reason };
+            throw error;
+        }
+    }
     const normalizedProvider = provider.trim().toLowerCase();
     if (!normalizedProvider) return { kind: 'absent' };
     const read = await readPendingAccountDirectoryAuthRecords();
@@ -4068,11 +4078,15 @@ export const TokenStorage = {
         return await getPendingAccountDirectoryAuthValue(target, options);
     },
 
-    /** Resolve OAuth callback family from persisted custody before consulting advisory URL markers. */
+    /**
+     * Resolve OAuth callback family from persisted custody before consulting advisory URL markers.
+     * A return that names its `target` is matched by that target alone, expired records included.
+     */
     async resolvePendingAccountDirectoryAuthCustody(
         provider: string,
+        target?: PendingAccountDirectoryAuthTarget,
     ): Promise<PendingAccountDirectoryAuthCustodyResolution> {
-        return await resolvePendingAccountDirectoryAuthCustodyValue(provider);
+        return await resolvePendingAccountDirectoryAuthCustodyValue(provider, target);
     },
 
     async clearPendingAccountDirectoryAuth(
