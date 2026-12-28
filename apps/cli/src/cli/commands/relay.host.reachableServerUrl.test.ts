@@ -25,6 +25,7 @@ type ReachableCandidate = Readonly<{
 }>;
 
 let mockedPreparedPayloadRoot = '';
+let preparedCleanupFailure: Error | undefined;
 let mockedRelayUrl = 'http://127.0.0.1:3005';
 let mockedCandidates: readonly ReachableCandidate[] = [];
 let mockedInteractive = false;
@@ -43,7 +44,7 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
             versionId: 'preview-release-0.2.1',
             payloadRoot: mockedPreparedPayloadRoot,
             source: null,
-            cleanup: async () => undefined,
+            cleanup: async () => { if (preparedCleanupFailure) throw preparedCleanupFailure; },
         }),
     };
 });
@@ -130,6 +131,7 @@ describe('happier relay host install reachable relay URL selection', () => {
     let envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
 
     beforeEach(async () => {
+        preparedCleanupFailure = undefined;
         mockedRelayUrl = 'http://127.0.0.1:3005';
         mockedCandidates = [];
         mockedInteractive = false;
@@ -168,6 +170,20 @@ describe('happier relay host install reachable relay URL selection', () => {
         // The download and install are steps, so a long install never looks like a hang.
         expect(logs.join('\n')).toContain('- [✓] Downloading relay');
         expect(logs.join('\n')).toContain('- [✓] Home installed');
+    });
+
+    it('saves the installed Home when prepared payload cleanup fails', async () => {
+        mockedCandidates = [TAILSCALE_SERVE_CANDIDATE];
+        preparedCleanupFailure = Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+        const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+        try {
+            const logs = await runInstall();
+            expect((await getActiveServerProfile()).serverUrl).toBe(TAILSCALE_SERVE_CANDIDATE.url);
+            expect(logs.join('\n')).toContain('Home installed');
+            expect(warning).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+        } finally {
+            warning.mockRestore();
+        }
     });
 
     it.each([

@@ -57,7 +57,7 @@ function forgetProcessDirectory(directory) {
   }
 }
 
-function reportTempDirCleanupFailure(error) {
+export function reportTempDirCleanupFailure(error) {
   process.stderr.write(`[happier] Temporary directory cleanup failed (${error?.code ?? 'unknown'})\n`);
 }
 

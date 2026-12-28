@@ -1,4 +1,4 @@
-import { createHappierTempDir, removeHappierTempDirAsync } from '../tempDirs/createHappierTempDir.js';
+import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
 import { join } from 'node:path';
 
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
@@ -221,7 +221,7 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       },
     };
   } catch (error) {
-    await removeHappierTempDirAsync(scratchRoot);
+    await removeHappierTempDirAsync(scratchRoot).catch(reportTempDirCleanupFailure);
     params.signal?.throwIfAborted();
     throw new FirstPartyAcquisitionError(phase, readAcquisitionFailureCause(error), error);
   }

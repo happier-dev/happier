@@ -2,7 +2,7 @@ import { resolveSecureFileWindowsAclBoundarySync, type SecureFileBoundarySync } 
 import { createHappierTempDir as allocate } from '../../tempDirOwnership.mjs';
 
 export { getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner, readHappierTempDirOwnerLiveness,
-  prepareHappierTempDirOwnerCleanup, removeHappierTempDir, removeHappierTempDirAsync,
+  prepareHappierTempDirOwnerCleanup, removeHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure,
   type HappierTempDirOwnerV1, type HappierTempDirOwnerLiveness } from '../../tempDirOwnership.mjs';
 
 export type HappierTempDirInput = Parameters<typeof allocate>[0];

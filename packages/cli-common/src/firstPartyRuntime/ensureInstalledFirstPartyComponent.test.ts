@@ -119,6 +119,35 @@ describe('ensureInstalledFirstPartyComponent', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it('returns the installed local component when prepared payload cleanup fails', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-optional-runtime-cleanup-'));
+    const processEnv = { HAPPIER_HOME_DIR: home };
+    const componentId = 'happier-memory-runtime' as const;
+    const versionId = '1.0.0';
+    const payloadRoot = join(home, 'prepared');
+    const entry = 'node_modules/@huggingface/transformers/dist/transformers.node.mjs';
+    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      await mkdir(dirname(join(payloadRoot, entry)), { recursive: true });
+      await writeFile(join(payloadRoot, entry), 'export const version = "1.0.0";\n');
+      await expect(ensureInstalledFirstPartyComponent({
+        componentId, versionId, channel: 'stable', processEnv, exactVersion: true,
+        validatePayload: root => accessSync(join(root, entry)),
+      }, {
+        preparePayload: async () => ({
+          componentId, channel: 'stable', versionId, payloadRoot, source: null,
+          cleanup: async () => { throw Object.assign(new Error('private cleanup path'), { code: 'EACCES' }); },
+        }),
+      })).resolves.toMatchObject({
+        validatedPayload: { root: resolveFirstPartyVersionInstallPath({ componentId, versionId, channel: 'stable', processEnv }) },
+      });
+      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      warning.mockRestore();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a prepared payload whose version differs from policy', async () => {
     const cleanup = vi.fn(async () => undefined);
     const installPayload = vi.fn();

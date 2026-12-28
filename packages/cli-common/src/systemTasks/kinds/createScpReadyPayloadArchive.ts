@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { link, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { createHappierTempDir, getHappierTempRoot, removeHappierTempDirAsync } from '../../tempDirs/createHappierTempDir.js';
+import { createHappierTempDir, getHappierTempRoot, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '../../tempDirs/createHappierTempDir.js';
 
 // Keep finalized payloads for this process only. The temp-dir owner can reclaim
 // the whole cache when its controller exits or the source runtime is replaced.
@@ -116,7 +116,7 @@ export async function createScpReadyPayloadArchive(
       },
     };
   } catch (error) {
-    await removeHappierTempDirAsync(archiveStageRoot);
+    await removeHappierTempDirAsync(archiveStageRoot).catch(reportTempDirCleanupFailure);
     throw error;
   }
 }

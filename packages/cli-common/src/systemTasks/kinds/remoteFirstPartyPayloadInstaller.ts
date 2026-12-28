@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { constants } from 'node:fs';
 import { basename, join, posix } from 'node:path';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
+import { reportTempDirCleanupFailure } from '../../tempDirs/createHappierTempDir.js';
 import { readExecutablePlatform } from '../../process/executablePlatform.js';
 
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
@@ -225,7 +226,7 @@ export async function prepareManagedGuestCliLocalBuildPayload(target: ManagedGue
       contentsBase64: bytes.toString('base64'),
       sha256: archive.sha256,
     } };
-  } finally { await archive.cleanup(); }
+  } finally { await archive.cleanup().catch(reportTempDirCleanupFailure); }
 }
 
 export type RemoteFirstPartyPayloadInstallDeps = Readonly<{
@@ -344,7 +345,7 @@ export async function installRemoteFirstPartyComponentPayload(
           assertRemotePayloadCommandSucceeded(await resolvedDeps.runRemoteText({
             remoteCommand: `mv -- ${safeBashSingleQuote(uploaded)} ${safeBashSingleQuote(path)}`, signal: params.signal,
           }), 'staging');
-        } finally { await rm(localStage, { recursive: true, force: true }); }
+        } finally { await rm(localStage, { recursive: true, force: true }).catch(reportTempDirCleanupFailure); }
       },
       runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
     });
@@ -489,7 +490,7 @@ export async function installRemoteFirstPartyComponentPayload(
       }).catch(() => undefined);
       throw error;
     } finally {
-      await scpReadyPayload.cleanup();
+      await scpReadyPayload.cleanup().catch(reportTempDirCleanupFailure);
     }
 
     return {
@@ -498,6 +499,6 @@ export async function installRemoteFirstPartyComponentPayload(
       source: prepared.source,
     };
   } finally {
-    await prepared.cleanup();
+    await prepared.cleanup().catch(reportTempDirCleanupFailure);
   }
 }

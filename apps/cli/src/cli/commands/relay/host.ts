@@ -3,6 +3,7 @@ export { showRelayHostHelp } from './hostHelp';
 import { existsSync, lstatSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
+import { reportTempDirCleanupFailure } from '@happier-dev/cli-common/tempDirOwnership';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import type { ServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
@@ -836,7 +837,7 @@ export async function runRelayHostSubcommand(
               () => 'Home installed',
             );
           } finally {
-            await prepared.cleanup();
+            await prepared.cleanup().catch(reportTempDirCleanupFailure);
           }
         })();
 

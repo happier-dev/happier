@@ -19,7 +19,7 @@ import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity }
 // Filesystem IO is the system boundary; all payload/archive logic stays real.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, copyFile: vi.fn(actual.copyFile), lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile) };
+  return { ...actual, copyFile: vi.fn(actual.copyFile), lstat: vi.fn(actual.lstat), readFile: vi.fn(actual.readFile), rm: vi.fn(actual.rm) };
 });
 
 const execFileAsync = promisify(execFile);
@@ -171,6 +171,37 @@ describe('installRemoteFirstPartyComponent', () => {
       vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: `${fixture.payloadRoot}-other`, identity: 'a'.repeat(64) }));
       await expect(prepareManagedGuestCliLocalBuildPayload({ os: 'linux', arch: 'x64' })).rejects.toMatchObject({ code: 'guest_cli_identity_unavailable' });
     } finally { await fixture.cleanup(); }
+  });
+
+  it('returns the prepared guest image archive when local archive cleanup fails', async () => {
+    const fixture = await createPayloadRootFixture();
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const archiveDirectories: string[] = [];
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (basename(String(path)).startsWith('first-party-scp-archive-')) {
+        archiveDirectories.push(String(path));
+        throw Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+      }
+      await realRm(path, options);
+    });
+    try {
+      const identity = 'a'.repeat(64);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ version: '0.3.0' }));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: fixture.payloadRoot, identity }));
+      const archive = await prepareManagedGuestCliLocalBuildPayload({ os: 'linux', arch: 'x64' });
+      expect(archive).toMatchObject({ identity, versionId: '0.3.0', target: { os: 'linux', arch: 'x64' } });
+      const bytes = Buffer.from(archive.archive.contentsBase64, 'base64');
+      expect(bytes.length).toBeGreaterThan(0);
+      expect(archive.archive.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+      expect(warning).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      vi.mocked(rm).mockReset();
+      warning.mockRestore();
+      for (const directory of archiveDirectories) await realRm(directory, { recursive: true, force: true });
+      await fixture.cleanup();
+    }
   });
 
   it.each([false, true])('refuses managed delivery without its selected Home URL (local payload: %s)', async localPayloadAvailable => {
@@ -387,6 +418,41 @@ describe('installRemoteFirstPartyComponent', () => {
       expect(failure.message).not.toContain('private filesystem path');
     } finally {
       vi.mocked(lstat).mockReset();
+      await fixture.cleanup();
+    }
+  });
+
+  it('keeps the typed archive preparation failure when releasing a failed archive also fails', async () => {
+    const fixture = await createPayloadRootFixture();
+    const archiveFailure = Object.assign(new Error('private payload path'), { code: 'ENOENT' });
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const failure = Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    let failedPath: string | undefined;
+    vi.mocked(lstat).mockRejectedValueOnce(archiveFailure);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (basename(String(path)).startsWith('first-party-scp-archive-')) {
+        failedPath = String(path);
+        throw failure;
+      }
+      await realRm(path, options);
+    });
+    try {
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      await expect(installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => { throw new Error('Archive failure must precede remote commands'); },
+        copyLocalDirectoryToRemote: async () => { throw new Error('Archive failure must precede upload'); },
+      })).rejects.toMatchObject({ code: 'invalid_payload', cause: archiveFailure });
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed.*EACCES/i));
+    } finally {
+      vi.mocked(rm).mockReset();
+      vi.mocked(lstat).mockReset();
+      stderr.mockRestore();
+      if (failedPath) {
+        await realRm(failedPath, { recursive: true, force: true });
+        await realRm(`${failedPath}.owner.json`, { force: true });
+      }
       await fixture.cleanup();
     }
   });
@@ -812,6 +878,59 @@ exec "${nativeRm}" "$@"
       expect(uploads).toBe(phase === 'staging' ? 0 : 1);
       expect(promotions).toBe(phase === 'staging' ? 0 : 1);
     } finally { await fixture.cleanup(); }
+  });
+
+  it.each([
+    { promotionFails: false, release: 'archive' },
+    { promotionFails: false, release: 'payload' },
+    { promotionFails: false, release: 'both' },
+    { promotionFails: true, release: 'both' },
+  ] as const)('reports failed local $release cleanup beside the promotion result (promotion failure: $promotionFails)', async ({ promotionFails, release }) => {
+    const fixture = await createPayloadRootFixture();
+    const payloadStage = dirname(fixture.payloadRoot);
+    const failedPaths: string[] = [];
+    const realRm = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).rm;
+    const failure = Object.assign(new Error('private cleanup path'), { code: 'EACCES' });
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if ((release !== 'payload' && basename(String(path)).startsWith('first-party-scp-archive-'))
+          || (release !== 'archive' && path === payloadStage)) {
+        failedPaths.push(String(path));
+        throw failure;
+      }
+      await realRm(path, options);
+    });
+    try {
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+      const installation = installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli' }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async ({ remoteCommand }) => promotionFails && remoteCommand.includes('tar -xf')
+          ? { status: 126, stdout: '', stderr: 'promotion: Permission denied' }
+          : { status: 0, stdout: 'current=\nprevious=\n', stderr: '' },
+        copyLocalDirectoryToRemote: async () => {},
+        preparePayload: async () => ({ componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3',
+          payloadRoot: fixture.payloadRoot, source: null, cleanup: fixture.cleanup }),
+      });
+      if (promotionFails) {
+        await expect(installation).rejects.toMatchObject({
+          code: 'remote_command_failed', message: expect.stringContaining('promotion: Permission denied'),
+        });
+      } else {
+        await expect(installation).resolves.toMatchObject({ versionId: '1.2.3' });
+      }
+      const warnings = stderr.mock.calls.map(([message]) => String(message)).filter(message => /cleanup failed.*EACCES/i.test(message));
+      expect(warnings).toHaveLength(release === 'both' ? 2 : 1);
+      expect(warnings.join('')).not.toContain('private cleanup path');
+    } finally {
+      vi.mocked(rm).mockReset();
+      stderr.mockRestore();
+      for (const path of failedPaths) {
+        if (path === payloadStage) continue;
+        await realRm(path, { recursive: true, force: true });
+        await realRm(`${path}.owner.json`, { force: true });
+      }
+      await fixture.cleanup();
+    }
   });
 
   it('retains the promotion exit and redacted stderr tail in a typed command failure', async () => {

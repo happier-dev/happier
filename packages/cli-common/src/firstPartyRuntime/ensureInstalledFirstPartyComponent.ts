@@ -1,5 +1,7 @@
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
+import { reportTempDirCleanupFailure } from '../tempDirs/createHappierTempDir.js';
+
 import type { FirstPartyAcquisitionOptions } from './acquisitionProgress.js';
 import type { FirstPartyComponentId } from './componentCatalog.js';
 import { installVersionedPayload } from './installVersionedPayload.js';
@@ -95,7 +97,7 @@ export async function ensureInstalledFirstPartyComponent<Validation>(params: Rea
           validateExistingPayload: params.validatePayload,
         });
       } finally {
-        await prepared.cleanup();
+        await prepared.cleanup().catch(reportTempDirCleanupFailure);
       }
     })();
     pendingInstalls.set(key, pending);
