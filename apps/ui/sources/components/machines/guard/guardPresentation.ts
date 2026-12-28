@@ -245,7 +245,7 @@ export function describeCeilingUnavailable(reason: 'not_linux' | 'no_user_manage
 
 /** The policy value each row sets, to tell a saved value from the one the machine last said it runs. */
 const ROW_VALUE: Readonly<Record<GuardRowId, (policy: MachineGuardPolicyV1) => unknown>> = {
-    memory: policy => policy.memoryGuard.enabled,
+    memory: policy => `${policy.memoryGuard.enabled}:${policy.memoryGuard.pausedUntil}`,
     level: policy => policy.memoryGuard.actAt,
     sustain: policy => policy.memoryGuard.sustainMs,
     cooldown: policy => policy.memoryGuard.cooldownMs,

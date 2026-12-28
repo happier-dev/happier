@@ -175,6 +175,28 @@ describe('GuardTab', () => {
         expect(setParams).toHaveBeenCalledWith({ id: 'guard' });
     });
 
+    it('opens older Activity when the last seven days are empty', async () => {
+        const receipt: MachineGuardActivityRowV1 = {
+            v: 1, id: 'older-receipt', at: Date.now() - 8 * 86_400_000, kind: 'housekeeping',
+            rule: 'housekeeping', outcome: 'done', attribution: { kind: 'unknown' },
+        };
+        const { screen, setParams, serverId } = await mount({ rpc: (method, payload) => {
+            if (method !== RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) return undefined;
+            const earlier = payload.range === '30d';
+            return { entries: earlier ? [receipt] : [],
+                counts: { stopped: 0, cleanedUp: earlier ? 1 : 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+        } });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull()); });
+        expect(screen.findByTestId('machine-guard-all-activity')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
+        await screen.pressByTestIdAsync('machine-guard-all-activity');
+        expect(setParams).toHaveBeenCalledWith({ id: 'guard', page: 'activity' });
+        await screen.update(<GuardTab serverId={serverId} machineId="machine" machineName="leeroy-mbp" online
+            params={{ id: 'guard', page: 'activity' }} setParams={setParams} />);
+        await screen.pressByTestIdAsync('machine-activity-earlier');
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-activity-older-receipt')).not.toBeNull()); });
+    });
+
     it('previews the same Activity receipts as the detail page when today has no entries', async () => {
         const yesterday = Date.now() - 86_400_000;
         const entries: MachineGuardActivityRowV1[] = Array.from({ length: 30 }, (_, index) => ({
@@ -392,7 +414,7 @@ describe('GuardTab', () => {
         expect(text).toContain('Off. 1 session here has been idle for over 2 h.');
         expect(text).toContain('Off. 2 are running on leeroy-mbp right now, holding 1.1 GiB.');
         expect(text).toContain('Linux only. macOS can’t cap what a session and its processes use together.');
-        expect(text).toContain('Nothing yet. Whatever Happier stops on leeroy-mbp by itself is listed here with the reason and a way back.');
+        expect(text).toContain(t('machineGuard.activity.emptyTitle.7d', { machine: 'leeroy-mbp' }));
         expect(screen.findByTestId('machine-guard-activity-empty')).not.toBeNull();
         // Off, the ladder is a preview: no step switches.
         expect(screen.findByTestId('machine-guard-step-browsers-switch')).toBeNull();
@@ -417,6 +439,49 @@ describe('GuardTab', () => {
         await act(async () => { machineGuardStore.retryView({ machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner' }); });
         await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('Watching. Acts when pressure stays critical for 2 min.')); });
         expect(screen.getTextContent()).not.toContain('hasn’t applied it yet');
+    });
+
+    it('keeps Pause and Resume tied to the Machine’s reported policy', async () => {
+        let saved = MachineResourcesPolicyV1Schema.parse({ ...savedIdlePolicy,
+            guard: { ...savedIdlePolicy.guard, memoryGuard: { enabled: true } } });
+        const acting = createMachineGuardViewFixture({ ...VIEW, policy: saved.guard,
+            state: { ...VIEW.state, episode: { state: 'acting', step: 1, since: Date.now() - 120_000 } } });
+        guardAnswer.current = acting;
+        let revision = 1;
+        const { screen } = await mount({ overrides: { metadata: { ...machine().metadata!, resourcesPolicyV1: saved } },
+            rpc: (method, payload) => {
+                if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+                const patch = payload.patch as { guard: { memoryGuard: { pausedUntil: number | null } } };
+                saved = MachineResourcesPolicyV1Schema.parse({ ...saved, guard: { ...saved.guard,
+                    memoryGuard: { ...saved.guard.memoryGuard, ...patch.guard.memoryGuard } } });
+                return { status: 'applied', policy: saved, revision: ++revision };
+            },
+        });
+        const pause = 'machine-guard-memory-pause';
+        const resume = 'machine-guard-memory-resume';
+        const awaiting = t('machineGuard.awaitingMachine', { machine: 'leeroy-mbp' });
+        const read = async () => { await act(async () => {
+            machineGuardStore.retryView({ machineId: 'machine', serverId: 'srv_guard_tab', expectedAccountId: 'owner' });
+        }); };
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(pause)).not.toBeNull()); });
+        await screen.pressByTestIdAsync(pause);
+        await act(async () => { await vi.waitFor(() => expect(revision).toBe(2)); });
+        expect(screen.findByTestId(resume)).toBeNull();
+        expect(screen.findByTestId(pause)).not.toBeNull();
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(awaiting)); });
+        guardAnswer.current = createMachineGuardViewFixture({ ...VIEW, policy: saved.guard, policyRevision: revision });
+        await read();
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(resume)).not.toBeNull()); });
+        expect(screen.getTextContent()).not.toContain(awaiting);
+        await screen.pressByTestIdAsync(resume);
+        await act(async () => { await vi.waitFor(() => expect(revision).toBe(3)); });
+        expect(screen.findByTestId(resume)).not.toBeNull();
+        expect(screen.findByTestId(pause)).toBeNull();
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain(awaiting)); });
+        guardAnswer.current = createMachineGuardViewFixture({ ...acting, policy: saved.guard, policyRevision: revision });
+        await read();
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(pause)).not.toBeNull()); });
+        expect(screen.getTextContent()).not.toContain(awaiting);
     });
 
     it('keeps every rule\u2019s control in place while a change is saving, so nothing swaps to text and back', async () => {

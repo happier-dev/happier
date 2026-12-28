@@ -39,7 +39,8 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
 }>) {
     const { policy, view, save, editable } = props;
     const state = view?.state ?? null;
-    const row = state ? resolveMemoryGuardRowState(policy, state, props.nowMs) : (policy.memoryGuard.enabled ? { kind: 'on_unread' as const } : { kind: 'off' as const });
+    const runningPolicy = view?.policy ?? policy;
+    const row = state ? resolveMemoryGuardRowState(runningPolicy, state, props.nowMs) : (policy.memoryGuard.enabled ? { kind: 'on_unread' as const } : { kind: 'off' as const });
     const failure = (id: GuardRowId) => props.failed.has(id) ? t('machineGuard.saveFailed', { machine: props.machineName }) : null;
     const guard = policy.memoryGuard;
     const minutes = (value: number) => ({ title: t('machineGuard.memory.customMinutes.title'), body: t('machineGuard.memory.customMinutes.body'),
@@ -54,7 +55,7 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
     const previewLead = guard.enabled ? t('machineGuard.ladder.preview', { machine: props.machineName })
         : t('machineGuard.ladder.previewOff', { machine: props.machineName });
     const ladderLead = !view ? null : row.kind === 'acting' && state?.episode
-        ? t('machineGuard.ladder.acting', { machine: props.machineName, level: guardLevelWord(guard.actAt),
+        ? t('machineGuard.ladder.acting', { machine: props.machineName, level: guardLevelWord(runningPolicy.memoryGuard.actAt),
             since: formatGuardDuration(Math.max(60_000, props.nowMs - state.episode.since)) })
         : row.kind === 'out_of_steps' ? t('machineGuard.ladder.outOfSteps', { machine: props.machineName })
             : previewLead;
@@ -62,11 +63,11 @@ export const MemoryGuardSection = React.memo(function MemoryGuardSection(props: 
         <ItemGroup title={t('machineGuard.memory.title')} description={t('machineGuard.memory.description', { machine: props.machineName })}>
             {row.kind === 'unavailable' ? (
                 <Item testID="machine-guard-memory" title={t('machineGuard.memory.switchTitle', { machine: props.machineName })}
-                    subtitle={describeMemoryGuardRow(row, policy, props.machineName)} mode="info"
+                    subtitle={describeMemoryGuardRow(row, runningPolicy, props.machineName)} mode="info"
                     rightElement={<ReadOnlyValue quiet text={t('machineGuard.unavailable')} />} />
             ) : (
                 <GuardSwitchRow testID="machine-guard-memory" title={t('machineGuard.memory.switchTitle', { machine: props.machineName })}
-                    subtitle={describeMemoryGuardRow(row, policy, props.machineName)} value={guard.enabled}
+                    subtitle={describeMemoryGuardRow(row, runningPolicy, props.machineName)} value={guard.enabled}
                     editable={editable} failed={failure('memory')} awaiting={props.awaiting('memory')}
                     onToggle={enabled => save('memory', { memoryGuard: { enabled } })}
                     bottomElement={pauseLink ? <View style={styles.inlineAction}>{pauseLink}</View> : undefined} />
