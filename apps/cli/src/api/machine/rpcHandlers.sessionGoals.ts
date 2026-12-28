@@ -62,11 +62,14 @@ import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecove
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { logger } from '@/ui/logger';
 import { cancelStoredSessionUsageLimitWait } from '@/daemon/connectedServices/usageLimitRecovery/explicitStop';
+import { configuration } from '@/configuration';
+import { projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 
 type RegisterMachineSessionGoalRpcHandlersDeps = Readonly<{
@@ -138,6 +141,7 @@ async function openSessionAsRequester(params: Readonly<{
   access: 'read' | 'control';
   deps?: RegisterMachineSessionGoalRpcHandlersDeps;
   context?: RpcHandlerContext;
+  requester: ReturnType<typeof resolveReceivedSessionRequester>;
   sessionAccount?: RequesterSessionRuntimeContext;
   expectedSessionAddress?: ActionSessionAddressV1;
 }>): Promise<
@@ -154,9 +158,8 @@ async function openSessionAsRequester(params: Readonly<{
     phaseStartedAt = now;
   };
   params.context?.signal.throwIfAborted();
-  const requester = params.sessionAccount?.bootstrap ?? resolveReceivedSessionRequester(params.context && { ...params.context,
-    externalActionExecutionAuthorization: params.context.localActionContext?.externalActionExecutionAuthorization });
-  if (requester === 'unavailable' || requester && !await requester.isCurrent()) return targetUnavailable();
+  const requester = params.sessionAccount?.bootstrap ?? params.requester;
+  if (requester === 'unavailable' || requester && !params.sessionAccount && !await requester.isCurrent()) return targetUnavailable();
   phase('requester_currentness');
   const credentials = requester?.credentials ?? await (params.deps?.readStoredCredentials ?? readStoredCredentials)();
   phase('credentials');
@@ -166,6 +169,7 @@ async function openSessionAsRequester(params: Readonly<{
     reason: 'session-control',
     credentials,
     idOrPrefix: params.sessionId,
+    ...(params.sessionAccount ? { exact: true } : {}),
     ...(params.expectedSessionAddress ? { expectedSessionAddress: params.expectedSessionAddress } : {}),
     ...(params.context ? { signal: params.context.signal } : {}),
   });
@@ -190,16 +194,16 @@ type SessionControlCustody = Pick<RegisterMachineSessionGoalRpcHandlersDeps,
  * Open the Session, then run the control while the Session's own Account custody is held. A guest's
  * control of a stopped Session is refused when that Account cannot be opened here: nothing could land later.
  */
-async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAsRequester>[0], 'sessionAccount'> & Readonly<{
+async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAsRequester>[0], 'requester' | 'sessionAccount'> & Readonly<{
   /** Background work has no requester: it opens a guest's Session as that Session's Account. */
   asSessionAccount?: boolean;
-  /** Turning a wait on or off, or checking it: this daemon does it for a live Session whose wait it keeps. */
-  usageLimitWaitControl?: boolean;
-  /** Moving the pool of the Session's Account: its owner's alone, whoever else may edit the Session. */
-  changesSessionAccount?: boolean;
+  usageLimitOperation?: UsageLimitOperation;
 }>, run: (opened: OpenedSession, custody: SessionControlCustody) => Promise<T>, refuse: (result: unknown) => T): Promise<T> {
+  const usageLimitOperation = params.usageLimitOperation;
+  const changesSessionAccount = usageLimitOperation === 'switchAccountNow';
+  const managesWait = usageLimitOperation === 'enable' || usageLimitOperation === 'cancel' || usageLimitOperation === 'checkNow';
   const ownsActiveRecovery = ({ rawSession, sessionId }: OpenedSession['transport']): boolean =>
-    params.usageLimitWaitControl === true && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
+    managesWait && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
   const runAsSessionAccount = async (session: RequesterSessionRuntimeContext, opened: OpenedSession, rawSession: RawSessionRecord) => {
     const mutations = session.daemonSessionMutationCustody;
     const resume = params.deps?.resumeInactiveSessionWhenUsageLimitReady;
@@ -211,16 +215,29 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
   };
   const withAccount = params.deps?.withSessionAccountContext;
   const signal = params.context?.signal;
+  const context = params.context;
+  const externalActionExecutionAuthorization = context?.localActionContext?.externalActionExecutionAuthorization;
+  const requester = resolveReceivedSessionRequester(context && { ...context, externalActionExecutionAuthorization });
+  // An ordinary Machine call names the requester but carries no sign-in. Recover only the exact Session
+  // custody attributed to that requester by the host. A signed call still needs its admitted carrier.
+  const admittedCardRequester = (managesWait || changesSessionAccount) && requester === 'unavailable' && context?.machineAdmission
+    && !context.callerInputAuthorization && !externalActionExecutionAuthorization
+    ? projectRpcRequesterWorkAttribution(context, configuration.activeServerId) : undefined;
   try {
-    if (params.asSessionAccount) {
+    if (params.asSessionAccount || admittedCardRequester) {
       return withAccount ? await withAccount(params.sessionId, async session => {
         if (!session) return refuse(targetUnavailable().result);
         const opened = await runWithServerHttpBaseUrl(session.bootstrap.serverHttpBaseUrl,
-          () => openSessionAsRequester({ ...params, sessionAccount: session }));
-        return opened.ok ? await runAsSessionAccount(session, opened, opened.transport.rawSession) : refuse(opened.result);
-      }, undefined, signal) : refuse(targetUnavailable().result);
+          () => openSessionAsRequester({ ...params, requester, sessionAccount: session }));
+        if (!opened.ok) return refuse(opened.result);
+        const rawSession = opened.transport.rawSession;
+        if (admittedCardRequester && readSessionAccessProjectionRoleV1(rawSession) !== 'owner') {
+          return refuse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        }
+        return await runAsSessionAccount(session, opened, rawSession);
+      }, admittedCardRequester, signal) : refuse(targetUnavailable().result);
     }
-    const opened = await openSessionAsRequester(params);
+    const opened = await openSessionAsRequester({ ...params, requester });
     if (!opened.ok) return refuse(opened.result);
     const { rawSession } = opened.transport;
     const runInstalled = (session: RawSessionRecord) => run(opened, { rawSession: session, isSessionAccount: false,
@@ -229,11 +246,11 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
       stageWorkStateMutation: params.deps?.stageWorkStateMutation,
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady });
     const ownsSession = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
-    if (params.changesSessionAccount && !ownsSession) {
+    if (changesSessionAccount && !ownsSession) {
       return refuse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
     }
     // A live Session's own runner performs the control and its writes, unless this daemon keeps its wait or moves its pool. A shared Session's read changes nothing here.
-    if (!opened.isGuest || rawSession.active === true && !params.changesSessionAccount && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
+    if (!opened.isGuest || rawSession.active === true && !changesSessionAccount && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
     const runInCustody = async (session: RequesterSessionRuntimeContext | null) => {
       if (session && ownsSession) return await runAsSessionAccount(session, opened, rawSession);
       // The guest edits another person's Session, or their own has no custody here. Only its owner's row can land later work.
@@ -252,7 +269,13 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
     };
     return withAccount ? await withAccount(opened.transport.sessionId, runInCustody, undefined, signal) : await runInCustody(null);
   } catch (error) {
-    if (isPluginError(error) && error.code === 'requester_session_not_current') return refuse(targetUnavailable().result);
+    if (isPluginError(error)) {
+      if (admittedCardRequester && (error.code === 'requester_session_not_current'
+        || error.code === refuseActionOnSessionWithoutRequesterSignInV1().errorCode)) {
+        return refuse({ ok: false, errorCode: error.code, error: error.code });
+      }
+      if (error.code === 'requester_session_not_current') return refuse(targetUnavailable().result);
+    }
     throw error;
   }
 }
@@ -496,8 +519,7 @@ async function executeUsageLimitControl(params: Readonly<{
     access: 'control', deps: params.deps, context: params.context,
     ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
     asSessionAccount: params.asSessionAccount,
-    usageLimitWaitControl: operation !== 'consumeResetCredit' && operation !== 'switchAccountNow',
-    changesSessionAccount: operation === 'switchAccountNow' }, async (opened, custody) => {
+    usageLimitOperation: operation }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
       operation,
       opened,
@@ -715,7 +737,7 @@ export function registerMachineSessionGoalRpcHandlers(params: Readonly<{
   /** A daemon start forgets the runner of a guest Session's wait, and only that Session's Account can read it. */
   const restoreSessionAccountUsageLimitRecovery = async (sessionId: string): Promise<void> => {
     await withOpenedSession({ sessionId, access: 'control', deps: params.deps, asSessionAccount: true,
-      usageLimitWaitControl: true }, async ({ credentials, transport }, custody) => {
+      usageLimitOperation: 'checkNow' }, async ({ credentials, transport }, custody) => {
       const { rawSession } = transport;
       if (rawSession.archivedAt != null) return;
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,

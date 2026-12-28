@@ -195,6 +195,9 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     }
     // The credentials of this Machine's owner are never a substitute.
     if (keepsAccountContentClosed(tracked, params.externalActionAccountId)) {
+      if (retainedAttribution && !isDeepStrictEqual(readTrackedRequester(tracked, params.serverId), retainedAttribution)) {
+        throw new PluginError({ code: 'requester_session_not_current' });
+      }
       throw new PluginError({ code: refuseActionOnSessionWithoutRequesterSignInV1().errorCode, retryable: false,
         message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 });
     }
