@@ -7,10 +7,11 @@ import { ReviewCommentListRequestV1Schema} from '@happier-dev/protocol/reviews/c
 import { matchesReviewCommentListFilters} from '@happier-dev/protocol/reviews/comments/queries';
 import { type PluginPermissionGrantV1} from '@happier-dev/protocol/plugins/permissions/grants';
 import { type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { flushHookEffects, standardCleanup, applyProjectAccountRowsFixture, invokeTestInstanceHandler } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, standardCleanup, applyProjectAccountRowsFixture, invokeTestInstanceHandler } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from './sessionFilesViewTestkit';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
 installSessionFilesViewBoundaries();
 // Native recycler geometry is the platform boundary; review composition and scroll persistence remain real.
@@ -24,6 +25,10 @@ let servedGrants: PluginPermissionGrantV1[] = [];
 let homeRequests: Array<{ path: string; method: string; url: URL; body: unknown }> = [];
 let requests: Array<{ path: string; method: string; accountId: string | null }> = [];
 let pane: AppPaneScopeApi;
+let respondToMessage: NonNullable<Parameters<typeof createSessionFilesViewFixture>[0]>['sendMessage'];
+function sendableSession(session: Awaited<ReturnType<typeof createSessionFilesViewFixture>>['session']) {
+    return { ...session, pendingCount: 0, pendingVersion: 0 };
+}
 let pendingSnapshotResponses: Array<() => void> = [];
 const tabKey = 'scmReview:working';
 await prepareSessionFilesViewTestkit();
@@ -35,7 +40,9 @@ beforeEach(async () => {
     homeRequests = [];
     requests = [];
     pendingSnapshotResponses = [];
+    respondToMessage = undefined;
     fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo',
+        sendMessage: payload => respondToMessage?.(payload) ?? Promise.resolve({ status: 'rejected', code: 'session_input_unauthorized' }),
         // Hold only the network response; store-driven cases keep the refresh owner real.
         rpc: (request) => request.method === 'scm.status.snapshot' ? new Promise((resolve) => {
             pendingSnapshotResponses.push(() => resolve({ success: true, snapshot: fileViewSnapshot({ rootPath: '/tmp/repo' }) }));
@@ -68,6 +75,9 @@ beforeEach(async () => {
                     includeHistory: true,
                 });
                 return Response.json({ items: servedReviewComments.filter(comment => matchesReviewCommentListFilters(comment, filters)).map(storePlainReviewCommentFixture), cursor: null });
+            }
+            if (path === '/v2/sessions/s1' && respondToMessage && (init?.method ?? 'GET') === 'GET') {
+                return Response.json(createPlainSessionByIdResponseFixture(sendableSession(fixture.session)));
             }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             return new Response('{}', { status: 404 });
@@ -186,6 +196,42 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(props.onReviewCommentError).toEqual(expect.any(Function));
         await act(async () => { props.onDeleteReviewCommentDraft?.('draft-1'); });
         expect((await reviewProps(screen)).reviewCommentDrafts).toEqual([]);
+    });
+
+    it('keeps a review comment edited during Send when Review is reopened', async () => {
+        enableReviewComments();
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const cacheKey = buildWorkspaceCacheKey(fixture.scope);
+        const initial = { id: 'continued', filePath: 'src/a.ts', source: 'diff' as const,
+            anchor: { kind: 'diffLine' as const, startLine: 1, side: 'after' as const, oldLine: null, newLine: 1 },
+            snapshot: { selectedLines: ['line'], beforeContext: [], afterContext: [] },
+            body: 'Original request', includeInPrompt: true, createdAt: 1 };
+        const unchanged = { ...initial, id: 'sent', body: 'Another request' };
+        const newer = { ...initial, body: 'Newer request' };
+        const admission = createDeferred<void>();
+        const release = createDeferred<void>();
+        respondToMessage = async payload => {
+            const { localId } = payload as { localId?: string };
+            admission.resolve();
+            await release.promise;
+            return { status: 'accepted', localId: localId ?? 'review-message-1' };
+        };
+        fixture.storage.getState().upsertWorkspaceReviewCommentDraft(cacheKey, initial);
+        fixture.storage.getState().upsertWorkspaceReviewCommentDraft(cacheKey, unchanged);
+        const screen = await render();
+        await act(async () => fixture.storage.getState().applySessions([sendableSession(fixture.session)]));
+        await screen.pressByTestIdAsync('review-drafts-go-to-composer');
+        await screen.pressByTestIdAsync('review-ask-send');
+        let submitted = false;
+        void admission.promise.then(() => { submitted = true; });
+        await vi.waitFor(() => expect(submitted).toBe(true));
+        const props = await reviewProps(screen);
+        await act(async () => props.onUpsertReviewCommentDraft?.(newer));
+        await act(async () => release.resolve());
+        await vi.waitFor(async () => expect((await reviewProps(screen)).reviewCommentDrafts).not.toContainEqual(unchanged));
+        await screen.unmount();
+        const reopened = await render();
+        expect((await reviewProps(reopened)).reviewCommentDrafts).toEqual([newer]);
     });
 
     it.each([true, false])('mounts durable review comments with optional Project %j', async (hasProject) => {
