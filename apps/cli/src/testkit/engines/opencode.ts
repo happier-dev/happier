@@ -2,7 +2,7 @@ import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/open
 import { resolveOpenCodeExternalSessionsManagedService } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/managedServer';
 import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
-import type { PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ManagedServiceHandle, ManagedServiceRequest, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -497,10 +497,13 @@ export const withOpenCodeEngine = (
     managedServerBaseUrl: baseUrl,
     ...(startup ? { systemToolExecutablePath: `/usr/local/bin/${startup.executable}` } : {}),
   });
-  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = serverMode ? {
-    systemTools: { ...exec.systemTools, async resolve(request) {
+  const systemTools: ExecService['systemTools'] = {
+    async resolve(request) {
       return { ...await exec.systemTools.resolve(request), executable: { kind: 'systemTool', id: OPEN_CODE_SYSTEM_TOOL_ID } };
-    } },
+    },
+  };
+  const engineExec: Pick<typeof exec, 'systemTools' | 'run'> = serverMode ? {
+    systemTools,
     async run(spec) {
       if (spec.args?.join(' ') !== '--version') throw new Error('Expected the OpenCode version command');
       return {
@@ -512,7 +515,7 @@ export const withOpenCodeEngine = (
       };
     },
   } : exec;
-  const hostExec = { ...createUnavailablePluginServices().exec, ...exec, ...engineExec };
+  const hostExec: ExecService = { ...createUnavailablePluginServices().exec, ...engineExec, systemTools };
   const supervise = async (spec: ManagedServiceSpec): Promise<ManagedServiceHandle> => {
     const vendor = await startVendor(spec);
     if (!startup) return vendor;
@@ -597,6 +600,7 @@ export const withOpenCodeEngine = (
       async startManagedBrowse() {
         const spec = await resolveOpenCodeExternalSessionsManagedService({
           source: { kind: 'opencodeServer', managedEndpoint: true, directory: cwd },
+          signal: new AbortController().signal,
           exec: hostExec,
         });
         if (!spec) throw new Error('Expected a Browse-owned OpenCode service');
