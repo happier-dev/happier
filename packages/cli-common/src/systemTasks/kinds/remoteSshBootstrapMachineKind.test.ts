@@ -2427,7 +2427,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       ok: false,
       error: {
         code: 'relay_url_unreachable',
-        message: 'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
+        message: 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.',
       },
     });
   });

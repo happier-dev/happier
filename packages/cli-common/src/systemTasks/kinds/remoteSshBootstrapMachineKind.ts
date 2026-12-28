@@ -448,9 +448,7 @@ export function createRemoteSshBootstrapMachineTaskKind(
           if (carrier.kind === 'unavailable') {
             throw new SystemTaskExecutionError(
               descriptor ? carrier.code : 'relay_url_unreachable',
-              descriptor
-                ? 'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.'
-                : 'Remote setup cannot use a loopback Relay URL. Provide relay.publicRelayUrl.',
+              'This Home is not reachable from other machines. Add a public HTTPS, tailnet, or Iroh endpoint.',
             );
           }
         }
