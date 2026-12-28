@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
@@ -15,6 +16,8 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
+// Shown rows ask the Session list for their titles.
+await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { FriendsView } = await import('./FriendsView');
