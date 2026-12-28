@@ -3,7 +3,6 @@ import { act } from 'react-test-renderer';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { machineIsolationMetadataFieldV1, mutateMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -33,6 +32,7 @@ const { MachineInstallablesSection } = await import('../installables/MachineInst
 const { MachineRolesSection } = await import('../security/MachineRolesSection');
 const { MachineIsolationPage } = await import('../security/isolation/MachineIsolationPage');
 const { MachineIsolationPageView } = await import('../security/isolation/MachineIsolationPageView');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { MachineToolRow } = await import('../installables/MachineToolRow');

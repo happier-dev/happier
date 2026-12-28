@@ -25,7 +25,7 @@ import { createForgeReleaseV1Fixture } from '@happier-dev/triage-protocol/releas
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
@@ -61,7 +61,8 @@ const report = { status: 'prepared', projectRoot: '/project', packageName: publi
     publication, archiveIntegrity: 'sha256-reviewed', npmIntegrity: 'sha512-reviewed', archiveSizeBytes: 20,
     files: [{ path: 'package.json', sizeBytes: 20 }], diagnostics: [] };
 let serverId: string;
-async function activateAccount(scope = { serverId, accountId: 'publisher-owner' }) {
+// The App names a Home by its own identity once it knows it.
+async function activateAccount(scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'publisher-owner' }) {
     homes.answer(serverId, '/v1/auth/ping', { body: { success: true } });
     const credentials = await TokenStorage.getCredentialsForServerUrl('https://publisher.test');
     if (!credentials) throw new Error('Expected signed-in publisher Home');

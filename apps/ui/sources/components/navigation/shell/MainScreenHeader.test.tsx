@@ -39,15 +39,18 @@ describe('MainScreenHeader', () => {
   it("leaves the Side Chat launcher to a phone main screen's Home line, and takes it on a pushed page with no bar", async () => {
     const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
     const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     device.type = 'phone';
     const titleRowTakesLauncher = async (pathname: string) => {
       device.pathname = pathname;
       const screen = await renderScreen(
-        <SideChatLauncherReserveContext.Provider value={60}>
-          <NavigationTitleChromeProvider showsTitle={false} pageTopOpen>
-            <MainScreenHeader testID="boards" title="Boards" />
-          </NavigationTitleChromeProvider>
-        </SideChatLauncherReserveContext.Provider>,
+        <InjectedAuthProvider credentials={null}>
+          <SideChatLauncherReserveContext.Provider value={60}>
+            <NavigationTitleChromeProvider showsTitle={false} pageTopOpen>
+              <MainScreenHeader testID="boards" title="Boards" />
+            </NavigationTitleChromeProvider>
+          </SideChatLauncherReserveContext.Provider>
+        </InjectedAuthProvider>,
       );
       const takes = screen.findByTestId('boards-side-chat-reserve') !== null;
       await screen.unmount();

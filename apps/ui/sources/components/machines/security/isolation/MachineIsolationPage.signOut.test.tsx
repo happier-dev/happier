@@ -52,7 +52,9 @@ const presentationState = vi.hoisted(() => ({ actionsById: {} as Record<string, 
 
 vi.mock('@/hooks/machine/useMachineIsolationPolicy', () => ({
   useMachineIsolationPolicy: () => ({ policy: isolationState.policy,
-    snapshot: { status: 'ready', policy: isolationState.policy }, savePolicy: isolationState.savePolicy, saving: false, targetKey: 'isolation:m-1' }),
+    snapshot: { status: 'ready', policy: isolationState.policy },
+    preparePolicySave: (policy: MachineIsolationPolicyV1) => ({ expectedMetadataVersion: 1, expectedPolicy: isolationState.policy, policy }),
+    savePolicy: isolationState.savePolicy, saving: false, targetKey: 'isolation:m-1' }),
 }));
 vi.mock('./useMachineIsolationSummary', () => ({ useMachineIsolationPresets: () => presetState }));
 vi.mock('@/components/settings/machines/managed/useHostMachineSandboxes', () => ({
@@ -147,7 +149,8 @@ describe('MachineIsolationPage Remove', () => {
     isolationState.policy = { ...CONFIGURED_POLICY, workKinds: removed.workKinds };
     await remove(await renderScreen(page()));
     expect(Modal.confirm).not.toHaveBeenCalled();
-    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith(removed);
+    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith({
+      expectedMetadataVersion: 1, expectedPolicy: isolationState.policy, policy: removed });
 
     isolationState.savePolicy.mockClear();
     isolationState.policy = CONFIGURED_POLICY;
@@ -157,7 +160,8 @@ describe('MachineIsolationPage Remove', () => {
     expect(isolationState.savePolicy).not.toHaveBeenCalled();
     vi.mocked(Modal.confirm).mockResolvedValue(true);
     await remove(used);
-    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith(removed);
+    expect(isolationState.savePolicy).toHaveBeenCalledExactlyOnceWith({
+      expectedMetadataVersion: 1, expectedPolicy: CONFIGURED_POLICY, policy: removed });
   });
 });
 

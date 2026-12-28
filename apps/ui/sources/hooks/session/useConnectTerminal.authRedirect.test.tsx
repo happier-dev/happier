@@ -292,7 +292,7 @@ describe('terminal presentation admission through the shared entry points', () =
 
     it.each([
         ['https', '&server=https%3A%2F%2Fhome.example.test'],
-        ['http', '&server=http%3A%2F%2Flan.example.test'],
+        ['http', '&server=http%3A%2F%2Fhome.tailnet.ts.net'],
         ['no-server', ''],
     ])('refuses immutable preview.2 %s links before network or authority changes', async (_name, server) => {
         const open = await renderEntry(await addHome());
