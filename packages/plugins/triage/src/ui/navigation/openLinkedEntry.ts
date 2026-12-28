@@ -1,13 +1,19 @@
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
+import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import {
     TRIAGE_ROUTE_DEFAULT_LENS_V1,
     preflightTriageRouteLensV1,
-  type TriageRouteLensV1,
+    type TriageRouteLensV1,
 } from './location.js';
+
+export const TRIAGE_MY_TASKS_ROUTE_LENS_V1: TriageRouteLensV1 = Object.freeze({
+    ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+    filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' as const },
+});
 
 /** The settled answer for a linked-row navigation attempt. */
 export type OpenTriageLinkedEntryOutcomeV1 =
@@ -29,7 +35,9 @@ export async function openTriageLinkedEntry(
     hostApi: Pick<PluginUiHostApi, 'openSurface'>,
     entryRef: TriageEntryRefV1,
     signal?: AbortSignal,
-    lens: TriageRouteLensV1 = TRIAGE_ROUTE_DEFAULT_LENS_V1,
+    lens: TriageRouteLensV1 = isPersonalTaskReferenceV1(entryRef)
+        ? TRIAGE_MY_TASKS_ROUTE_LENS_V1
+        : TRIAGE_ROUTE_DEFAULT_LENS_V1,
 ): Promise<OpenTriageLinkedEntryOutcomeV1> {
     if (signal?.aborted === true) return { kind: 'cancelled' };
 

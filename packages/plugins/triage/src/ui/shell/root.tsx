@@ -1017,8 +1017,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
 
   const settleLensEditBeforeDurable = React.useCallback(async (
     action: TriageSurfaceActionV1,
+    refusal: 'selection' | 'lens' = 'lens',
   ): Promise<TriageSettledLensEditV1 | null> => {
-    const accepted = await requestLensEdit(action, 'lens', false);
+    const accepted = await requestLensEdit(action, refusal, false);
     return accepted === null || route.intent !== accepted ? null : { previous: surface, accepted };
   }, [requestLensEdit, route, surface]);
 
@@ -1987,7 +1988,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           closeTaskDraft();
           break;
         }
-        if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }) === null) return { status: 'rejected' };
+        if (await settleLensEditBeforeDurable({ kind: 'detailDismissed', visibleOrder }, 'selection') === null) return { status: 'rejected' };
         setDetailTab(null);
         break;
       case 'attachEntry':
