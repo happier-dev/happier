@@ -83,6 +83,12 @@ async function requireAptUnlocked(run: NativeRun) {
 /** Classify only fixed C-locale causes; package names, paths and native output stay private. */
 async function aptCommandFailure(run: NativeRun,
     phase: NonNullable<MachineElevationFailureV1['nativeCommand']>['phase'], result: MachineSetupNativeCommandResult) {
+    if (phase === 'install' && /^E: Packages need to be removed but remove is disabled\.\r?$/m.test(result.stderr)) {
+        const reason = 'native_effect_failed';
+        return new MachineSetupEffectError(reason, { kind: 'native_effect_failed', reason,
+            remedy: 'APT refused to continue because the selected packages require removing installed packages. For OS updates, use Hold on the conflicting update, then retry.',
+            nativeCommand: { command: 'apt-get', phase, exitCode: result.code, category: 'command_failed' } });
+    }
     const busy = /Could not get lock[^\n]*(?:held by process|Resource temporarily unavailable)/i.test(result.stderr)
         || /Unable to acquire (?:the )?(?:dpkg frontend |directory )?lock[^\n]*another process using it/i.test(result.stderr)
         || await inspectAptLocks(run) === 'busy';
