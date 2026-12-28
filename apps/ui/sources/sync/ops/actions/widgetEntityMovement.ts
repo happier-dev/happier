@@ -17,7 +17,7 @@ export type WidgetEntityMovementAdmission = Readonly<
         status: 'ready'; ref: WidgetInstanceRefV1; instance: WidgetInstanceV1 | null; sourceItem: WidgetLayoutItemV1; destination: WidgetSurfaceRefV1;
         destinationInputs?: Readonly<{ root: string | null; groups: ReadonlyMap<string, string | null> }>;
     }
-    | { status: 'refused'; code: string; ref?: WidgetInstanceRefV1 }
+    | { status: 'refused'; code: string; ref?: WidgetInstanceRefV1; sourceItem?: WidgetLayoutItemV1 }
 >;
 
 /** Host-bound incumbent owner; a mounted injected area binds both preview and execution together. */
@@ -29,7 +29,7 @@ export type WidgetEntityMovementPort = Readonly<{
 /** Read-only preview uses the same native ports, capture and input admission as the movement Action. */
 export async function readWidgetEntityMovementAdmission(deps: ActionExecutorDeps, ref: WidgetInstanceRefV1, surface: WidgetSurfaceRefV1, context: ActionExecutorContext): Promise<WidgetEntityMovementAdmission> {
     let observedRef: WidgetInstanceRefV1 | undefined;
-    const refused = (code: string): WidgetEntityMovementAdmission => ({ status: 'refused', code, ...(observedRef ? { ref: observedRef } : {}) });
+    const refused = (code: string): Extract<WidgetEntityMovementAdmission, { status: 'refused' }> => ({ status: 'refused', code, ...(observedRef ? { ref: observedRef } : {}) });
     if (ref.surface.accountId !== surface.accountId) return refused('account_target_mismatch');
     const same = sameStrictJsonValue(ref.surface, surface);
     const sourceAdmission = await readWidgetActionSurfaceAdmissionV1(deps, ref.surface, context, { readPlacement: true });
@@ -83,7 +83,8 @@ export async function readWidgetEntityMovementAdmission(deps: ActionExecutorDeps
         if (groups.length) {
             return { status: 'ready', ref, instance, sourceItem, destination: surface, destinationInputs: { root, groups: new Map(groups) } };
         }
-        if (root !== null) return refused(root);
+        // Group geometry still needs the validated source placement to present an input refusal.
+        if (root !== null) return { ...refused(root), sourceItem };
     }
     return { status: 'ready', ref, instance, sourceItem, destination: surface };
 }
@@ -113,6 +114,8 @@ function describeWidgetMovementRefusal(code: string): string {
         case 'widget_group_not_found':
         case 'anchor-gone':
         case 'invalid_action_output': return t('entityDragDrop.surface.widgetLayoutChanged');
+        case 'widget_context_missing':
+        case 'widget_context_ambiguous': return t('entityDragDrop.surface.widgetNeedsInputs');
         default:
             // Input admission refuses with the unresolved field's own reason code.
             return /^(widget_(inputs?|destination|viewer|target)_|input_)/.test(code)

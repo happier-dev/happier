@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+    buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, flattenWidgetLayoutWidgetsV1,
+    WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1,
+} from '@happier-dev/protocol/widgets';
+
+await vi.hoisted(async () => {
+    const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    installDisconnectedServerSocketBoundary();
+});
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
+afterEach(standardCleanup);
+
+await import('@/sync/syncEngine');
+await import('@/sync/ops/actions/defaultActionExecutor');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop');
+const { ProjectWidgetArea, useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
+
+it.each(['missing', 'matching'] as const)('settles a Vitals drag onto a visible split Project group with %s Machine context', async (machine) => {
+    const accountId = 'viewer';
+    const fallback = createHomeHubArtifactHttpBoundary(accountId);
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const connection = await restoreServerAccountForTest({
+        accountId, serverUrl: `https://split-widget-${machine}.test`,
+        request: (input, init) => artifacts.handle(new URL(String(input)).pathname, init) ?? fallback.request(input, init),
+    });
+    const restoreLoader = await installRealActionExecutorModuleLoader();
+    const nodes = new Map<string, HTMLElement>();
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        await settleInitialHomeReadsForTest();
+        const serverId = connection.home.id;
+        const machineId = 'shared-machine';
+        const machineContext = { machine: { kind: 'value' as const, value: { serverId, machineId } } };
+        const surface = (projectId: string): WidgetSurfaceRefV1 => ({ serverId, accountId, owner: { kind: 'project', projectId } });
+        const itemsAt = (projectId: string, items: WidgetAreaLayoutV1['items']) => {
+            const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: surface(projectId), items });
+            const id = buildWidgetSurfaceArtifactIdV1(layout.surface);
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: projectId, header: buildWidgetSurfaceArtifactHeaderV1(layout),
+                body: JSON.stringify(layout), isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+            return () => WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!)).items;
+        };
+        const vitals = { kind: 'widget' as const, instance: { v: 1 as const, id: 'vitals', definition: { kind: 'builtin' as const, id: 'machine_vitals' as const },
+            bindings: { machine: { kind: 'context' as const, slot: 'machine' } } } };
+        const about = { kind: 'widget' as const, instance: { v: 1 as const, id: 'about', definition: { kind: 'builtin' as const, id: 'project_about' as const }, bindings: {} } };
+        const sourceItems = itemsAt('source', [{ kind: 'group', id: 'from', width: 'full', context: machineContext, children: [vitals, about] }]);
+        const targetItems = itemsAt('target', [{ kind: 'group', id: 'into', width: 'full', children: [about],
+            ...(machine === 'matching' ? { context: machineContext } : {}) }]);
+        const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
+        const refs = {
+            source: { id: 'source', serverId, machineId, rootPath: '/source', projectKey: 'source', createdAtMs: 1 },
+            target: { id: 'target', serverId, machineId, rootPath: '/target', projectKey: 'target', createdAtMs: 1 },
+        };
+        function Board({ id, focused }: Readonly<{ id: keyof typeof refs; focused: boolean }>) {
+            const binding = useProjectWidgetAreaBinding({ serverId, projectName: id, projectRef: refs[id] });
+            return <DestinationInstanceContext.Provider value={{ tabId: id, ref: { kind: 'project', params: { id } },
+                pathname: `/projects/${id}`, visible: true, focused, isFocused: () => focused, navigation }}>
+                <ProjectWidgetArea {...binding} projectName={id} testID={id} />
+            </DestinationInstanceContext.Provider>;
+        }
+        let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
+        function Split() {
+            runtime = useEntityDragDropRuntime();
+            return <><Board id="source" focused /><Board id="target" focused={false} /></>;
+        }
+        const sourceId = 'source.widget.vitals';
+        const groupId = 'target.group.into.group';
+        screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection: null, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+            machineId: null, serverId, platform: 'web', accountLifetime: captureActiveServerAccountScopeLifetime(),
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}><Split /></AppShellPluginUiProjectionValueProvider>, {
+            createNodeMock: ({ props }) => {
+                const id = props.testID;
+                if (id !== sourceId && id !== groupId) return null;
+                const existing = nodes.get(id);
+                if (existing) return existing;
+                const node = document.createElement('div');
+                node.getBoundingClientRect = () => id === sourceId ? new DOMRect(0, 0, 100, 100) : new DOMRect(400, 0, 100, 100);
+                document.body.append(node);
+                nodes.set(id, node);
+                return node;
+            },
+        });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(nodes.get(sourceId)?.draggable).toBe(true);
+            expect(nodes.has(groupId)).toBe(true);
+        });
+        await screen.pressByTestIdAsync('source.organize');
+        expect(screen.findByTestId(`${sourceId}.move`)).not.toBeNull();
+        const drag = (id: string, type: string, x: number) => nodes.get(id)!.dispatchEvent(
+            Object.assign(new Event(type, { bubbles: true, cancelable: true }), { clientX: x, clientY: 50 }),
+        );
+        await act(async () => { drag(sourceId, 'dragstart', 50); });
+        expect(runtime?.getSnapshot()).toMatchObject({ phase: 'carrying', item: { ref: { instanceId: 'vitals' } } });
+        await act(async () => { drag(groupId, 'dragenter', 450); });
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(runtime?.getSnapshot().admission).toMatchObject(machine === 'missing'
+                ? { status: 'refused', reason: { code: 'widget_context_missing' } }
+                : { status: 'allowed' });
+        });
+        if (machine === 'missing') {
+            await act(async () => { drag(sourceId, 'dragend', 450); });
+            expect(screen.getTextContent()).toContain('entityDragDrop.surface.widgetNeedsInputs');
+            expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).toContain('vitals');
+            expect(flattenWidgetLayoutWidgetsV1(targetItems()).map(entry => entry.instance.id)).not.toContain('vitals');
+        } else {
+            await act(async () => { drag(groupId, 'drop', 450); drag(sourceId, 'dragend', 450); });
+            await vi.waitFor(() => {
+                expect(targetItems()[0]).toMatchObject({ id: 'into', children: [{ instance: { id: 'about' } }, { instance: { id: 'vitals' } }] });
+                expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).not.toContain('vitals');
+            });
+        }
+    } finally {
+        await screen?.unmount();
+        for (const node of nodes.values()) node.remove();
+        restoreLoader();
+        await connection.dispose();
+    }
+});

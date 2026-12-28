@@ -33,6 +33,7 @@ import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/co
 import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationInstanceFacts } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useWidgetAreaRuntime } from '@/components/widgets/surface/WidgetAreaPluginUi';
 import { useCoarsePrimaryPointer } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
@@ -269,12 +270,16 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     const accountLifetime = props.port.accountLifetime;
     const viewer = useActiveServerAccountScope(undefined, accountLifetime === undefined);
     const focused = useIsFocused();
-    const current = ready !== null && focused && (accountLifetime ? accountLifetime.isCurrent()
+    const visible = useDestinationInstanceFacts()?.visible ?? focused;
+    const scopeCurrent = ready !== null && (accountLifetime ? accountLifetime.isCurrent()
         : !!viewer && areServerProfileIdentifiersEquivalent(viewer.serverId, ready.surface.serverId)
             && (viewer.accountId === ready.surface.accountId || ready.admittedViewer?.serverId === viewer.serverId && ready.admittedViewer.accountId === viewer.accountId));
-    const movement = useWidgetMovementAdmission(current ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
-    const drop = useSessionSurfaceEntityDrag(current && ready ? {
-        scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => current,
+    const current = focused && scopeCurrent;
+    // Both visible split panes participate in the same carry while only one owns commands.
+    const dragCurrent = visible && scopeCurrent;
+    const movement = useWidgetMovementAdmission(dragCurrent ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
+    const drop = useSessionSurfaceEntityDrag(dragCurrent && ready ? {
+        scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => dragCurrent,
         admitWidgetMovement: movement.admit, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),
         target: { acceptedKinds: ['widget-area-instance', 'home-section', 'work-board-widget', 'session-board-item', 'companion-item', 'widget-layout-group'],
             listDestinations: () => [{ destination: { anchorId: null, placement: 'after' },
@@ -392,7 +397,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
                     isShared={ready.isShared} othersCanWrite={ready.othersCanWrite} admittedViewer={ready.admittedViewer}
                     isCurrent={ready.isCurrent}
                     isReadPending={ready.isReadPending}
-                    current={current} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
+                    current={current} dragCurrent={dragCurrent} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
                     movementSourceItem={movement.sourceItem}
                     failed={notice?.kind === 'failed' ? notice : null}
                     pendingInstanceId={notice?.kind === 'pending' ? notice.instanceId ?? null : null} />
@@ -490,6 +495,7 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
     isCurrent: () => boolean;
     isReadPending: () => boolean;
     current: boolean;
+    dragCurrent: boolean;
     organizing: boolean;
     admitWidgetMovement(effect: EntityDropEffectV1): EntityDropAdmissionV1;
     write: WidgetAreaWrite;
@@ -734,8 +740,8 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     const labels = menu.readings;
     // The whole group lifts by its grip and is a drop target: into it, or beside it (lab wgdnd B).
     const carried = useWidgetCarriedIdentity({ kind: 'group', mark: WIDGET_GROUP_ICON, childCount: group.children.length });
-    const drop = useSessionSurfaceEntityDrag(props.current && props.canEdit ? {
-        scope: props.surface, title: name, ...carried, isCurrent: () => props.current && props.canEdit,
+    const drop = useSessionSurfaceEntityDrag(props.dragCurrent && props.canEdit ? {
+        scope: props.surface, title: name, ...carried, isCurrent: () => props.dragCurrent && props.canEdit,
         getItem: () => props.items.some(item => item.kind === 'group' && item.id === group.id) ? { kind: 'widget-layout-group',
             scope: { serverId: props.surface.serverId, accountId: props.surface.accountId }, ref: { surface: props.surface, instanceId: group.id } } : null,
         admitWidgetMovement: props.admitWidgetMovement, ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
@@ -936,8 +942,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const carried = useWidgetCarriedIdentity({ kind: 'widget', mark: candidate?.icon ?? 'squares-four',
         source: groupNamesFollowed ? bodyCaption ?? undefined : followed?.value ?? bodyCaption ?? bindingLabel ?? sourceName, size });
     // A readable copy can be mentioned; movement still admits edit permission at its Action owner.
-    const drag = useSessionSurfaceEntityDrag(props.current ? {
-        scope: surface, title, ...carried, isCurrent: () => props.current && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
+    const drag = useSessionSurfaceEntityDrag(props.dragCurrent ? {
+        scope: surface, title, ...carried, isCurrent: () => props.dragCurrent && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
         getItem: () => ({ kind: 'widget-area-instance', scope: { serverId: surface.serverId, accountId: surface.accountId }, ref: { surface, instanceId: instance.id } }),
         admitWidgetMovement: props.admitWidgetMovement,
         ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
