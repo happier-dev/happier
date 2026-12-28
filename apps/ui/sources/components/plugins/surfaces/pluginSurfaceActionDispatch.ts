@@ -3415,7 +3415,9 @@ async function executeContributedAction(
     // An Action that prefers the invoking App still runs on its computer when only that computer has the plugin.
     if (projectedAction.execution.target === 'account' && !input.actionFile
         && !input.readObservation && (!accountOrigin && sourceMachineId
-            || accountOrigin && !projectedAction.execution.invokingUi && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
+            || accountOrigin && (projectedAction.execution.requiresNativeHttp === true
+                || !projectedAction.execution.invokingUi && !input.resourceCaller
+                && !resolveClientContributedActionSelection(input, identity, projectedAction))
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
                 execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
         if (input.resourceCaller?.sessionId && isActionSessionReadSetV1(projectedAction.sessionTarget)) {

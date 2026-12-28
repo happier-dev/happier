@@ -100,6 +100,8 @@ export const PluginActionExecutionV2Schema = lazyZodSchema(() => z.discriminated
     account: PluginClientExecutionReferenceV1Schema,
     /** Retain ordinary UI authoring when invoked from a UI host; headless hosts remain portable. */
     invokingUi: z.optional(z.literal(true)),
+    /** Uses native HTTP in the App, or the selected Account receiver when invoked in a browser. */
+    requiresNativeHttp: z.optional(z.literal(true)),
     /** A matching Agent invocation needs the invoking App to finish authoring. */
     agentInvokingUi: z.optional(z.strictObject({
       when: InputPredicateSchema,

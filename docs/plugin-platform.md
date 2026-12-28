@@ -3186,6 +3186,14 @@ unreleased 0.3 author-contract extension: matching Protocol, SDK, plugin and UI
 readers reload together; older strict development readers reject it. Omission
 retains the existing relay behavior. No wire epoch or persisted format changes.
 
+An Account Action that needs a native HTTP response declares
+`execution.requiresNativeHttp: true`. The placement owner uses native HTTP
+in the phone or desktop App and the existing Account receiver in browsers.
+When no receiver is reachable, it returns the existing Machine availability
+refusal. GitHub uses this for completed job logs, whose API response redirects
+to a storage host. The field is optional and lands with its Protocol, SDK and
+App readers as an unreleased 0.3 declaration.
+
 In 0.3 development, the Analytics Views Create Action uses this placement for
 Saved Queries and Product Analytics. It records the saved query revision or the
 Product query and its displayed selection through the existing Account Artifact

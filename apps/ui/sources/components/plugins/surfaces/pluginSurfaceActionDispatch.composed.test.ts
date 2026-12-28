@@ -3963,6 +3963,68 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it('reports the existing no-computer reason for GitHub job logs in a browser', async () => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
+        const { createPluginHttpFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const { createForgeCiAdapterV1 } = await import('../../../../../../packages/forge-ci/src/runtime/adapter');
+        const { GITHUB_CI_ACTION_REFS_V1 } = await import('../../../../../../packages/plugins/scm-github/src/ui/actions/model');
+        const { t } = await import('@/text');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
+        const { GITHUB_CI_ACTION_IDS_V1 } = await import('../../../../../../packages/plugins/scm-github/src/actions/actionIds');
+        const { createStubGithubTransport, createTestGithubApiClient } =
+            await import('../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const lifetime = clientAccountLifetime();
+        const previous = getStorage().getState();
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('GitHub manifest must ingest');
+        const localId = GITHUB_CI_ACTION_IDS_V1.readJobLog;
+        const declaration = normalized.manifest.contributes.actions.find(action => action.id === localId);
+        if (declaration?.execution.target !== 'account') throw new Error('Expected the GitHub Account log reader');
+        const logUrl = 'https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs';
+        const fetchLog = vi.fn(async (url: string, init?: RequestInit) => {
+            if (url !== logUrl) throw new Error('Unexpected GitHub request');
+            if (init?.redirect === 'follow') throw new TypeError('Failed to fetch');
+            expect(init?.redirect).toBe('manual');
+            return Object.defineProperties(new Response(null), {
+                status: { value: 0 }, type: { value: 'opaqueredirect' },
+            });
+        });
+        const transport = createStubGithubTransport({ respond: () => undefined });
+        const http = createFetchPluginHttpRuntime(fetchLog);
+        const client = await createTestGithubApiClient({ ...transport, context: { ...transport.context,
+            services: { ...transport.context.services, http: createPluginHttpFixture({ request: http.request }) },
+        } });
+        accountBrowserRelay.enabled = true;
+        try {
+            await publishMachineInventoryForTest(lifetime.scope, []);
+            const invoke = async () => executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope,
+                action: { pluginId: PLUGIN_MANIFEST.id, localId }, execution: declaration.execution, input: {},
+                context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+                signal: new AbortController().signal, definition: undefined,
+                executeLocal: () => client.requestMedia({ url: logUrl, media: 'binary' }),
+            });
+            await expect(invoke()).rejects.toMatchObject({
+                code: 'target_unavailable', details: { diagnostic: { reason: 'own_reachable_machine_absent' } },
+            });
+            const adapter = createForgeCiAdapterV1({ actionRefs: GITHUB_CI_ACTION_REFS_V1, invoke });
+            await expect(adapter.readJobLog({
+                repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' },
+                runId: '81', jobId: '91', selection: { kind: 'all' },
+            })).resolves.toMatchObject({
+                kind: 'unavailable', failure: { code: 'target_unavailable', detail: t('pluginRuntime.machineTargetUnavailable') },
+            });
+            expect(fetchLog).not.toHaveBeenCalled();
+        } finally {
+            accountBrowserRelay.enabled = false;
+            lifetime.retire();
+            getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it('opens the Growth Sites and Keywords lists in a browser Account with zero Machines', async () => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/seo/src/manifest');

@@ -216,6 +216,8 @@ export type PluginActionExecutionV2 =
         account: Readonly<{ artifactId: string; exportName: string }>;
         /** Retain ordinary UI authoring on an invoking UI host; headless hosts remain portable. */
         invokingUi?: true;
+        /** Uses native HTTP in the App, or the selected Account receiver when invoked in a browser. */
+        requiresNativeHttp?: true;
         /** Account Action inputs requiring the Agent’s invoking App for authoring. */
         agentInvokingUi?: Readonly<{
             when: InputPredicate;

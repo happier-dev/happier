@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ForgeCiActionResultSchemasV1 } from '@happier-dev/triage-protocol/ci/v1';
@@ -63,6 +63,29 @@ it('reads selected failed and unknown evidence without caller limits through the
   if (explicit.result.kind !== 'value') throw new Error('Expected explicit selection');
   expect(new TextEncoder().encode(JSON.stringify(explicit.result.value)).byteLength).toBeLessThanOrEqual(20_000);
   expect(explicit.transport.requests.filter(request => request.url.endsWith('/logs'))).toHaveLength(1);
+});
+
+it('keeps failure steps and annotations when the HTTP transport hides the log redirect', async () => {
+  const { result } = await registeredFailureContext(createForgeCiFailureContextReadRequestV1({
+    repository, selection: selectedAttempt,
+  }), request => {
+    if (request.url.endsWith('/actions/runs/81/attempts/2')) return { status: 200, body: nativeRun };
+    if (request.url.includes('/attempts/2/jobs')) return { status: 200, body: { total_count: 1, jobs: [{
+      id: 91, run_id: 81, run_attempt: 2, head_sha: sha, name: 'failed', status: 'completed', conclusion: 'failure',
+      check_run_url: 'https://api.github.com/repos/octo-org/example-app/check-runs/101',
+      steps: [{ number: 1, name: 'test', status: 'completed', conclusion: 'failure' }],
+    }] } };
+    if (request.url.endsWith('/actions/jobs/91/logs')) throw new PluginError({ code: 'plugin_fetch_redirect_refused' });
+    if (request.url.includes('/check-runs/101/annotations')) return { status: 200, body: [{
+      path: 'src/test.ts', start_line: 2, end_line: 2, annotation_level: 'failure', message: 'Test failed',
+    }] };
+    return undefined;
+  });
+  expect(result).toMatchObject({ kind: 'value', value: {
+    jobs: [{ job: { jobId: '91' }, steps: [{ stepId: '1' }] }],
+    annotations: [{ message: 'Test failed' }], excerpts: [],
+    missing: expect.arrayContaining(['91:log_unavailable']),
+  } });
 });
 
 it('stops reading native job pages when every explicitly selected job has been validated', async () => {

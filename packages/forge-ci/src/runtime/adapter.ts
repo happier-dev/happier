@@ -1,4 +1,5 @@
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
+import { TriageSourceFailureV1Schema } from '@happier-dev/triage-protocol/v1';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -89,12 +90,13 @@ function failedInvocation(
         return unknownMutation(input);
     }
     if (family === 'download') return { success: false, status: 'unknown', error: 'Download result is unknown', errorCode: 'ci_download_outcome_unknown' };
-    return {
-        kind: 'unavailable',
-        failure: invalidResult
-            ? { class: 'unsupportedContract', code: 'ci_invalid_result' }
-            : forgeCiInvocationFailureV1(error, 'ci_invocation_failed'),
-    };
+    if (invalidResult) return { kind: 'unavailable', failure: { class: 'unsupportedContract', code: 'ci_invalid_result' } };
+    const failure = forgeCiInvocationFailureV1(error, 'ci_invocation_failed');
+    if (failure.code === 'target_unavailable' && isPluginError(error)) {
+        const withDetail = TriageSourceFailureV1Schema.safeParse({ ...failure, detail: error.message });
+        if (withDetail.success) return { kind: 'unavailable', failure: withDetail.data };
+    }
+    return { kind: 'unavailable', failure };
 }
 
 /** The CI result boundary shared by raw automation and the original host-control settlement. */
