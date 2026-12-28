@@ -1561,7 +1561,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
           outlivesHomeRestart: params.throughSignedStart === true,
           onSessionDeleted: () => removed.abort(),
-          ...(observePublisherLoss ? { onReply: (reply: OriginalReplyRead) => { heldReply = reply; } } : {}),
+          onReply: reply => { heldReply = reply; },
           observePublisherLoss,
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })

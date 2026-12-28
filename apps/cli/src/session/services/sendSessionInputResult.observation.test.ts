@@ -642,6 +642,54 @@ it('observes native attention through a signed held read without reading the Ses
   expect(socketBoundary.create.mock.calls.length).toBe(socketsBefore);
 });
 
+it.each(['signed-start', 'api-token'] as const)('uses the held failure while the original input is still queued (%s)', async arm => {
+  const sessionId = 'c' + 'f'.repeat(24);
+  const localId = 'held-failure';
+  const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true });
+  const failure = { kind: 'failed', runtimeIssueV1: SessionRuntimeIssueV1Schema.parse({
+    v: 1, scope: 'primary_session', status: 'failed', code: 'model_not_found',
+    source: 'agent_session_error', occurredAt: 2,
+  }) };
+  const waiting = { v: 1, mode: 'wait', disposition: 'observing' };
+  let held = false;
+  const lateCustodyReads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (pathname.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session } };
+    if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued' }] } };
+    if (pathname.endsWith(`/by-local-id/${localId}`)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (pathname.endsWith(`/by-local-id/${localId}/reply`)) {
+      if (searchParams.get('wait') === 'settled') {
+        held = true;
+        return { status: 200, data: { v: 1, settled: 'reply', reply: {
+          v: 1, status: 'available', progress: { ...waiting, outcome: failure },
+        } } };
+      }
+      if (held) {
+        lateCustodyReads.push(url);
+        throw Object.assign(new Error('Custody unavailable'), { isAxiosError: true, response: { status: 503 } });
+      }
+      return { status: 200, data: { v: 1, status: 'available', progress: waiting } };
+    }
+    throw new Error(`Unexpected held reply read: ${url}`);
+  });
+  const result = await waitForSessionInputResult({
+    credentials: { token: 'execution-token', encryption: null }, idOrPrefix: sessionId, localId,
+    observeReply: true, observation: { kind: 'no_deadline' },
+    ...(arm === 'signed-start' ? { throughSignedStart: true as const, resolvedSessionTarget: {
+      ok: true as const, mode: 'plain' as const, ctx: null, sessionId, accountEncryptionCurrentness: null, rawSession: session,
+    } } : { observeThroughHomeReplyWait: true }),
+  });
+  expect(held).toBe(true);
+  expect(result).toMatchObject({ ok: true, localId, result: { kind: 'fulfilled', outcome: failure }, replyOutcome: failure });
+  expect(lateCustodyReads).toEqual([]);
+});
+
 it('keeps a signed wait for a person through a lost connection and a restarted Home', async () => {
   const sessionId = 'c' + 'b'.repeat(24);
   const localId = 'signed-long-wait';
