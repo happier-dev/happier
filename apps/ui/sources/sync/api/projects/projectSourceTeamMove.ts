@@ -90,7 +90,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     if (result.kind !== 'saved') throw new MoveStopped('failed', moveFailure(result.kind === 'refused' ? result.code : 'invalid_action_output'));
                     resourceEffects.machineGrants.push({ ...result.grant, readiness: result.readiness });
                     changed = true;
-                    if (result.readiness === 'ready') continue;
+                    if (result.readiness !== 'refused') continue;
                     // Home aggregates the grant across the roster. A plaintext recipient cannot use
                     // this encrypted Machine, even when the grant is effective for its custodian.
                     const rosterResult = await ports.machineAccessAction({
@@ -110,11 +110,11 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     const unavailable = grant?.audience.filter(member => member.readiness !== 'ready') ?? [];
                     const blocker = unavailable.find(member =>
                         member.readiness !== 'refused' || member.reason !== 'recipient_encryption_incompatible');
-                    if (result.readiness === 'refused' && grant?.readiness === 'refused' && unavailable.length && !blocker
+                    if (grant?.readiness === 'refused' && unavailable.length && !blocker
                         && roster.access.resourceMode === 'e2ee' && roster.custodian.accountId === account.accountId
                         && roster.access.accessState === 'ready') continue;
                     throw new MoveStopped('held', moveFailure(blocker?.reason ?? unavailable[0]?.reason
-                        ?? (result.readiness === 'key_pending' ? 'recipient_key_pending' : 'deployment_content_unavailable')));
+                        ?? 'deployment_content_unavailable'));
                 }
                 let copiedIndex = 0;
                 let copyFailure: MoveStopped | undefined;
