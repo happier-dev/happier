@@ -676,6 +676,100 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
+  it.each(['installed sign-in', 'sealed App sign-in'] as const)(
+    'replays a Workflow attached to a Session from before recovery-key replacement with the %s', async signIn => {
+    await withTempDir('rotated-workflow-replay-', async dir => {
+      const { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } =
+        await import('@happier-dev/protocol/actions/externalActionApi');
+      const { WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(WORKFLOW_RUN_START_ACTION_ID_V1), async () => ({ ok: true }));
+      });
+      const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
+      const channel = await createRequesterCurrentnessSocketHarness();
+      onTestFinished(() => channel.close());
+      const { configuration } = await import('@/configuration');
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const { readOwnInstallationRecipient } = await import('@/daemon/externalActions/openInstalledControllerCodec');
+      const { resolveAccountProofKeys } = await import('@/auth/accountProofKeys');
+      const { sealExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+      const installation = await readOrCreateInstallationIdentity();
+      const purpose = { kind: 'external_action' as const };
+      const requesterToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'browser',
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.sig`;
+      const { prepareRequesterAccountActionContext, readRequesterAccountActionContext } =
+        await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+      const { createWorkflowMaterializationHostV1 } = await import('@/session/actions/workflowMaterializationHost');
+      const { materializeWorkflowAcceptedSnapshotV1 } = await import('@happier-dev/protocol');
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      const { prepareDaemonBootstrapContext } = await import('@/daemon/startup/prepareDaemonBootstrapContext');
+      const daemonLockHandle = await acquireDaemonLock();
+      if (!daemonLockHandle) throw new Error('Missing fixture daemon lock');
+      onTestFinished(() => releaseDaemonLock(daemonLockHandle));
+      const bootstrap = await prepareDaemonBootstrapContext({
+        daemonLockHandle, persistedCredentials: f.credentials,
+        initialMachineMetadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
+          homeDir: dir, happyHomeDir: dir, happyLibDir: dir },
+      });
+      await bootstrap.approvalRecovery;
+      const sessionId = 'c123456789012345678901234';
+      const { machineId } = bootstrap;
+      storeRetainedOwnerRow(f, f.sharedRow(sessionId, f.machineStarted), { v: 1, workspace: { machineId, path: '/work' } });
+      const host = (credentials: typeof f.credentials) => createWorkflowMaterializationHostV1({
+        credentials, serverId: homeId, serverHttpBaseUrl: f.home.origin,
+        readWorkflowDefinition: async () => null, readLaunchProfile: async () => null,
+        readRoleSelection: async () => ({}), callMachineAction: async () => null,
+      });
+      const target = { machineId, directory: '/work' };
+      const request = {
+        definition: { version: 1, defaults: {}, blocks: [{ kind: 'step', id: 'reply',
+          document: { text: 'Reply', references: [], attachments: [] }, execution: { conversation: { kind: 'origin_session' } } }] },
+        context: { source: { kind: 'inline' as const }, inputs: {}, machineId, executionTarget: { kind: 'session' as const },
+          workspaceTarget: { project: { ...target, checkoutRootPath: target.directory } },
+          origin: { kind: 'direct' as const, originSessionId: sessionId }, authorization: { principal: { kind: 'host' as const } } },
+        admission: { kind: 'user' as const },
+      };
+      f.home.state.phase = 'original';
+      const original = await materializeWorkflowAcceptedSnapshotV1({
+        ...request, ...await host({ token, encryption: { type: 'legacy', secret: f.account.original } })(target),
+      });
+      if (!original.ok) throw new Error(JSON.stringify(original.error));
+      f.home.state.phase = 'replaced';
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'workflow-replay-root', binding: {
+        accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'e2ee', serverIdentityId: homeId, machineId, installationId: installation.installationId,
+        actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: 'workflow-replay', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId },
+      } });
+      const sealed = signIn === 'sealed App sign-in';
+      const carried = sealed ? sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+        credentials: { token: requesterToken }, accountProofKeys: resolveAccountProofKeys(bootstrap.credentials),
+        ...await readOwnInstallationRecipient(installation), randomBytes: getRandomBytes,
+      }) : authorization;
+      const prepared = await prepareRequesterAccountActionContext({
+        authorization: carried, purpose, machineId, installationId: installation.installationId,
+        installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
+        serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: f.home.origin,
+        ownCredentials: bootstrap.credentials, resolveAuthenticatedOwnAccountId: async () => accountId,
+        isCurrent: async () => true, isCustodyCurrent: async () => true,
+        createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
+      });
+      if (!prepared) throw new Error('Requester admission failed before replay');
+      try {
+        const requester = readRequesterAccountActionContext(prepared.authorization);
+        if (!requester) throw new Error('Requester credentials unavailable before replay');
+        expect(requester.credentials.token).toBe(sealed ? requesterToken : token);
+        const reopened = await host(requester.credentials)(target);
+        expect(await f.counted(() => materializeWorkflowAcceptedSnapshotV1({
+          ...request, ...reopened, replay: { snapshot: original.snapshot },
+        }))).toMatchObject({ result: { ok: true }, historyReads: 1 });
+      } finally {
+        await prepared.dispose();
+      }
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
   it('reads retained App and Machine Sessions through the recovery history without changing them', async () => {
     await withTempDir('rotated-session-read-', async dir => {
       const f = await pairedTerminal(dir);
@@ -1050,7 +1144,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(2);
 
       // Sharing seals this key to someone else, so it refreshes the owner's copy through the same step.
-      const row = f.sharedRow('to-share', f.appStarted);
+      const row = storeRetainedOwnerRow(f, f.sharedRow('to-share', f.appStarted), {
+        v: 1, ...nameSessionInOwnerMetadataV1('to-share', f.appStarted.dataKey!) });
       await expect(f.openForReseal(row)).resolves.toMatchObject({ dataKey: f.appStarted.dataKey });
       expect(f.home.state.sessionKeyRefreshes.at(-1)).toMatchObject({ sessionId: 'to-share',
         expectedOwnerDataEncryptionKey: f.appStarted.dataEncryptionKey });

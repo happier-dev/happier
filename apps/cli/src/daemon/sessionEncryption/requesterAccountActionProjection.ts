@@ -59,6 +59,7 @@ import { createAccountKeyProofRequiredFailure, createOwnMachineAccountKeysFailur
 import { bindHeldWorkflowRun, bindRequesterSessionCredentialScope, decodeStoredCredentials,
   withoutHistoricalAccountKeys, type Credentials, type StoredCredentials, type TokenOnlyCredentials } from '@/persistence';
 import { fetchAccountProfile } from '@/api/accountProfile';
+import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { createAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { assertAccountEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
@@ -1978,7 +1979,7 @@ async function prepareRequesterAccountActionContextWithCustody(
       : !moveRecipient && !preparation && !finiteWake && retainedCredentials
         // Admission binds invocation scope in place. Borrow a private copy so
         // installed custody stays current, preserving any existing private scope.
-        ? Object.defineProperties({ ...retainedCredentials }, Object.getOwnPropertyDescriptors(retainedCredentials))
+        ? copyStoredCredentialWithRecoveryHistory(retainedCredentials)
         : null;
     if (!credentials) return refused('requester_credentials_open');
     const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;

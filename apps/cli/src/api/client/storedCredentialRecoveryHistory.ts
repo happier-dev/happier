@@ -11,13 +11,30 @@ const readers = new WeakMap<Credential, Readonly<{
 }>>();
 const operation = new AsyncLocalStorage<Readonly<{ reader: NonNullable<ReturnType<typeof readers.get>>; history: History }>>();
 
-/** The installed sign-in's association belongs to the exact object. Copies and encoders cannot carry it. */
+/** The installed sign-in's association is private to the credential object. */
 export function bindStoredCredentialRecoveryHistory(
   credentials: Readonly<{ token: string }>,
   resolveHome: () => Promise<string | undefined>,
   load: (home: string) => Promise<RecoverySelectedResealHistory | null>,
 ): void {
   readers.set(credentials, { token: credentials.token, resolveHome, load });
+}
+
+/** Borrow a private copy for invocation scope while keeping the installed sign-in's history reader. */
+export function copyStoredCredentialWithRecoveryHistory<T extends Credential>(credentials: T): T {
+  const copy = Object.defineProperties({ ...credentials }, Object.getOwnPropertyDescriptors(credentials));
+  return lendStoredCredentialRecoveryHistory(credentials, copy);
+}
+
+/** Lend the installed history after the caller has admitted use of the installed Account keys. */
+export function lendStoredCredentialRecoveryHistory<T extends Credential>(installed: Credential, requester: T): T {
+  const reader = readers.get(installed);
+  if (reader && installed.token === reader.token && requester.token) {
+    // The stored reader still opens history as the installed sign-in. The
+    // requester's bearer still authorizes the request and its Session read.
+    readers.set(requester, requester.token === reader.token ? reader : { ...reader, token: requester.token });
+  }
+  return requester;
 }
 
 export async function withStoredCredentialRecoveryHistory<T>(

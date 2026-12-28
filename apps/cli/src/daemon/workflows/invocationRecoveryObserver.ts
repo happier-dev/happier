@@ -109,7 +109,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     return null;
   }
   const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
-    usage: 'read',
+    usage: heldRun ? 'read' : 'owner-read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -122,13 +122,13 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       observed: target.ok ? { kind: 'session', ids: [target.rawSession.id] } : { kind: 'unavailable', ids: [target.code] } });
     return null;
   }
-  const metadata = await readSessionOwnerMetadata({
+  const metadata = heldRun ? await readSessionOwnerMetadata({
     credentials: params.credentials,
     sessionId: params.sessionId,
     ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
     accountEncryptionMode: target.accountEncryptionCurrentness?.mode ?? target.mode,
     rawSession: target.rawSession,
-  });
+  }) : target.historyView?.ownerMetadata ?? null;
   if (!metadata || typeof metadata.machineId !== 'string' || !metadata.machineId.trim()
     || (params.machineId !== undefined && metadata.machineId !== params.machineId)) {
     params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: metadata ? 'machine_mismatch' : 'owner_metadata_unavailable',

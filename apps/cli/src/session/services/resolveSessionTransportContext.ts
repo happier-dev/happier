@@ -393,13 +393,14 @@ async function resolveSessionTransport(
     }
     const accountMode = typeof accountEncryption === 'string' ? accountEncryption : accountEncryption.mode;
     if (params.usage === 'owner-read') {
-        const { crypto, presentation } = await openSessionForRead({
+        const { crypto, presentation, ownerMetadata } = await openSessionForRead({
             credentials: params.credentials, rawSession, accountEncryptionMode: accountMode,
             recipientEnvelopeReadiness: accountEncryptionCurrentness?.recipientEnvelopeReadiness,
         });
         phase('encryption_material');
         return crypto
-            ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation }
+            ? { ok: true, ...crypto, sessionId: resolved.sessionId, rawSession, accountEncryptionCurrentness, presentation,
+                historyView: { accountMode, ownerMetadata } }
             : { ok: false, code: 'encryption_material_unavailable', sessionId: resolved.sessionId };
     }
     const readHistoryView = params.usage === 'transcript-read';

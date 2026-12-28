@@ -18,6 +18,7 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { lendStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
 import { resolveCliAccountScopedCryptoMaterial, resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -221,7 +222,7 @@ export async function attachOwnMachineAccountKeys(input: Readonly<{
   else if (readAccountE2eeCustody(requester) !== 'active') {
     throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
   }
-  return preserveStoredCredentialsHostContext(requester, { ...requester, encryption });
+  return lendStoredCredentialRecoveryHistory(installed, preserveStoredCredentialsHostContext(requester, { ...requester, encryption }));
 }
 
 /**

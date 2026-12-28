@@ -3,7 +3,7 @@ import { fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accoun
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { MachineMetadata } from '@/api/types';
 import {
-    readStoredCredentials, readStoredSignInForToken, sameStartedSignIn, type acquireDaemonLock, type StoredCredentials,
+    readStoredCredentials, readStoredCredentialsForServerId, sameStartedSignIn, type acquireDaemonLock, type StoredCredentials,
 } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
@@ -57,7 +57,7 @@ export async function prepareDaemonBootstrapContext(
         // Settle a switch made while this daemon was stopped before binding its clients.
         // On an unreachable or older Home the connection-owned observer still owns recovery.
         await fetchAccountEncryptionCurrentnessFromServer({ token: credentials.token, credentials }).catch(() => undefined);
-        const saved = (await readStoredSignInForToken(credentials.token))?.credentials;
+        const saved = await readStoredCredentialsForServerId(configuration.activeServerId).catch(returnNullOnCliReloginRequired);
         if (saved && sameStartedSignIn(credentials, saved)) credentials = saved;
     }
     const [api, preferredHost] = await Promise.all([
