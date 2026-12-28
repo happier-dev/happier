@@ -128,7 +128,7 @@ export type WalkthroughViewProps = Readonly<{
   offline?: Readonly<{ machine: string; time: string }> | null;
   /** A visible update to the saved result (a structured refinement), with Undo when the owner offers it. */
   /** What a refinement changed: its lead ("Merged stops 2 and 3") and, when it says more, the rest of the sentence. */
-  update?: Readonly<{ title: string; description?: string; onUndo?: () => void }> | null;
+  update?: Readonly<{ title: string; description?: string; undo?: Readonly<{ onPress: () => void; disabled: boolean }> }> | null;
   onRetry?: () => void;
   onChooseModel?: () => void;
   /** The typed refusal or failure of the last generation, drawn as a notice over whatever reading is shown. */
@@ -687,11 +687,11 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         title={props.update.title}
         description={props.update.description}
         secondaryAction={
-          props.update.onUndo
+          props.update.undo
             ? {
                 testID: 'walkthrough-undo',
                 label: t('walkthrough.notice.undo'),
-                onPress: props.update.onUndo,
+                ...props.update.undo,
               }
             : null
         }

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { isScmCommitPlanApplicationLocked } from '@happier-dev/protocol/scm/diffSummaryCommitPlan';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -82,7 +81,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     // The comparison's saved result, restore/reread and START: the one binding Walkthrough and Commits share.
     const bound = props.bound;
     const { scope, machine, machineReachability, canControl, canSend, launch, viewModel, capturedComparison, cwd, operations,
-        error, setError, model, setModel, starting } = bound;
+        model, setModel, starting } = bound;
     const modelChoice = useSummaryModelChoice();
     const displayHomeId = scope?.serverId ?? props.serverId;
     // Subscribe to attribution, not heartbeat objects. Exact Home lookup and
@@ -156,19 +155,6 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     const saved = viewModel?.savedResult;
     const updateWitnessed = useWitnessedUpdateNotice(saved, reading?.phase ?? 'none');
     const nativeDiscussionReply = !sessionId ? selectScmDiffSummaryDiscussionReply(viewModel) : null;
-    const [undoing, setUndoing] = React.useState(false);
-    const undoPending = React.useRef(false);
-    const onUndo = React.useMemo(() => saved?.canUndo && operations && cwd && key && canControl
-        && !isScmCommitPlanApplicationLocked(saved.application) && !undoing ? () => {
-            if (!bound.isCurrent() || undoPending.current) return;
-            undoPending.current = true;
-            setUndoing(true);
-            void operations.undo({ cwd, resultId: saved.resultId, expectedRevision: saved.revision }).then((response) => {
-                if (!bound.isCurrent()) return;
-                if (response.success) applySavedScmDiffSummaryResult(key, response.result);
-                else setError(response.error);
-            }).finally(() => { undoPending.current = false; setUndoing(false); });
-        } : undefined, [bound.isCurrent, canControl, cwd, key, operations, saved, setError, undoing]);
     const onStartNew = React.useMemo(() => sessionId && onOpenComposer && saved?.generator && cwd && scope && canSend && launch.canLaunchExecutionRuns ? () => {
         if (!bound.isCurrent()) return;
         writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: StrictJsonValueSchema.parse({ mode: 'scm_diff_summary', recipient: null,
@@ -249,7 +235,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                     context: readSafeFailureDetails(failure?.details) });
             }
         }
-        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain, setError]);
+        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain]);
     // A walkthrough the review wrote already reads with its findings (lab WT5-R6): Explain is offered only over a
     // walkthrough written before or apart from the review (WT5-R2).
     const explainOffered = onExplain && viewModel?.producer?.kind !== 'review';
@@ -285,13 +271,11 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
         paneScopeId: bound.paneScopeId,
         nativeDiscussion: !sessionId,
         nativeDiscussionReply,
-        onUndo, undoing,
-        undoInNotice: Boolean(updateWitnessed && onUndo),
+        undoInNotice: updateWitnessed && canControl,
         phone: props.layout === 'phone',
         canGenerate: canSend && launch.canLaunchExecutionRuns,
         disabledReason: !canControl ? t('walkthroughStart.unavailable') : null,
         onResult: (result) => { if (bound.isCurrent()) applySavedScmDiffSummaryResult(key, result); },
-        onError: (failure) => { if (bound.isCurrent()) setError(failure.error); },
     } : null);
     // Find over the reading: the Files view's control, as the wide bar's icon and a phone menu row.
     const findSurfaceInstance = React.useId();
@@ -351,7 +335,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                 onOpenFile={props.onOpenFile}
                 onShowFiles={props.onShowFiles}
                 // The band is the way back from the last change; without Undo the reading's own provenance marks carry it.
-                update={updateWitnessed && onUndo ? { title: t('walkthrough.saved.updated'), onUndo } : null}
+                update={updateWitnessed && canControl && savedActions.undo ? { title: t('walkthrough.saved.updated'), undo: savedActions.undo } : null}
                 stale={capturedComparison?.freshness === 'stale' ? { ...(canSend && launch.canLaunchExecutionRuns ? { onRefresh: () => {
                     if (!bound.isCurrent()) return;
                     void onStart();

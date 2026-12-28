@@ -29,6 +29,7 @@ const boundary = vi.hoisted(() => ({
     sessionMetadata: {} as Record<string, unknown>,
     savedResult: null as import('@happier-dev/protocol/scm').ScmDiffSummaryResult | null,
     savedSessionId: '',
+    undoConflict: false,
     listBarrier: null as (() => Promise<void>) | null,
     runResponse: null as import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunGetResponse | null,
     nativeRunBarrier: null as (() => Promise<void>) | null,
@@ -102,6 +103,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
                 : { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'The captured comparison is unavailable' });
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) {
+            if (boundary.undoConflict) return { success: false, errorCode: 'revision_conflict', error: 'Changed', latestRevision: boundary.savedResult.revision + 1 };
             return { success: true, result: boundary.savedResult };
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS && boundary.savedResult) {
@@ -161,7 +163,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
             await boundary.nativeRunBarrier?.();
             return boundary.runResponse as R;
         }
-        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) return { success: true, result: boundary.savedResult } as R;
+        if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.savedResult) {
+            return (boundary.undoConflict
+                ? { success: false, errorCode: 'revision_conflict', error: 'Changed', latestRevision: boundary.savedResult.revision + 1 }
+                : { success: true, result: boundary.savedResult }) as R;
+        }
         if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION && boundary.savedResult) {
             return { ok: false, errorCode: 'revision_conflict', error: 'The walkthrough changed.' } as R;
         }
@@ -288,6 +294,7 @@ afterEach(async () => {
     boundary.sessionCalls = [];
     boundary.accountRoute = null;
     boundary.generate = null;
+    boundary.undoConflict = false;
     boundary.catalog = null;
     catalogMachine = null;
     boundary.discoveredModels = [];
@@ -1517,6 +1524,17 @@ describe('SessionWalkthroughView START through real generation and model owners'
         // The first reading arriving is not an update to one the person was reading: no "Saved result updated" band.
         expect(screen.findByTestId('walkthrough-notice-update')).toBeNull();
         expect(screen.findByTestId('walkthrough-undo')).toBeNull();
+        async function expectUndoConflict(control: string, title: string) {
+            boundary.undoConflict = true;
+            if (control === 'walkthrough-saved-undo') await chooseFromMenu(screen, control);
+            else await screen.pressByTestIdAsync(control);
+            await vi.waitFor(() => expect(screen.findByTestId('walkthrough-saved-error')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(title);
+            await screen.pressByTestIdAsync('walkthrough-saved-reload');
+            await vi.waitFor(() => expect(screen.findByTestId('walkthrough-saved-error')).toBeNull());
+            boundary.undoConflict = false;
+        }
+        await expectUndoConflict('walkthrough-saved-undo', 'Published reading');
         const published = boundary.savedResult!;
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...published, revision: 2, canUndo: true,
             updateNotice: { kind: 'generation', revision: 2, affectedStopIds: [] },
@@ -1530,6 +1548,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         // An update to the reading on the page is confirmed with its Undo.
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-undo')).not.toBeNull());
         expect(screen.getTextContent()).toContain('Refined reading');
+        await expectUndoConflict('walkthrough-undo', 'Refined reading');
         const current = boundary.savedResult!;
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...current, revision: 3, canUndo: false,
             updateNotice: { kind: 'undo', revision: 3, affectedStopIds: [] },
