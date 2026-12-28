@@ -13,11 +13,7 @@ import {
   RailPopoverRoster,
   RailPopoverRosterList,
 } from '@/components/navigation/shell/sidebarFooter/RailPopoverRoster';
-import {
-  buildSessionListFilterQueryHomes,
-  resolveSessionListFilterOrdinaryPageAdapter,
-  resolveSessionListViewContextDefaults,
-} from '@/components/sessions/shell/search/sessionListViewFilters';
+import { buildBotsRosterQueryHomes } from './botsRosterQueryHomes';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
 import { readSessionRelationRecord, selectSessionReports } from '@/components/sessions/work/reportSubtree';
@@ -111,25 +107,6 @@ function useBotsRosterQueryHomes() {
     return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
   }, [selection.activeServerId, selection.allowedServerIds]);
   return React.useMemo(() => buildBotsRosterQueryHomes(mountedHomeServerIds), [mountedHomeServerIds]);
-}
-
-function buildBotsRosterQueryHomes(mountedHomeServerIds: readonly string[]) {
-  const { defaults } = resolveSessionListViewContextDefaults(
-    { kind: 'global' },
-    mountedHomeServerIds,
-    'all',
-  );
-  const filters = { ...defaults, bot: 'bot' as const };
-  return buildSessionListFilterQueryHomes(filters, {
-    storage: 'active',
-    includeInactive: true,
-    mountedHomeServerIds,
-  }).map(home => ({
-    ...home,
-    // Cold encrypted Bot identity is required before this roster can select the row.
-    hydration: 'required' as const,
-    ordinaryAdapter: resolveSessionListFilterOrdinaryPageAdapter(filters, home.query),
-  }));
 }
 
 function readRosterCounts(

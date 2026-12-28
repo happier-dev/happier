@@ -98,7 +98,7 @@ describe('managed Machine inventory', () => {
                 return React.createElement('label', { name, index });
             });
             const Labels = () => React.createElement(ListPresentationProvider, { value: 'page', children: undefined },
-                React.createElement(WorkflowRunsNowSections, { serverId, now: {
+                React.createElement(WorkflowRunsNowSections, { serverId, accountLifetime: null, now: {
                     needsYou: [], machines: [{ machineId: machines[0]!.id, working: 1, parked: 0 }],
                     workingCount: 1, counted: { kind: 'all' },
                 } }),
