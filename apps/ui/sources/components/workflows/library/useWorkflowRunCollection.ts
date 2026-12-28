@@ -211,7 +211,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                 // An inline Workflow whose label is unreadable is named by its Run, not by a raw id.
                 : workflowId ? sourceTitle ?? (displayName.kind === 'name' ? displayName.value : undefined) : undefined;
             return {
-                key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId), run, date,
+                key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId, viewerAccountId), run, date,
                 project: { key: projectKey ?? 'noProject', title: projectTitle ?? t('workflows.destination.sections.noProject') },
                 workflow: { key: workflowId ?? 'noWorkflow', title: workflowTitle ?? (workflowId
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`

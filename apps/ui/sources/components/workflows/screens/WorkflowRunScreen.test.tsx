@@ -31,6 +31,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -251,6 +252,7 @@ let inlineWorkflow: Readonly<{ id: string; name: string }> | null = null;
 const appliedRuntime = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a', generation: 0 }));
 let servedHomeId = 'server-a';
 const runStorageHomes: string[] = [];
+const occurrenceDetailRequests: string[] = [];
 const sourceHeaderReads: unknown[] = [];
 let sourceArtifactAccess: 'owner' | 'edit' | 'admin' | 'view' = 'view';
 let heldSourceHeaderRead: Promise<void> | undefined;
@@ -1073,6 +1075,7 @@ beforeEach(async (context) => {
     clipboardWrite.mockReset().mockResolvedValue(true);
     observedRunScreen = null;
     routeState.runId = '11111111-1111-4111-8111-111111111111';
+    occurrenceDetailRequests.length = 0;
     routeState.invocationId = undefined;
     routeState.serverId = undefined;
     routeState.runAgain = undefined;
@@ -1208,6 +1211,10 @@ beforeEach(async (context) => {
             for (const boundary of externalActions) {
                 const answer = await boundary.handle(target, init);
                 if (answer) return answer;
+            }
+            if (target.pathname === `/v3/automations/delivery-trigger/runs/${routeState.runId}`) {
+                occurrenceDetailRequests.push(target.pathname);
+                return Response.json({ error: 'not_found' }, { status: 404 });
             }
             if (inlineWorkflow && target.pathname === '/v3/automations/query') return Response.json({ automations: [{
                 ...inlineWorkflow, description: null, enabled: true, templateVersion: 1, workflowDefinitionId: null,
@@ -2481,6 +2488,34 @@ describe('WorkflowRunScreen', () => {
         await act(async () => getStorage().getState().updateArtifact(settled));
         expect(readContentProps()?.publicationRequests).toEqual([]);
         expect(screen.findByTestId(`workflow-run-publication-request-${own.id}`)).toBeNull();
+    });
+
+    it.each(['account-a', 'team-viewer'] as const)('opens managed Automation details for the viewer and only reads the occurrence for its owner (%s)', async viewerAccountId => {
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, ownerAccountId: 'account-a', state: 'succeeded',
+            visibleTeamId: 'delivery-team', origin: { kind: 'automation', automationId: 'delivery-trigger' } });
+        const isOwner = viewerAccountId === run.ownerAccountId;
+        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+        const otherHome = await upsertServerProfileOnly({ serverUrl: 'https://other-run-home.test', name: 'Other Run Home' });
+        accountScopeHarness.switchTo({ serverId: otherHome.id, accountId: 'account-b' });
+        storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary({ ...run, ownerAccountId: 'account-b', revision: 99 })]);
+        routeState.serverId = servedHomeId;
+        const credentialWrite = isOwner ? null : await TokenStorage.setCredentialsForServerUrlWithRollback(
+            'https://server-a', { serverId: servedHomeId }, { token: createServedHomeAccountToken(viewerAccountId, true) },
+        );
+        if (!isOwner && !credentialWrite) throw new Error('Expected the Team viewer credential');
+        try {
+            const screen = await renderRunScreen({ run, canEdit: isOwner });
+            try {
+                await vi.waitFor(() => expect(readContentProps()?.run).toMatchObject({ id: run.id, ownerAccountId: run.ownerAccountId, revision: run.revision }));
+                expect(new Set(runStorageHomes)).toEqual(new Set(['https://server-a']));
+                if (isOwner) {
+                    await vi.waitFor(() => expect(occurrenceDetailRequests).toEqual([`/v3/automations/delivery-trigger/runs/${run.id}`]));
+                } else {
+                    expect(readContentProps()?.occurrenceDetails).toBeNull();
+                    expect(occurrenceDetailRequests).toEqual([]);
+                }
+            } finally { await screen.unmount(); }
+        } finally { await credentialWrite?.rollback(); }
     });
 
     // Owner 12-14: a waiting Run says why it asks, beside the request, for a built-in and a plugin Action alike.

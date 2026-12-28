@@ -159,7 +159,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -2744,6 +2744,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         );
     }
 
+    const occurrenceTarget = resolveWorkflowRunOccurrenceTarget(summary.id, summary, activeAccountScope?.accountId);
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
@@ -2754,8 +2755,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}><WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
-                occurrenceDetails={props.occurrenceDetails?.(summary) ?? (summary.origin.kind === 'automation'
-                    ? <WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: summary.origin.automationId, runId: summary.id }}
+                occurrenceDetails={props.occurrenceDetails?.(summary) ?? (occurrenceTarget
+                    ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}

@@ -186,7 +186,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // A hidden surface retains its body, never another Account's body.
     const row = inScope && retained.current.scopeKey === scopeKey ? retained.current.row : null;
     const summary = row?.summary;
-    const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId) : createWorkflowRunRoute(props.runId, props.serverId);
+    const runRoute = row ? createWorkflowRunListRowRoute(row, props.serverId, scope?.accountId) : createWorkflowRunRoute(props.runId, props.serverId);
     const cachedSourceProfile = useUser(props.sourceProfile === undefined && summary?.sourceSavedBy?.kind === 'person' ? summary.sourceSavedBy.accountId : '');
     const editedBy = resolveEditedByLabel({ savedBy: summary?.sourceSavedBy, viewerAccountId: scope?.accountId,
         viewerOwnSave: props.inTriggerHistory === true ? 'you' : 'omit',

@@ -101,7 +101,7 @@ const StartedRunRow = React.memo(function StartedRunRow(
       }
       onPress={() => router.push(createWorkflowRunListRowRoute({
         id: props.run.id, summary: props.run, automation: null,
-      }, serverId) as never)}
+      }, serverId, props.scope?.accountId) as never)}
     />
   );
 });

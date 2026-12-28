@@ -26,7 +26,7 @@ function row(summary: WorkflowRunSummaryV1): WorkflowRunCollectionRow {
   return {
     key: summary.id,
     title: summary.id,
-    route: createWorkflowRunListRowRoute(run),
+    route: createWorkflowRunListRowRoute(run, undefined, summary.ownerAccountId),
     run,
     facts: {
       workflows: undefined,

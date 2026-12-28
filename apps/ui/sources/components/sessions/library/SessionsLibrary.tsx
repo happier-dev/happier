@@ -177,10 +177,11 @@ export function SessionsLibrary() {
         if (row.item.type === 'session') {
             void navigateToSession(row.item.sessionId, { serverId: row.item.serverId });
         } else {
-            const run = runOf(row.item);
-            if (run) router.push(createWorkflowRunListRowRoute(run, row.item.serverId));
+            const window = runsByHome.get(normalizeCredentialScopeServerId(row.item.serverId));
+            const run = window?.rows.get(row.item.runId);
+            if (window && run) router.push(createWorkflowRunListRowRoute(run, row.item.serverId, window.scope.accountId));
         }
-    }, [navigateToSession, projection.rowsByKey, router, runOf]);
+    }, [navigateToSession, projection.rowsByKey, router, runsByHome]);
     const model = useHappierCollection({
         items: projection.rows,
         keyOf: rowKey,

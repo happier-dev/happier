@@ -232,7 +232,7 @@ it('puts Needs you before waiting computers and opens the Inbox from the Runs ro
         const run = workflowRunRowFromSummary(summary);
         const row: WorkflowRunCollectionRow = {
             key: summary.id, title: 'Review checks', run,
-            route: createWorkflowRunListRowRoute(run, serverId),
+            route: createWorkflowRunListRowRoute(run, serverId, 'guest'),
             facts: { workflows: undefined, results: summary.state, startedBy: summary.startedBy, projects: undefined, machineId: undefined },
             date: group, workflow: group, project: group, result: null, quietOutcome: null,
             status: resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }),

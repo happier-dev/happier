@@ -204,7 +204,7 @@ export function projectMyWorkReviewLinks(
     return joined.map(({ review, run }) => {
         if (run === null) return { review, run };
         const row = rowsByScope.get(serverAccountScopeKeySuffix(review.scope))?.get(run.runId);
-        const runHref = row ? createWorkflowRunListRowRoute(row, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
+        const runHref = row ? createWorkflowRunListRowRoute(row, run.serverId, review.scope.accountId) : createWorkflowRunRoute(run.runId, run.serverId);
         return { review, run, runHref };
     });
 }

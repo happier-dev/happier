@@ -65,15 +65,26 @@ export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string,
     return routeParam(params.editFailedStep) === '1';
 }
 
-/** A held Run row already declares its reader, including retained Automation occurrences. */
+/** An Automation occurrence uses the owner-scoped reader. Shared Runs use the managed reader. */
+export function resolveWorkflowRunOccurrenceTarget(
+    runId: string,
+    run: Pick<WorkflowRunSummaryV1, 'origin' | 'ownerAccountId'>,
+    viewerAccountId: string | null | undefined,
+): Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }> | null {
+    return run.origin.kind === 'automation' && run.ownerAccountId === viewerAccountId
+        ? { kind: 'occurrence', automationId: run.origin.automationId, runId }
+        : null;
+}
+
 export function createWorkflowRunListRowRoute(row: Readonly<{
     id: string;
-    summary: Pick<WorkflowRunSummaryV1, 'origin'> | null;
+    summary: Pick<WorkflowRunSummaryV1, 'origin' | 'ownerAccountId'> | null;
     automation: Readonly<{ automationId: string }> | null;
-}>, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
-    const origin = row.summary?.origin;
-    const automationId = origin ? (origin.kind === 'automation' ? origin.automationId : undefined) : row.automation?.automationId;
-    return createWorkflowRunRoute(automationId ? { kind: 'occurrence', automationId, runId: row.id } : row.id, serverId);
+}>, serverId: string | null | undefined, viewerAccountId: string | null | undefined): ReturnType<typeof createWorkflowRunRoute> {
+    const target = row.summary
+        ? resolveWorkflowRunOccurrenceTarget(row.id, row.summary, viewerAccountId)
+        : row.automation && { kind: 'occurrence' as const, automationId: row.automation.automationId, runId: row.id };
+    return createWorkflowRunRoute(target ?? row.id, serverId);
 }
 
 /**
