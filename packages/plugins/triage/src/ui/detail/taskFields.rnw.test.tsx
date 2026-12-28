@@ -410,7 +410,7 @@ function withCreationPlaces(targeted: PluginUiTargetedContributionsV1): PluginUi
     { ...create, role: 'listCreationPlaces', action: { ...create.action, localId: 'list-creation-places' } }] }] }] }] };
 }
 
-it('retries a failed provider directory from the open destination menu', async () => {
+it('retries and continues a provider directory from the open destination menu without losing the draft', async () => {
   const internal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
   const external = createTriageSourceV1Fixture().configuredInstance;
   const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create');
@@ -430,10 +430,14 @@ it('retries a failed provider directory from the open destination menu', async (
       surfaceContext: createSurfaceContextFixture({ targetedContributions }),
       adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
         overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
-      handlers: { executeAction: ({ action }) => {
+      handlers: { executeAction: ({ action, input }) => {
         expect(action).toMatchObject({ localId: 'list-creation-places' });
         if (++reads === 1) throw new Error('Directory unavailable');
-        return { kind: 'page', status: 'complete', places: [{ id: 'docs', label: 'Docs', kindId: 'issue', fields: {} }] };
+        if (reads === 2) return { kind: 'page', status: 'partial',
+          places: [{ id: 'docs', label: 'Docs', kindId: 'issue', fields: {} }], nextCursor: { v: 1, token: 'repos-next' } };
+        expect(input).toMatchObject({ cursor: { v: 1, token: 'repos-next' } });
+        expect((input as { query?: string }).query ?? '').toBe('');
+        return { kind: 'page', status: 'complete', places: [{ id: 'mobile', label: 'Mobile', kindId: 'issue', fields: {} }] };
       } },
     });
   });
@@ -447,6 +451,14 @@ it('retries a failed provider directory from the open destination menu', async (
   expect(reads).toBe(2);
   expect(document.body.textContent).toContain('Docs');
   expect(document.querySelector('[role="menuitemradio"][aria-label^="Docs"]')).not.toBeNull();
+  const more = document.querySelector<HTMLElement>('[role="menuitem"][aria-label^="Show more places"]');
+  expect(more).not.toBeNull();
+  await act(async () => { more!.click(); });
+  expect(reads).toBe(3);
+  const mobile = document.querySelector<HTMLElement>('[role="menuitemradio"][aria-label^="Mobile"]');
+  expect(mobile).not.toBeNull();
+  await act(async () => { mobile!.click(); });
+  expect(document.querySelector('[aria-label^="Where: "]')?.textContent).toContain('Mobile');
   expect(document.querySelector<HTMLInputElement>('[aria-label="Title"]')?.value).toBe('Update the guide');
 });
 

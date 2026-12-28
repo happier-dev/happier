@@ -538,6 +538,17 @@ export function TriageCreateTaskFields(props: Readonly<{
   };
   const placeFailure = (page: TriageTaskCreationPlacesPageV1) => describeTriageSourceFailureV1(page.failure ?? null,
     text('plugins.triage.tasks.where.failed', 'These places couldn’t be read'), text);
+  const placePageAction = (page: TriageTaskCreationPlacesPageV1 | undefined, entry: SourceEntry | undefined, scopeId?: string) => {
+    if (entry?.places === undefined || page === undefined || page.status === 'loading') return null;
+    if (page.status === 'failed') return {
+      kind: 'retry' as const, label: text('plugins.triage.surface.views.retry', 'Retry'), subtitle: placeFailure(page),
+      run: () => readPlacePage(entry, scopeId),
+    };
+    return page.nextCursor === undefined ? null : {
+      kind: 'more' as const, label: text('plugins.triage.tasks.where.more', 'Show more places'),
+      run: () => readPlacePage(entry, scopeId, true),
+    };
+  };
   // The draft stands in the detail's place under the pane's own "New task" title (lab `tasks-create`, decision 10):
   // Recent first, then each source's places under its name; a place that can't be used says why. A place the source
   // must narrow first opens its own places beneath it. Choosing one opens its form (lab `tasks-form`), with one Create.
@@ -580,10 +591,12 @@ export function TriageCreateTaskFields(props: Readonly<{
       if (entry?.places === undefined || page === undefined) return null;
       if (page.status === 'loading') return <LoadingState key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-status`} layout="line"
         title={text('plugins.triage.tasks.where.loading', 'Reading places…')} />;
-      if (page.status === 'failed') return <ErrorState key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-status`} kind="unavailable" layout="line"
-        title={placeFailure(page)} onRetry={() => readPlacePage(entry, scopeId)} />;
-      return page.nextCursor === undefined ? null : <Item key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-more`} accessibilityRole="button"
-        title={text('plugins.triage.tasks.where.more', 'Show more places')} tone="secondary" onPress={() => readPlacePage(entry, scopeId, true)} />;
+      const action = placePageAction(page, entry, scopeId);
+      if (action === null) return null;
+      if (action.kind === 'retry') return <ErrorState key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-status`} kind="unavailable" layout="line"
+        title={action.subtitle} onRetry={action.run} />;
+      return <Item key={`${entry.source.sourceInstanceId}-${scopeId ?? ''}-more`} accessibilityRole="button"
+        title={action.label} tone="secondary" onPress={action.run} />;
     };
     const shownChoicesByGroup = new Map<string, PlaceChoice[]>();
     const shownGroups: string[] = [];
@@ -705,7 +718,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   // (a phone) the band names the page, and the destination is a chip leading the draft, with no crumb arrow.
   const destinationInBand = crumbSlot !== null && props.pushed !== true;
   const menuGroups = [...new Set([...placeGroups, ...(narrowerPlaces.length === 0 ? [] : [chosen.group])])];
-  const retryPlaceReads = new Map<string, SourceEntry>();
+  const placePageActions = new Map<string, () => void>();
   const destinationGroups = menuGroups.map(group => ({ id: group, accessibilityLabel: group,
       items: [...(choicesByGroup.get(group) ?? []).filter(found).map(choice => {
         const subtitle = placeSubtitle(choice);
@@ -716,10 +729,12 @@ export function TriageCreateTaskFields(props: Readonly<{
         ...(place.refusal?.message === undefined ? {} : { subtitle: place.refusal.message }) }))),
       ...(placeSourcesByGroup.get(group) ?? []).flatMap(entry => {
         const page = placeReads.pages.get(triageTaskCreationPlacesKeyV1(entry.source.sourceInstanceId, undefined, placeQuery));
-        if (page?.status !== 'failed') return [];
-        const id = `retry-places:${entry.source.sourceInstanceId}`;
-        retryPlaceReads.set(id, entry);
-        return [{ id, kind: 'action' as const, label: text('plugins.triage.surface.views.retry', 'Retry'), subtitle: placeFailure(page), keepMenuOpen: true }];
+        const action = placePageAction(page, entry);
+        if (action === null) return [];
+        const id = `${action.kind}-places:${entry.source.sourceInstanceId}`;
+        placePageActions.set(id, action.run);
+        return [{ id, kind: 'action' as const, label: action.label,
+          ...(action.kind === 'retry' ? { subtitle: action.subtitle } : {}), keepMenuOpen: true }];
       })] })).filter(group => group.items.length > 0);
   const selectedPlaceId = narrower === undefined ? chosen.value : narrowerId(narrower);
   const placeRadios = destinationGroups.flatMap(group => group.items.filter(item => item.kind === 'radio'));
@@ -743,8 +758,8 @@ export function TriageCreateTaskFields(props: Readonly<{
           selectedId: placeRadios.some(item => item.id === selectedPlaceId) ? selectedPlaceId : null }]}
         search={{ value: placeQuery, onValueChange: setPlaceQuery, when: placeSourcesByGroup.size === 0 ? 'long' : 'always', filter: false }}
         onSelect={(id) => {
-          const retry = retryPlaceReads.get(id);
-          if (retry !== undefined) { readPlacePage(retry); return; }
+          const readPage = placePageActions.get(id);
+          if (readPage !== undefined) { readPage(); return; }
           const refinement = narrowerPlaces.find(place => narrowerId(place) === id);
           if (refinement !== undefined && !placeLocked && refinement.refusal === undefined) { choose(chosen, refinement); return; }
           const next = choices.find(choice => choice.value === id);
