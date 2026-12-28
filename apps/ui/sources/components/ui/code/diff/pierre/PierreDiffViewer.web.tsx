@@ -471,23 +471,16 @@ function sanitizeUnifiedPatchForPierre(patch: string, filePath: string | null | 
             : patch;
         segment = requested === patch ? blocks[0]! : requested;
     } else {
-        const diffHeaders = patch.matchAll(/^diff[ \t]/gm);
-        const firstHeader = diffHeaders.next().value;
-        if (firstHeader) {
-            // Non-Git diff commands separate files with their own headers (e.g. diff -r).
-            const nextHeader = diffHeaders.next().value;
-            segment = patch.slice(firstHeader.index, nextHeader?.index);
-            const preludeIndex = segment.search(/^---[ \t]/m);
-            if (preludeIndex > 0) segment = segment.slice(preludeIndex);
-        } else {
-            const blocks = splitUnifiedDiffByFile(patch, { preserveText: true });
-            const path = filePath?.replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
-            const find = (suffix: boolean) => path && blocks.length > 1
-                ? blocks.find(block => block.split('\n', 2).some(line => diffHeaderNames(line, path, { suffix })))
-                : undefined;
-            // The exact path first; a path given from a subfolder only names the end of the one in the header.
-            segment = find(false) ?? find(true) ?? blocks[0]!;
-        }
+        const blocks = splitUnifiedDiffByFile(patch, { preserveText: true });
+        const path = filePath?.replace(/\\/g, '/').replace(/^\.\/+/, '').trim();
+        const find = (suffix: boolean) => path && blocks.length > 1
+            ? blocks.find(block => block.split('\n', 2).some(line => diffHeaderNames(line, path, { suffix })))
+            : undefined;
+        // The exact path first; a path given from a subfolder only names the end of the one in the header.
+        segment = find(false) ?? find(true) ?? blocks[0]!;
+        // A block ends where the next file's `---` begins, after the line of a non-Git command (e.g. diff -r).
+        const nextCommand = segment.search(/^diff[ \t]/m);
+        if (nextCommand > 0) segment = segment.slice(0, nextCommand);
     }
 
     return segment.replace(/\n+$/, '') + '\n';

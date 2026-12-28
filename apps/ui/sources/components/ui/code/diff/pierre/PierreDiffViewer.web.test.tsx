@@ -2434,7 +2434,10 @@ describe('PierreDiffViewer (web)', () => {
         expect(String(fileDiff?.name ?? '')).not.toContain('a.ts');
     });
 
-    it('sanitizes multi-file diffs with non-git diff headers (e.g. diff -r) to a single file patch', async () => {
+    it.each([
+        ['a.ts', 'bar'],
+        ['b.ts', 'qux'],
+    ])('shows only %s of a multi-file diff with non-git diff headers (e.g. diff -r)', async (filePath, added) => {
         fileDiffSpy.mockClear();
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
 
@@ -2457,7 +2460,7 @@ describe('PierreDiffViewer (web)', () => {
         await renderer.act(async () => {
             await renderScreen(<PierreDiffViewer
                     mode="unified"
-                    filePath="a.ts"
+                    filePath={filePath}
                     unifiedDiff={patch}
                     wrapLines={true}
                     showLineNumbers={true}
@@ -2466,8 +2469,8 @@ describe('PierreDiffViewer (web)', () => {
         });
 
         expect(fileDiffSpy).toHaveBeenCalledTimes(1);
-        const options = fileDiffSpy.mock.calls[0]?.[0]?.options;
-        expect(String(options?.patchText ?? '')).not.toContain('diff -r def456 b.ts');
-        expect(String(options?.patchText ?? '')).not.toContain('diff -r abc123 a.ts');
+        const fileDiff = fileDiffSpy.mock.calls[0]?.[0]?.fileDiff;
+        expect(fileDiff?.name).toBe(`b/${filePath}`);
+        expect(fileDiff?.additionLines?.map((line: string) => line.trim())).toEqual([added]);
     });
 });
