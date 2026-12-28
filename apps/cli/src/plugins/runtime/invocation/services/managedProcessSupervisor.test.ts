@@ -585,9 +585,10 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         };
         const stop = async () => ({ status: 'stopped' as const });
         const reads: number[] = [];
-        const output = async (options: Readonly<{ maxBytes: number }>) => {
+        const output = async (options: Readonly<{ maxBytes: number; latest?: true }>) => {
             reads.push(options.maxBytes);
-            return { kind: 'page' as const, page: { sourceRevision: 'native-generation', text: 'native failure detail native-output-fixture-secret', nextCursor: null, truncated: false } };
+            const text = options.latest ? 'native failure detail native-output-fixture-secret' : 'older service output';
+            return { kind: 'page' as const, page: { sourceRevision: 'native-generation', text, nextCursor: null, truncated: false } };
         };
         type NativeInstance = import('@happier-dev/plugin-sdk/managed-services').ManagedServiceNativeInstanceV1;
         type NativeRead = import('@happier-dev/plugin-sdk/managed-services').ManagedServiceNativeLogReadV1;

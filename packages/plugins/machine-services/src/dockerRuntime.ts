@@ -41,17 +41,13 @@ export function dockerFailure(error: unknown, options?: PluginCancellationOption
     return { kind: 'unavailable', code: isPluginError(error) ? error.code : unavailableCode };
 }
 
-export async function command(args: readonly string[], context: PluginInvocationContext, options?: PluginCancellationOptions,
-    maxBytes?: number) {
-    const result = await context.services.exec.run({ executable: docker, args,
-        ...(maxBytes === undefined ? {} : { maxStdoutBytes: maxBytes, maxStderrBytes: maxBytes }),
-    }, options);
+export async function command(args: readonly string[], context: PluginInvocationContext, options?: PluginCancellationOptions) {
+    const result = await context.services.exec.run({ executable: docker, args }, options);
     options?.signal?.throwIfAborted();
     const successful = result.termination.requestedBy.kind === 'none'
         && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
     return { successful, complete: successful && !result.stdoutTruncated,
-        stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr),
-        truncated: result.stdoutTruncated || result.stderrTruncated };
+        stdout: new TextDecoder().decode(result.stdout), stderr: new TextDecoder().decode(result.stderr) };
 }
 
 export async function engine(context: PluginInvocationContext, options?: PluginCancellationOptions): Promise<string | null> {
@@ -109,23 +105,50 @@ export function createDockerLogs(current: (instance: ManagedServiceNativeInstanc
             const sourceRevision = JSON.stringify(rows.map(row => row.id).sort());
             if (request.cursor && request.cursor.sourceRevision !== sourceRevision) return unavailable({ kind: 'source-changed', sourceRevision });
             if (request.kind === 'watch') return followLogs(rows, sourceRevision, request, context);
-            const fetched = await Promise.all(rows.map(row =>
-                // Match the native codec's on-demand diagnostic window. The host's
-                // byte budget also bounds the genuine Exec output at its owner.
-                command(['logs', '--tail', String(request.maxBytes), row.id], context, request, request.maxBytes)));
+            const fetched = await Promise.all(rows.map(row => readDockerLogTail(row.id, request, context)));
             if (fetched.some(result => !result.successful)) return { kind: 'unavailable', reason: 'unavailable' };
-            const parts = fetched.map(result => result.stdout + result.stderr);
-            const truncated = fetched.some(result => result.truncated);
-            const bytes = new TextEncoder().encode(parts.join('\n'));
-            return { kind: 'page', page: { sourceRevision,
-                text: new TextDecoder('utf-8').decode(bytes.subarray(0, request.maxBytes), { stream: true }),
-                nextCursor: null, truncated: truncated || bytes.byteLength > request.maxBytes } };
+            const text = fetched.map(result => result.text).join('\n');
+            const tail = logSuffix(Buffer.from(text), request.maxBytes);
+            return { kind: 'page', page: { sourceRevision, text: tail.toString('utf8'),
+                nextCursor: null, truncated: fetched.some(result => result.truncated) || Buffer.byteLength(text) > tail.length } };
         } catch (error) {
             dockerFailure(error, request);
             return unavailable({ kind: 'unavailable', reason: request.signal?.aborted ? 'cancelled' : 'unavailable' });
         }
     }
     return logs;
+}
+
+function logSuffix(bytes: Buffer, maxBytes: number): Buffer {
+    if (bytes.length <= maxBytes) return bytes;
+    let start = bytes.length - maxBytes;
+    // A clipped UTF-8 character may leave continuation bytes at the beginning.
+    while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+    return bytes.subarray(start);
+}
+
+async function readDockerLogTail(id: string, request: ManagedServiceNativeLogReadV1, context: PluginInvocationContext) {
+    const child = await context.services.exec.spawn({ executable: docker,
+        args: ['logs', '--tail', String(request.maxBytes), id], maxStdoutBytes: 0, maxStderrBytes: 0 }, { signal: request.signal });
+    const streams = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    let truncated = false;
+    const output = child.onOutput(({ stream, data }) => {
+        const previous = streams[stream];
+        const overflow = previous.length + data.length - request.maxBytes;
+        truncated ||= overflow > 0;
+        streams[stream] = Buffer.concat([previous.subarray(Math.max(0, overflow)), data.subarray(Math.max(0, overflow - previous.length))]);
+    });
+    try {
+        const result = await child.wait();
+        request.signal?.throwIfAborted();
+        const successful = result.termination.requestedBy.kind === 'none'
+            && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
+        const text = Object.values(streams).map(bytes => {
+            const start = bytes.findIndex(byte => (byte & 0xc0) !== 0x80);
+            return start < 0 ? '' : bytes.toString('utf8', start);
+        }).join('');
+        return { successful, text, truncated };
+    } finally { await output.dispose(); await child.dispose(); }
 }
 
 function followLogs(rows: readonly { id: string }[], sourceRevision: string, request: ManagedServiceNativeLogWatchV1,
@@ -149,13 +172,14 @@ function followLogs(rows: readonly { id: string }[], sourceRevision: string, req
             finally { await output.dispose(); await child.dispose(); }
         } catch (error) {
             dockerFailure(error, { signal });
-        } finally {
-            if (!signal.aborted) {
-                try { request.emit({ kind: 'unavailable', reason: 'unavailable' }); }
-                finally { lifetime.abort(); }
-            }
         }
-    }));
+    })).then(results => {
+        if (!signal.aborted) {
+            try { request.emit({ kind: 'unavailable', reason: 'unavailable' }); }
+            catch (reason) { results.push({ status: 'rejected', reason }); }
+        }
+        return results;
+    });
     return { async dispose() {
         lifetime.abort();
         const failed = (await settled).find(result => result.status === 'rejected');

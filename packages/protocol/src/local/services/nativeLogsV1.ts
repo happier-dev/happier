@@ -42,4 +42,6 @@ export type ManagedServiceNativeLogResultV1 = z.infer<typeof ManagedServiceNativ
 /** The host supplies its existing diagnostic budget, never a public caller limit. */
 export type ManagedServiceNativeLogReadV1 = Readonly<{
   kind: 'read'; maxBytes: number; cursor?: ManagedServiceNativeLogCursorV1; signal?: AbortSignal;
+  /** Prefer recent output for a one-off diagnostic. Cursor reads resume in their original order. */
+  latest?: true;
 }>;

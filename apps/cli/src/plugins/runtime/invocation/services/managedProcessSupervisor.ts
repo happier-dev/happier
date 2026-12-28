@@ -1929,7 +1929,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             const outputSignal = AbortSignal.any([entry.lifecycle.signal, lifecycleProbeController.signal, ...(signal ? [signal] : [])]);
             if (outputSignal.aborted) return;
             try {
-                const output = await readNativeLogs({ signal: outputSignal });
+                const output = await readNativeLogs({ signal: outputSignal, latest: true });
                 if (outputSignal.aborted || isStopping() || nativeStopped || !isGenerationUsable()) return;
                 if (output.kind === 'unavailable' && output.reason === 'unsupported') return;
                 if (output.kind !== 'page') throw new Error('native_service_logs_unavailable');

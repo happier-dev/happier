@@ -48,6 +48,7 @@ export function createManagedServiceNativeLogs(input: Readonly<{
             const signal = AbortSignal.any([input.signal, ...(options?.signal ? [options.signal] : [])]);
             signal.throwIfAborted();
             const result = await input.invoke({ kind: 'read', maxBytes: input.maxBytes,
+                ...(options?.latest ? { latest: true } : {}),
                 ...(options?.cursor ? { cursor: options.cursor } : {}), signal,
                 ...(options?.allowIncompleteSecretMasking ? { allowIncompleteSecretMasking: true } : {}) });
             signal.throwIfAborted();
