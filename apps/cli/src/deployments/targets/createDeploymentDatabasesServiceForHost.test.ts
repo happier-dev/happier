@@ -222,6 +222,31 @@ describe('managed database attachment at the deployment owner', () => {
         } finally { await owners.dispose(); }
     });
 
+    it('requires issue status authority on the selected collector without a signed Home admission', async () => {
+        const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const environment = stored.state.environment.environment;
+        environment.telemetryMachineId = stored.host.machineId;
+        const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} } });
+        const service = createDeploymentDatabasesServiceForHost({ seed: {
+            correlationId: 'local-issue-status', surface: 'cli', signal: new AbortController().signal,
+            approvalContext: { ...stored.request.context, surface: 'cli', authority: 'present_user' }, isOccurrenceCurrent: () => true,
+        }, contributes: { deploymentTargets: [], activationTargets: [] }, targetRegistrations: [], readHost: async () => stored.host,
+            createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
+        try {
+            const request = { serverId: 'home', environmentId: environment.id };
+            // These are the capabilities on the existing Home read for each requester.
+            environment.capabilities = { ...environment.capabilities, role: 'reader', read: true, deploy: false, manage: false, changeIssueStatus: false };
+            await expect(service.admitTelemetryRead(request)).resolves.toMatchObject({ collectorMachineId: stored.host.machineId });
+            await expect.soft(service.admitTelemetryRead(request, 'changeIssueStatus')).rejects.toMatchObject({ code: 'source_access_denied' });
+            delete environment.capabilities.changeIssueStatus;
+            await expect.soft(service.admitTelemetryRead(request, 'changeIssueStatus')).rejects.toMatchObject({ code: 'source_access_denied' });
+            // An ordinary member can change status even when deploy and manage are false.
+            environment.capabilities.changeIssueStatus = true;
+            await expect(service.admitTelemetryRead(request, 'changeIssueStatus')).resolves.toMatchObject({ collectorMachineId: stored.host.machineId });
+            await expect(service.admitTelemetryClear(request)).rejects.toMatchObject({ code: 'source_access_denied' });
+        } finally { await owners.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('reads %s product analytics for own-Account collector telemetry reads without telemetryCollectorCodec', async mode => {
         const stored = createDeploymentTargetRoleAdmissionFixture('inspect');
         const environmentId = stored.state.environment.environment.id;

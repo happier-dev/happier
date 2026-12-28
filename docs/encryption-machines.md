@@ -28,9 +28,9 @@ list:
 - a person's Stop of a Session they started;
 - a controller's activity read and drain confirmation for a computer it created;
 - an Environment member's telemetry reads from the collector and saved health
-  reads, and Resolve, Reopen, Ignore and Stop ignoring of an issue, which are
-  sealed to the installation. Home's Environment admission decides them; the
-  issue changes need the Environment's deploy capability.
+  reads, and Resolve, Reopen, Ignore and Stop ignoring of an issue by an
+  Environment member or deployer. Home seals these requests to the installation.
+  Guests of the shared running app can only read its issues.
 
 The download of a built image to another person's computer, sealed to the
 installation, isn't asked either. The requester's build on this computer already

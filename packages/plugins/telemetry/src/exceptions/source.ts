@@ -11,6 +11,7 @@ import {
   projectPluginAccountCollectionContractRef,
 } from '@happier-dev/plugin-sdk/collections';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import {
   projectTriageDisplayTextV1,
@@ -251,16 +252,15 @@ function grantCollectionRef() {
 }
 
 type EnvironmentCollectorAddress = Readonly<{ serverId: string; environmentId: string; collector: string }>;
-type IssueCollectorAccess = EnvironmentCollectorAddress & Readonly<{ canDeploy: boolean }>;
+type IssueCollectorAccess = EnvironmentCollectorAddress & Readonly<{ canChangeIssueStatus: boolean }>;
 
-function collectorAddressForEnvironment(environmentId: string, environment: Readonly<{
-  serverId: string;
-  telemetryMachineId?: string | null;
-  capabilities?: { deploy: boolean };
-}>): IssueCollectorAccess | undefined {
+function collectorAddressForEnvironment(
+  environmentId: string,
+  environment: Pick<DeploymentEnvironmentHeaderV1, 'serverId' | 'telemetryMachineId' | 'capabilities'>,
+): IssueCollectorAccess | undefined {
   return environment.telemetryMachineId ? {
     serverId: environment.serverId, environmentId, collector: environment.telemetryMachineId,
-    canDeploy: environment.capabilities?.deploy === true,
+    canChangeIssueStatus: environment.capabilities?.changeIssueStatus === true,
   } : undefined;
 }
 
@@ -311,7 +311,7 @@ async function exactReadProjection(record: Parameters<typeof detailData>[0], iss
   return {
     detailData: { ...detailData(record, shared, revision), ...verification,
       ...(shared && collectorAddress ? { memberCollectorId: collectorAddress.collector } : {}),
-      ...(collectorAddress?.canDeploy ? { canDeploy: true as const } : {}) },
+      ...(collectorAddress?.canChangeIssueStatus ? { canChangeIssueStatus: true as const } : {}) },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),

@@ -18,6 +18,7 @@ export const DeploymentEnvironmentOwnerV1Schema = lazyZodSchema(() => z.discrimi
 export const DeploymentEnvironmentCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
   role: z.enum(['reader', 'deployer', 'manager']), read: z.boolean(), deploy: z.boolean(), editData: z.boolean(), manage: z.boolean(),
   manageBindings: z.boolean(), manageTargets: z.boolean(), delete: z.boolean(),
+  changeIssueStatus: z.optional(z.boolean()),
 }));
 /** Preview relation validation is shared by transport headers and opened Environment records. */
 export function hasCompleteDeploymentPreviewRelationV1(environment: Readonly<{

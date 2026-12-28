@@ -628,7 +628,7 @@ export default {
           icon: 'issue',
           href: '#diagnose',
           title: 'Exceptions, Triage &amp; Regressed',
-          text: 'Server and browser exceptions land in PRs &amp; Issues. People with deploy access to the Environment can Resolve, Reopen or Ignore in Triage. A recurrence in a later release reopens the issue marked Regressed.',
+          text: 'Server and browser exceptions land in PRs &amp; Issues. Environment members and deployers can Resolve, Reopen or Ignore in Triage. Guests of the shared running app can only read its issues. A recurrence in a later release reopens the issue marked Regressed.',
         },
         {
           icon: 'target',
@@ -771,7 +771,7 @@ export default {
           label: 'Exceptions, Triage & Regressed',
           icon: 'issue',
           title: 'Exceptions land in Triage, and recurrences reopen as Regressed',
-          text: 'Server exceptions arrive grouped in PRs & Issues (Triage) with their stack, occurrences, requests affected and release version. Browser errors post through a route in your own app so visitors never see your token. With deploy access to the Environment, you can Resolve, Reopen or Ignore directly from Triage. If a resolved exception comes back in a later release, the same issue reopens marked Regressed. Native exceptions can also trigger Workflows, such as creating a linked GitHub issue after your approval.',
+          text: 'Server exceptions arrive grouped in PRs & Issues (Triage) with their stack, occurrences, requests affected and release version. Browser errors post through a route in your own app so visitors never see your token. Environment members and deployers can Resolve, Reopen or Ignore directly from Triage. Guests of the shared running app can only read its issues. If a resolved exception comes back in a later release, the same issue reopens marked Regressed. Native exceptions can also trigger Workflows, such as creating a linked GitHub issue after your approval.',
           pic: {
             code: {
               title: 'TypeError in POST /checkout',
@@ -947,7 +947,7 @@ export default {
           icon: 'cube',
           href: '/features/actions',
           title: 'Telemetry Actions for agents and CLI',
-          text: 'Read captured telemetry and compare releases through typed Actions. Resolving, reopening or ignoring an exception requires deploy access to the Environment. Worktree SQL requires access to the selected database.',
+          text: 'Read captured telemetry and compare releases through typed Actions. Environment members and deployers can resolve, reopen or ignore an exception. Guests of the shared running app can only read its issues. Worktree SQL requires access to the selected database.',
         },
       ],
     },

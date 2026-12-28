@@ -234,7 +234,7 @@ export const exceptionDetailDataSchema = defineProtocolObject(
     environmentId: defineProtocolString(),
     fingerprint: text.optional(),
     memberCollectorId: text.optional(),
-    canDeploy: defineProtocolLiteral(true).optional(),
+    canChangeIssueStatus: defineProtocolLiteral(true).optional(),
     teamGrantFailure: defineProtocolObject({
       ...teamGrantFailure,
       revision: time,

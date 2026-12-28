@@ -556,7 +556,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         createReadAccess(request) {
             return setupReadAccess(request.target, request.mode, owner => owner.create(request));
         },
-        async admitTelemetryRead(request) {
+        async admitTelemetryRead(request, requiredCapability) {
             const readSubject = input.readTelemetryFindingWorkflowSubject;
             const workflow = readSubject ? { readFindingWorkflowSubject: (endpointKey: string) =>
                 readSubject({ ...request, endpointKey }, input.seed.signal) } : {};
@@ -606,6 +606,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const admission = await readEnvironment({ kind: 'environment', environment: request }, undefined, { nativeMember: true });
             const environment = admission.detail.environment;
             if (environment.telemetryMachineId !== admission.host.machineId) return refuse('machine_unavailable');
+            if (requiredCapability && environment.capabilities[requiredCapability] !== true) return refuse('source_access_denied');
             const content = admission.detail.content;
             const runtime = selectDeploymentRuntimeTargetLinkV1(admission.detail);
             return { environment: { serverId: environment.serverId, environmentId: environment.id, revision: environment.revision },

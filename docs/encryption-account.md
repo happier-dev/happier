@@ -483,11 +483,12 @@ Team keeps `view` on the records that already exist. Those records keep updating
 until the owner revokes the grants with the existing sharing Actions; this is an
 accepted, visible glitch. New records follow the current owner.
 
-Home admits each Resolve, Reopen, and Ignore request using the Environment's
-deploy capability (D34). The collector executes these requests and writes the
-issue record. The Action results show its status, count and last-seen. A
-Collection grant gives the recipient read access to the record. Revoking that
-grant withdraws record access.
+Home admits each Resolve, Reopen, and Ignore request for Environment members
+and anyone allowed to deploy that Environment. Guests of the shared running app
+can only read its issues. The collector executes admitted
+requests and writes the issue record. The Action results show its status,
+count and last-seen. A Collection grant gives the recipient read access to the
+record. Revoking that grant withdraws record access.
 The collector looks up an opened exception stack and source excerpt by
 Environment, issue fingerprint, and occurrence ID. If the occurrence has
 expired, the stack and excerpt are unavailable even while the issue remains.

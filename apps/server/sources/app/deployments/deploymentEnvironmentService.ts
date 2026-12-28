@@ -39,7 +39,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import type { Prisma } from '@prisma/client';
-import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
+import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -190,7 +190,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHea
 }>, serverId: string, admission: DeploymentSourceAdmission, admittedBindingsManagement?: true,
     databasePolicy: (Parameters<typeof canEditDeploymentEnvironmentData>[1] & Pick<DeploymentEnvironmentRow, 'dataAgentAccess'>) | null = row,
     options?: Readonly<{ contentRedacted?: true }>): DeploymentEnvironmentHeaderV1 {
-    const canDeploy = canDeployDeploymentEnvironment(admission, row);
+    const issueAccess = projectDeploymentEnvironmentIssueAccess(admission, row);
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
     const telemetryPlacement = options?.contentRedacted
         ? undefined
@@ -221,8 +221,9 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentHea
         ...(row.runtimeTargetLinkId ? { runtimeTargetLinkId: row.runtimeTargetLinkId } : {}),
         ...projectDeploymentHeaderContent(row),
         ...(options?.contentRedacted ? { contentRedacted: true as const } : {}),
-        capabilities: { role: admission.canManage ? 'manager' : canDeploy ? 'deployer' : 'reader',
-            read: true, deploy: canDeploy, editData: !row.deletedAt && databasePolicy !== null
+        capabilities: { role: admission.canManage ? 'manager' : issueAccess.deploy ? 'deployer' : 'reader',
+            read: true, ...issueAccess,
+            editData: !row.deletedAt && databasePolicy !== null
                 && canEditDeploymentEnvironmentData(admission, databasePolicy), manage: admission.canManage && !row.deletedAt,
             manageBindings: canManageDeploymentEnvironmentBindings(admission, row, admittedBindingsManagement),
             manageTargets: admission.canManage && !row.deletedAt,

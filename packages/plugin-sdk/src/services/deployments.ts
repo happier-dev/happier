@@ -75,8 +75,10 @@ export interface DeploymentDatabasesServiceV1 {
     attachReadAccess?(input: DatabaseReadAccessAttachInputV1): Promise<Extract<DatabaseReadAccessSetupResultV1, { status: 'configured' }>>;
     createReadAccess?(input: DatabaseReadAccessCreateInputV1): Promise<DatabaseReadAccessSetupResultV1>;
     /** Raw collector reads use this invocation's Environment data authority and selected collector,
-     * independently of the Machine that runs the App. Absent on hosts without telemetry admission. */
-    admitTelemetryRead?(input: Readonly<{ serverId: string; environmentId: string }>): Promise<Readonly<{
+     * independently of the Machine that runs the App. Status transitions require Home's changeIssueStatus capability.
+     * Absent on hosts without telemetry admission. */
+    admitTelemetryRead?(input: Readonly<{ serverId: string; environmentId: string }>,
+        requiredCapability?: 'changeIssueStatus'): Promise<Readonly<{
         environment: Readonly<{ serverId: string; environmentId: string; revision: number }>;
         collectorMachineId: string;
         capabilities: DeploymentTelemetryCapabilitiesV1;

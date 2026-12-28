@@ -143,6 +143,14 @@ export function canDeployDeploymentEnvironment(admission: DeploymentSourceAdmiss
     return !environment.deletedAt && admitsDeploymentEnvironmentPeople(admission, environment.deployerMode, environment.principals, 'deploy');
 }
 
+/** Source members and admitted deployers may change issue status in an active Environment. */
+export function projectDeploymentEnvironmentIssueAccess(admission: DeploymentSourceAdmission,
+    environment: Parameters<typeof canDeployDeploymentEnvironment>[1],
+): Readonly<{ deploy: boolean; changeIssueStatus: boolean }> {
+    const deploy = canDeployDeploymentEnvironment(admission, environment);
+    return { deploy, changeIssueStatus: !environment.deletedAt && (admission.canDeployMember || deploy) };
+}
+
 /** Production handoff is a deploy. Legacy promotion may also edit the destination definition. */
 export function canPromoteToDeploymentEnvironment(
     source: Parameters<typeof isDeploymentProductionPromotionPairV1>[0],
