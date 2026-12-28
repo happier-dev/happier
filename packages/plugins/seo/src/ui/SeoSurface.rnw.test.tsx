@@ -49,6 +49,25 @@ const history = {
   digest: `sha256:${'a'.repeat(64)}`,
 };
 
+function liveSites(current: () => typeof SITES) {
+  function snapshot() {
+    const bytes = new TextEncoder().encode(JSON.stringify({ items: current() }));
+    return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+  }
+  const host: Pick<Parameters<typeof mountSeoSurface>[1], 'readSitesResource' | 'watchResource'> = {
+    readSitesResource: async () => snapshot(),
+    watchResource: ({ resource }) => ({ digest: typeof resource === 'object' && 'localId' in resource &&
+      resource.localId === SEO_SITES_RESOURCE.localId ? snapshot().digest : history.digest }),
+  };
+  return {
+    host,
+    publish: async (...views: MountedSeo[]) => {
+      const { digest } = snapshot();
+      await act(async () => views.forEach(view => view.kit.invalidateResource(SEO_SITES_RESOURCE, digest)));
+    },
+  };
+}
+
 /**
  * The surface through the host boundary: the SEO Actions and the history Resource are answered at the mounted Host API
  * transport, so the real reads, the view model and the pages stay under test.
@@ -868,16 +887,28 @@ describe('the site surface', () => {
     }));
   });
 
-  it('shows the historical Crawl coverage in the selected Deploy Diff', async () => {
-    const boundary = handlers(false, []);
+  it('opens the latest Deploy Diff directly and follows an explicit historical selection into the agent', async () => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
       if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.crawlDiff) return boundary.executeAction(call);
       const { crawlId } = call.input as { crawlId: string };
       return json({ crawlId, previousCrawlId: 'earlier', banners: [], nextCursor: null,
-        counts: { critical: 0, warning: 0, info: 0 }, changes: [] });
+        counts: { critical: crawlId === 'crawl-141' ? 1 : 0, warning: 0, info: 0 },
+        changes: crawlId === 'crawl-141' ? [{
+          code: 'became_noindex', severity: 'Critical', url: 'https://fathom.dev/previous-regression',
+          previous: null, current: null,
+        }] : [] });
     };
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Deploy diff' })));
+    await settle(mounted, `Crawl ${CRAWLS[0]!.crawlId}`);
+    const directDiff = mounted.byTestId('seo-audit-tab')?.textContent;
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    await mounted.pressByName('Fix 3 critical with agent');
+    expect(sessions[0]).toMatchObject({ prompt: expect.stringContaining('critical search issues on') });
     const historicalDeploy = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('After 9c1e07b deploy'));
     expect(historicalDeploy).toBeDefined();
     await act(async () => mounted!.kit.press(historicalDeploy!));
@@ -887,6 +918,10 @@ describe('the site surface', () => {
       expect(auditText()).toContain(' · 404 pages');
     });
     expect(auditText()).not.toContain(' · 412 pages');
+    expect(auditText()).toContain('/previous-regression');
+    await mounted.pressByName('Investigate and draft fix PR');
+    expect.soft(directDiff).toContain(`Crawl ${CRAWLS[0]!.crawlId}`);
+    expect(sessions[1]).toMatchObject({ skills: ['seo-regressions'], prompt: expect.stringMatching(/site-fathom.*crawl-141/s) });
   });
 
   it('uses the bound Search Console account and requests the next diff page on demand', async () => {
@@ -925,6 +960,60 @@ describe('the site surface', () => {
     await settle(mounted, '/later-regression');
     expect(mounted.text()).toContain('/later-regression');
     expect(diffRequests()).toHaveLength(2);
+  });
+
+  it('offers daily Search Console setup at Home and manual sync after moving to a Machine', async () => {
+    const boundary = handlers(false, []);
+    let site = { ...SITES[0]!, gscConnectedAccountId: null as string | null };
+    let placement = { revision: 1, placement: { kind: 'cloud' } as { kind: 'cloud' } | { kind: 'machine'; machineId: string } };
+    const account = { service: gscServiceRef, accountId: 'new-google-account' };
+    const syncs: unknown[] = [];
+    const inventory = liveSites(() => [site]);
+    let notifyPlacement: (() => void) | undefined;
+    const surface: typeof renderSeoSurface = context => cloneElement(
+      renderSeoSurface(context) as unknown as ReactElement<{ dataClient?: unknown }>,
+      { dataClient: { watchAccountData: async (_selection: unknown, notify: () => void) => {
+        notifyPlacement = notify;
+        return { dispose() {} };
+      } } },
+    ) as ReturnType<typeof renderSeoSurface>;
+    mounted = await mountSeoSurface(surface, { ...boundary, ...inventory.host,
+      openConnectedAccounts: async () => ({ kind: 'connected', account }),
+      executeAction: async (call) => {
+        switch ((call.action as { localId?: string }).localId) {
+          case SEO_ACTION_IDS.sitePlacement: return json({ placement });
+          case SEO_ACTION_IDS.siteSave:
+            site = { ...site, ...saveSiteInput.parse(call.input) };
+            return json({ site });
+          case SEO_ACTION_IDS.gscSync:
+            syncs.push(call.input);
+            return json(placement.placement.kind === 'cloud' ? { skipped: 'cloud_placement' } : {});
+          default: return boundary.executeAction(call);
+        }
+      },
+    }, { siteId: site.id });
+    await vi.waitFor(() => expect(mounted!.text()).toContain('History on Happier Cloud'));
+    await selectSiteAction(mounted, 'Search sources');
+    await mounted.pressByName('Connect');
+    await vi.waitFor(() => expect(site.gscConnectedAccountId).toBe(account.accountId));
+    await inventory.publish(mounted);
+    await settle(mounted, 'Sync Search Console daily');
+    expect.soft(syncs).toEqual([]);
+    expect.soft(await mounted.queryByRole('button', { name: 'Sync Search Console daily' })).toBeDefined();
+    if (await mounted.queryByRole('button', { name: 'Sync Search Console daily' })) {
+      await mounted.pressByName('Sync Search Console daily');
+      expect(await mounted.getByRole('switch', { name: 'Sync Search Console daily' })).toBeDefined();
+      await mounted.pressByName('Cancel');
+    }
+    await mounted.pressByName('Back to the site');
+    await mounted.pressByName('More site actions');
+    expect.soft(await mounted.queryByRole('menuitem', { name: 'Sync Search Console now' })).toBeUndefined();
+    placement = { revision: 2, placement: { kind: 'machine', machineId: site.homeMachineId } };
+    expect(notifyPlacement).toBeDefined();
+    await act(async () => notifyPlacement?.());
+    await vi.waitFor(() => expect(mounted!.text()).toContain('History on dev-box-2'));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitem', { name: 'Sync Search Console now' })));
+    expect(syncs.at(-1)).toEqual({ siteId: site.id, connectedAccount: account });
   });
 
   it.each(['plain', 'e2ee'] as const)('uses the selected Google account for daily sync at Home (%s)', async mode => {
@@ -975,11 +1064,59 @@ describe('the site surface', () => {
     expect(saves).toEqual([expect.objectContaining({ displayName: 'Edited before allowing', syncGscDaily: true, cloudGscSecret: pin })]);
   });
 
+  it('uses live Site changes from another device after saving and reopening', async () => {
+    const boundary = handlers(false, []);
+    let site = SITES[0]!;
+    const inventory = liveSites(() => [site]);
+    const host: Parameters<typeof mountSeoSurface>[1] = {
+      ...boundary,
+      ...inventory.host,
+      executeAction: async (call) => {
+        if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
+        if (call.action === 'action.spec.get') return json({ actionSpec: {} });
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.siteSave) {
+          site = { ...site, ...saveSiteInput.parse(call.input) };
+          return json({ site });
+        }
+        return boundary.executeAction(call);
+      },
+    };
+    const edit = async (view: MountedSeo, fields: Record<string, string>) => {
+      await selectSiteAction(view, 'Edit site');
+      await act(async () => Object.entries(fields).forEach(([label, value]) => changeResearchField(label, value)));
+      await view.pressByName('Save changes');
+    };
+    const first = await mountSeoSurface(renderSeoSurface, host, {});
+    onTestFinished(() => first.dispose());
+    const second = await mountSeoSurface(renderSeoSurface, host, { siteId: site.id });
+    onTestFinished(() => second.dispose());
+    await settle(first, '11.7k');
+    await settle(second, '11.7k');
+    await edit(first, { 'Site name': 'First device', 'Conversion goal event': 'signup' });
+    await inventory.publish(first, second);
+    await settle(second, 'First device');
+    await edit(second, { 'Conversion goal event': 'purchase', 'Search Console property': 'https://fathom.dev/docs/' });
+    await inventory.publish(first, second);
+    await act(async () => first.kit.press(await first.getByRole('tab', { name: 'Growth' })));
+    await act(async () => first.kit.press(await first.getByRole('tab', { name: 'Referrals' })));
+    await settle(first, 'Goal event: purchase');
+    expect.soft(first.text()).toContain('Goal event: purchase');
+    await edit(first, { 'Site name': 'Renamed on first device' });
+    expect.soft(site).toMatchObject({ displayName: 'Renamed on first device',
+      conversionGoalEvent: 'purchase', gscProperty: 'https://fathom.dev/docs/' });
+    mounted = await mountSeoSurface(renderSeoSurface, host, { siteId: site.id });
+    await settle(mounted, 'Renamed on first device');
+    await selectSiteAction(mounted, 'Edit site');
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Conversion goal event"]')?.value).toBe('purchase');
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Search Console property"]')?.value).toBe('https://fathom.dev/docs/');
+  });
+
   it('saves edits and removes the current site from the mounted page', async () => {
     const boundary = handlers(false, []);
     const storedSite = { ...SITES[0]!, latestLearningArtifactId: 'published-learning',
       keywordAttachments: [{ listId: 'keywords', targets: [{ termId: 'growth', targetUrl: SITES[0]!.baseUrl }] }] };
     let items = [storedSite];
+    const inventory = liveSites(() => items);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items });
@@ -995,7 +1132,7 @@ describe('the site surface', () => {
       }
       return boundary.executeAction(call);
     });
-    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...inventory.host, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Edit site');
     expect(await mounted.getByRole('button', { name: 'Deployment Environment: Fathom · Production' })).toBeDefined();
@@ -1013,7 +1150,8 @@ describe('the site surface', () => {
       }
     });
     await mounted.pressByName('Save changes');
-    await settle(mounted, 'Edited site');
+    await inventory.publish(mounted);
+    await vi.waitFor(() => expect(mounted!.text()).toContain('Edited site'));
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
       input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site', syncGscDaily: true }) }));
     expect(items).toEqual([expect.objectContaining({ keywordAttachments: storedSite.keywordAttachments,
@@ -2523,12 +2661,16 @@ describe('the Growth v2 tabs on the mounted site page', () => {
 
   it.each(['connected', 'dismissed', 'refused'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
     const boundary = handlers(false, []);
-    const site = { ...SITES[0]!, baseUrl: 'https://fathom.dev/docs', bingProperty: null, bingConnectedAccountId: null };
+    let site: (typeof SITES)[number] = { ...SITES[0]!, baseUrl: 'https://fathom.dev/docs', bingProperty: null, bingConnectedAccountId: null };
+    const inventory = liveSites(() => [site]);
     const account = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
     const openNewSession = vi.fn();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
-      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, ...(call.input as object) } });
+      if (localId === SEO_ACTION_IDS.siteSave) {
+        site = { ...site, ...saveSiteInput.parse(call.input) };
+        return json({ site });
+      }
       if (localId === SEO_ACTION_IDS.searchSync) {
         if (outcome === 'refused') throw new PluginError({ code: 'bing_access_denied' });
         return json({ source: 'bing', dailyRows: 1, dimensionRows: 1 });
@@ -2541,8 +2683,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(request).toEqual({ service: account.service });
       return outcome === 'dismissed' ? { kind: 'dismissed' as const } : { kind: 'connected' as const, account };
     });
-    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />,
-      { ...boundary, executeAction, openConnectedAccounts, openNewSession });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...inventory.host, executeAction,
+      openConnectedAccounts, openNewSession }, { siteId: site.id });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Search sources');
     await mounted.pressByName('Connect Bing');
@@ -2558,6 +2700,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       id: site.id, displayName: site.displayName, gscConnectedAccountId: site.gscConnectedAccountId,
       bingProperty: 'https://fathom.dev/', bingConnectedAccountId: account.accountId,
     })]);
+    await inventory.publish(mounted);
     await settle(mounted, 'https://fathom.dev/');
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
     // A wrong or replaced key is changed where the source is shown as connected.
@@ -2952,17 +3095,21 @@ describe('the Growth v2 tabs on the mounted site page', () => {
 
   it('chooses a conversion goal from Referrals through the existing Site editor', async () => {
     const boundary = handlers(false, []);
-    const site = { ...SITES[0]!, environmentId: 'referral-environment' };
+    let site = { ...SITES[0]!, environmentId: 'referral-environment' };
+    const inventory = liveSites(() => [site]);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
-      if (localId === SEO_ACTION_IDS.siteSave) return json({ site: { ...site, conversionGoalEvent: 'subscription' } });
+      if (localId === SEO_ACTION_IDS.siteSave) {
+        site = { ...site, conversionGoalEvent: saveSiteInput.parse(call.input).conversionGoalEvent };
+        return json({ site });
+      }
       if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
       if (call.action === 'action.spec.get') return json({ actionSpec: {} });
       if (call.action === 'deployments.environments.analytics.query') return json({ ok: true, result: { rows: [] } });
       return boundary.executeAction(call);
     });
-    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...inventory.host, executeAction }, { siteId: site.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
     await mounted.pressByName('Choose a goal');
@@ -2978,6 +3125,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(saveCalls()).toEqual([[expect.objectContaining({ input: expect.objectContaining({
       id: site.id, environmentId: site.environmentId, conversionGoalEvent: 'subscription',
     }) })]]);
+    await inventory.publish(mounted);
     await vi.waitFor(() => expect(mounted!.text()).toContain('Goal event: subscription'));
   });
 

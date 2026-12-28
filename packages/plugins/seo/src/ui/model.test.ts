@@ -3,6 +3,7 @@ import { seoCheck } from '../checkRegistry.js';
 import {
   auditIssues,
   chartDays,
+  comparisonWindow,
   crawlRows,
   deployMarkers,
   diffBanners,
@@ -39,6 +40,27 @@ describe('the Overview numbers', () => {
       ['position', '14.3', '1.8', true],
     ]);
     expect(kpis[0]!.spark).toHaveLength(28);
+  });
+
+  it.each([
+    ['7d', 7, '70'],
+    ['16m', 486, '4.9k'],
+  ] as const)('compares %s only once both windows have final data', (period, days, clicks) => {
+    const daily = Array.from({ length: 2 * days }, (_, index) => ({
+      date: new Date(Date.UTC(2025, 0, index + 1)).toISOString().slice(0, 10),
+      clicks: 10, impressions: 100, ctr: 0.1, position: 4,
+    }));
+    const partial = daily.slice(0, days + 1);
+    expect(comparisonWindow(partial, period)).toBeNull();
+    const kpis = overviewKpis(partial, period);
+    expect(kpis[0]!.value).toBe(clicks);
+    expect(kpis.map(kpi => kpi.change)).toEqual([null, null, null, null]);
+    expect(comparisonWindow(daily, period)).not.toBeNull();
+    expect(overviewKpis(daily, period).map(kpi => kpi.change)).toEqual(['0%', '0%', '0.0 pt', '0.0']);
+    // A final day without rows for the selected country stays missing.
+    const sparse = daily.filter((_, index) => index % 2 === 0);
+    expect(overviewKpis(sparse, period, undefined, daily)[0]!.spark).toContain(null);
+    expect(overviewKpis([], period, undefined, daily).map(kpi => kpi.change)).toEqual([null, null, null, null]);
   });
 
   it('places each deploy on the Search Console day it falls on, inside the plotted days only', () => {
@@ -123,6 +145,27 @@ describe('audit issues', () => {
     expect(
       siteHealth({ crawl: null, findings: [], extensions: [] }, []),
     ).toBeNull();
+  });
+
+  it('counts redirect hops as exclusions and gives overlapping findings the effective severity', () => {
+    const urls = ['https://example.test/first', 'https://example.test/hop', 'https://example.test/target'];
+    const audit: typeof AUDIT = {
+      ...AUDIT,
+      crawl: { ...CRAWLS[0]!, pagesTotal: 3, pages2xx: 1, pagesNoindex: 0 },
+      extensions: [],
+      findings: [{
+        code: 'redirect_chain', kind: 'review', severity: 'Warning', message: 'Redirect chain observed.', urls,
+        evidence: urls.map((url, index) => ({ kind: 'page', url, statusCode: index === 2 ? 200 : 301 })),
+      }],
+    };
+    const findings = auditIssues(audit);
+    expect(findings[0]!.pages).toEqual(urls);
+    expect(siteHealth(audit, findings)).toMatchObject({ warnings: 1, critical: 0, excluded: 2, fine: 0 });
+    const overlap: typeof AUDIT = { ...audit, findings: [...audit.findings, {
+      code: 'missing_title', kind: 'review', severity: 'Critical', message: 'Title missing.', urls: urls.slice(-1),
+      evidence: [{ kind: 'page', url: urls[2]!, statusCode: 200 }],
+    }] };
+    expect(siteHealth(overlap, auditIssues(overlap))).toMatchObject({ warnings: 0, critical: 1, excluded: 2, fine: 0 });
   });
 
   it('reads which card tags the affected pages send', () => {

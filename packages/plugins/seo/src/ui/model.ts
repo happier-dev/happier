@@ -241,6 +241,10 @@ function relative(current: number, previous: number) {
   return Math.round(((current - previous) / previous) * 100);
 }
 
+function previousOverviewWindow<T>(ordered: readonly T[], days: number): readonly T[] {
+  return ordered.length < 2 * days ? [] : ordered.slice(-2 * days, -days);
+}
+
 export function overviewKpis(
   daily: readonly Daily[],
   period: SeoPeriod,
@@ -252,7 +256,7 @@ export function overviewKpis(
   const ordered = [...retainedDays].sort((a, b) => compareIsoDate(a.date, b.date))
     .map(row => observations.get(row.date));
   const current = ordered.slice(-days).filter(row => row !== undefined);
-  const previous = ordered.slice(-2 * days, -days).filter(row => row !== undefined);
+  const previous = previousOverviewWindow(ordered, days).filter(row => row !== undefined);
   const now = sum(current);
   const before = previous.length ? sum(previous) : null;
   const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(row => row === undefined ? null : pick(row));
@@ -303,8 +307,8 @@ export function overviewKpis(
 /** The days the KPI changes are compared with ("Oct 5 – Nov 1"); null without a full previous period. */
 export function comparisonWindow(daily: readonly Daily[], period: SeoPeriod, { locale }: SeoWords = ENGLISH_WORDS): string | null {
   const days = PERIOD_DAYS[period];
-  const previous = [...daily].sort((a, b) => compareIsoDate(a.date, b.date)).slice(-2 * days, -days);
-  if (previous.length < days) return null;
+  const previous = previousOverviewWindow([...daily].sort((a, b) => compareIsoDate(a.date, b.date)), days);
+  if (!previous.length) return null;
   return `${formatDay(previous[0]!.date, locale)} – ${formatDay(previous.at(-1)!.date, locale)}`;
 }
 
@@ -450,6 +454,17 @@ export function siteHealth(
   if (!audit.crawl) return null;
   const { pagesTotal, pages2xx, pagesNoindex } = audit.crawl;
   const indexable = Math.max(0, pages2xx - pagesNoindex);
+  const nonIndexablePages = new Set<string>();
+  for (const finding of audit.findings) {
+    if (finding.code === 'noindex' || finding.code === 'http_error') {
+      for (const url of finding.urls) nonIndexablePages.add(url);
+    }
+    for (const evidence of finding.evidence ?? []) {
+      if (evidence.kind === 'page' && (evidence.statusCode === null || evidence.statusCode < 200 || evidence.statusCode >= 300)) {
+        nonIndexablePages.add(evidence.url);
+      }
+    }
+  }
   const criticalPages = new Set(
     issues
       .filter((issue) => issue.severity === 'Critical')
@@ -459,9 +474,10 @@ export function siteHealth(
     issues
       .filter((issue) => issue.severity === 'Warning')
       .flatMap((issue) => issue.pages)
-      .filter((url) => !criticalPages.has(url)),
+      .filter((url) => !criticalPages.has(url) && !nonIndexablePages.has(url)),
   );
-  const excluded = Math.max(0, pagesTotal - indexable - criticalPages.size);
+  const criticalExclusions = [...criticalPages].filter((url) => nonIndexablePages.has(url)).length;
+  const excluded = Math.max(0, pagesTotal - indexable - criticalExclusions);
   const fine = Math.max(
     0,
     pagesTotal - excluded - criticalPages.size - warningPages.size,
@@ -851,9 +867,20 @@ export function fixIssueIntent(
 
 export function fixCriticalIntent(
   site: SeoIntentSite,
-  issues: readonly SeoIssue[],
+  target: readonly SeoIssue[] | { crawlId: string },
   { text }: SeoWords = ENGLISH_WORDS,
 ): SeoAgentIntent {
+  if ('crawlId' in target) {
+    return {
+      skill: 'seo-regressions',
+      title: text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR'),
+      prompt: [
+        `Use the seo-regressions skill to investigate the deploy comparison for ${site.name} (site ${site.id}, crawl ${target.crawlId}).`,
+        'Read the complete comparison and open one draft pull request for verified fixes.',
+      ].join('\n'),
+    };
+  }
+  const issues = target;
   return {
     skill: 'seo-regressions',
     title: text('plugins.seo.ui.fixCriticalOn', 'Fix {count} critical on {site}', { count: issues.length, site: site.name }),

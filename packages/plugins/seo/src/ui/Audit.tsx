@@ -83,7 +83,7 @@ export type SeoDeployDiffProps = Readonly<{
     | null;
   impactWindow?: string;
   provenance: string;
-  onInvestigate: () => void;
+  onInvestigate?: () => void;
   onRecrawl: () => void;
 }>;
 export type SeoAuditProps = Readonly<{
@@ -575,11 +575,13 @@ function DeployDiff(props: SeoAuditProps) {
         </ItemGroup>
       ) : null}
       <Row gap="medium" align="center">
-        <Button
-          title={text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR')}
-          icon={<Icon name="generate" size="small" />}
-          onPress={diff.onInvestigate}
-        />
+        {diff.onInvestigate ? (
+          <Button
+            title={text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR')}
+            icon={<Icon name="generate" size="small" />}
+            onPress={diff.onInvestigate}
+          />
+        ) : null}
         <Button title={text('plugins.seo.ui.recrawl', 'Re-crawl')} variant="plain" onPress={diff.onRecrawl} />
       </Row>
       <Row gap="xsmall" align="center">

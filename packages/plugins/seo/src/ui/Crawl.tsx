@@ -277,6 +277,7 @@ export function SeoSearchSources(
     /** Send the latest deploy's changed pages; null when it already has a receipt or there is no deploy. */
     submit?: Readonly<{ title: string; busy: boolean; onPress: () => void }> | null;
     onConnect: (source: 'gsc' | 'bing') => void;
+    onEditGscDaily?: () => void;
     onEditIndexNow: () => void;
     onRetry: (deploymentId: string, host: string, receiptRevision?: number) => void;
   }>,
@@ -303,7 +304,17 @@ export function SeoSearchSources(
               : sourceSetup(text).gsc.line
           }
           {...(sources.gsc
-            ? { detail: text('plugins.seo.ui.connected', 'Connected') }
+            ? {
+                detail: text('plugins.seo.ui.connected', 'Connected'),
+                accessory: props.onEditGscDaily ? (
+                  <Button
+                    title={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')}
+                    variant="secondary"
+                    size="small"
+                    onPress={props.onEditGscDaily}
+                  />
+                ) : null,
+              }
             : {
                 accessory: (
                   <Button

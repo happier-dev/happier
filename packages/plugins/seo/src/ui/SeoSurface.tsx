@@ -171,7 +171,6 @@ export function SeoSiteSurface(
 
   const [tab, setTab] = React.useState<SeoSiteTab>('overview');
   const [siteForm, setSiteForm] = React.useState<'edit' | 'add' | { connectGscAccount: string } | null>(null);
-  const [savedSite, setSavedSite] = React.useState<Site | null>(null);
   const [removed, setRemoved] = React.useState(false);
   const [extensions, setExtensions] = React.useState<SeoAuditRead | null>(null);
   const [keywordMetrics, setKeywordMetrics] = React.useState<Readonly<Record<string, SeoKeywordMetric>>>();
@@ -199,10 +198,14 @@ export function SeoSiteSurface(
   });
 
   const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
-  const site = savedSite ?? initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
+  const site = initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
   const homeRevision = useSeoHomeRevision(site?.id);
   const placement = useSeoSitePlacement(site?.id, homeRevision);
-  const cloud = placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement);
+  const historyPlacement = placement.read.kind === 'ready' ? placement.read.value.placement : null;
+  const cloud = historyPlacement !== null && growthPlacementHasCloudHistory(historyPlacement);
+  const placementKind = historyPlacement?.placement.kind;
+  // A site that never moved has no placement record: its Machine keeps the history and syncs Search Console.
+  const syncsGscByHand = placementKind !== 'cloud' && placementKind !== 'moving';
   const [speedDemand, setSpeedDemand] = React.useState<SeoSpeedDemand>();
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
@@ -261,6 +264,7 @@ export function SeoSiteSurface(
     };
   }, [cloud, crawlsFromHome, machineHistory]);
   const latestCrawlId = latest?.crawlId ?? null;
+  const activeDiffCrawlId = diffCrawlId ?? latestCrawlId;
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
@@ -328,9 +332,9 @@ export function SeoSiteSurface(
       reportRevision: historyBaseline.reportRevision + Number(firstReportNeedsRefresh || crawlOrSyncChanged || deploymentsChanged) });
   }
   const diffPaging = useSeoPagedRead<SeoDiff, string>(
-    site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
-      ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: diffCrawlId, ...(after ? { after } : {}) }, signal) : null,
-    mergeCrawlDiff, [exec, site?.id, diffCrawlId],
+    site && tab === 'audit' && auditMode === 'diff' && activeDiffCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: activeDiffCrawlId, ...(after ? { after } : {}) }, signal) : null,
+    mergeCrawlDiff, [exec, site?.id, activeDiffCrawlId],
   );
   const { result: diffRead, retry: retryDiff } = diffPaging;
 
@@ -426,7 +430,7 @@ export function SeoSiteSurface(
   async function readSource(source: 'gsc' | 'bing', { gscProperty, gscConnectedAccountId, bingProperty, bingConnectedAccountId }: Site) {
     const property = source === 'gsc' ? gscProperty : bingProperty;
     const accountId = source === 'gsc' ? gscConnectedAccountId : bingConnectedAccountId;
-    if (!property || !accountId) return;
+    if (!property || !accountId || (source === 'gsc' && !syncsGscByHand)) return;
     const outcome = source === 'gsc'
       ? await sync.execute({ siteId, connectedAccount: { service: gscServiceRef, accountId } })
       : await syncBing.execute({ siteId, source, bingAccount: { service: bingServiceRef, accountId } });
@@ -441,10 +445,9 @@ export function SeoSiteSurface(
   const connectGscAccount = typeof siteForm === 'object' ? siteForm?.connectGscAccount : undefined;
   const siteFormSheet = siteForm ? <SeoSiteForm site={siteForm === 'add' ? undefined : site ?? undefined}
     connectGscAccount={connectGscAccount}
-    keepsHistoryAtHome={siteForm !== 'add' && placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement)}
+    keepsHistoryAtHome={siteForm !== 'add' && cloud}
     onCancel={() => setSiteForm(null)} onSave={(updated) => {
       if (updated.id === siteId) {
-        setSavedSite(updated);
         setDevice('all');
         setCountry('');
         if (connectGscAccount) void readSource('gsc', updated);
@@ -516,7 +519,7 @@ export function SeoSiteSurface(
         : { kind: 'loading' };
   const critical = issues.filter((issue) => issue.severity === 'Critical');
   const counts = issueCounts(issues);
-  const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === diffCrawlId ? diffRead.value : null;
+  const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === activeDiffCrawlId ? diffRead.value : null;
   const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
   const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
   const sourceError = pickerFailure ?? [saveAccount.execution, sync.execution, syncBing.execution].find(
@@ -552,7 +555,6 @@ export function SeoSiteSurface(
         : { bingProperty: new URL('/', site.baseUrl).href, bingConnectedAccountId: accountId }) });
       if (saved.status !== 'success') return;
       const { site: updated } = saved.result as { site: Site };
-      setSavedSite(updated);
       await readSource(source, updated);
     } catch (error) {
       setPickerFailure(seoFailure(error, text));
@@ -604,6 +606,7 @@ export function SeoSiteSurface(
               }
             : null}
           onConnect={source => void connectSource(source)}
+          onEditGscDaily={placementKind === 'cloud' ? () => setSiteForm('edit') : undefined}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host, receiptRevision) =>
             void sendIndexNow({ deploymentId, host, retry: true,
@@ -652,7 +655,7 @@ export function SeoSiteSurface(
         { id: 'add', label: text('plugins.seo.ui.addASite', 'Add a site') },
         { id: 'sources', label: text('plugins.seo.ui.searchSources', 'Search sources') },
         { id: 'move', label: text('plugins.seo.ui.moveSite', 'Move site') },
-        ...(connectedAccount && site.gscProperty ? [{ id: 'gsc', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
+        ...(syncsGscByHand && connectedAccount && site.gscProperty ? [{ id: 'gsc', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
         ...(site.bingConnectedAccountId && site.bingProperty ? [{ id: 'bing', label: text('plugins.seo.ui.syncBingWebmasterNow', 'Sync Bing Webmaster now'), disabled: offline || syncBing.execution.status === 'pending' }] : []),
         { id: 'remove', label: text('plugins.seo.ui.removeSite', 'Remove site'), destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
@@ -806,7 +809,7 @@ export function SeoSiteSurface(
             provenance: diff
               ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })
               : text('plugins.seo.ui.criticalWarnings', '{critical} critical, {warning} warnings', { critical: counts.critical, warning: counts.warning }),
-            onInvestigate: () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical, words)),
+            onInvestigate: diff ? () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
             onRecrawl: crawlNow,
           }}
         />
