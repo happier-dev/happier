@@ -1,6 +1,7 @@
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { AppPaneContext, useOptionalAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { readWorkspaceFileView } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
+import { resolveFileDetailsRootPath } from '@/components/appShell/panes/details/fileDetailsTab';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { getOwnDetailsWorkspaceRecordEntry } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import * as React from 'react';
@@ -28,7 +29,10 @@ export function useProjectInitialResource(pane: Pick<AppPaneScopeApi, 'scopeId' 
     const paneContext = React.useContext(AppPaneContext);
     const routerRef = useProjectRouteRouterRef();
     const params = useDestinationParams<Record<string, string | string[] | undefined>>();
-    const fileTarget = readProjectFileRouteTarget(params);
+    const routeFile = readProjectFileRouteTarget(params);
+    const fileRootPath = resolveFileDetailsRootPath(routeFile?.rootPath);
+    const fileTarget = routeFile && { ...routeFile,
+        rootPath: fileRootPath === resolveFileDetailsRootPath(workspaceRef?.rootPath) ? undefined : fileRootPath };
     const commit = readProjectRouteStringParam(params.initialCommit);
     const terminalTarget = readProjectTerminalRouteTarget(params);
     const resource = terminalTarget ?? fileTarget ?? (commit ? { kind: 'commit' as const, sha: commit } : null);

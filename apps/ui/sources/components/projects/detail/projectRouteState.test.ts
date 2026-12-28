@@ -288,7 +288,7 @@ describe('project route state', () => {
     it('retires the previous file comparison and anchor without assigning them to the next selected file', () => {
         const href = buildProjectRouteHref({ workspaceRefId: 'wr_1', segment: 'code', serverId: 'home-a',
             activeRootPath: '/repo', defaultRootPath: '/repo',
-            routeParams: { initialFile: 'closed.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'file-basis',
+            routeParams: { rootPath: '/repo-feature', initialFile: 'closed.ts', comparison: 'branch', head: 'old-head', base: 'old-base', comparisonId: 'file-basis',
                 fileView: 'changes', blame: '1', fileOpenAs: 'preview', source: 'diff', anchor: 'range', startLine: '7', endLine: '9',
                 layoutId: 'dashboard', right: 'files' },
             initialResource: { kind: 'file', path: 'current.ts' } });

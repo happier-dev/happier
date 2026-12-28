@@ -122,7 +122,8 @@ export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
     }
     return resolveProjectRoutePathForSurface({ workspaceRefId: input.target.workspaceRefId,
         serverId: input.target.serverId, surface: 'code', rawActiveRootPath: input.rootPath ?? input.target.rootPath,
-        routeParams: { initialFile: input.path, ...(input.anchor ? serializeFileTargetAnchor(input.anchor, source) : {}), ...extra },
+        // The file keeps this checkout when the page selects another; admission drops the Project's own folder.
+        routeParams: { initialFile: input.path, ...(input.target.rootPath ? { rootPath: input.target.rootPath } : {}), ...(input.anchor ? serializeFileTargetAnchor(input.anchor, source) : {}), ...extra },
     });
 }
 

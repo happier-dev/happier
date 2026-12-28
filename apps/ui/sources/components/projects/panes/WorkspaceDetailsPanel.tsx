@@ -166,7 +166,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     const workspaceScope = filesController.workspaceScope;
 
     const workspaceCacheKey = React.useMemo(() => buildWorkspaceCacheKey(workspaceScope), [workspaceScope]);
-    const resolveTabPresentation = useWorkspaceFileWriteTabPresentation(workspaceScope);
+    const resolveTabPresentation = useWorkspaceFileWriteTabPresentation(workspaceScope, null, props.workspaceRef.rootPath);
     const workspaceReviewCommentDrafts = useWorkspaceReviewCommentsDrafts(workspaceScope);
     const hasWorkspaceReviewCommentDrafts = workspaceReviewCommentDrafts.length > 0;
 

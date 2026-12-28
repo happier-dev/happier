@@ -95,6 +95,17 @@ function readCommitSha(resource: unknown): string {
     return readOptionalString(r.sha) ?? readOptionalString(r.commitHash) ?? '';
 }
 
+/** A file tab names its checkout (none = the Project's own folder), so its readers and Save never follow the page's selection. */
+function WorkspaceFileTabScope(props: Readonly<{
+    workspaceScope: WorkspaceScopeBase;
+    rootPath: string;
+    children: (scope: WorkspaceScopeBase) => React.ReactNode;
+}>) {
+    const scope = React.useMemo(() => props.workspaceScope.workspace || props.workspaceScope.rootPath === props.rootPath
+        ? props.workspaceScope : { ...props.workspaceScope, rootPath: props.rootPath }, [props.rootPath, props.workspaceScope]);
+    return <>{props.children(scope)}</>;
+}
+
 export function createWorkspaceDetailsSurfaceRenderers(
     options: WorkspaceDetailsSurfaceRendererOptions,
 ): readonly DetailsSurfaceRendererV1[] {
@@ -173,8 +184,11 @@ export function createWorkspaceDetailsSurfaceRenderers(
             render: (input) => {
                 if (!isFileResource(input.tab.resource)) return null;
                 const filePath = input.tab.resource.path;
+                const fileView = readWorkspaceFileLinkView(input.tab.resource);
                 return (
-                    <FileFindSeedHost destination={{ host: 'project', id: options.workspaceRefId, scope: options.workspaceScope, path: filePath }} active={input.active}>
+                    <WorkspaceFileTabScope workspaceScope={options.workspaceScope} rootPath={fileView.rootPath ?? options.rootPath}>
+                    {(fileScope) => (
+                    <FileFindSeedHost destination={{ host: 'project', id: options.workspaceRefId, scope: fileScope, path: filePath }} active={input.active}>
                     {({ findSeed, consumeFindSeed }) => (
                     <WorkspaceFileDetailsView
                         findSeed={findSeed}
@@ -182,11 +196,11 @@ export function createWorkspaceDetailsSurfaceRenderers(
                         onRevealInFilesTree={options.onRevealInFilesTree}
                         onOpenChanges={options.onOpenChanges}
                         scopeId={options.scopeId}
-                        scope={options.workspaceScope}
+                        scope={fileScope}
                         workspaceRefId={options.workspaceRefId}
                         targetKind="project"
                         filePath={filePath}
-                        initialView={readWorkspaceFileLinkView(input.tab.resource)}
+                        initialView={fileView}
                         initialChanges={readFileTabChanges(input.tab.resource)}
                         deepLinkAnchor={readFileTargetAnchorResource(input.tab.resource)}
                         presentation={options.presentation}
@@ -206,6 +220,8 @@ export function createWorkspaceDetailsSurfaceRenderers(
                     />
                     )}
                     </FileFindSeedHost>
+                    )}
+                    </WorkspaceFileTabScope>
                 );
             },
         },

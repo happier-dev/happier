@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import type { DetailsTabPresentation } from '@/components/appShell/panes/details/workspace/DetailsTabStrip';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { normalizeWorkspaceRootPath, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceLiveFileWrites } from '@/sync/domains/session/changes/hooks/useWorkspaceLiveFileWrites';
 import type { LiveFileWrite } from '@/sync/domains/session/changes/derivation/deriveLiveFileWrites';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -40,6 +40,8 @@ export function useLiveFileWriteAgentLabels(writes: ReadonlyMap<string, LiveFile
 export function useWorkspaceFileWriteTabPresentation(
     scope: WorkspaceScopeBase | null,
     fallback?: ((tab: DetailsTabState) => DetailsTabPresentation | null | undefined) | null,
+    /** The folder of a file tab that names none, when `scope` can be another checkout of the same Project. */
+    ordinaryRootPath: string | undefined = scope?.rootPath,
 ): (tab: DetailsTabState) => DetailsTabPresentation | null | undefined {
     const writes = useWorkspaceLiveFileWrites(scope);
     const labels = useLiveFileWriteAgentLabels(writes);
@@ -47,8 +49,10 @@ export function useWorkspaceFileWriteTabPresentation(
         const previous = fallback?.(tab);
         if (tab.kind !== 'file' || !tab.resource || typeof tab.resource !== 'object' || !('path' in tab.resource)) return previous;
         const path = tab.resource.path;
+        const rootPath = 'rootPath' in tab.resource && typeof tab.resource.rootPath === 'string' ? tab.resource.rootPath : ordinaryRootPath;
+        if (normalizeWorkspaceRootPath(rootPath) !== normalizeWorkspaceRootPath(scope?.rootPath)) return previous;
         const write = typeof path === 'string' ? writes.get(path) : null;
         if (!write) return previous;
         return { ...previous, status: { tone: 'working', label: t('files.agentWritingThisFile', { agent: labels.get(write.sessionId) }) } };
-    }, [fallback, labels, writes]);
+    }, [fallback, labels, ordinaryRootPath, scope?.rootPath, writes]);
 }
