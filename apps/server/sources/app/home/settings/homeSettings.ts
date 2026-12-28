@@ -11,6 +11,7 @@ import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/hom
 import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
 import { log } from "@/utils/logging/log";
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
+import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import {
     MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError, readProviderLinkedAccountIdsInTx, reopenGitHubOrganizationChecksInTx,
@@ -748,6 +749,15 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(nextRecord)));
+    if (changes.some(({ key }) => key === FEATURE_ENV_KEYS.workflowsEnabled)
+        && projection.featureDecisions?.some(decision => decision.featureId === "workflows" && decision.state === "enabled")) {
+        const previousEnv = composeHomeConfigEnv({
+            base: process.env, settingsValues: current.values, policyValues: {}, openedSecrets: {},
+        }, { registry, snapshot: true });
+        const previouslyEnabled = resolveFeatureDecisionsFromEnv(previousEnv)
+            .some(decision => decision.featureId === "workflows" && decision.state === "enabled");
+        if (!previouslyEnabled) afterTx(tx, emitAutomationScheduleWake);
+    }
     if (changes.some(({ key }) => key === SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key)) {
         const origin = { base: readRuntimeHomeBaseEnv() ?? process.env, policyValues: {}, openedSecrets: {} };
         const previousAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: current.values }, registry));

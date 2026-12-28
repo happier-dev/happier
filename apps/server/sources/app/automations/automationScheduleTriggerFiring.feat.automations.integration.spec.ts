@@ -9,6 +9,8 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { inTx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { retainMachinePresenceTransitionInTx } from "@/app/presence/machinePresenceTransitions";
@@ -145,6 +147,8 @@ describe("Automation schedule trigger firing (integration)", () => {
     afterEach(async () => {
         harness.resetEnv();
         await harness.resetDbTables([
+            () => db.homeAdministrationEvent.deleteMany(),
+            () => db.homeSettings.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.automationRunEvent.deleteMany(),
             () => db.automationRun.deleteMany(),
@@ -947,6 +951,38 @@ describe("Automation schedule trigger firing (integration)", () => {
             expect(dueReads).toBe(duePasses);
         } finally { await worker.stop(); timers.restore(); release(); }
         await expect(db.automationRun.count({ where: { triggerId: slowTriggerId } })).resolves.toBe(1);
+    });
+
+    it("keeps a schedule due while Workflows is off and starts it once when the Home enables Workflows", async () => {
+        const trigger = await seedOnce();
+        await db.account.update({ where: { id: accountId }, data: { homeRole: "owner", status: "active" } });
+        const setWorkflows = (enabled: boolean, expectedRevision: number) => setHomeSettings({
+            actorAccountId: accountId, write: { expectedRevision, values: { [FEATURE_ENV_KEYS.workflowsEnabled]: enabled } },
+        });
+        await expect(setWorkflows(false, 0)).resolves.toMatchObject({ status: "applied" });
+
+        let afterDueScan!: () => void;
+        const scanned = new Promise<void>(resolve => { afterDueScan = resolve; });
+        const release = observePrismaRequests(db, { after: request => {
+            const where = (request.args as { where?: { nextRunAt?: { gt?: Date } } } | undefined)?.where;
+            if (request.model === "AutomationTrigger" && request.action === "findMany" && where?.nextRunAt?.gt) afterDueScan();
+        } });
+        const worker = startAutomationScheduleWorker();
+        try {
+            await scanned;
+            await expect(readRuns()).resolves.toEqual([]);
+            await expect(db.automationTrigger.findUniqueOrThrow({ where: { id: trigger.id } }))
+                .resolves.toMatchObject({ nextRunAt: dueAt, remainingOccurrences: 1 });
+            await expect(setWorkflows(true, 1)).resolves.toMatchObject({ status: "applied" });
+            await vi.waitFor(async () => expect(await readRuns()).toMatchObject([{ state: "queued", causeScheduledFor: dueAt }]),
+                { timeout: 5_000 });
+            await expect(setWorkflows(true, 2)).resolves.toMatchObject({ status: "applied" });
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            await expect(readRuns()).resolves.toHaveLength(1);
+        } finally {
+            await worker.stop();
+            release();
+        }
     });
 
     it("takes a wake that arrives while a pass is reading", async () => {
