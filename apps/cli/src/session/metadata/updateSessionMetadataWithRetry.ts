@@ -192,7 +192,8 @@ type LayoutAwareRawSession = Readonly<{
   encryptionMode?: unknown;
   dataEncryptionKey?: unknown;
   displayProjectionV1?: unknown;
-}> & Pick<V2SessionRecord, 'runtimePlacement'>;
+}> & Pick<V2SessionRecord, 'runtimePlacement'>
+  & Pick<SessionPresentationContentInput['rawSession'], 'effectiveAccess' | 'share'>;
 
 function readDisplayProjectionField(rawSession: LayoutAwareRawSession) {
   const parsed = SessionDisplayProjectionV1Schema.safeParse(rawSession.displayProjectionV1);
@@ -458,6 +459,7 @@ function readLayout1TupleSnapshot(params: Readonly<{
     credentials: StoredCredentials;
     accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
     predecessorHistory?: RecoverySelectedResealHistory;
+    openedOwner?: OpenedTupleOwner;
   }> | null;
   rawSession: LayoutAwareRawSession;
 }> & SessionStoredContentCryptoContext): SessionMetadataEnvelopeTupleSnapshot {
@@ -491,13 +493,17 @@ function readLayout1TupleSnapshot(params: Readonly<{
     accountEncryptionMode: ownerRead.accountEncryptionCurrentness.mode,
     rawSession: params.rawSession,
     ...(predecessorHistory ? { predecessorHistory } : {}),
-  });
-  const currentOwner = ownerRead === null
+  }, predecessorHistory !== undefined);
+  const currentOwner = ownerRead?.openedOwner
+    ? ownerRead.openedOwner.current
+    : ownerRead === null
     ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, null)
     : ownerRead.admittedSessionDataKey
       ? readUnopenedOwnerMetadataEnvelope(params.rawSession.ownerMetadata, ownerRead.accountEncryptionCurrentness.mode)
       : openOwner();
-  const owner = currentOwner ?? (ownerRead?.predecessorHistory ? openOwner(ownerRead.predecessorHistory) : null);
+  const owner = ownerRead?.openedOwner
+    ? ownerRead.openedOwner.owner
+    : currentOwner ?? (ownerRead?.predecessorHistory ? openOwner(ownerRead.predecessorHistory) : null);
   if (
     !sharedMetadata.success
     || !owner
@@ -564,14 +570,10 @@ export async function readSessionMetadataEnvelopeTupleSnapshot(params: Readonly<
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   rawSession: LayoutAwareRawSession;
 }>): Promise<SessionMetadataEnvelopeTupleSnapshot> {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const cryptoContext = await resolveStoredSessionCryptoContext({
-    credentials: params.credentials,
-    rawSession: params.rawSession,
-    mode,
-  });
+  const source = await admitSessionMetadataTupleSource(params);
+  const cryptoContext = await resolveStoredSessionCryptoContext({ ...params, mode: source.mode });
   return readLayout1TupleSnapshot({
-    ownerRead: { credentials: params.credentials, accountEncryptionCurrentness: params.accountEncryptionCurrentness },
+    ownerRead: source,
     rawSession: params.rawSession,
     ...cryptoContext,
   });
@@ -648,20 +650,61 @@ export function readSessionMetadataSharedEditorTupleSnapshot(
   };
 }
 
+type OpenedTupleOwner = Readonly<{
+  current: ReturnType<typeof tryOpenSessionOwnerMetadata>;
+  owner: ReturnType<typeof tryOpenSessionOwnerMetadata>;
+}>;
+
 type SessionMetadataTupleRead = Readonly<{
   admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
   predecessorHistory?: RecoverySelectedResealHistory;
+  openedOwner?: OpenedTupleOwner;
   rawSession: LayoutAwareRawSession;
 }>;
+
+/** Admit the exact row before a tuple write, reusing an owner opening as mode evidence and tuple content. */
+async function admitSessionMetadataTupleSource(
+  params: SessionMetadataTupleRead,
+  history?: ResourceDataKeyHistory,
+  admittedE2ee = false,
+) {
+  const { credentials, rawSession, accountEncryptionCurrentness } = params;
+  const accountEncryptionMode = accountEncryptionCurrentness.mode;
+  const ownerInput = { credentials, rawSession, accountEncryptionMode };
+  const expectedOwnerMode = resolveSessionOwnerMetadataModeV1({ accountMode: accountEncryptionMode,
+    sessionMode: rawSession.encryptionMode === 'plain' ? 'plain' : undefined,
+    runtimePlacement: rawSession.runtimePlacement });
+  const canReuseForAdmission = rawSession.encryptionMode === 'plain'
+    && expectedOwnerMode === 'e2ee' && readSessionAccessProjectionRoleV1(rawSession) === 'owner';
+  const current = canReuseForAdmission || (history && expectedOwnerMode === 'e2ee' && !params.admittedSessionDataKey)
+    ? tryOpenSessionOwnerMetadata(ownerInput) : undefined;
+  const predecessorHistory = params.predecessorHistory ?? (history && hasRetiredSessionOwnerMetadata(ownerInput, current)
+    ? await history.read() ?? undefined : undefined);
+  const openedOwner = current === undefined ? undefined : {
+    current,
+    owner: current ?? (predecessorHistory ? tryOpenSessionOwnerMetadata({ ...ownerInput, predecessorHistory }, true) : null),
+  };
+  const sealed = openedOwner?.owner;
+  const mode = resolveSessionStoredContentEncryptionMode(rawSession, admittedE2ee, {
+    credentials,
+    predecessorHistory,
+    openedSealedOwnerMetadata: canReuseForAdmission ? sealed?.ownerMetadata ?? null : undefined,
+  });
+  return { ...params, mode, predecessorHistory, openedOwner: params.admittedSessionDataKey ? undefined : openedOwner };
+}
+
+export async function openSessionMetadataTupleWriterSnapshot(params: SessionMetadataTupleRead) {
+  const source = await admitSessionMetadataTupleSource(params);
+  const cryptoContext = await resolveStoredSessionCryptoContext(source);
+  return { snapshot: readOpenedSessionMetadataTupleWriterSnapshot(source, cryptoContext), cryptoContext };
+}
 
 export async function readSessionMetadataTupleWriterSnapshot(
   params: SessionMetadataTupleRead,
 ): Promise<SessionMetadataTupleWriterSnapshot> {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const cryptoContext = await resolveStoredSessionCryptoContext({ ...params, mode });
-  return readOpenedSessionMetadataTupleWriterSnapshot(params, cryptoContext);
+  return (await openSessionMetadataTupleWriterSnapshot(params)).snapshot;
 }
 
 function readOpenedSessionMetadataTupleWriterSnapshot(
@@ -684,6 +727,7 @@ function readOpenedSessionMetadataTupleWriterSnapshot(
         credentials: params.credentials,
         accountEncryptionCurrentness: params.accountEncryptionCurrentness,
         predecessorHistory: params.predecessorHistory,
+        openedOwner: params.openedOwner,
       },
       rawSession: params.rawSession,
       ...cryptoContext,
@@ -733,16 +777,15 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
 }>): Promise<void> {
   if (readSessionAccessProjectionRoleV1(params.rawSession) !== 'owner') return;
   if (isOldLayoutKeptForWaitingMessage(params.rawSession)) return;
-  // A Session encrypted before its Account turned encryption off stays as it is; the Home refuses anything else.
-  if (params.accountEncryptionCurrentness.mode === 'plain'
-    && resolveSessionStoredContentEncryptionMode(params.rawSession) === 'e2ee') return;
   try {
     params.signal?.throwIfAborted();
+    const source = await admitSessionMetadataTupleSource(params);
+    // A Session encrypted before its Account turned encryption off keeps its stored tuple.
+    if (params.accountEncryptionCurrentness.mode === 'plain' && source.mode === 'e2ee') return;
     await admitLayoutOneDisplayOwner(params);
-    const cryptoContext = await resolveStoredSessionCryptoContext({ ...params,
-      mode: resolveSessionStoredContentEncryptionMode(params.rawSession) });
+    const cryptoContext = await resolveStoredSessionCryptoContext(source);
     const initialSnapshot = attachDisplayProjectionAvailability({ ...params, cryptoContext,
-      snapshot: readOpenedSessionMetadataTupleWriterSnapshot(params, cryptoContext) });
+      snapshot: readOpenedSessionMetadataTupleWriterSnapshot(source, cryptoContext) });
     await updateSessionMetadataEnvelopeTupleWithRetry({
       token: params.credentials.token, sessionId: params.sessionId,
       authority: { kind: 'owner', credentials: params.credentials,
@@ -801,13 +844,7 @@ export async function prepareSessionMetadataTuplePatchForTransaction(
     ) => Record<string, unknown> | Promise<Record<string, unknown>>;
   }>,
 ): Promise<SessionMetadataOwnerPatchV1> {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const cryptoContext = await resolveStoredSessionCryptoContext({ ...params, mode });
-  const current = readOpenedSessionMetadataTupleWriterSnapshot({
-    credentials: params.credentials,
-    accountEncryptionCurrentness: params.accountEncryptionCurrentness,
-    rawSession: params.rawSession,
-  }, cryptoContext);
+  const { snapshot: current, cryptoContext } = await openSessionMetadataTupleWriterSnapshot(params);
   if (current.mode === 'legacy_owner') {
     throw createMetadataUpdateError(
       'External Session metadata is not eligible for tuple conversion',
@@ -1113,7 +1150,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           if (!runtimeRaw) {
             throw createMetadataUpdateError('Session not found', 'session_not_found');
           }
-          if (resolveSessionStoredContentEncryptionMode(runtimeRaw, params.mode === 'e2ee') !== params.mode) {
+          if (resolveSessionStoredContentEncryptionMode(runtimeRaw, params.mode === 'e2ee', null) !== params.mode) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',
               'metadata_privacy_upgrade_required',
@@ -1139,7 +1176,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             );
           }
           if (
-            resolveSessionStoredContentEncryptionMode(sharedRaw, params.mode === 'e2ee') !== params.mode
+            resolveSessionStoredContentEncryptionMode(sharedRaw, params.mode === 'e2ee', null) !== params.mode
           ) {
             throw createMetadataUpdateError(
               'Session encryption context changed during tuple mutation',
@@ -1189,14 +1226,15 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
         }
         accountEncryptionCurrentness = refreshedAccountCurrentness;
         acceptedTeamCredentialBinding = authoritativeRaw.acceptedTeamCredentialBinding;
-        const authoritativeMode =
-          resolveSessionStoredContentEncryptionMode(authoritativeRaw, params.mode === 'e2ee');
-        const authoritativeContext = await resolveStoredSessionCryptoContext({
+        const authoritativeSource = await admitSessionMetadataTupleSource({
           admittedSessionDataKey: params.admittedSessionDataKey,
           credentials: owner.credentials,
+          accountEncryptionCurrentness: refreshedAccountCurrentness,
           rawSession: authoritativeRaw,
-          mode: authoritativeMode,
-        });
+          predecessorHistory: params.predecessorHistory,
+        }, undefined, params.mode === 'e2ee');
+        const authoritativeMode = authoritativeSource.mode;
+        const authoritativeContext = await resolveStoredSessionCryptoContext(authoritativeSource);
         const contextChanged = authoritativeMode !== params.mode
           || (
             authoritativeMode === 'e2ee'
@@ -1221,13 +1259,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           await admitLayoutOneDisplayOwner({ credentials: owner.credentials,
             accountEncryptionCurrentness: refreshedAccountCurrentness, rawSession: authoritativeRaw, signal: params.currentness?.signal });
         }
-        const authoritativeSnapshot = readOpenedSessionMetadataTupleWriterSnapshot({
-            admittedSessionDataKey: params.admittedSessionDataKey,
-            credentials: owner.credentials,
-            accountEncryptionCurrentness: refreshedAccountCurrentness,
-            rawSession: authoritativeRaw,
-            predecessorHistory: params.predecessorHistory,
-          }, authoritativeContext);
+        const authoritativeSnapshot = readOpenedSessionMetadataTupleWriterSnapshot(authoritativeSource, authoritativeContext);
         params.onOwnerSnapshotContextChanged?.({ accountEncryptionCurrentness: refreshedAccountCurrentness,
           acceptedTeamCredentialBinding: authoritativeRaw.acceptedTeamCredentialBinding, rawSession: authoritativeRaw });
         return params.mutation.kind === 'ensureDisplayProjection'
@@ -1342,23 +1374,14 @@ export async function updateSessionMetadataWithRetry(params: Readonly<{
         : {}),
     });
   assertSessionMetadataMutationCurrentness(params.currentness);
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const cryptoContext = await resolveStoredSessionCryptoContext({
-    credentials: params.credentials,
-    rawSession: params.rawSession,
-    mode,
-  });
-  const predecessorHistory = params.history && hasRetiredSessionOwnerMetadata({
-    credentials: params.credentials,
-    rawSession: params.rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
-  }) ? await params.history.read() ?? undefined : undefined;
-  let initialSnapshot = readOpenedSessionMetadataTupleWriterSnapshot({
+  const source = await admitSessionMetadataTupleSource({
     credentials: params.credentials,
     accountEncryptionCurrentness,
     rawSession: params.rawSession,
-    predecessorHistory,
-  }, cryptoContext);
+  }, params.history);
+  const { predecessorHistory } = source;
+  const cryptoContext = await resolveStoredSessionCryptoContext(source);
+  let initialSnapshot = readOpenedSessionMetadataTupleWriterSnapshot(source, cryptoContext);
   if (params.teamCredentialBindings && initialSnapshot.mode === 'legacy_owner') {
     throw createMetadataUpdateError(
       'Team credential binding requires Session metadata layout v1',

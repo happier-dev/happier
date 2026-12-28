@@ -46,7 +46,7 @@ export async function hydrateReplayDialogFromTranscript(params: Readonly<{
     ...(typeof beforeSeq === 'number' ? { beforeSeq } : {}),
   });
 
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession);
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession, false, null);
   if (encryptionMode === 'plain') {
     const slice = decryptTranscriptReplaySlice({
       rows,

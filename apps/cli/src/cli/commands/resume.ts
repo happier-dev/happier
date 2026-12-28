@@ -18,7 +18,7 @@ import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixS
 import {
   readSessionRowsPredecessorHistory,
   resolveSessionStoredContentEncryptionMode,
-  tryDecryptSessionOwnerMetadataView,
+  readSessionMetadataViews,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
@@ -265,12 +265,13 @@ export async function handleResumeCommand(
 
     // The owner view is opened once; a Session written before a recovery-key replacement reads the history for it.
     const read = { credentials, rawSession, accountEncryptionMode };
-    let sessionMetadata = tryDecryptSessionOwnerMetadataView(read);
-    const predecessorHistory = sessionMetadata ? undefined
+    let views = readSessionMetadataViews(read);
+    const predecessorHistory = views.ownerMetadata ? undefined
       : await readSessionRowsPredecessorHistory({ ...read, rows: [rawSession], history });
-    if (predecessorHistory) sessionMetadata = tryDecryptSessionOwnerMetadataView({ ...read, predecessorHistory });
+    if (predecessorHistory) views = readSessionMetadataViews({ ...read, predecessorHistory });
+    const { ownerMetadata: sessionMetadata, openedSealedOwnerMetadata } = views;
     const rowParams = { ...read, accountSettings, contributionRegistry, ...(predecessorHistory ? { predecessorHistory } : {}) };
-    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession) === 'plain'
+    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession, false, { openedSealedOwnerMetadata }) === 'plain'
       ? Promise.resolve({ rawSession, ctx: null })
       : openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
     const prepareHandoff = async () => {

@@ -48,7 +48,7 @@ export function createCliBoundSessionMetadataReader(params: SessionMetadataReade
       const rawSession = await fetchSessionById({ reason: 'requester-binding', token: params.token, sessionId, ...(signal ? { signal } : {}) });
       // A Session bearer cannot open Account-private owner metadata.
       if (!rawSession || rawSession.id !== sessionId) return null;
-      const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+      const mode = resolveSessionStoredContentEncryptionMode(rawSession, false, null);
       if (mode === 'e2ee' && params.mode !== 'e2ee') return null;
       currentSessionMetadata = mode === 'plain'
         ? readSessionLegacyMetadata({ mode, ctx: null, rawSession })

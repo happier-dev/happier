@@ -4,6 +4,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schem
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { ExternalSessionStorageStateV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -21,6 +22,7 @@ import {
   resolveSessionStoredContentEncryptionMode,
   type SessionEncryptionContext,
   tryDecryptSessionOwnerMetadata,
+  tryOpenSealedSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionMetadataLayoutVersion, tryReadSessionMetadataRecordForLayout } from '@/session/metadata/sessionMetadataLayout';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
@@ -230,6 +232,10 @@ function resolveExistingSessionBackendTarget(metadataRecord: Record<string, unkn
 
 export async function buildExistingSessionAttachContext(params: Readonly<{
   rawSession: Readonly<{
+    id?: unknown;
+    effectiveAccess?: unknown;
+    share?: unknown;
+    runtimePlacement?: V2SessionRecord['runtimePlacement'];
     metadata?: unknown;
     metadataVersion?: unknown;
     agentState?: unknown;
@@ -261,8 +267,15 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   | Readonly<{ accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode']; sessionCrypto?: never }>
   | Readonly<{ sessionCrypto: SessionEncryptionContext; accountEncryptionMode?: never }>
 )): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
+  const openedSealedOwnerMetadata = params.rawSession.encryptionMode === 'plain'
+    && params.credentials && !params.openedBirth && !params.openedOwnerMetadata
+    ? tryOpenSealedSessionOwnerMetadata({ credentials: params.credentials, rawSession: params.rawSession })
+    : null;
   const mode = resolveSessionStoredContentEncryptionMode(
     params.rawSession, params.admittedE2ee || Boolean(params.sessionCrypto ?? params.openedBirth?.crypto),
+    { openedSealedOwnerMetadata: params.rawSession.ownerMetadata && typeof params.rawSession.ownerMetadata === 'object'
+        && 't' in params.rawSession.ownerMetadata && params.rawSession.ownerMetadata.t === 'encrypted'
+      ? params.openedOwnerMetadata ?? openedSealedOwnerMetadata : null },
   );
   if (!isSessionEncryptionModeAllowedByEffectiveClientRequirement(mode)) {
     return { ok: false, reason: 'clientE2eeRequired' };
@@ -295,7 +308,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
       ...(predecessorHistory ? { predecessorHistory } : {}),
     });
   let ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    ? (params.openedBirth ? params.openedBirth.ownerMetadata : params.openedOwnerMetadata ?? readOwnerMetadata())
+    ? (params.openedBirth ? params.openedBirth.ownerMetadata : params.openedOwnerMetadata ?? openedSealedOwnerMetadata ?? readOwnerMetadata())
     : null;
   // Current custody first: the history is read only for owner metadata it could not open.
   if (!ownerMetadata && !params.openedBirth && params.history && ownerMetadataEnvelope && metadataRecord) {

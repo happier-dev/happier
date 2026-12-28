@@ -23,6 +23,9 @@ import {
     openReactionWithContentContext,
     sealReactionWithContentContext,
 } from '@/sync/encryption/messageReactionContent';
+import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
+import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -350,11 +353,20 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
                 getAppliedActiveServerSnapshot().serverId);
             let encryptionMode = input.encryptionMode ?? (loaded?.encryptionMode === 'plain' || loaded?.encryptionMode === 'e2ee'
                 ? loaded.encryptionMode : undefined);
+            if (encryptionMode === 'plain') {
+                const owner = loaded?.[SESSION_OWNER_METADATA_PROJECTION];
+                admitExactSessionMode({ reported: encryptionMode, sessionId, serverId: authority.scope.serverId,
+                    dataEncryptionKey: null, admittedE2ee: loaded?.encryptionMode === 'e2ee',
+                    openedOwnerRecord: owner?.ownerMetadataEnvelope.t === 'encrypted'
+                        ? { sessionId, metadata: owner.ownerMetadata } : null,
+                });
+            }
             let encryption = encryptionMode === 'e2ee'
                 ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null
                 : null;
             if (encryptionMode === undefined || (encryptionMode === 'e2ee' && !encryption)) {
                 const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+                    ...(encryptionMode === 'e2ee' || loaded?.encryptionMode === 'e2ee' ? { admittedE2ee: true } : {}),
                     ...(signal ? { signal } : {}) });
                 encryptionMode = session.encryptionMode;
                 encryption = encryptionMode === 'e2ee'
@@ -379,6 +391,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
     } catch (error) {
         // Capture and the Session read fail before any write; only their typed Session cause passes through.
         return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
-            : error instanceof SessionSnapshotReadError ? error.errorCode : 'session_content_unavailable' };
+            : error instanceof SessionSnapshotReadError ? error.errorCode
+                : isAccountModeDowngradeUnverifiedError(error) ? error.code : 'session_content_unavailable' };
     }
 }

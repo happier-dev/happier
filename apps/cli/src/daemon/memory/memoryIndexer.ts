@@ -236,7 +236,7 @@ export async function createMemoryIndexer(params: Readonly<{
     const agentTarget = metadata ? resolveAgentExecutionTargetFromSessionMetadata(metadata) : null;
     const agentTargetKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
 
-    const mode = resolveSessionStoredContentEncryptionMode(raw);
+    const mode = resolveSessionStoredContentEncryptionMode(raw, false, null);
     if (mode === 'plain') {
       const resolved = { mode, ctx: null, agentTargetKey, rollbackRanges } as const;
       sessionCryptoContextCache.set(sessionId, resolved);

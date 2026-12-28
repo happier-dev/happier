@@ -36,6 +36,7 @@ import {
     readSessionOwnerMetadataViewFromOpenedContent,
     resolveSessionTransportContextFromMaterial,
     resolveSessionStoredContentEncryptionMode,
+    tryOpenSealedSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { refreshOwnSessionOwnerMetadata } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
@@ -422,12 +423,18 @@ async function resolveSessionTransport(
             if (!lendHistory) history?.dispose();
         }
     }
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun));
+    // Recovery history is still lazy here. Reuse an owner opening if this read also needs the owner view.
+    const openedSealedOwnerMetadata = rawSession.encryptionMode === 'plain' && readHistoryView
+        ? tryOpenSealedSessionOwnerMetadata({ rawSession, credentials: params.credentials }) : undefined;
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, Boolean(params.credentials.heldWorkflowRun), {
+        credentials: params.credentials, openedSealedOwnerMetadata,
+    });
     if (mode === 'plain') {
         let ownerMetadata: Record<string, unknown> | null = null;
         try {
             if (readHistoryView) ({ ownerMetadata } = await openSessionForRead({
-                rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, ...(history ? { history } : {}),
+                rawSession, credentials: params.credentials, accountEncryptionMode: accountMode, openedSealedOwnerMetadata,
+                ...(history ? { history } : {}),
             }));
         } finally {
             if (!lendHistory) history?.dispose();

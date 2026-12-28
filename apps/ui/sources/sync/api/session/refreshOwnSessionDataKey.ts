@@ -1,18 +1,16 @@
 import tweetnacl from 'tweetnacl';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { openAdmittedSessionOwnerMetadataEnvelopeV1, sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { isOpenedSessionMetadataV1, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { isOpenedSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { refreshOwnResourceKeyCopyV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
-import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { openOwnSessionOwnerMetadata, type ServedOwnerMetadataInput } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { readOpenedSessionKeyAuthorship, readTransferableSessionKey, type ServedSessionKeyRow, type TransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -20,6 +18,8 @@ import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration
 import { readServedSessionKeyRow } from './servedSessionKeyRow';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
 import { createEnvelopeTransport, runWithSessionEnvelopeAuthority } from './sessionDataKeyEnvelopeTransport';
+
+export { openOwnSessionOwnerMetadata } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 
 type OwnSessionKeyParams = Readonly<{
     authority: ServerAccountRequestAuthority;
@@ -102,44 +102,6 @@ export async function ensureOwnSessionDataKeyCurrent(params: Readonly<{
     return await runWithSessionEnvelopeAuthority(params, async ({ authority, guard }) =>
         await resolveOwnCurrentSessionCopy({ authority, sessionId: params.sessionId, expectedDataKey: params.expectedDataKey,
             check: guard.check, signal: guard.signal }) !== null);
-}
-
-type OwnerMetadataEncryption = Pick<NonNullable<ServerAccountRequestAuthority['context']['encryption']>, 'copyCurrentAccountContentRoot'>
-    & Partial<Pick<NonNullable<ServerAccountRequestAuthority['context']['encryption']>, 'createAccountContentHistoryReader'>>;
-
-type ServedOwnerMetadataInput = Readonly<{
-    envelope: unknown;
-    credentials: AuthCredentials | null | undefined;
-    encryption: OwnerMetadataEncryption | null;
-    signal?: AbortSignal;
-}>;
-
-/** Opens the owner record with the Account's current and predecessor material before a transfer. */
-export async function openOwnSessionOwnerMetadata({ envelope, credentials, encryption, signal }: ServedOwnerMetadataInput) {
-    const parsed = StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(envelope);
-    if (!parsed.success || parsed.data.t !== 'encrypted' || !credentials) return null;
-    const contentRoot = await encryption?.copyCurrentAccountContentRoot();
-    try {
-        signal?.throwIfAborted();
-        const material = !parsed.data.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-            ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
-            : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
-        const input = { accountMode: 'e2ee' as const, envelope: parsed.data, material };
-        const opened = openAdmittedSessionOwnerMetadataEnvelopeV1(input);
-        if (opened.ok) return opened.ownerMetadata;
-        const history = await encryption?.createAccountContentHistoryReader?.(signal)?.();
-        try {
-            signal?.throwIfAborted();
-            if (!history || !contentRoot) return null;
-            const retained = openAdmittedSessionOwnerMetadataEnvelopeV1({ ...input,
-                material: { type: 'contentRoot', contentRoot }, predecessorHistory: history, currentAlreadyTried: true });
-            return retained.ok ? retained.ownerMetadata : null;
-        } finally {
-            clearRecoverySelectedResealHistory(history);
-        }
-    } finally {
-        contentRoot?.fill(0);
-    }
 }
 
 type ServedSessionKeyProvenance = Readonly<{ authoredBy?: 'account'; metadataLayoutVersion?: unknown }>;

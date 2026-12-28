@@ -301,12 +301,17 @@ describe('sendSessionMessageWithServerScope', () => {
       metadata: { machineId: 'remote-machine', path: '/remote', host: 'remote', flavor: 'claude' } }) });
   }
 
-  it('sends to the explicitly selected active Home when only another Home has a cached Session with that id', async () => {
+  it.each([false, true])('uses the exact Home list for Send (encrypted row present: %s)', async (encryptedRowPresent) => {
     const selected = await upsertServerProfile({ serverUrl: 'https://chosen-send.example.test', name: 'Chosen' });
     const other = await upsertServerProfile({ serverUrl: 'https://other-send.example.test', name: 'Other' });
     await setActiveServerId(selected.id, { scope: 'device' });
     storage.getState().applySessions([createSession({ id: 's1', serverId: other.id, encryptionMode: 'plain' })]);
     expect(storage.getState().sessions.s1?.serverId).toBe(other.id);
+    if (encryptedRowPresent) {
+      const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+      const encryptedRow = buildSessionListRenderableFromSession(createSession({ id: 's1', serverId: selected.id, encryptionMode: 'e2ee' }));
+      storage.getState().applyServerScopedSessionListRows(selected.id, [encryptedRow], { source: 'rowOnly', mode: 'replace' });
+    }
     const token = createAccountTokenForTests('chosen-send-account', { currentAccount: true });
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
     primeHomeFeatures({
@@ -338,9 +343,14 @@ describe('sendSessionMessageWithServerScope', () => {
       sessionId: 's1', serverId: selected.id, message: 'Hello chosen Home', messageLocalId: 'chosen-1',
     });
 
-    expect(result, JSON.stringify(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)))
-      .toMatchObject({ ok: true, ack: { localId: 'chosen-1', accepted: true } });
-    expect(writes.map((url) => new URL(url).origin)).toEqual([selected.serverUrl]);
+    if (encryptedRowPresent) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+      expect(writes).toEqual([]);
+    } else {
+      expect(result, JSON.stringify(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)))
+        .toMatchObject({ ok: true, ack: { localId: 'chosen-1', accepted: true } });
+      expect(writes.map((url) => new URL(url).origin)).toEqual([selected.serverUrl]);
+    }
   });
 
   it('writes active ordinary input with an explicit enqueue action', async () => {

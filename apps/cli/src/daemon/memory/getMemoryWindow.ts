@@ -206,7 +206,7 @@ export async function getMemoryWindow(params: SessionMemoryWindowRequest | Exter
     };
   }
 
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession);
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession, false, null);
   const ctx = encryptionMode === 'e2ee' ? await openSessionReadEncryptionContext(params.credentials, rawSession) : null;
   params.signal?.throwIfAborted();
   if (encryptionMode === 'e2ee' && !ctx) {

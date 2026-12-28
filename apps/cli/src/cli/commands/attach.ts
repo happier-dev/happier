@@ -312,7 +312,7 @@ async function resolveAttachContext(
       const predecessorHistory = await readSessionRowsPredecessorHistory({ ...read, rows: [session], history: lease });
       if (predecessorHistory) metadata = tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory });
     }
-    if (!metadata || resolveSessionStoredContentEncryptionMode(session) === 'plain') return { metadata, rawSession: session };
+    if (!metadata || resolveSessionStoredContentEncryptionMode(session, false, null) === 'plain') return { metadata, rawSession: session };
     const { openEncryptedSessionForWrite } = await import('@/session/services/resolveSessionTransportContext');
     const prepared = await openEncryptedSessionForWrite({
       credentials, rawSession: session, accountEncryptionCurrentness, history: lease,
@@ -551,7 +551,7 @@ export async function handleAttachCommand(
     }
 
     const getRestorationEncryption = () => {
-      if (resolveSessionStoredContentEncryptionMode(context.rawSession) === 'plain') return { mode: 'plain' as const, ctx: null };
+      if (resolveSessionStoredContentEncryptionMode(context.rawSession, false, null) === 'plain') return { mode: 'plain' as const, ctx: null };
       const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
       if (!ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
       return { mode: 'e2ee' as const, ctx };

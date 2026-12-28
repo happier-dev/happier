@@ -8,7 +8,9 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
-import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, admitReportedSessionMode } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
+import { openOwnSessionOwnerMetadata, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import type { V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { V2SessionByIdResponseSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionReadObservation } from './snapshotMembership';
@@ -109,7 +111,7 @@ export type SessionByIdEncryption = {
   ) => Promise<EncryptionGenerationScope | null | void>;
   getSessionEncryption: (sessionId: string) => SessionEncryption | null;
   removeSessionEncryption?: (sessionId: string) => EncryptionGenerationScope | null | void;
-} & Partial<EncryptionGenerationScopeAuthority>;
+} & Partial<EncryptionGenerationScopeAuthority> & OwnerMetadataEncryption;
 
 export type SessionByIdContentDemand = 'session' | 'encryption-context' | 'list-projection' | 'list-display';
 
@@ -474,6 +476,7 @@ type SessionByIdReadParams = Readonly<{
   /** Provenance reuse only; a tuple writer's raw CAS baseline stays independent. */
   ownerMetadataProjectionBaseline?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
   getCurrentSessionListRenderable?: (sessionId: string) => SessionListRenderableSession | null | undefined;
+  admittedE2ee?: true;
   log: { log: (message: string) => void };
   timeoutMs?: number;
   includeTurnsProjection?: boolean | 'required';
@@ -665,14 +668,26 @@ async function fetchAndApplySessionByIdWithHistory(
   params.onSessionObservation?.({ session: row, observationCursor: observation.data });
   if (!isCurrent()) return staleResult();
 
+  const openedOwnerMetadata = row.encryptionMode === 'plain' && access?.role === 'owner'
+    && readSessionMetadataLayoutVersion(row.metadataLayoutVersion) === 1 && row.ownerMetadata?.t === 'encrypted'
+    ? await openOwnSessionOwnerMetadata({ envelope: row.ownerMetadata, credentials: params.credentials,
+      encryption: params.encryption, signal: params.signal })
+    : null;
+  if (!isCurrent()) return staleResult();
+
   let encryptionMode: 'e2ee' | 'plain';
   try {
-    encryptionMode = admitReportedSessionMode({ reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+    encryptionMode = admitExactSessionMode({ sessionId, serverId: params.serverId,
+      reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
       dataEncryptionKey: params.sessionKey ?? row.dataEncryptionKey,
-      // Only a reported `plain` can be refused; an E2EE row needs no reader lookup.
-      admittedE2ee: row.encryptionMode === 'plain' && (params.getExistingSession?.(sessionId)?.encryptionMode === 'e2ee'
-        || params.encryption.getSessionEncryption(sessionId) !== null) });
-  } catch {
+      admittedE2ee: row.encryptionMode === 'plain' && (params.admittedE2ee === true
+        || params.getCurrentSessionListRenderable?.(sessionId)?.encryptionMode === 'e2ee'
+        || params.getExistingSession?.(sessionId)?.encryptionMode === 'e2ee'
+        || params.encryption.getSessionEncryption(sessionId) != null),
+      openedOwnerRecord: openedOwnerMetadata ? { sessionId, metadata: openedOwnerMetadata } : null,
+    });
+  } catch (error) {
+    if (!isAccountModeDowngradeUnverifiedError(error)) throw error;
     return { ok: false, session: null, errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };
   }
   if (!isSessionEncryptionModeAllowedByClientRequirement(

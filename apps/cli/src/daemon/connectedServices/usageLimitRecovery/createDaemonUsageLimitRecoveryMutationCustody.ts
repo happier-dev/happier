@@ -134,7 +134,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       },
       deliverWorkState: async (mutation) => {
         const rawSession = custody.rawSession;
-        const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+        const mode = resolveSessionStoredContentEncryptionMode(rawSession, false, null);
         const transport = mode === 'e2ee'
           ? await (params.resolveSessionTransportContext ?? resolveSessionTransportContext)({
             reason: 'session-control', credentials: params.credentials, idOrPrefix: sessionId, exact: true, session: rawSession,

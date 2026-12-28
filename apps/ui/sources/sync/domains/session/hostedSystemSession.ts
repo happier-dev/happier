@@ -321,6 +321,7 @@ async function requestSessionCreateOrLoad(
         reported: session.encryptionMode ?? 'e2ee',
         dataEncryptionKey: session.dataEncryptionKey,
         admittedE2ee: body.encryptionMode === 'e2ee' && !rejoiningHostedHistory,
+        openedOwnerRecord: null,
     });
     if (created && returnedMode !== body.encryptionMode) {
         throw new HappyError('Session stored content encryption mode mismatch', false, {

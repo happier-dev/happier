@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
+  nameSessionInOwnerMetadataV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealSessionOwnerMetadataEnvelopeV1,
   type SessionOwnerMetadataV1,
@@ -85,6 +86,29 @@ describe('resolveExistingSessionAttachContext', () => {
       sessionId: 'sess_plain_blocked',
       credentials: null,
     })).resolves.toEqual({ ok: false, reason: 'clientE2eeRequired' });
+  });
+
+  it('refuses a plain detail that conflicts with the sealed Session owner record', async () => {
+    const sessionId = 'sess_owner_binding';
+    const machineKey = new Uint8Array(32).fill(11);
+    const credentials: Credentials = { token: 't', encryption: {
+      type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+    } };
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'dataKey', machineKey },
+      ownerMetadata: { v: 1, workspace: { path: '/tmp/owner' },
+        ...nameSessionInOwnerMetadataV1(sessionId, new Uint8Array(32).fill(4)) },
+      randomBytes: deterministicRandomBytesFactory(),
+    });
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, dataEncryptionKey: null, share: null,
+      metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }), ownerMetadata,
+    }));
+
+    await expect(resolveExistingSessionAttachContext({ token: 't', sessionId, credentials }))
+      .resolves.toMatchObject({ ok: false, modeRefusal: { code: 'account_mode_downgrade_unverified' } });
+    expect(vi.mocked(fetchSessionByIdCompat)).toHaveBeenCalledTimes(1);
   });
 
   it('returns a missing-session-id failure (and does not fetch) when sessionId is blank', async () => {

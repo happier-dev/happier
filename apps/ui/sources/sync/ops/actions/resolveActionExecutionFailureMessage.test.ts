@@ -279,7 +279,7 @@ describe('Action failure presentation', () => {
     it('uses the locked Session copy for a Session mode refusal', () => {
         let refusal: unknown;
         try {
-            admitReportedSessionMode({ reported: 'plain', dataEncryptionKey: null, admittedE2ee: true });
+            admitReportedSessionMode({ reported: 'plain', dataEncryptionKey: null, admittedE2ee: true, openedOwnerRecord: null });
         } catch (error) {
             refusal = error;
         }

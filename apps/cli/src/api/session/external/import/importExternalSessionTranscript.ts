@@ -85,7 +85,7 @@ function readCurrentImportCryptoContext(params: Readonly<{
   rawSession: RawSessionRecord;
   credentials: StoredCredentials;
 }>): SessionStoredContentCryptoContext | null {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
+  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession, false, { credentials: params.credentials });
   if (mode !== 'e2ee') return { mode: 'plain', ctx: null };
   const ctx = resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession);
   return ctx ? { mode, ctx } : null;

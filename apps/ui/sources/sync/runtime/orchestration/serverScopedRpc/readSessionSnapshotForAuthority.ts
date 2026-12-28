@@ -70,6 +70,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
     /** Mode/key consumers need the Session, not its turn inventory. */
     includeTurns?: boolean;
     includeServedKeyRow?: boolean;
+    admittedE2ee?: true;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
@@ -102,6 +103,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             signal: params.signal,
             accountCurrentnessSource: params.accountCurrentnessSource,
             getExistingSession: params.getExistingSession,
+            admittedE2ee: params.admittedE2ee,
             onSessionObservation: params.includeServedKeyRow ? ({ session }) => {
                 const { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata, effectiveAccess, share } = session;
                 servedKeyRow = { dataEncryptionKey, metadata, metadataLayoutVersion, ownerMetadata, effectiveAccess, share };

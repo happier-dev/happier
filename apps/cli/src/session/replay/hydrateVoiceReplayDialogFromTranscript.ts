@@ -105,7 +105,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   });
   if (!rows) return null;
 
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(session, false, null);
   const ctx = encryptionMode === 'e2ee' ? await openSessionReadEncryptionContext(params.credentials, session) : null;
   if (encryptionMode === 'e2ee' && !ctx) return null;
   const sourceAgentTargetKey = readReplaySourceAgentTargetKey(tryDecryptSessionMetadata({

@@ -1,4 +1,5 @@
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
+import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionUsageWorkEvidence, readCurrentUsageSessionFactRecordV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS, type UsageSessionFactKindV1 } from '@happier-dev/protocol/usage/usageSessionFactKinds';
@@ -45,7 +46,13 @@ export async function openUsageCompactInput(input: Readonly<{
         && sameStrictJsonValue(previous.session.access, access) ? previous : undefined;
     const priorFact = prior && input.priorWork && readCurrentUsageSessionFactRecordV1(identity, prior.session.usageWorkFactsV1);
     if (input.priorWork && !priorFact) return null;
-    const contentContext = identity.encryptionMode === 'plain' ? { mode: 'plain' as const }
+    const mode = admitExactSessionMode({ reported: identity.encryptionMode,
+        serverId: input.context.accountLifetime.scope.serverId, sessionId: identity.id,
+        dataEncryptionKey: identity.dataEncryptionKey,
+        admittedE2ee: previous?.session.id === identity.id && previous.session.encryptionMode === 'e2ee',
+        openedOwnerRecord: null,
+    });
+    const contentContext = mode === 'plain' ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, encryption: await resolveScopedSessionEncryption({ context: input.opening,
             sessionId: identity.id, admittedSession: { ...identity, isCurrent: input.isCurrent },
             ...(input.readAccountCurrentness ? { readAccountCurrentness: input.readAccountCurrentness } : {}) }) };
@@ -102,7 +109,11 @@ async function writeUsageCompactInput(input: UsageCompactInputWrite,
     write: Parameters<typeof persistUsageHistoryFacts>[0]['write'], kinds?: readonly UsageSessionFactKindV1[]): Promise<boolean> {
     if (!input.value.completeMessageCoverage) return false;
     const { session } = input.value;
-    const openContentContext = async () => session.encryptionMode === 'plain' ? { mode: 'plain' as const }
+    const openContentContext = async () => admitExactSessionMode({
+        reported: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+        serverId: input.context.accountLifetime.scope.serverId, sessionId: session.id,
+        dataEncryptionKey: input.value.callerDataKeyEnvelope, admittedE2ee: false, openedOwnerRecord: null,
+    }) === 'plain' ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, encryption: await resolveScopedSessionEncryption({ context: input.opening,
             sessionId: session.id, admittedSession: { id: session.id, encryptionMode: 'e2ee',
                 dataEncryptionKey: input.value.callerDataKeyEnvelope, viewerRole: session.access?.role ?? 'recipient',

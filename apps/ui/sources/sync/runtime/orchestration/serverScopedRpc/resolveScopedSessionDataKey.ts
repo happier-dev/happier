@@ -1,6 +1,6 @@
 import { readOpenedSessionKeyAuthorship } from '@/sync/encryption/readTransferableSessionDataKey';
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { AccountModeDowngradeUnverifiedError, admitReportedSessionMode, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { AccountModeDowngradeUnverifiedError, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -22,8 +22,8 @@ import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
+import { openOwnSessionOwnerMetadata, type OwnerMetadataEncryption } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { Encryption, SessionEncryptionScopeInput } from '@/sync/encryption/encryption';
 import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -128,7 +128,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   certificateEndpoint?: PreparedHomeCertificateEndpoint;
   token: string;
   credentials?: AuthCredentials;
-  encryption?: Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> | null;
+  encryption?: (Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> & OwnerMetadataEncryption) | null;
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs: number;
   explicitRetry?: true;
@@ -168,17 +168,18 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
     if (!session) return { encryptionMode: 'unknown', sessionDataKey: null };
     if (normalizeId(session.id) !== params.sessionId) return { encryptionMode: 'unknown', sessionDataKey: null };
 
-    const encryptionMode = admitReportedSessionMode({
+    const access = normalizeSessionAccessProjection(session, { allowLegacy: true });
+    const ownerMetadata = session.encryptionMode === 'plain' && access?.role === 'owner'
+      && session.metadataLayoutVersion === 1 && session.ownerMetadata?.t === 'encrypted'
+      ? await openOwnSessionOwnerMetadata({ envelope: session.ownerMetadata, credentials: params.credentials,
+        encryption: params.encryption ?? null, signal: params.signal })
+      : null;
+    const encryptionMode = admitExactSessionMode({ sessionId: params.sessionId, serverId: params.serverId,
       reported: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
       dataEncryptionKey: session.dataEncryptionKey,
-      admittedE2ee: session.encryptionMode === 'plain' && (
-        params.encryption?.getSessionEncryption(params.sessionId) != null
-        || readSessionListRowForServerId(
-          readRegisteredStorageState()?.sessionListRowsByServerId, params.serverId, params.sessionId,
-        )?.encryptionMode === 'e2ee'
-      ),
+      admittedE2ee: session.encryptionMode === 'plain' && params.encryption?.getSessionEncryption(params.sessionId) != null,
+      openedOwnerRecord: ownerMetadata ? { sessionId: params.sessionId, metadata: ownerMetadata } : null,
     });
-    const access = normalizeSessionAccessProjection(session, { allowLegacy: true });
     const crypto = await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode,
       dataEncryptionKey: session.dataEncryptionKey,
       viewerRole: access?.role === 'owner' ? 'owner' : 'recipient',
@@ -205,7 +206,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   token: string;
   /** The exact scope's stored credentials; the bearer `token` identifies the in-flight operation. */
   credentials?: AuthCredentials;
-  encryption?: Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> | null;
+  encryption?: (Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> & OwnerMetadataEncryption) | null;
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs?: number;
   explicitRetry?: true;

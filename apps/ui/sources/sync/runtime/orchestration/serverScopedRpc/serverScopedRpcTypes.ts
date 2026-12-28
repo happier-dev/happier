@@ -126,6 +126,8 @@ export type ScopedRpcEncryptionContext = Readonly<{
  */
 export type ScopedRpcSessionEncryptionContext = Readonly<{
     anonID?: string;
+    copyCurrentAccountContentRoot?: Encryption['copyCurrentAccountContentRoot'];
+    createAccountContentHistoryReader?: Encryption['createAccountContentHistoryReader'];
     decryptEncryptionKey: Encryption['decryptEncryptionKey'];
     /**
      * The batch opener, declared for the same reason as the generation methods: the producer is the

@@ -15,7 +15,7 @@ import {
 import {
   projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
-  sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+  nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
   sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
@@ -282,6 +282,34 @@ describe('fetchAndApplySessionById', () => {
       };
       await expect(fetchAndApplySessionById(params)).resolves.toMatchObject({ ok: true, encryptionMode: 'plain', session: null });
       expect(applySessions).not.toHaveBeenCalled();
+    });
+
+    it('refuses a plain context that conflicts with its sealed owner record on a fresh device', async () => {
+      const sessionId = 'sealed-owner-session';
+      const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: { type: 'dataKey', machineKey: OWNER_CONTENT_KEYS.secretKey },
+        ownerMetadata: { v: 1, ...nameSessionInOwnerMetadataV1(sessionId, sessionDataKey()) },
+        randomBytes: tweetnacl.randomBytes,
+      });
+      const read = (envelope: typeof ownerMetadata | ReturnType<typeof createPlainSessionOwnerMetadataEnvelopeV1>) =>
+        fetchAndApplySessionById({
+          sessionId, contentDemand: 'encryption-context', credentials: OWNER_TEST_CREDENTIALS,
+          accountCurrentness: OWNER_CURRENTNESS, encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION,
+          sessionDataKeys: new Map(),
+          request: async () => Response.json({ session: {
+            id: sessionId, createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: 1,
+            metadataVersion: 1, metadata: JSON.stringify({ v: 1 }), ownerMetadata: envelope,
+            agentStateVersion: 0, agentState: null, share: null,
+          } }),
+          applySessions: vi.fn(), log: { log: () => {} },
+        });
+      await expect.soft(read(ownerMetadata)).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified',
+      });
+      await expect(read(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })))
+        .resolves.toMatchObject({ ok: true, encryptionMode: 'plain' });
     });
 
     it('refuses a Home-reported plain Session this device admitted as E2EE, or whose row carries an E2EE envelope', async () => {

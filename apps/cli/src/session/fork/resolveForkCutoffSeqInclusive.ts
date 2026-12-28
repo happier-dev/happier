@@ -72,7 +72,7 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   // established mode travels with the key so the canonical opener refuses an
   // envelope kind this Session cannot have written. An e2ee parent this caller
   // holds no material for is unreadable, never plain.
-  const mode = resolveSessionStoredContentEncryptionMode(params.parentRawSession);
+  const mode = resolveSessionStoredContentEncryptionMode(params.parentRawSession, false, null);
   const ctx = mode === 'e2ee'
     ? await openSessionReadEncryptionContext(params.credentials, params.parentRawSession, params.history)
     : null;

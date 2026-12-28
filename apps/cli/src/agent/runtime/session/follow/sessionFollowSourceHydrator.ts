@@ -438,7 +438,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     try {
       if (useRunnerProjection) {
         if (!runnerProjection || runnerProjection.source.id !== observation.sourceSessionId) return null;
-        const mode = resolveSessionStoredContentEncryptionMode(runnerProjection.source);
+        const mode = resolveSessionStoredContentEncryptionMode(runnerProjection.source, false, null);
         transport = {
           ok: true,
           sessionId: observation.sourceSessionId,
@@ -476,7 +476,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
     const { ownerAccountId } = transport.rawSession;
     const ownSource = ownerAccountId !== undefined && ownerAccountId === readAccountIdFromToken(input.credentials.token)
       ? { isOwnSource: true as const } : {};
-    const mode = resolveSessionStoredContentEncryptionMode(transport.rawSession as { encryptionMode?: unknown });
+    const mode = resolveSessionStoredContentEncryptionMode(transport.rawSession as { encryptionMode?: unknown }, false, null);
     const preparedMaterial = input.sourceMaterialResolver && mode === 'e2ee'
       ? input.sourceMaterialResolver.resolveForHydration({ sourceSessionId: observation.sourceSessionId, signal })
       : null;
@@ -650,7 +650,7 @@ export function createSessionFollowSourceHydrator(input: Readonly<{
           agentState?: string | null; agentStateVersion?: number; encryptionMode?: unknown;
         }>, minimumVersion: number) => {
           if (typeof source.agentStateVersion !== 'number' || !Number.isSafeInteger(source.agentStateVersion) || source.agentStateVersion < minimumVersion
-            || typeof source.agentState !== 'string' || resolveSessionStoredContentEncryptionMode(source) !== mode) return null;
+            || typeof source.agentState !== 'string' || resolveSessionStoredContentEncryptionMode(source, false, null) !== mode) return null;
           const opened = await openSessionStateValue(mode === 'plain' ? { mode: 'plain' } : {
             mode: 'e2ee', encryption: requestContext ? {
               encryptRaw: async payload => encryptSessionPayload({ ctx: requestContext, payload }),

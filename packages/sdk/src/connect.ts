@@ -1701,9 +1701,9 @@ function createClient(
         openContent: async (session, signal) => {
           if (session.encryptionMode === 'plain') {
             const { admitReportedSessionMode, refuseUnverifiedPlain } = await loadHomeReportedPlainModule();
-            // The SDK keeps no Session mode record, so the row's own envelope is the witness, as in the CLI.
+            // The SDK can use the served data-key envelope here.
             refuseUnverifiedPlain(() => admitReportedSessionMode({ reported: 'plain',
-              dataEncryptionKey: session.dataEncryptionKey, admittedE2ee: false }));
+              dataEncryptionKey: session.dataEncryptionKey, admittedE2ee: false, openedOwnerRecord: null }));
             return { context: { mode: 'plain' }, dispose: () => undefined };
           }
           if (!credential.encryption) throw new HappierTransportError(API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, { code: 'session_content_locked' });

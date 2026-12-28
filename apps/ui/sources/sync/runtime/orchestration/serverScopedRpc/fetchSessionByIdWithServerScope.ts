@@ -185,6 +185,8 @@ function resolveCurrentAccountOwnerMetadataMaterialSnapshot(params: Readonly<{
 
 export function getScopedSessionByIdEncryption(context: Readonly<{
     decryptEncryptionKey: SessionByIdEncryption['decryptEncryptionKey'];
+    copyCurrentAccountContentRoot?: SessionByIdEncryption['copyCurrentAccountContentRoot'];
+    createAccountContentHistoryReader?: SessionByIdEncryption['createAccountContentHistoryReader'];
     borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
     beginSessionRecoveryHistoryRead?: SessionByIdEncryption['beginSessionRecoveryHistoryRead'];
     readAdmittedAccountResealHistory?: SessionByIdEncryption['readAdmittedAccountResealHistory'];
@@ -203,6 +205,12 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
     }
     return {
         decryptEncryptionKey: (value, options) => context.decryptEncryptionKey(value, options),
+        ...(context.copyCurrentAccountContentRoot ? {
+            copyCurrentAccountContentRoot: () => context.copyCurrentAccountContentRoot!(),
+        } : {}),
+        ...(context.createAccountContentHistoryReader ? {
+            createAccountContentHistoryReader: signal => context.createAccountContentHistoryReader!(signal),
+        } : {}),
         ...(context.borrowAdmittedRotatedContentRoot ? {
             borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
         } : {}),
@@ -651,6 +659,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     serverId?: string | null;
     activeCredentials: AuthCredentials;
     sessionKey?: string | null;
+    admittedE2ee?: true;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
     accountMode?: 'plain' | 'e2ee';
@@ -696,7 +705,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId, serverId: params.serverId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
-            credentials: params.activeCredentials, sessionKey: params.sessionKey,
+            credentials: params.activeCredentials, sessionKey: params.sessionKey, admittedE2ee: params.admittedE2ee,
             composerOptionsInput: params.composerOptionsInput ?? null,
             composerOptionsGrant: params.composerOptionsGrant ?? null,
             accountMode: params.accountMode,
@@ -778,6 +787,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             applySessions: params.applySessions,
             applySessionListRows: params.applySessionListRows,
             getExistingSession: params.getExistingSession,
+            admittedE2ee: params.admittedE2ee,
             ownerMetadataProjectionBaseline: params.ownerMetadataProjectionBaseline,
             getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
             log: params.log,
@@ -864,6 +874,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         applySessions: params.applySessions,
         applySessionListRows: params.applySessionListRows,
         getExistingSession: params.getExistingSession,
+        admittedE2ee: params.admittedE2ee,
         ownerMetadataProjectionBaseline: params.ownerMetadataProjectionBaseline,
         getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
         log: params.log,

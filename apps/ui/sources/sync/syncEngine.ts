@@ -824,6 +824,7 @@ import { readTranscriptIndex } from '@happier-dev/session-core/reducer';
 import { resolveSessionListQueryPageDemand, type CompleteSessionListQueryCoverage, type SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryRowMembership } from './domains/session/listing/sessionListQuerySelection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from './domains/session/readSessionOwnerMetadataView';
 import { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, readSessionLayout1OwnerMetadata } from './engine/sessions/readSessionLayout1OwnerProjection';
 import { fetchAndApplySessionById, isSessionTeamAuthenticationRefusalCode } from './engine/sessions/sessionById';
@@ -6753,7 +6754,14 @@ class Sync {
             const session = exactAuthority
                 ? mutationSession
                 : storage.getState().sessions[sessionId] ?? mutationSession;
-            const sessionEncryptionMode: 'e2ee' | 'plain' = session?.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+            const sessionEncryptionMode = admitExactSessionMode({
+                sessionId, serverId: projectionServerId,
+                reported: session?.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                dataEncryptionKey: openedSessionKey?.envelope,
+                admittedE2ee: false,
+                openedOwnerRecord: ownerMetadataProjectionBaseline?.ownerMetadataEnvelope.t === 'encrypted'
+                    ? { sessionId, metadata: ownerMetadataProjectionBaseline.ownerMetadata } : null,
+            });
             const encryption = !session || sessionEncryptionMode === 'plain'
                 ? null
                 : exactAuthority
