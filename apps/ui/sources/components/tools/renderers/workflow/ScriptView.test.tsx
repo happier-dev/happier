@@ -167,6 +167,7 @@ describe('ScriptView', () => {
         metadata={null}
         messages={[child('c1', { id: 'toolu_child_1' })]}
         sessionId="s1"
+        serverId="home-b"
         messageId="m1"
         detailLevel="summary"
       />,
@@ -178,10 +179,10 @@ describe('ScriptView', () => {
     expect(pressable).toBeTruthy();
     await act(async () => { pressable!.props.onPress(); });
     expect(navigate).toHaveBeenCalledTimes(1);
-    const href = String(navigate.mock.calls[0]?.[0]);
-    expect(href).toContain('/session/s1/message/');
-    expect(href).toContain('jumpChildId=');
-    expect(href).toContain('toolu_child_1');
+    const href = new URL(String(navigate.mock.calls[0]?.[0]), 'https://app.test');
+    expect(decodeURIComponent(href.pathname)).toBe('/session/s1/message/tool:toolu_script_1');
+    expect(href.searchParams.get('serverId')).toBe('home-b');
+    expect(href.searchParams.get('jumpChildId')).toBe('tool:toolu_child_1');
   });
 
   it('keeps a refused inner call’s typed cause in words', async () => {

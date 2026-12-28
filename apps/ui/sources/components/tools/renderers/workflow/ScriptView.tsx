@@ -185,7 +185,8 @@ const ScriptCallRail = React.memo(function ScriptCallRail(
         buildScopedSessionRouteHref({
           sessionId: props.sessionId!,
           serverId: props.serverId,
-          suffix: `/message/${encodeURIComponent(routeMessageId)}?jumpChildId=${encodeURIComponent(childRouteId)}`,
+          suffix: `/message/${encodeURIComponent(routeMessageId)}`,
+          query: { jumpChildId: childRouteId },
         }),
       );
     });
