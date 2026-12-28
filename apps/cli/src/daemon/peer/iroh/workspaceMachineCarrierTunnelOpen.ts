@@ -204,7 +204,8 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       randomBytes: (length) => new Uint8Array(randomBytes(length)),
     });
     try {
-      const carrier = prepareAdmittedFiniteTransfer
+      type OrdinaryCarrier = Awaited<ReturnType<typeof resolveOrdinaryCarrier>>;
+      const carrier: Pick<OrdinaryCarrier, 'endpoint' | 'grant'> & Partial<Pick<OrdinaryCarrier, 'expectedRemoteEndpointId'>> | null | undefined = prepareAdmittedFiniteTransfer
         ? await runStage('grant_mint', () => prepareAdmittedFiniteTransfer(proofHandle.publicKeyBase64Url))
         : await resolveOrdinaryCarrier(proofHandle.publicKeyBase64Url);
       if (!carrier || !runtime) throw machineCarrierUnavailableError(runtime ? undefined : 'local_runtime_unavailable');
@@ -233,7 +234,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           machineId: input.localMachineId,
           localEndpointId: runtime.endpoint.endpointId,
           role: 'initiator',
-          expectedRemoteEndpointId: 'expectedRemoteEndpointId' in carrier ? carrier.expectedRemoteEndpointId : undefined,
+          expectedRemoteEndpointId: carrier.expectedRemoteEndpointId,
           trustRoots: input.resolveTrustRoots(),
           nowMs: (input.nowMs ?? Date.now)(),
         });
