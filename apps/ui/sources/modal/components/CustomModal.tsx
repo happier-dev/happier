@@ -48,7 +48,8 @@ function isPromiseLikeDismissDecision(value: unknown): value is PromiseLike<bool
 
 
 export function CustomModal({ config, onClose, showBackdrop = true, visible, zIndexBase, topPlacementDepth = 0, onExited }: CustomModalProps) {
-    const suspended = React.useContext(ModalRoutePresentationContext)?.suspended === true;
+    const routePresentation = React.useContext(ModalRoutePresentationContext);
+    const suspended = routePresentation?.suspended === true;
     const Component = config.component;
     const dismissible = config.dismissible !== false;
     const dismissalPendingRef = React.useRef(false);
@@ -214,6 +215,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
         return <RetainedModalFrame frame={frame}>{retainedFrame => {
             if (presentation.anchor) {
                 return <AnchoredModalCard anchor={presentation.anchor} visible={visible && !suspended} onExited={suspended ? undefined : onExited} accessibilityLabel={accessibilityLabel} zIndexBase={zIndexBase ?? MODAL_Z_INDEX}
+                    retainOnPageWithdrawal={routePresentation?.hasDeparture === true}
                     dimensions={chrome?.dimensions} picker={presentation.card?.anchorRole === 'picker'} focusReturnRef={config.focusReturnRef} onRequestClose={sharedDismiss} onBack={onBack} frame={retainedFrame} />;
             }
             return (
@@ -268,6 +270,7 @@ const ANCHORED_CARD_EDGE_PADDING_PX = 8;
 function AnchoredModalCard(props: Readonly<{
     anchor: PopoverAnchor;
     visible: boolean;
+    retainOnPageWithdrawal: boolean;
     onExited: (() => void) | undefined;
     accessibilityLabel: string | undefined;
     dimensions: CustomModalChromeCardConfig['dimensions'];
@@ -288,6 +291,7 @@ function AnchoredModalCard(props: Readonly<{
         accessibilityLabel={props.accessibilityLabel}
         focusReturnRef={props.focusReturnRef ?? undefined}
         autoFocusOnOpen
+        retainOnPageWithdrawal={props.retainOnPageWithdrawal}
         placement="bottom"
         placementMinSpace={POPOVER_PREFERRED_ROOM_PX}
         // A designed card keeps its size: it opens below its control, above it when only that side holds it, and

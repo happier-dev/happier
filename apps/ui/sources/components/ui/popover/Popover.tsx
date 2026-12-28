@@ -307,6 +307,8 @@ type PopoverCommonProps = Readonly<{
      * click, so a finger that dismisses the popover never activates what lies under it.
      */
     consumeOutsidePointerDown?: boolean;
+    /** The modal host is retaining this card for its deliberate route departure. */
+    retainOnPageWithdrawal?: boolean;
     /** In-page controls participating in this popover's interaction, outside its portal. */
     interactionBoundaryRef?: React.RefObject<unknown>;
     /**
@@ -497,10 +499,10 @@ function resolvePopoverAnchorEdge(
  * sheet shows the detail in place, a retained tab hides), the popover closes instead of staying over what
  * replaced it, and it does not come back when the page returns.
  */
-function useCloseWhenPageWithdrawn(open: boolean, onRequestClose: (() => void) | undefined): void {
+function useCloseWhenPageWithdrawn(shouldClose: boolean, onRequestClose: (() => void) | undefined): void {
     const presentation = useLayoutPresentationSignal();
     const closeIfOpen = useEventCallback(() => {
-        if (open && !presentation.get()) onRequestClose?.();
+        if (shouldClose && !presentation.get()) onRequestClose?.();
     });
     React.useEffect(() => presentation.subscribe(closeIfOpen), [closeIfOpen, presentation]);
 }
@@ -561,12 +563,16 @@ function PopoverPresentation(requested: PopoverProps & Readonly<{ onPresentation
     const onNativePresentationAbsent = useEventCallback(() => {
         if (Platform.OS !== 'web') requested.onPresentationAbsent();
     });
-    useCloseWhenPageWithdrawn(requested.open, requested.onRequestClose);
+    useCloseWhenPageWithdrawn(requested.open && !requested.retainOnPageWithdrawal, requested.onRequestClose);
     // A withdrawn page presents nothing, whether or not its opener has committed the close yet: a retained
     // page is frozen behind the content that replaced it, so its close may only land when it is shown again
     // (TL-C phone glance, READY161).
     const presented = useLayoutPresentationActive();
-    const props = presented || !requested.open ? requested : { ...requested, open: false };
+    const props = presented || !requested.open ? requested : {
+        ...requested,
+        open: false,
+        onExited: requested.retainOnPageWithdrawal ? undefined : requested.onExited,
+    };
     const openTriggerOverlay = React.useContext(TriggerTooltipOverlayContext);
     const showsInteractiveOverlay = props.open && !props.passive;
     React.useLayoutEffect(() => {
