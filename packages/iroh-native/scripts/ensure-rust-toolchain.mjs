@@ -51,8 +51,8 @@ export function readPinnedRustChannel(toolchainFile) {
  * The host and Session holder builds compile Rust independently of the
  * optional Iroh module selected by HAPPIER_INSTALL_SCOPE.
  */
-export function resolveRustToolchainPlan({ platform, channel, hasRustup, installScope }) {
-  const targets = IROH_RUST_TARGETS[String(platform ?? '').trim().toLowerCase()];
+export function resolveRustToolchainPlan({ platform, channel, hasRustup, installScope,
+  targets = IROH_RUST_TARGETS[String(platform ?? '').trim().toLowerCase()] }) {
   if (!targets) {
     return { status: 'skipped', reason: `no Iroh Rust targets for build platform '${platform}'`, commands: [] };
   }
@@ -94,7 +94,7 @@ function isRustToolchainReady({ rustup, channel, targets, env }) {
   return targets.every(target => installed.has(target));
 }
 
-export function prepareRustToolchain({ platform, channel, env = process.env }) {
+export function prepareRustToolchain({ platform, channel, targets, env = process.env }) {
   const cargoBin = resolveRustCargoBinDir(env);
   const rustup = spawnSync('rustup', ['--version'], { env, stdio: 'ignore' }).status === 0
     ? 'rustup' : join(cargoBin, 'rustup');
@@ -103,6 +103,7 @@ export function prepareRustToolchain({ platform, channel, env = process.env }) {
     platform,
     channel,
     hasRustup,
+    targets,
     installScope: env.HAPPIER_INSTALL_SCOPE,
   });
 

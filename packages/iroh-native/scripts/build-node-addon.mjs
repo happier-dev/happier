@@ -137,6 +137,18 @@ export async function buildNodeAddon({
   prepareTargetToolchain = prepareSessionTargetToolchain,
 } = {}) {
   const target = resolveRustTarget(platform, arch, { musl });
+  let buildEnv = env;
+  if (process.platform === "linux" && process.arch === "x64" && platform === "linux" && arch === "arm64" && !musl) {
+    if (!offline) {
+      const channel = readPinnedRustChannel(readFileSync(join(packageDir, "rust-toolchain.toml"), "utf8"));
+      prepareRustToolchain({ platform: "host", channel, targets: [target], env });
+    }
+    buildEnv = {
+      ...env,
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:
+        env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER || "aarch64-linux-gnu-gcc",
+    };
+  }
   const crateDir = join(packageDir, "rust", "happier-iroh-node");
   const cargoArgs = ["build", "--locked", "--manifest-path", join(crateDir, "Cargo.toml"), "--target", target];
   if (profile === "release") {
@@ -152,7 +164,7 @@ export async function buildNodeAddon({
   const pathName = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
   await runCommand("cargo", cargoArgs, {
     cwd: packageDir,
-    env: { ...env, CARGO_TARGET_DIR: cargoTargetDir,
+    env: { ...buildEnv, CARGO_TARGET_DIR: cargoTargetDir,
       [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
   });
 
@@ -162,7 +174,7 @@ export async function buildNodeAddon({
   const artifact = join(artifactDir, resolveArtifactName(platform, arch, { testRelayFixture }));
   publishNativeArtifact(dylib, artifact);
   if (!testRelayFixture && !addonOnly) {
-    await buildSessionHolder({ packageDir, env, cargoTargetDir, artifactDir, platform, arch, profile, musl, offline, runCommand });
+    await buildSessionHolder({ packageDir, env: buildEnv, cargoTargetDir, artifactDir, platform, arch, profile, musl, offline, runCommand });
     await buildSessionTargetHolders({ packageDir, env, cargoTargetDir, artifactDir, profile, offline, runCommand, prepareTargetToolchain });
   }
   return artifact;

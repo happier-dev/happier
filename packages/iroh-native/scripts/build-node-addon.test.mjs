@@ -48,7 +48,7 @@ for (const [platform, arch, rustTarget, dylib] of [
   const holderRustFlags = [];
   const targetHolderBuilds = [];
   const artifact = await buildNodeAddon({ packageDir, artifactDir, cargoTargetDir, platform, arch,
-    prepareTargetToolchain: () => undefined,
+    offline: true,
     runCommand: async (command, args, options) => {
       assert.equal(command, 'cargo');
       assert.equal(options.cwd, packageDir);
@@ -89,6 +89,40 @@ test('a Cargo failure never publishes an addon', async t => {
   await assert.rejects(buildNodeAddon({ packageDir: root, artifactDir: join(root, 'native'),
     runCommand: async () => { throw failure; } }), error => error === failure);
   await assert.rejects(readFile(join(root, 'native', resolveArtifactName(process.platform, process.arch))), { code: 'ENOENT' });
+});
+
+test('Linux x64 prepares and links the ARM64 addon and host holder', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'happier-addon-cross-' });
+  const target = resolveRustTarget('linux', 'arm64');
+  const installed = join(root, 'installed-target');
+  await writeFile(join(root, 'rust-toolchain.toml'), '[toolchain]\nchannel = "fixture"\n');
+  await writeFile(join(root, 'rustup'), `#!/bin/sh
+case "$1 $2" in
+  "target list") if [ -f "$INSTALLED_TARGET" ]; then cat "$INSTALLED_TARGET"; fi ;;
+  "target add") [ "$4" = fixture ] || exit 23; printf '%s\\n' "$5" > "$INSTALLED_TARGET" ;;
+esac
+`, { mode: 0o755 });
+  const artifactDir = join(root, 'native');
+  const cargoTargetDir = join(root, 'cargo');
+  await buildNodeAddon({
+    packageDir: root, artifactDir, cargoTargetDir, platform: 'linux', arch: 'arm64',
+    env: { PATH: root + ':' + process.env.PATH, CARGO_HOME: root, INSTALLED_TARGET: installed },
+    prepareTargetToolchain: () => undefined,
+    runCommand: async (_command, args, { env }) => {
+      const requested = args[args.indexOf('--target') + 1];
+      if (requested === target) {
+        assert.equal(await readFile(installed, 'utf8').catch(() => ''), target + '\n');
+        assert.equal(env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER, 'aarch64-linux-gnu-gcc');
+      }
+      const output = join(cargoTargetDir, requested, 'release',
+        args.includes('--bin') ? 'happier-session-holder' : 'libhappier_iroh_node.so');
+      await mkdir(dirname(output), { recursive: true });
+      await writeFile(output, requested);
+    },
+  });
+  for (const name of [resolveArtifactName('linux', 'arm64'), resolveSessionHolderArtifactName('linux', 'arm64')]) {
+    assert.equal(await readFile(join(artifactDir, name), 'utf8'), target);
+  }
 });
 
 test('musl retains canonical Node artifact naming and only changes the Cargo target', () => {
