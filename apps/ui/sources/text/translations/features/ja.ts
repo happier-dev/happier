@@ -16299,6 +16299,7 @@ const ja: ReviewWalkthroughTranslations = {
         kindVerify: 'ダブルチェック',
         checksFindingsOf: ({ n }) => `ステップ ${n} の指摘を確認します`,
         reviewsSameChanges: '同じ変更をレビューします',
+        chooseOwnAgentSignIn: 'このレビューを開始するには、自分のエージェントのサインインを選択してください。',
         stepNew: '新規',
         stepOptions: ({ n }) => `ステップ ${n} のオプション`,
         removeStep: 'このステップを削除',

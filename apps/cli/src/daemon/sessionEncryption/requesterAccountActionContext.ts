@@ -5,6 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -93,8 +94,14 @@ export type RequesterAccountActionContext = Readonly<{
   dispose(): Promise<void>;
 }>;
 
-/** Private, admitted Review custody: no Account content key or sign-in. */
-export type RequesterReviewKey = Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string }>;
+/** Private custody for the admitted Review and its scoped runner inputs. */
+export type RequesterReviewKey = Readonly<{
+  dataKey: Uint8Array;
+  dataEncryptionKey: string;
+  /** Present only on the admitted, initial Review start on a Full Machine. */
+  runSignIns?: WorkflowRunSignInsV1;
+  reviewRoles?: RequesterRolesV1;
+}>;
 const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
 export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
   requesterReviewKeys.set(authorization, key);

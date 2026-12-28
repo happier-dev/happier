@@ -10,7 +10,7 @@ import tweetnacl from 'tweetnacl';
 
 import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionIdV1Schema, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
-import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentCreateBatchExecutorV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
+import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -27,12 +27,13 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
-import { createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { RequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
 export type ReviewCommentActionExecutionOptions = Readonly<{
     signal?: AbortSignal;
+    serverId?: string | null;
     principal?: ReviewCommentPrincipalHeaderV1;
     /** Signs each request for the admitted requester. The installed Account's own sign-in is then never used. */
     authorizationHeaders?: ReviewCommentAuthorizationHeaders;
@@ -62,7 +63,8 @@ export type ReviewCommentActionExecutor = ((
     input: unknown,
     options?: ReviewCommentActionExecutionOptions,
 ) => Promise<unknown>) & {
-    createBatch?: ReviewCommentCreateBatchExecutorV1;
+    createBatch?: (items: readonly ReviewCommentCreateBatchItem[], options?: ReviewCommentActionExecutionOptions)
+        => Promise<readonly ReviewCommentCreateBatchTransportResultV1[]>;
 };
 
 type JsonRecord = Record<string, unknown>;
@@ -298,12 +300,15 @@ function throwForReviewCommentHttpStatus(response: AxiosResponse<unknown>): neve
 }
 
 async function executeReviewCommentHttpRequest(params: Readonly<{
-    credentials: StoredCredentials;
+    credentials?: StoredCredentials;
     request: ReviewCommentHttpRequest;
     principalHeader?: string;
     authorizationHeaders?: ReviewCommentAuthorizationHeaders;
     signal?: AbortSignal;
 }>): Promise<unknown> {
+    if (!params.credentials && !params.authorizationHeaders) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'review_comment_permission_denied', error: 'Review requires its request authorization',
+    });
     const url = `${resolveServerHttpBaseUrl()}${params.request.path}`;
     const query = params.request.query ? { params: params.request.query } : {};
     // The path and body that are signed are exactly the ones that are sent.
@@ -315,7 +320,7 @@ async function executeReviewCommentHttpRequest(params: Readonly<{
             ...(params.authorizationHeaders
                 ? await params.authorizationHeaders({ method: proofMethodForRequest(params.request.method),
                     path: axios.getUri({ url: params.request.path, ...query }), ...(body ? { body } : {}) })
-                : { Authorization: `Bearer ${params.credentials.token}` }),
+                : { Authorization: `Bearer ${params.credentials!.token}` }),
             ...(params.principalHeader ? { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: params.principalHeader } : {}),
         },
         timeout: configuration.sessionControlHttpTimeoutMs,
@@ -334,13 +339,16 @@ async function executeReviewCommentHttpRequest(params: Readonly<{
     return response.data;
 }
 
+type ReviewCommentExecutorOptions = Readonly<{
+    resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
+    randomBytes?: (length: number) => Uint8Array;
+}>;
+
 export function createCliReviewCommentActionExecutorFromCredentials(
-    params: Readonly<{
+    params: ReviewCommentExecutorOptions & Readonly<{
         credentials: StoredCredentials;
-        resolvePrincipalSigningContext?: () => Promise<ReviewCommentPrincipalSigningContext>;
         resolveAccountId?: (token: string) => string;
         resolveAccountStorage?: (options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>) => Promise<ReviewCommentAccountStorage>;
-        randomBytes?: (length: number) => Uint8Array;
         /** The one Discussion's key, for a person whose Account key isn't on this computer. */
         reviewKey?: RequesterReviewKey;
     }>,
@@ -371,9 +379,36 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         }
     };
     const reviewKey = params.reviewKey ?? projectRequesterReviewArtifactKey(params.credentials.heldWorkflowRun?.birth.reviewKey);
+    return createCliReviewCommentActionExecutor({
+        ...params, resolveAccountId, readStorage, assertWriteStorage,
+        readArtifactStore: () => createCredentialedAccountArtifactStore(params.credentials, reviewKey ? { reviewKey } : {}),
+    });
+}
+
+export function createCliReviewCommentActionExecutorForReview(params: ReviewCommentExecutorOptions & Readonly<{
+    accountId: string;
+    store: AccountArtifactStore;
+}>): ReviewCommentActionExecutor {
+    const refuseAccountContent = async (): Promise<never> => {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_permission_denied',
+            error: 'Review requires its own content' });
+    };
+    return createCliReviewCommentActionExecutor({
+        ...params, resolveAccountId: () => params.accountId, readArtifactStore: () => params.store,
+        readStorage: refuseAccountContent, assertWriteStorage: refuseAccountContent,
+    });
+}
+
+function createCliReviewCommentActionExecutor(params: ReviewCommentExecutorOptions & Readonly<{
+    credentials?: StoredCredentials;
+    resolveAccountId(): string;
+    readArtifactStore(): AccountArtifactStore;
+    readStorage(options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>): Promise<ReviewCommentAccountStorage>;
+    assertWriteStorage(expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>, signal?: AbortSignal): Promise<void>;
+}>): ReviewCommentActionExecutor {
+    const { resolveAccountId, readStorage, assertWriteStorage } = params;
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
-        const held = await createCredentialedAccountArtifactStore(params.credentials,
-            reviewKey ? { reviewKey } : {}).readForUpdate(reviewId,
+        const held = await params.readArtifactStore().readForUpdate(reviewId,
             { prepareRecipients: false, includeSharedAudience: false,
                 ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}) });
@@ -579,6 +614,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                 }
                 const response = await executeReviewCommentHttpRequest({ credentials: params.credentials,
                     request: { method: 'post', path: batch.path, body: { items: batchItems } },
+                    ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                     ...(options?.signal ? { signal: options.signal } : {}) });
                 if (signed.every(result => result.ok)) return response;
                 const responseItems = asRecord(response).items;

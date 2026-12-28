@@ -17,12 +17,13 @@ import { canUseLocalRuntimeAccount, hasOriginalRuntimeAccountAuthorities } from 
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
-import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readReviewRunRequestV1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
@@ -545,7 +546,17 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           && (oauthBinding.actionId === requesterActionId
             || (requesterActionId === EXECUTION_RUN_GET_ACTION_ID_V1 && oauthBinding.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1))
           ? oauthAuthorization : undefined;
-        const localActionContext = hasRequesterCustody || hasWorkflowCustody || admittedOAuthRequester
+        const reviewRoot = opts?.externalActionExecutionAuthorization;
+        const reviewBinding = reviewRoot?.binding;
+        const reviewRound = isStart && sessionId === null && readRecord(request).intent === 'review'
+          ? ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound) : undefined;
+        const admittedReviewRequester = reviewBinding?.restrictedTarget && reviewBinding.restrictedReviewStartCodec
+          && readRequesterReviewKey(reviewRoot)?.runSignIns
+          && reviewBinding.machineId === direct.machineId && reviewBinding.installationId === params.externalActionMachineInstallationId
+          && reviewRound?.success && reviewRound.data.roundOrdinal === 1
+          && reviewRound.data.reviewId === deriveAdmittedDetachedReviewIdV1(reviewBinding) ? reviewRoot : undefined;
+        const admittedRequesterAuthorization = admittedReviewRequester ?? admittedOAuthRequester;
+        const localActionContext = hasRequesterCustody || hasWorkflowCustody || admittedRequesterAuthorization
           ? projectExecutionRunContext(opts) : await admitExecutionRunContext(opts);
         // A Workflow caller's contextual Session is its accepted origin; it travels with that Run's identity.
         const workflowOriginSessionId = isStart && sessionId === null && opts?.workflowRunId
@@ -568,8 +579,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(ownAdmission ? { rpcContext: { callerAuthority: 'account_automation', machineAdmission: ownAdmission,
             ...(ownRequester ? { requesterSessionBootstrap: ownRequester.bootstrap,
-              verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } : {}) } } : admittedOAuthRequester
-            ? { rpcContext: { callerInputAuthorization: admittedOAuthRequester } } : params.requesterSessionBootstrap
+              verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } : {}) } } : admittedRequesterAuthorization
+            ? { rpcContext: { callerInputAuthorization: admittedRequesterAuthorization } } : params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
             : {}),
           localActionContext: {

@@ -16260,6 +16260,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         kindVerify: '複核',
         checksFindingsOf: ({ n }) => `複核第 ${n} 步的發現`,
         reviewsSameChanges: '審閱相同的變更',
+        chooseOwnAgentSignIn: '請選擇你自己的代理程式登入方式，以開始這項審查。',
         stepNew: '新',
         stepOptions: ({ n }) => `第 ${n} 步選項`,
         removeStep: '移除此步驟',

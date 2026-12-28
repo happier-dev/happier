@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
-import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { deriveAdmittedDetachedReviewIdV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { ScmComparisonSourceSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
@@ -22,12 +22,11 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { logger } from '@/ui/logger';
 
-import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
-import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
+import { createCliReviewCommentActionExecutorForReview, createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext, type ReviewCommentActionExecutor, type ReviewCommentCreateBatchItem } from '@/agent/reviews/comments/executor';
+import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -90,6 +89,42 @@ function createRequesterReviewRunPorts(requester: Readonly<{
       settle: input => invoke(() => records.settle(input)),
       linkExecutionRun: input => invoke(() => records.linkExecutionRun(input)),
     },
+  };
+}
+
+export function bindAdmittedDetachedReviewRunPorts(authorization: ExternalActionExecutionAuthorizationV1): RequesterReviewRunPorts {
+  const { binding, requesterHttpProjection } = authorization;
+  const key = readRequesterReviewKey(authorization);
+  if (!key || !requesterHttpProjection) throw createReviewRunCustodyRefusal();
+  const authorizationHeaders = async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+    const headers = await requesterHttpProjection.createRequestHeaders({ ...request, effectActionId: binding.actionId });
+    if (!headers) throw createReviewRunCustodyRefusal();
+    return headers;
+  };
+  const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(requesterHttpProjection.serverHttpBaseUrl, operation);
+  const store = createAccountArtifactStore({
+    accountContent: { accountId: binding.accountId, encryption: null },
+    getAccountEncryptionMode: async () => binding.accountEncryptionMode ?? 'unknown',
+    serverIdentityId: binding.serverIdentityId,
+    reviewKey: { dataKey: key.dataKey, dataEncryptionKey: key.dataEncryptionKey, artifactId: deriveAdmittedDetachedReviewIdV1(binding) },
+  });
+  const comments = createCliReviewCommentActionExecutorForReview({
+    accountId: binding.accountId, store,
+    resolvePrincipalSigningContext: () => resolveCliReviewCommentPrincipalSigningContext(binding.machineId),
+  });
+  const reviewRecords = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
+    read: (id, options) => invoke(() => store.read(id, { ...options, authorizationHeaders })),
+    withUpdate: (id, operation, options) => invoke(() => store.withUpdate(id, operation, { ...options, authorizationHeaders })),
+    create: input => invoke(() => store.create({ ...input, authorizationHeaders })),
+    update: input => invoke(() => store.update({ ...input, authorizationHeaders })),
+  }));
+  return {
+    holdsReviewKey: true,
+    execute: Object.assign<ReviewCommentActionExecutor, Pick<ReviewCommentActionExecutor, 'createBatch'>>(
+      (action, input, options) => invoke(() => comments(action, input, { ...options, authorizationHeaders })),
+      { createBatch: (items, options) => invoke(() => comments.createBatch!(items, { ...options, authorizationHeaders })) },
+    ),
+    reviewRecords,
   };
 }
 
@@ -218,9 +253,9 @@ export function createReviewRunCommentService(deps: Readonly<{
     findings: readonly ReviewFinding[]): Promise<ReadonlyMap<ReviewFinding, FoundAgain>> => {
     const foundAgain = new Map<ReviewFinding, FoundAgain>();
     if (!findings.some(finding => finding.earlierFindingId)) return foundAgain;
-    // A list that can't be read never costs the findings.
-    const listed = await execute('reviews.comments.list', { reviewId, includeHistory: true, allPages: true })
-      .then(value => ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(value).items, () => []);
+    const listed = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await execute('reviews.comments.list', {
+      reviewId, includeHistory: true, allPages: true,
+    })).items;
     const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding)]));
     const reported = new Set(exact.values());
     const known = new Set(listed.flatMap(({ findingIdentity }) => findingIdentity && reported.has(findingIdentity) ? [findingIdentity] : []));
@@ -278,16 +313,9 @@ export function createReviewRunCommentService(deps: Readonly<{
     const fixedBy = comment.state === 'resolved'
       ? comment.transitions.filter(({ toState }) => toState === 'resolved').at(-1)?.transitionedBy : undefined;
     if (!fixedBy || fixedBy.kind === 'user') return comment;
-    try {
-      return resultComment(await execute('reviews.comments.transition', { ...scope, commentId: id, toState: 'open', expectedState: 'resolved',
-        expectedServerRevision: comment.serverRevision, reason: reviewFindingFoundAgainReasonV1(roundOrdinal),
-        clientMutationId: `review-found-again:${mutation}:${id}` }, options));
-    } catch (error) {
-      // Another reviewer of the round may have opened it first; the finding itself is saved either way.
-      logger.warn('[EXECUTION RUN] A finding found again could not be opened again', { commentId: id,
-        code: normalizeActionExecutorThrownError(error, 'review.comments.materialize').errorCode });
-      return comment;
-    }
+    return resultComment(await execute('reviews.comments.transition', { ...scope, commentId: id, toState: 'open', expectedState: 'resolved',
+      expectedServerRevision: comment.serverRevision, reason: reviewFindingFoundAgainReasonV1(roundOrdinal),
+      clientMutationId: `review-found-again:${mutation}:${id}` }, options));
   };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
@@ -425,7 +453,13 @@ export function createReviewRunCommentService(deps: Readonly<{
           // A missing link never costs the finding.
           ? await readRangePullRequestUrl(params.run, review.reviewId, params.readCapturedComparisonPage).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
-      const foundAgain = review ? await readFoundAgain(execute, review.reviewId, params.findings) : undefined;
+      const foundAgain = review ? await readFoundAgain(execute, review.reviewId, params.findings).catch(error => {
+        const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
+        for (const finding of params.findings) {
+          if (finding.earlierFindingId) failures.push({ findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) });
+        }
+        return undefined;
+      }) : undefined;
       const prepared = await Promise.all(params.findings.map(async finding => {
         try {
           if (!reviewerId) throw createActionExecuteFailureError({ ok: false, error: 'Review reviewer provenance is unavailable', errorCode: 'review_comment_invalid_request' });
@@ -517,7 +551,7 @@ export function createReviewRunCommentService(deps: Readonly<{
             }
             const again = kept[index]!;
             if (again.status === 'rejected') {
-              // The finding is saved, the reviewer's new words are not: say so instead of losing them silently.
+              // Report the requested reply or reopen that could not be saved with the finding.
               const failure = normalizeActionExecutorThrownError(again.reason, 'review.comments.materialize');
               failures.push({ findingId: finding.findingId, ...failure, error: redactTranscriptSecrets(failure.error) });
             }

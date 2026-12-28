@@ -16389,6 +16389,7 @@ const ru: ReviewWalkthroughTranslations = {
         kindVerify: 'Перепроверка',
         checksFindingsOf: ({ n }) => `Проверяет находки шага ${n}`,
         reviewsSameChanges: 'Проверяет те же изменения',
+        chooseOwnAgentSignIn: 'Чтобы начать эту проверку, выберите собственную учётную запись для агента.',
         stepNew: 'Новый',
         stepOptions: ({ n }) => `Параметры шага ${n}`,
         removeStep: 'Удалить этот шаг',

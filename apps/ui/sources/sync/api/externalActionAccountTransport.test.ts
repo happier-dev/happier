@@ -788,7 +788,8 @@ async function answerProjectServicePlacement(secret: Uint8Array, value: 'saved' 
 
 const changedReviewer = { roleId: 'reviewer', instructionsOverride: [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text: 'My review rules' }] };
 /** This person's Home holds their Role changes, sealed to their Account; readable without a secret. */
-async function answerChangedReviewer(secret?: Uint8Array) {
+async function answerChangedReviewer(secret?: Uint8Array, overrides: Record<string,
+    import('@happier-dev/protocol/prompts/roles/rolesV1').RoleInstructionsOverrideV1> = { reviewer: changedReviewer }) {
     const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
@@ -796,7 +797,7 @@ async function answerChangedReviewer(secret?: Uint8Array) {
     homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
         content: sealPromptLibraryContentV1({ mode: secret ? 'e2ee' : 'plain', material: secret ? { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) } : null,
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), record: key === 'role-overrides'
-                ? { key, value: { v: 1, overrides: { reviewer: changedReviewer } } } : emptyPromptLibraryRecordV1(key) }) })) } });
+                ? { key, value: { v: 1, overrides } } : emptyPromptLibraryRecordV1(key) }) })) } });
 }
 const projectSecretId = '7ca9503c-838a-4a46-9228-000000000001';
 /** This person's Project in one folder of a computer: its secrets by variable, each their own, with its value. */
@@ -2349,7 +2350,7 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(requesterPolicy)).not.toContain('pc_other');
     });
 
-    it.each(['allowed', 'off'] as const)('uses the saved setting for an encrypted Review on another Account’s Machine (%s)', async saved => {
+    it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable'] as const)('uses the saved setting and Reviewer Role for an encrypted Review on another Account’s Machine (%s)', async saved => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);
@@ -2372,8 +2373,16 @@ describe('captured Account Action response decoding', () => {
         const authorizationPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
         const input = {
             target: { kind: 'detached' }, instructions: 'Review the repository.',
-            reviewers: [{ kind: 'engine', engineId: 'codex' }],
+            reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
+                ...(saved === 'machine sign-in' ? {} : { runnerAgentTarget: { kind: 'agent',
+                    identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }) }],
         };
+        await answerChangedReviewer(saved === 'unreadable' ? new Uint8Array(32).fill(83) : secret, {
+            reviewer: saved === 'left out' ? { ...changedReviewer, instructionsOverride: [{
+                kind: 'reference', id: 'guest-doc', scope: 'user_prompt', ref: { kind: 'doc', artifactId: 'guest-doc' }, enabled: true,
+            }] } : changedReviewer,
+            scout: { ...changedReviewer, roleId: 'scout' },
+        });
         const settingsVersion = 7;
         await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
         homes.answer(serverId, '/v2/account/settings', { body: { version: settingsVersion, content: { t: 'encrypted',
@@ -2405,6 +2414,9 @@ describe('captured Account Action response decoding', () => {
                 installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
             });
             if (!opened?.restrictedReviewBirth) throw new Error('Expected the Review-specific key');
+            expect(opened.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [] });
+            expect(opened.reviewRoles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } },
+                own: { status: 'ready', entries: [] }, leftOut: [] });
             received(opened.invocation?.requesterPolicy);
             expect(openExternalActionRequestV2({ envelope, binding: encryptionBinding, material: opened.material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input).toEqual(input);
@@ -2420,6 +2432,20 @@ describe('captured Account Action response decoding', () => {
         if (saved === 'off') {
             expect.soft(dispatched).toMatchObject({ ok: false, errorCode: 'action_disabled', effectAttempted: false });
             expect(homes.requestsFor(authorizationPath)).toHaveLength(0);
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        } else if (saved !== 'allowed') {
+            expect(dispatched).toMatchObject({ ok: false, effectAttempted: false, errorCode: {
+                'machine sign-in': 'requester_agent_credential_isolation_unavailable',
+                'left out': 'role_target_unavailable',
+                unreadable: 'account_role_overrides_unavailable',
+            }[saved] });
+            if (saved === 'machine sign-in') {
+                const { resolveActionExecutionErrorMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                expect(resolveActionExecutionErrorMessage(dispatched, 'Could not start')).toBe('Choose your own Agent sign-in to start this Review.');
+            }
+            if (saved === 'left out') expect(dispatched).toMatchObject({ details: {
+                roleLeftOut: { roleId: 'reviewer', reason: 'library_document' },
+            } });
             expect(homes.requestsFor(actionPath)).toHaveLength(0);
         } else {
             expect(dispatched).toEqual({ ok: true, result });

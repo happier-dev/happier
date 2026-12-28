@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
-import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { bindAdmittedDetachedReviewRunPorts, bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
 import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
@@ -30,7 +30,7 @@ import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createPullRequestComparisonPageReader } from '@/scm/comparisons/readPullRequestComparisonPage';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -742,11 +742,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const nativeRequester = admittedRequester ? admittedRequester.nativeRequester : qualification?.nativeRequester;
       // A detached Run belongs to the admitted requester it runs for, including a local child's
       // carried Action. The same choice selects its Account settings and defaults.
-      const runRequester = readRequesterAccountActionContext(readRunRequesterAuthorization({
+      const runAuthorization = readRunRequesterAuthorization({
         callerInputAuthorization: caller?.callerInputAuthorization,
-        localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization } }));
+        localActionContext: { externalActionExecutionAuthorization: actionOptions?.externalActionExecutionAuthorization },
+      });
+      const runRequester = readRequesterAccountActionContext(runAuthorization);
+      const reviewAuthorization = sessionId === null && parsed.data.intent === 'review'
+        && readRequesterReviewKey(caller?.callerInputAuthorization)?.runSignIns ? caller?.callerInputAuthorization : undefined;
+      const detachedRequesterAuthorization = runRequester?.authorization ?? reviewAuthorization;
+      const requesterExecutionAuthorization = attachedRequesterAuthorization ?? reviewAuthorization;
       const requesterWorkAttributionV1 = admittedRequester ? admittedRequester.requesterWorkAttributionV1 : sessionId === null ? actionOptions?.requesterWorkAttributionV1
-        ?? (runRequester ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: runRequester.authorization },
+        ?? (detachedRequesterAuthorization ? projectRpcRequesterWorkAttribution({ callerInputAuthorization: detachedRequesterAuthorization },
           params.context.serverId) : undefined)
         : qualification?.carriedRequester
           ?? (!qualification?.hasAdmittedRequester && params.context.sessionId === sessionId
@@ -842,7 +848,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? readDetachedRunRequester(actionOptions?.externalActionExecutionAuthorization, projectLaunchContext) : undefined;
       const workflowRoleReferences = sessionId === null && admittedWorkflowRun ? caller?.workflowRoleReferences : undefined;
       // Work with captured requester custody reads through that Account.
-      let promptCredentials = attachedRequesterAuthorization
+      let promptCredentials = requesterExecutionAuthorization
         ? openedRequester?.credentials
         : sessionId === null && actionOptions?.externalActionExecutionAuthorization
           ? requester?.credentials
@@ -868,7 +874,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined));
-      const requesterReviewPorts = invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
+      const requesterReviewPorts = reviewAuthorization ? bindAdmittedDetachedReviewRunPorts(reviewAuthorization)
+        : invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       // The admitted Session owner remains the requester when the Run wakes their Agent.
       // Keep that attribution alongside the start's existing launch authority.
@@ -881,7 +888,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
       const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
-      const detachedStartEnvironments = runRequester?.runSignIns?.startEnvironments;
+      const detachedStartEnvironments = (runRequester?.runSignIns ?? readRequesterReviewKey(reviewAuthorization)?.runSignIns)?.startEnvironments;
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
         || (Array.isArray(detachedStartEnvironments) && detachedStartEnvironments.some(environment => environment.receipt !== undefined));
       const workflowStep = actionOptions?.actionCaller?.kind === 'workflowRun';
@@ -923,7 +930,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         promptCredentials,
         admittedRunPromptBehaviorOverrides: admittedWorkflowRun || hasNormalizedReviewIntentInput
           ? codingPromptBehaviorOverrides : undefined,
-        ...(attachedRequesterAuthorization ? { requesterExecutionAuthorization: attachedRequesterAuthorization } : {}),
+        ...(requesterExecutionAuthorization ? { requesterExecutionAuthorization } : {}),
         ...(parsed.data.intent === 'side_question' && sessionId
           ? { launchOrigin: { kind: 'session' as const, sessionId } } : {}),
         // Detached admission uses the accepted requester's private catalog owner.

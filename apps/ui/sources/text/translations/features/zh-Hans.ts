@@ -16239,6 +16239,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         kindVerify: '复核',
         checksFindingsOf: ({ n }) => `复核第 ${n} 步的发现`,
         reviewsSameChanges: '审阅相同的更改',
+        chooseOwnAgentSignIn: '请选择你自己的智能体登录方式，以开始此审查。',
         stepNew: '新',
         stepOptions: ({ n }) => `第 ${n} 步选项`,
         removeStep: '移除此步骤',

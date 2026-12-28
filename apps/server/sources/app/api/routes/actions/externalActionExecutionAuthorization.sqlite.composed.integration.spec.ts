@@ -6732,6 +6732,158 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('saves a detached Review finding through its original request', async () => {
+            const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
+            const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
+            const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+            const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+            const { REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+            const { computeCanonicalDomainSeparatedKeyedDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+            const { REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } = await import('@happier-dev/protocol/reviews/comments/content');
+            const { createReviewCommentPrincipalSigningInputV1, stringifyReviewCommentPrincipalCanonicalJsonV1 } =
+                await import('@happier-dev/protocol/reviews/comments/actions');
+            const { executeReviewCommentCreateBatchTransportV1, executeReviewCommentTransportV1 } =
+                await import('@happier-dev/protocol/reviews/comments/transport');
+            const { encryptWithDataKey, decryptWithDataKey } = await import('../../../../../../cli/src/api/encryption');
+            const { app, ...shared } = await sharedFullMachine('plain', 'account', 'view', { configure: registerReviewCommentRoutes });
+            try {
+                await shared.registerInstallationKey();
+                const { response, bearer } = await shared.mint('review.start', {
+                    target: { kind: 'detached' }, instructions: 'Review the repository',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }],
+                });
+                expect(response.statusCode).toBe(200);
+                const minted = ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+                authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target,
+                    installationId: minted.binding.installationId });
+                const reviewId = deriveAdmittedDetachedReviewIdV1(minted.binding);
+                const otherReviewId = crypto.randomUUID();
+                const accountId = shared.requester.accountId;
+                const workspace = { machineId: shared.machineId, path: '/repo' };
+                const actor = { kind: 'executionRun', runId: 'review-run', agentId: 'codex' } as const;
+                const createReview = async (id: string) => {
+                    const key = randomBytes(32);
+                    await db.artifact.create({ data: { id, accountId,
+                        kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
+                        header: encryptWithDataKey({ kind: REVIEW_ARTIFACT_KIND_V1 }, key),
+                        body: encryptWithDataKey({}, key),
+                        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({
+                            purpose: 'artifact', suite: 'self', dataKey: key, contentRoot: shared.requester.rotatedRoot, randomBytes,
+                        }),
+                        reviewMetadata: { create: { sourceKind: 'direct', subjectKind: 'repository',
+                            state: 'running', currentRoundOrdinal: 1, startedAt: new Date() } },
+                    } });
+                    return { accountId, mode: 'e2ee' as const, material: null, resource: {
+                        reviewId: id, mode: 'e2ee' as const,
+                        open: async (content: import('@happier-dev/protocol').StoredJsonContentEnvelope) =>
+                            content.t === 'encrypted' ? decryptWithDataKey(decodeBase64(content.c), key) : null,
+                        seal: async (value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(encryptWithDataKey(value, key)) }),
+                        commitment: (purpose: string, value: string) => computeCanonicalDomainSeparatedKeyedDigest(
+                            key, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [id, purpose, value]),
+                    } };
+                };
+                const [context, otherContext] = await Promise.all([createReview(reviewId), createReview(otherReviewId)]);
+                const finding = { workspace, reviewId, runId: actor.runId, engineId: actor.agentId,
+                    findingId: 'finding-1', findingIdentity: createHash('sha256').update('finding-1').digest('hex'),
+                    anchor: { kind: 'finding', runId: actor.runId, findingId: 'finding-1' },
+                    snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the failure path.',
+                    authorIntent: 'propose', clientMutationId: crypto.randomUUID() };
+                const send = (path: string, body: unknown, installationId?: string, method = 'POST') => app.inject({
+                    method: method as 'POST' | 'GET', url: path, payload: body,
+                    headers: machineHeaders({ authorizationToken: minted.token, effectActionId: 'review.start',
+                        method, path, body, installationId, privateKey: shared.fixture.keyPair.secretKey }),
+                });
+                const commitPath = '/v1/reviews/comments/mutations/commitBatch';
+                let capturedPrepare: unknown;
+                let capturedCommit: unknown;
+                await expect(executeReviewCommentCreateBatchTransportV1({
+                    items: [{ actor, input: finding, context }], randomBytes,
+                    request: async batch => {
+                        const items = batch.items.map(item => {
+                            const currentIntent = { v: 1 as const, kind: 'review_findings_materialization' as const,
+                                actionId: 'reviews.comments.create' as const, workspace, runId: actor.runId, callId: 'finding-call',
+                                agentId: actor.agentId, effectBodySha256Base64Url: item.contentCommitment! };
+                            const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                                machineId: shared.machineId, installationId: shared.installationId, issuedAt: Date.now(),
+                                nonce: crypto.randomUUID(), method: 'POST' as const, path: item.path,
+                                bodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(item.body)).digest('base64url') };
+                            const signatureBase64Url = Buffer.from(tweetnacl.sign.detached(
+                                createReviewCommentPrincipalSigningInputV1({ actor, currentIntent, proof }), shared.fixture.keyPair.secretKey,
+                            )).toString('base64url');
+                            const principalHeader = Buffer.from(JSON.stringify({ actor, currentIntent, proof: { ...proof, signatureBase64Url } })).toString('base64url');
+                            return { input: item.body, principalHeader };
+                        });
+                        const body = { items };
+                        const applied = await send(batch.path, body);
+                        expect(applied.statusCode, applied.body).toBe(200);
+                        if (batch.path === commitPath) capturedCommit = body;
+                        if (batch.path.endsWith('/prepareBatch')) {
+                            capturedPrepare = body;
+                            const item = items[0]!;
+                            const prepare = item.input as import('@happier-dev/protocol/reviews/comments/mutation').ReviewCommentPrepareMutationRequestV1;
+                            if (prepare.mutation.actionId !== 'reviews.comments.create') throw new Error('Expected a finding');
+                            const { reviewId: _reviewId, ...findingInput } = prepare.mutation.input;
+                            const withReview = (id: string | undefined) => ({ input: { ...prepare,
+                                mutation: { ...prepare.mutation, input: { ...findingInput, ...(id === undefined ? {} : { reviewId: id }) } },
+                            } });
+                            const reply = { input: { v: 1, contentCommitment: prepare.contentCommitment,
+                                mutation: { actionId: 'reviews.comments.reply', input: {
+                                    reviewId, parentCommentId: 'finding-1', expectedParentServerRevision: 1, clientMutationId: crypto.randomUUID(),
+                                } } } };
+                            for (const denied of [[withReview(otherReviewId)], [withReview(undefined)], [item, withReview(otherReviewId)], [reply]]) {
+                                const refusal = await send(batch.path, { items: denied });
+                                expect(refusal.statusCode).toBe(401);
+                                expect(refusal.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                            }
+                            expect((await send(batch.path, body, shared.requesterFixture.machine.installationId!)).statusCode).toBe(401);
+                        }
+                        return applied.json();
+                    },
+                })).resolves.toMatchObject([{ ok: true, comment: { reviewId, body: finding.body, author: actor } }]);
+                await expect(executeReviewCommentTransportV1({ actionId: 'reviews.comments.list', input: { reviewId }, context,
+                    actor: { kind: 'user', userId: accountId }, randomBytes, request: async request => {
+                        const query = new URLSearchParams();
+                        for (const [name, value] of Object.entries(request.query ?? {})) {
+                            if (Array.isArray(value)) {
+                                for (const entry of value) query.append(name, String(entry));
+                            } else if (value !== undefined) query.append(name, String(value));
+                        }
+                        const read = await app.inject({ method: 'GET', url: `${request.path}?${query}`,
+                            headers: { authorization: `Bearer ${bearer}` } });
+                        expect(read.statusCode, read.body).toBe(200);
+                        return read.json();
+                    } })).resolves.toMatchObject({ items: [{ body: finding.body, author: actor }] });
+                const readPath = `/v1/reviews/comments?reviewId=${encodeURIComponent(reviewId)}`;
+                expect((await send(readPath, undefined, undefined, 'GET')).statusCode).toBe(401);
+                const ownerBearer = await shared.signInFor(shared.fixture.account.id, 'app');
+                expect((await app.inject({ method: 'GET', url: readPath, headers: { authorization: `Bearer ${ownerBearer}` } })).statusCode).toBe(404);
+
+                const otherFinding = { ...finding, reviewId: otherReviewId, clientMutationId: crypto.randomUUID() };
+                await expect(executeReviewCommentCreateBatchTransportV1({
+                    items: [{ actor: { kind: 'user', userId: accountId }, input: otherFinding, context: otherContext }], randomBytes,
+                    request: async batch => {
+                        const body = { items: batch.items.map(item => ({ input: item.body })) };
+                        if (batch.path === commitPath) {
+                            expect((await send(batch.path, body)).json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+                        }
+                        const own = await app.inject({ method: 'POST', url: batch.path, payload: body,
+                            headers: { authorization: `Bearer ${bearer}` } });
+                        expect(own.statusCode, own.body).toBe(200);
+                        return own.json();
+                    },
+                })).resolves.toMatchObject([{ ok: true, comment: { reviewId: otherReviewId } }]);
+                expect((await send(commitPath, { items: [{ input: { v: 1, receipt: 'unreadable', records: [] } }] })).json())
+                    .toMatchObject({ authorizationRefusal: 'verification_purpose' });
+
+                const { writeReviewRoundState } = await import('@/app/reviews/reviewRecordService');
+                expect(await inTx(tx => writeReviewRoundState(tx, { reviewId, actorAccountId: accountId,
+                    metadata: { currentRoundOrdinal: 1, state: 'completed', finishedAt: Date.now() },
+                }))).toBe(true);
+                expect((await send('/v1/reviews/comments/mutations/prepareBatch', capturedPrepare)).statusCode).toBe(401);
+                expect((await send(commitPath, capturedCommit)).statusCode).toBe(401);
+            } finally { await app.close(); }
+        });
+
         it('confines a plain requester\'s Review on a Restricted Machine to its single Review ID', async () => {
             const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
             const { app, ...shared } = await sharedFullMachine('plain');

@@ -45,7 +45,7 @@ import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readExecutionRunPresets } from './runtime/presetEnvironment';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -549,6 +549,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ? bootstrap : undefined;
   const requesterOperation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
     ?? requesterBootstrap?.savedSecretOperationContext;
+  const heldReviewRoles = readRequesterReviewKey(executionAuthorization)?.reviewRoles;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const frozenRole = args.params.resolvedRole ?? (roleId
@@ -560,19 +561,21 @@ async function startAdmittedExecutionRunInWorkspace(
     };
     let accountRoleOverrides: AccountRoleOverridesReadV1 | undefined;
     if (roleId && !frozenRole) {
-      // A Workflow of an encrypted person holds the Roles their device sent; this computer can't open their Account.
+      // An encrypted Review or Workflow can use the Roles its requester brought to the computer.
       const heldRun = requesterBootstrap?.credentials.heldWorkflowRun;
-      const leftOut = heldRun?.birth.roles?.leftOut.find(entry => entry.roleId === roleId);
+      const heldRoles = heldRun ? heldRun.birth.roles : heldReviewRoles;
+      const leftOut = heldRoles?.leftOut.find(entry => entry.roleId === roleId);
       if (leftOut) throw createActionExecuteFailureError(createRoleLeftOutFailureV1(leftOut));
       const operation = await readRequesterOperation();
       // Withheld Settings hold stand-in rows, never this person's own changes: only what their start brought counts.
       const readableOperation = operation?.settingsWithheld ? undefined : operation;
-      const readAdmittedFacts = readableOperation || heldRun ? undefined : resolveSnapshot?.readAdmittedFacts;
+      const readAdmittedFacts = readableOperation || heldRun || heldReviewRoles ? undefined : resolveSnapshot?.readAdmittedFacts;
       const admittedOverrides = readAdmittedFacts
         ? await demandAdmittedRoleOverrides(readAdmittedFacts, requesterAccountId, args.params.signal) : undefined;
-      accountRoleOverrides = readableOperation
-        ? await prepareActiveAccountRoleOverrides({ operationContext: readableOperation, signal: args.params.signal })
-        : heldRun ? readRequesterRoleOverridesV1(heldRun.birth.roles)
+      accountRoleOverrides = heldReviewRoles
+        ? readRequesterRoleOverridesV1(heldReviewRoles.own.status === 'ready' ? heldReviewRoles : undefined)
+        : readableOperation ? await prepareActiveAccountRoleOverrides({ operationContext: readableOperation, signal: args.params.signal })
+        : heldRun ? readRequesterRoleOverridesV1(heldRoles)
         : admittedOverrides ?? { status: 'unavailable', reason: foreign ? 'credentials-unavailable' : 'source-unavailable' };
     }
     const role = resolveExecutionRunRoleV1({
@@ -686,7 +689,8 @@ async function startAdmittedExecutionRunInWorkspace(
         params: {
           ...args.params,
           instructions: [plan.text, ...workflowRoleBlocks, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
-          ...(role ? { workspaceWrites: args.params.workspaceWrites === 'deny' || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
+          ...(role ? { workspaceWrites: heldReviewRoles || args.params.workspaceWrites === 'deny'
+            || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
           ...(secondOpinionInput ? { intentInput: secondOpinionInput } : {}),
         },
       };

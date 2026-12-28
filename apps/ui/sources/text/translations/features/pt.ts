@@ -16340,6 +16340,7 @@ const pt: ReviewWalkthroughTranslations = {
         kindVerify: 'Verificação dupla',
         checksFindingsOf: ({ n }) => `Verifica as constatações do passo ${n}`,
         reviewsSameChanges: 'Revê as mesmas alterações',
+        chooseOwnAgentSignIn: 'Escolhe o teu próprio início de sessão do agente para começar esta revisão.',
         stepNew: 'Novo',
         stepOptions: ({ n }) => `Opções do passo ${n}`,
         removeStep: 'Remover este passo',

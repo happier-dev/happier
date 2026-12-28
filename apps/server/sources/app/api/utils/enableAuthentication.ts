@@ -482,6 +482,7 @@ export function enableAuthentication(app: Fastify) {
                 request.authOtherComputer = { v: 1, machineId: verified.binding.machineId };
             }
             request.externalActionCurrentnessResponse = verified.currentnessResponse;
+            request.externalActionReviewFindingsInstallation = verified.reviewFindingsInstallation;
             if (verified.sessionCollectorSource) {
                 request.externalActionSessionCollectorAdmission = { source: verified.sessionCollectorSource, principal: verified.principal };
             }

@@ -103,6 +103,21 @@ it('returns the typed prepare refusal after Workflow admission', () => {
   expect(projectReviewNewRoundWorkflowResult([])).toBeNull();
 });
 
+it('explains why a new round could not open the saved Review', () => {
+  const action = ActionExecuteFailureSchema.parse({
+    ok: false, errorCode: 'review_record_unavailable', error: 'review_record_unavailable',
+  });
+  expect(projectReviewNewRoundStart(action)).toEqual({ ok: false, message: t('files.reviewComments.durable.contentUnavailable') });
+});
+
+it("keeps the computer's recovery instruction when its saved Review record is gone", () => {
+  const message = 'This computer no longer has its record of this Review. Start a new Review.';
+  const action = ActionExecuteFailureSchema.parse({
+    ok: false, errorCode: 'review_record_unavailable', error: message,
+  });
+  expect(projectReviewNewRoundStart(action)).toEqual({ ok: false, message });
+});
+
 it('handles a scope refusal from a newer producer in Action replies and Workflow progress', () => {
   const errorCode = 'future_review_scope_refusal';
   const failureCause = { phase: 'review.prepare_round', errorClass: 'RpcError', errorCode, httpStatus: null };

@@ -16346,6 +16346,7 @@ const ca: ReviewWalkthroughTranslations = {
         kindVerify: 'Doble comprovació',
         checksFindingsOf: ({ n }) => `Comprova les troballes del pas ${n}`,
         reviewsSameChanges: 'Revisa els mateixos canvis',
+        chooseOwnAgentSignIn: 'Tria el teu propi inici de sessió de l’agent per iniciar aquesta revisió.',
         stepNew: 'Nou',
         stepOptions: ({ n }) => `Opcions del pas ${n}`,
         removeStep: 'Elimina aquest pas',

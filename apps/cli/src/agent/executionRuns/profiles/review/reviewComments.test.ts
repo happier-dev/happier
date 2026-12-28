@@ -428,6 +428,7 @@ describe('canonical review Run comments', () => {
     const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string, input: unknown) => {
       const { parentCommentId } = input as { parentCommentId?: string };
       if (actionId === 'reviews.comments.list') return { items: earlier, cursor: null };
+      if (actionId === 'reviews.comments.transition') return refuse('review_comment_permission_denied');
       if (actionId !== 'reviews.comments.reply') return refuse('review_comment_conflict');
       if (parentCommentId === earlier[0]!.id) return refuse('review_comment_permission_denied');
       return { parent: earlier[1]!, comment: { ...earlier[1]!, id: 'reply', parentCommentId } };
@@ -437,7 +438,28 @@ describe('canonical review Run comments', () => {
       run: { ...run(), intentInput: { reviewReviewerId: 'claude' } }, reviewedFingerprint: null, review: { reviewId: 'review-1', roundOrdinal: 2 },
       findings: earlier.map(({ id }, index) => ({ ...findings[0]!, id: `again-${index}`, title: `Reworded ${index}`, earlierFindingId: id })) });
     expect(result.comments.map(({ comment }) => comment.id)).toEqual(earlier.map(({ id }) => id));
-    expect(result).toMatchObject({ status: 'partial', failures: [{ findingId: 'again-0', errorCode: 'review_comment_permission_denied' }] });
+    expect(result).toMatchObject({ status: 'partial', failures: [
+      { findingId: 'again-0', errorCode: 'review_comment_permission_denied' },
+      { findingId: 'again-1', errorCode: 'review_comment_permission_denied' },
+    ] });
+  });
+
+  it('saves findings and reports the earlier finding whose update could not be checked', async () => {
+    const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string) => {
+      if (actionId !== 'reviews.comments.list') throw new Error(`Unexpected comment action: ${actionId}`);
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_permission_denied', error: 'Prior findings are unavailable' });
+    }, { createBatch: async (items: readonly { input: unknown }[]) => items.map(({ input }) => ({
+      ok: true as const, replayed: false, comment: commentForCreate(input),
+    })) });
+    const result = await createReviewRunCommentService({ cwd: root, scope: { workspace }, execute }).materialize({
+      run: { ...run(), intentInput: { reviewReviewerId: 'claude' } }, reviewedFingerprint: null,
+      review: { reviewId: 'review-1', roundOrdinal: 2 },
+      findings: [{ ...findings[0]!, earlierFindingId: 'previous-comment' }, findings[1]!],
+    });
+    expect(result).toMatchObject({ status: 'partial', failures: [
+      { findingId: findings[0]!.id, errorCode: 'review_comment_permission_denied' },
+    ] });
+    expect(result.comments.map(({ findingId }) => findingId)).toEqual([findings[0]!.id, findings[1]!.id]);
   });
 
   it("adds no second reply when a later round finds a finding again in its last reply's words", async () => {

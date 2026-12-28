@@ -16347,6 +16347,7 @@ const de: ReviewWalkthroughTranslations = {
         kindVerify: 'Gegenprüfung',
         checksFindingsOf: ({ n }) => `Prüft die Befunde aus Schritt ${n}`,
         reviewsSameChanges: 'Prüft dieselben Änderungen',
+        chooseOwnAgentSignIn: 'Wähle deine eigene Agent-Anmeldung, um diese Überprüfung zu starten.',
         stepNew: 'Neu',
         stepOptions: ({ n }) => `Optionen für Schritt ${n}`,
         removeStep: 'Diesen Schritt entfernen',

@@ -2,6 +2,7 @@ import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/work
 import { prepareUiWorkflowStartContentOmissions } from '@/sync/ops/actions/readUiStartContentOmissions';
 import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { t } from '@/text';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -15,6 +16,8 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { ReviewStartInputSchema, requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -221,4 +224,22 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
     const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
     if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal, error: refusal, effectAttempted: false });
     return await withOwnAgentsInContext(account, signIns, listBackgroundRunOwnAgentTargetsV1(input), true, computer, signal);
+}
+
+/** Lend the choices of the direct runner the person chose for a new detached Review. */
+export async function readInitialReviewRunSignInsInContext(account: LazyActionAccountContext, input: unknown,
+    computer: OtherComputer, signal?: AbortSignal): Promise<WorkflowRunSignInsV1 | undefined> {
+    const review = ReviewStartInputSchema.safeParse(input);
+    if (!review.success || review.data.target?.kind !== 'detached' || review.data.reviewRound
+        || requiresReviewWorkflowCompositionV1(review.data)) return undefined;
+    const reviewer = review.data.reviewers[0];
+    if (reviewer?.kind !== 'engine') return undefined;
+    if (!reviewer.runnerAgentTarget) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'requester_agent_credential_isolation_unavailable',
+        error: t('reviewWalkthrough.start.chooseOwnAgentSignIn'), effectAttempted: false,
+    });
+    const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer });
+    if (!selection) return undefined;
+    return await readBackgroundRunSignInsInContext(account, selection, computer, signal)
+        ?? { defaultsByAgentTargetKey: {}, accounts: [] };
 }

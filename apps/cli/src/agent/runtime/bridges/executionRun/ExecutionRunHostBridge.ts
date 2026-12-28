@@ -115,7 +115,7 @@ import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, 
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
 import type { EphemeralExecutionRunTextPromptStartAction } from './runtime/textPrompt';
-import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
@@ -688,12 +688,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   /** Lend the requester already admitted to this detached Run occurrence. */
   async captureRequester(runId: string): Promise<Readonly<{
-    bootstrap: NonNullable<ExecutionRunBackendController['requesterSessionBootstrap']>;
-    workflowRunId?: string;
-    /** The accounts an encrypted person's own device lent this Run. */
     runSignIns?: NonNullable<ReturnType<typeof readRequesterAccountActionContext>>['runSignIns'];
     isCurrent(): boolean;
-  }> | null> {
+  } & (
+    { bootstrap: NonNullable<ExecutionRunBackendController['requesterSessionBootstrap']>; workflowRunId?: string; attribution?: never }
+    | { bootstrap?: never; workflowRunId?: never; attribution: NonNullable<ExecutionRunState['requesterWorkAttributionV1']> }
+  )> | null> {
     const controller = this.controllers.get(runId);
     const run = this.runs.get(runId);
     if (controller?.kind !== 'backend' || run?.sessionId !== null
@@ -704,6 +704,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (controller.workflowRunId) {
       const bootstrap = controller.requesterSessionBootstrap;
       return bootstrap ? Object.freeze({ bootstrap, workflowRunId: controller.workflowRunId, isCurrent }) : null;
+    }
+    const reviewSignIns = readRequesterReviewKey(run.executionAuthorization)?.runSignIns;
+    if (reviewSignIns && run.requesterWorkAttributionV1) {
+      return Object.freeze({ attribution: run.requesterWorkAttributionV1, runSignIns: reviewSignIns, isCurrent });
     }
     const preparation = controller.requesterAccountBootstrap ??= this.prepareDetachedRequesterBootstrap(run, signal, isCurrent);
     let bootstrap: Awaited<typeof preparation> | undefined;
@@ -2313,11 +2317,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const carriesRequester = readRunRequesterAuthorization(requesterIngress) || requesterIngress?.requesterSessionBootstrap
       || (scope === 'detached' && run?.executionAuthorization);
     const workflow = requesterIngress?.requesterSessionBootstrap;
-    const starter = readRequesterAccountActionContext(run?.executionAuthorization ?? readRunRequesterAuthorization(requesterIngress));
+    const starterAuthorization = run?.executionAuthorization ?? readRunRequesterAuthorization(requesterIngress);
+    const starter = readRequesterAccountActionContext(starterAuthorization);
+    const runSignIns = starter?.runSignIns ?? readRequesterReviewKey(starterAuthorization)?.runSignIns;
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
-      : starter && { accountId: starter.authorization.binding.accountId, agents: starter.runSignIns?.ownAgents };
-    const sentProviders = scope === 'detached' && starter?.runSignIns?.providers ? starter.runSignIns : undefined;
+      : starterAuthorization && runSignIns && { accountId: starterAuthorization.binding.accountId, agents: runSignIns.ownAgents };
+    const sentProviders = scope === 'detached' && runSignIns?.providers ? runSignIns : undefined;
     const model = (workflow || sentProviders) && opts.modelSelection && createPersonalSessionModelSelection(opts.modelSelection, 0);
     const lentProvider = model && this.machineId
       ? workflow ? selectHeldWorkflowStepProvider(workflow.credentials, model, this.machineId)
@@ -2487,8 +2493,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(broughtAgents ? { broughtAgents } : {}),
       ...(broughtProvider ? { broughtProvider } : {}),
       ...(run?.launchProfileId ? { presetId: run.launchProfileId,
-        broughtPreset: opts.broughtPreset ?? (Array.isArray(starter?.runSignIns?.startEnvironments)
-          ? starter.runSignIns.startEnvironments.find(({ selection }) => selection.profileId === run.launchProfileId)?.launchProfile
+        broughtPreset: opts.broughtPreset ?? (Array.isArray(runSignIns?.startEnvironments)
+          ? runSignIns.startEnvironments.find(({ selection }) => selection.profileId === run.launchProfileId)?.launchProfile
           : undefined),
         presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
           ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),
@@ -3843,8 +3849,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }).catch((error: unknown) => { throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed'); });
       }
     } else if (ingress.sessionId === null) {
-      const signIns = readRequesterAccountActionContext(ingress.requesterExecutionAuthorization
-        ?? readRunRequesterAuthorization(launchIngress))?.runSignIns;
+      const authorization = ingress.requesterExecutionAuthorization ?? readRunRequesterAuthorization(launchIngress);
+      const signIns = readRequesterAccountActionContext(authorization)?.runSignIns ?? readRequesterReviewKey(authorization)?.runSignIns;
       environments = signIns?.startEnvironments;
       startContentOmissions = signIns?.startContentOmissions;
     } else if (startCaller?.heldStartEnvironment) {

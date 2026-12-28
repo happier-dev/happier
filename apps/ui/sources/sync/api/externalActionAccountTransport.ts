@@ -144,6 +144,7 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { prepareRequesterAccountCredentials, resolveAccountProofKeys } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
+import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -1471,6 +1472,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const { installationRecipient, ...signedAuthorization } = authorization.data;
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
+        let reviewRunner: Pick<Parameters<typeof sealManagedControllerActionCodecV1>[0], 'reviewRoles' | 'runSignIns'> | undefined;
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
         let workflowReplaySourceKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowReplaySourceKey'];
         let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
@@ -1571,8 +1573,24 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
                 const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: encryptedForeignReview ? resolveArtifactDataKeyPurposeV1(REVIEW_ARTIFACT_KIND_V1) : 'workflow-run',
                     contentRoot, dataKey, randomBytes: getRandomBytes }));
-                if (encryptedForeignReview) restrictedReviewBirth = { reviewDataKey: encodeBase64(dataKey), dataEncryptionKey };
-                else {
+                if (encryptedForeignReview) {
+                    restrictedReviewBirth = { reviewDataKey: encodeBase64(dataKey), dataEncryptionKey };
+                    if (installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
+                        const { readInitialReviewRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+                        const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                        if (reviewSignIns) {
+                            const reviewRoles = await readUiRequesterRoles(account, params.signal, 'reviewer');
+                            const [leftOut] = reviewRoles.leftOut;
+                            if (leftOut) return createRoleLeftOutFailureV1(leftOut);
+                            if (reviewRoles.changes.status !== 'ready' || reviewRoles.own.status !== 'ready') {
+                                return { ...failure('account_role_overrides_unavailable'), effectAttempted: false,
+                                    details: { reason: 'source-unavailable' } };
+                            }
+                            reviewRunner = { runSignIns: reviewSignIns, reviewRoles };
+                        }
+                    }
+                } else {
                     // The other computer opens neither this person's Settings nor their saved Workflows, so this start brings both.
                     if (!confirmedRun?.success) return failure('invalid_parameters');
                     const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
@@ -1848,7 +1866,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
                     ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
                     ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
-                    ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
+                    ...(restrictedReviewBirth ? { restrictedReviewBirth, ...reviewRunner } : {}),
                     ...(restrictedStartValues ? { startValues: restrictedStartValues } : {}),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {

@@ -213,6 +213,7 @@ export function registerExternalActionRpcHandler(
       currentServerHttpBaseUrl: options.currentServerHttpBaseUrl,
       prepareRequesterAccountContext: options.prepareRequesterAccountContext,
       currentInstallationId: installationId ?? undefined,
+      ...(options.resolveRestrictedMachineScope && restrictedMachineScope === undefined ? { receivingFullMachine: true } : {}),
       // HTTP-port reconstruction reuses this ingress's admitted root. Keep
       // installation retirement local; fresh effect admission stays below.
       isInstallationCurrent: () => options.resolveInstallationId() === installationId,

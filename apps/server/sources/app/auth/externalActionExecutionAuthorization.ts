@@ -46,6 +46,9 @@ import { readHomeLoginEligibilityEnv } from '@/app/home/settings/homeSettings';
 import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewCommentPreparationReceipt } from '@/app/reviews/comments/mutations';
 import { isExecutionRunStartRpcPurpose } from '@happier-dev/protocol/actions/actionSpecs';
 import { CommunityIndexSlugParamsV1Schema } from '@happier-dev/protocol/registries/communityIndexV1';
 import { bindHomeDomainActionHttpRequestV1, homeDomainActionHttpWireInputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -1762,6 +1765,7 @@ export type WorkspaceSyncSeedAdmission = Readonly<{
 }>;
 
 export type VerifiedExternalActionExecutionRequest = Readonly<{
+    reviewFindingsInstallation?: Readonly<{ machineId: string; installationId: string }>;
     /** The verifier matched this Action's own deterministic approval Artifact. */
     approvalArtifactAuthorized?: true;
     /** Exact destination discovery by an admitted handoff root can read only host facts. */
@@ -5806,7 +5810,8 @@ async function isReviewCommentHttpPurpose(actionId: string, proof: ExternalActio
 }
 
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
-    proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null): Promise<boolean | null> {
+    proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null):
+    Promise<boolean | NonNullable<VerifiedExternalActionExecutionRequest['reviewFindingsInstallation']> | null> {
     if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
     const root = verified.binding.actionId;
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
@@ -6282,6 +6287,34 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // deterministic Review ID bound to the signed invocation.
         if (isRestrictedDetachedReviewStart(verified.binding)) {
             const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
+            const preparingFindings = proof.path === '/v1/reviews/comments/mutations/prepareBatch';
+            if (proof.method.toUpperCase() === 'POST'
+                && (preparingFindings || proof.path === '/v1/reviews/comments/mutations/commitBatch')) {
+                const { accountId, machineId, installationId } = verified.binding;
+                if (!verified.boundMachineSigned || !installationId) return false;
+                const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
+                if (!batch.success) return false;
+                for (const { input } of batch.data.items) {
+                    if (preparingFindings) {
+                        const prepared = ReviewCommentPrepareMutationRequestV1Schema.safeParse(input);
+                        if (!prepared.success || prepared.data.mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1
+                            || prepared.data.mutation.input.reviewId !== scopedReviewId) return false;
+                    } else {
+                        const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(input);
+                        if (!commit.success) return false;
+                        try {
+                            const { mutation } = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request;
+                            if (mutation.actionId !== REVIEW_COMMENT_CREATE_ACTION_ID_V1 || mutation.input.reviewId !== scopedReviewId) return false;
+                        } catch {
+                            return false;
+                        }
+                    }
+                }
+                const activeRound = await db.reviewMetadata.findFirst({ where: {
+                    artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', currentRoundOrdinal: 1, state: 'running',
+                }, select: { artifactId: true } });
+                return activeRound ? { machineId, installationId } : false;
+            }
             const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
             const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
@@ -7045,7 +7078,7 @@ export async function verifyExternalActionDomainExecutionRequest(
             environmentId: verified.acceptedDeploymentReceipt?.environmentId } : undefined);
     const nativeReview = await readDeploymentNativeReviewHttpPurpose(verified, proof);
     let lifecycleObservationHttpPurpose: boolean | null;
-    let accountHttpPurpose: boolean | null;
+    let accountHttpPurpose: Awaited<ReturnType<typeof isAccountActionHttpPurpose>> = null;
     let accountHttpRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
     let accountHttpFailure: ActionExecuteFailure | undefined;
     if (domainPreparation === false) return refuse('deployment_domain_preparation', domainContentRead
@@ -7848,6 +7881,7 @@ export async function verifyExternalActionDomainExecutionRequest(
     const ownedPrivateCredentialPromotionAdmitted = verified.signedChildPurpose.sibling.connectedCredentialPromotion
         && 'grant' in verified.binding && isRequesterOwnMachineRequest(verified);
     const result = { ...publicVerified, ...(isAdmittedRootRelay ? { admittedRootRelay: true as const } : {}),
+        ...(accountHttpPurpose && typeof accountHttpPurpose === 'object' ? { reviewFindingsInstallation: accountHttpPurpose } : {}),
         ...(verified.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && verified.binding.sessionPresetAcquisition?.admission?.delegated === true
             && (verified.effectActionId === MANAGED_ACQUIRE_ACTION_ID_V1 || isManagedCreationChildHttpPurpose(verified, proof))

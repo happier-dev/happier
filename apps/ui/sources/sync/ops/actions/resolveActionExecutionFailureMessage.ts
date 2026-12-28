@@ -759,6 +759,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage.trim() : '';
     if (errorMessage.length > 0 && errorMessage !== code) return errorMessage;
+    if (code === 'review_record_unavailable') return t('files.reviewComments.durable.contentUnavailable');
     // A provider's typed refusal is true for any Action. Every other cause leaves the caller its own sentence; a failed
     // step's Agent causes belong to `presentWorkflowStepFailure`.
     const provider = ProviderErrorCodeV1Schema.safeParse(code);

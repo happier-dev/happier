@@ -16379,6 +16379,7 @@ const pl: ReviewWalkthroughTranslations = {
         kindVerify: 'Podwójne sprawdzenie',
         checksFindingsOf: ({ n }) => `Sprawdza uwagi z kroku ${n}`,
         reviewsSameChanges: 'Przegląda te same zmiany',
+        chooseOwnAgentSignIn: 'Aby rozpocząć tę recenzję, wybierz własne logowanie do agenta.',
         stepNew: 'Nowy',
         stepOptions: ({ n }) => `Opcje kroku ${n}`,
         removeStep: 'Usuń ten krok',

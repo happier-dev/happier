@@ -1364,6 +1364,52 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(open({ ...signedStart('another-start'), requesterAccountContext: sealed.requesterAccountContext }, { recipient, kem })).toBeNull();
   });
 
+  it('opens only the paired runner sign-ins and Reviewer Role for the addressed Review start', () => {
+    const installation = tweetnacl.sign.keyPair();
+    const authorization = (requestId: string, installationId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'signed-start', binding: {
+        accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', installationId, accountEncryptionMode: 'e2ee',
+        actionId: 'review.start', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+        restrictedReviewStartCodec: true,
+      },
+    });
+    const dataKey = tweetnacl.randomBytes(32);
+    const restrictedReviewBirth = {
+      reviewDataKey: encodeBase64(dataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'review',
+        contentRoot: tweetnacl.randomBytes(32), dataKey, randomBytes: tweetnacl.randomBytes })),
+    };
+    const runSignIns = { defaultsByAgentTargetKey: {}, accounts: [{
+      account: { service: { pluginId: 'happier.connected-services', localId: 'openai-codex' }, accountId: 'chosen' },
+      content: { refusal: 'connected_account_not_lendable' as const },
+    }] };
+    const reviewer = { roleId: 'reviewer', workspaceWrites: 'allow' as const };
+    const reviewRoles = { changes: { status: 'ready' as const, overrides: { reviewer } },
+      own: { status: 'ready' as const, entries: [] }, leftOut: [] };
+    const seal = (privateStart: Record<string, unknown>, root = authorization('review-press', 'installation')) =>
+      bootstrap.sealManagedControllerActionCodecV1({
+        authorization: root, restrictedReviewBirth, ...privateStart,
+        material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) },
+        ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes,
+      });
+    const sealed = seal({ runSignIns, reviewRoles });
+    expect(() => seal({ runSignIns })).toThrow();
+    expect(() => seal({ reviewRoles })).toThrow();
+    expect(() => seal({ runSignIns, reviewRoles: { ...reviewRoles, changes: { status: 'ready',
+      overrides: { reviewer, scout: { roleId: 'scout' } } } } })).toThrow();
+    const open = (request = sealed, installationId = 'installation', key = installation.secretKey) =>
+      bootstrap.openManagedControllerActionCodecV1({ authorization: request, machineId: 'machine',
+        installationId, serverIdentityId: 'home', installationXWing: installationXWingFixture(key), includeInvocation: true });
+    const withSealedBox = (requestId: string, installationId: string) => ({
+      ...authorization(requestId, installationId), requesterAccountContext: sealed.requesterAccountContext,
+    });
+    expect(open()).toMatchObject({ restrictedReviewBirth, runSignIns, reviewRoles });
+    expect(open(seal({}))).not.toHaveProperty('reviewRoles');
+    expect(open(withSealedBox('other-review', 'installation'))).toBeNull();
+    expect(open(withSealedBox('review-press', 'other-installation'), 'other-installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
+  });
+
   it('recovers a bound Session from its Pending-only sealed bootstrap without a public launch recipe', () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const boundRequest = { ...request, requesterBootstrap: { ...request.requesterBootstrap,

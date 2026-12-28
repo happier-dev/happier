@@ -64,13 +64,13 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           ? await params.getApiMachineForSessions()?.captureExecutionRunRequester(runId) : null;
         if (foreign && (!requester
           || record.state.originWorkflowRunId !== requester.workflowRunId
-          || !isDeepStrictEqual(attribution, requester.bootstrap.attribution)
-          || !requester.isCurrent() || !await requester.bootstrap.isCurrent())) return null;
-        const heldRun = requester?.bootstrap.credentials.heldWorkflowRun;
+          || !isDeepStrictEqual(attribution, requester.bootstrap?.attribution ?? requester.attribution)
+          || !requester.isCurrent() || (requester.bootstrap && !await requester.bootstrap.isCurrent()))) return null;
+        const heldRun = requester?.bootstrap?.credentials.heldWorkflowRun;
         return Object.freeze({ identity: params, parentSessionId: null,
-          ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
+          ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(heldRun ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(heldRun.birth.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
-            : requester && !requester.workflowRunId && (requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
+            : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
               ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });
       }

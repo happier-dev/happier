@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
+import type { FastifyRequest } from "fastify";
 import type { ReviewCommentActorRefV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -40,6 +41,7 @@ export type ReviewCommentRoutePrincipalResolver = (
         method?: string;
         path?: string;
         headers?: Record<string, string | string[] | undefined>;
+        externalActionReviewFindingsInstallation?: FastifyRequest['externalActionReviewFindingsInstallation'];
     }>,
 ) => Promise<ReviewCommentPrincipal> | ReviewCommentPrincipal;
 
@@ -126,6 +128,7 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     canonicalRequest: ReviewCommentPrepareMutationRequestV1 | null;
     reads: ReviewCommentPrincipalReads;
     reviewAccess: Promise<ReviewAccessCapability | undefined>;
+    findingsInstallation?: FastifyRequest['externalActionReviewFindingsInstallation'];
 }>): Promise<Readonly<{
     actor: ReviewCommentActorRefV1;
     currentIntent?: ReviewCommentPrincipalHeaderV1["currentIntent"];
@@ -205,7 +208,13 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
             || (proof.method === "GET" && params.headerPrincipal.workflowScope !== undefined && Boolean(await params.reviewAccess)));
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
-    let machine = await params.reads.machine(params.accountId, proof.machineId, usesAssignedInstallation || answersAsReviewer);
+    const findingsInstallation = params.findingsInstallation;
+    if (findingsInstallation && (actor.kind !== "executionRun" || currentIntent?.kind !== "review_findings_materialization"
+        || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId)) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
+    }
+    let machine = await params.reads.machine(params.accountId, proof.machineId,
+        usesAssignedInstallation || answersAsReviewer || findingsInstallation !== undefined);
     if (!machine && actor.kind === "agent") {
         const usesSessionInstallation = currentIntent?.kind === "review_findings_materialization"
             || ((await params.reviewAccess)?.ownerAccountId ?? params.accountId) === params.accountId;
@@ -283,6 +292,10 @@ async function resolveDefaultPrincipal(
     }>,
 ): Promise<ReviewCommentPrincipal> {
     const headerPrincipal = readReviewCommentPrincipalHeader(request.headers);
+    const findingsInstallation = request.externalActionReviewFindingsInstallation;
+    if (findingsInstallation && !headerPrincipal) {
+        throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its Run");
+    }
     const commitInput = parsedBody?.commitInput ?? (request.path === "/v1/reviews/comments/mutations/commit"
         ? parseReviewCommentRouteInput(ReviewCommentCommitMutationRequestV1Schema, request.body, "review_comment_invalid_request") : null);
     const preparationReceipt = commitInput ? { receipt: commitInput.receipt,
@@ -296,7 +309,7 @@ async function resolveDefaultPrincipal(
         reads.account(request.userId),
         headerPrincipal ? verifyReviewCommentPrincipalHeader({
             accountId: request.userId, headerPrincipal, method: request.method,
-            path: request.path, body: request.body, canonicalRequest, reads, reviewAccess: pendingReviewAccess,
+            path: request.path, body: request.body, canonicalRequest, reads, reviewAccess: pendingReviewAccess, findingsInstallation,
         }) : null,
         pendingReviewAccess,
         assertWorkflowReviewInvocation(headerPrincipal, reads),
@@ -522,7 +535,8 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         const headers = { ...request.headers };
         delete headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1];
         if (item.principalHeader !== undefined) headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1] = item.principalHeader;
-        return withPrincipalRouteBinding({ ...request, body: item.input, headers }, "POST", path);
+        return withPrincipalRouteBinding({ ...request, userId: request.userId, body: item.input, headers,
+            externalActionReviewFindingsInstallation: request.externalActionReviewFindingsInstallation }, "POST", path);
     }
     function batchError(error: unknown) {
         if (!(error instanceof ReviewCommentOperationError)) throw error;

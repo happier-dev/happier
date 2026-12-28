@@ -279,6 +279,7 @@ type ExecuteExternalActionInput = Readonly<{
   currentServerHttpBaseUrl?: string;
   /** Exact receiving installation, supplied by the host rather than the envelope. */
   currentInstallationId?: string;
+  receivingFullMachine?: true;
   /** Live installed-key witness; embeddings without it retain their admission verifier guard. */
   isInstallationCurrent?: () => boolean;
   verifyExecutionAuthorization?: VerifyExternalActionExecutionAuthorization;
@@ -458,6 +459,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
   let controllerInvocation: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1 | undefined;
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
+  let reviewRunner: Pick<Parameters<typeof retainRequesterReviewKey>[1], 'runSignIns' | 'reviewRoles'> | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
   let workspaceSyncRows: Parameters<typeof retainRequesterWorkspaceSyncRows>[1] | undefined;
@@ -485,6 +487,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (opened) openedCodec = { provenRequest: opened.provenRequest };
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
+    if (opened?.runSignIns) {
+      if (!input.receivingFullMachine) return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
+      reviewRunner = { runSignIns: opened.runSignIns, reviewRoles: opened.reviewRoles };
+    }
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
       startValues: opened.startValues, invocation: opened.invocation };
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
@@ -1465,6 +1471,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   if (admittedAuthorization && workspaceSyncRows) retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows);
   if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
     dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,
+    ...reviewRunner,
   });
   // The signed spawn child continues the approved start. An own assistant or
   // API key releasing a delivery uses the Account's regular approval policy.

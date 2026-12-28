@@ -72,6 +72,7 @@ export type ReviewWalkthroughTranslations = {
         kindVerify: string;
         checksFindingsOf: (params: Readonly<{ n: number }>) => string;
         reviewsSameChanges: string;
+        chooseOwnAgentSignIn: string;
         stepNew: string;
         stepOptions: (params: Readonly<{ n: number }>) => string;
         removeStep: string;
@@ -436,6 +437,7 @@ export const en: ReviewWalkthroughTranslations = {
         kindVerify: 'Double-check',
         checksFindingsOf: ({ n }) => `Checks the findings from step ${n}`,
         reviewsSameChanges: 'Reviews the same changes',
+        chooseOwnAgentSignIn: 'Choose your own Agent sign-in to start this Review.',
         stepNew: 'New',
         stepOptions: ({ n }) => `Step ${n} options`,
         removeStep: 'Remove this step',

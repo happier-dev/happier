@@ -16245,6 +16245,7 @@ const es: ReviewWalkthroughTranslations = {
         kindVerify: 'Doble comprobación',
         checksFindingsOf: ({ n }) => `Comprueba los hallazgos del paso ${n}`,
         reviewsSameChanges: 'Revisa los mismos cambios',
+        chooseOwnAgentSignIn: 'Elige tu propio inicio de sesión del agente para iniciar esta revisión.',
         stepNew: 'Nuevo',
         stepOptions: ({ n }) => `Opciones del paso ${n}`,
         removeStep: 'Quitar este paso',

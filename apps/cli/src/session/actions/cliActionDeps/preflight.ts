@@ -37,6 +37,8 @@ export async function describeExecutionRunProtocolV2(
       request: { capabilityId: EXECUTION_RUN_CAPABILITY_ID } satisfies CapabilitiesDescribeRequest,
       ...(opts?.serverId ? { serverId: opts.serverId } : {}),
       ...(opts ? { context: { ...opts, callerPermissionMode: opts.effectiveCallerPermissionMode,
+        machineAdmission: opts.runtimeAccountContext?.machineAdmission,
+        verifyMachineAdmissionCurrent: opts.runtimeAccountContext?.verifyMachineAdmissionCurrent,
         ...(opts.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
       } } : {}),
       ...(opts?.externalActionExecutionAuthorization

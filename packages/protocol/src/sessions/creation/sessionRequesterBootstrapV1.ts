@@ -14,6 +14,7 @@ import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/ident
 import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { resolveExecutionRunImplicitRoleIdV1 } from '../../prompts/roles/builtInRolesV1.js';
 import { listRequesterRoleIdsV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { SessionRolesV1Schema } from '../../prompts/roles/sessionRolesSnapshot.js';
@@ -72,7 +73,7 @@ import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.
 import { isBackupReceiverSetupChildOperandV1, isSessionWorkspaceReturnCaptureChildOperandV1, readReviewedMachineRpcChildFamilyV1 } from '../../machines/peer/mediation/rpc/reviewedChildFamilyV1.js';
 import { HostReviewedParentV1Schema, type HostReviewedParentV1 } from '../../actions/approvedOperationV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedControlAdmissionActionIdV1, isManagedCreationContinuationRootV1, isManagedCreationMutationActionIdV1 } from '../../machines/managed/actionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
@@ -91,7 +92,7 @@ import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaul
 import { SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
-import { RequesterRolesV1Schema } from '../../prompts/roles/requesterRolesV1.js';
+import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { OpenedActionTriggerV1Schema } from '../../automations/automationActionTriggerV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
@@ -653,10 +654,19 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   telemetryEnvironmentContentKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
   restrictedReviewBirth: z.optional(RestrictedReviewBirthV1Schema),
+  runSignIns: z.optional(WorkflowRunSignInsV1Schema),
+  reviewRoles: z.optional(RequesterRolesV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
   workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
 }).check(z.refine(admitsWorkspaceSyncRowsV1), z.refine(({ authorization, restrictedReviewBirth }) =>
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
+z.refine(({ authorization: { binding }, restrictedReviewBirth, runSignIns, reviewRoles }) =>
+  runSignIns === undefined && reviewRoles === undefined
+  || runSignIns !== undefined && reviewRoles !== undefined && restrictedReviewBirth !== undefined
+    && binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.target.kind === 'machine'
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
+    && listRequesterRoleIdsV1(reviewRoles).every(id => id === resolveExecutionRunImplicitRoleIdV1('review'))),
 z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
 z.refine(({ authorization, restrictedSessionBirth }) => !restrictedSessionBirth
@@ -1169,6 +1179,8 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
   machineSetupAppBlockIds?: readonly string[];
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
+  runSignIns?: WorkflowRunSignInsV1;
+  reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   /** Required for an E2EE Environment collector read; see isTelemetryCollectorKeyPinRequiredV1. */
@@ -1205,6 +1217,8 @@ export function sealManagedControllerActionCodecV1(input: InstallationRecipientV
     ...(input.machineSetupAppBlockIds ? { machineSetupAppBlockIds: input.machineSetupAppBlockIds } : {}),
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.restrictedReviewBirth ? { restrictedReviewBirth: input.restrictedReviewBirth } : {}),
+    ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
+    ...(input.reviewRoles ? { reviewRoles: input.reviewRoles } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
     ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
@@ -1589,6 +1603,8 @@ export type ManagedControllerOpenedActionCodec = Readonly<{
   telemetryEnvironmentContentKey?: Uint8Array;
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
+  runSignIns?: WorkflowRunSignInsV1;
+  reviewRoles?: RequesterRolesV1;
   startValues?: RestrictedSessionStartValuesV1;
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
 }>;
@@ -1609,6 +1625,8 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
     ...(plaintext.machineSetupAppBlockIds ? { machineSetupAppBlockIds: plaintext.machineSetupAppBlockIds } : {}),
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
     ...(plaintext.restrictedReviewBirth ? { restrictedReviewBirth: plaintext.restrictedReviewBirth } : {}),
+    ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
+    ...(plaintext.reviewRoles ? { reviewRoles: plaintext.reviewRoles } : {}),
     ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),
     ...(plaintext.workspaceSyncRows ? { workspaceSyncRows: plaintext.workspaceSyncRows } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
