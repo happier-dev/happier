@@ -23,8 +23,8 @@ import {
     type SessionTriggerWhenKind,
     type TriggerWhenValue,
 } from '@/components/workflows/triggers/sessionTriggerForm';
-import { buildSimpleScheduleCron, formatClockTime, formatClockTimeInput,
-    parseScheduleTime, SIMPLE_SCHEDULE_WEEKDAYS } from '@/components/workflows/triggers/triggerSchedule';
+import { buildSimpleScheduleCron, formatClockTime, formatClockTimeInput, hasElapsedOnceSchedule,
+    isOnceScheduleTimePast, parseScheduleTime, resolveOnceSchedule, SIMPLE_SCHEDULE_WEEKDAYS } from '@/components/workflows/triggers/triggerSchedule';
 import { randomUUID } from '@/platform/randomUUID';
 import type { NewSessionAutomationTriggerDraft } from '@/sync/domains/automations/automationDraft';
 import { t } from '@/text';
@@ -38,7 +38,8 @@ import { buildNewSessionInitialAutomation, newSessionAutomationWhenKinds } from 
 export type NewSessionAutomationTarget = 'newSession' | 'thisSession';
 type NewSessionAutomationRepeat = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'once';
 type EventKind = Exclude<SessionTriggerWhenKind, 'schedule'>;
-type TimeChoice = Readonly<{ kind: 'time'; repeat: NewSessionAutomationRepeat }>;
+type TimeChoice = Readonly<{ kind: 'time'; repeat: 'once'; chosenAt: number }>
+    | Readonly<{ kind: 'time'; repeat: Exclude<NewSessionAutomationRepeat, 'once'> }>;
 type EventChoice = Readonly<{ kind: 'event'; event: EventKind }>;
 type WhenChoice = TimeChoice | EventChoice;
 type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: number; day: number }>) | EventChoice;
@@ -76,18 +77,20 @@ function describeNewSessionAutomationWhen(when: NewSessionAutomationWhen, trigge
 function nextOccurrenceDate(hour: number, minute: number, nowMs: number): string {
     const now = new Date(nowMs);
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute);
-    if (at.getTime() <= nowMs) at.setDate(at.getDate() + 1);
+    if (isOnceScheduleTimePast(at.getTime(), nowMs)) at.setDate(at.getDate() + 1);
     return `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`;
 }
 
 /** The trigger form's own When, so both targets save through the trigger form's builders. */
-function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen, nowMs: number): TriggerWhenValue {
+function toNewSessionAutomationTriggerWhen(when: NewSessionAutomationWhen): TriggerWhenValue | null {
     if (when.kind === 'event') return createDefaultWhen(when.event);
     const timezone = readDeviceTimeZone();
     if (when.repeat === 'once') {
         const time = formatClockTimeInput(when);
-        return { kind: 'schedule', schedule: null, expression: '', timezone,
-            once: { date: nextOccurrenceDate(when.hour, when.minute, nowMs), time, relative: '' } };
+        const once = { date: nextOccurrenceDate(when.hour, when.minute, when.chosenAt), time, relative: '' };
+        const scheduledAt = resolveOnceSchedule(once, when.chosenAt);
+        return scheduledAt === null ? null : { kind: 'schedule', schedule: null, expression: '', timezone,
+            once: { ...once, scheduledAt } };
     }
     const { repeat, hour, minute, day } = when;
     const schedule = { repeat, hour, minute, day };
@@ -200,11 +203,12 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const parsedTime = hourly ? { hour: DEFAULT_TIME.hour, minute: 0 } : when.kind === 'time'
         ? parseScheduleTime({ ...DEFAULT_TIME, day, repeat: when.repeat === 'once' ? 'daily' : when.repeat }, clockTime) : null;
     const resolved = when.kind === 'event' ? when : parsedTime === null ? null : { ...when, ...parsedTime, day };
-    const triggerWhen = resolved === null ? null : toNewSessionAutomationTriggerWhen(resolved, Date.now());
+    const triggerWhen = resolved === null ? null : toNewSessionAutomationTriggerWhen(resolved);
     const definition = here || triggerWhen === null ? null : buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null });
     const openEditor = (rows: readonly NewSessionAutomationTriggerDraft[]) => {
         if (controls === undefined) return;
         const result = controls.openEditor(rows);
+        if (result === false) return;
         if (result === null) props.onDone();
         else setRefusal(editorRefusal(result));
     };
@@ -215,8 +219,13 @@ export function NewSessionAutomationSentence(props: Readonly<{
             openEditor(controls?.triggers ?? []);
             return;
         }
-        if ((REPEATS as readonly string[]).includes(id)) {
-            setWhen({ kind: 'time', repeat: id as NewSessionAutomationRepeat });
+        if (id === 'once') {
+            setWhen({ kind: 'time', repeat: id, chosenAt: Date.now() });
+            return;
+        }
+        const repeat = REPEATS.find((candidate) => candidate !== 'once' && candidate === id);
+        if (repeat !== undefined && repeat !== 'once') {
+            setWhen({ kind: 'time', repeat });
             return;
         }
         setWhen({ kind: 'event', event: id as EventKind });
@@ -250,13 +259,19 @@ export function NewSessionAutomationSentence(props: Readonly<{
                 : t('workflows.triggers.composerSentence.summaryNew', { when: whenWords }));
     const withDraft = (rows: readonly NewSessionAutomationTriggerDraft[]) => definition === null ? rows
         : [...rows, { clientId: randomUUID(), definition }];
+    const confirmShownTime = () => {
+        if (oncePreview === null || !hasElapsedOnceSchedule(oncePreview, Date.now())) return true;
+        setRefusal(t('sessionsList.reminders.futureTimeRequired'));
+        return false;
+    };
     const add = async () => {
+        if (!confirmShownTime()) return;
         if (here) {
             if (thisSessionEntry === null || missingPlacement) return;
             if (await props.onAddThisSession({ ...thisSessionEntry, ...(project ? { project } : {}) }) === false) return;
         } else {
             if (controls?.replaceTriggers === undefined || definition === null || promptMissing) return;
-            controls.replaceTriggers(withDraft(controls.triggers));
+            if (controls.replaceTriggers(withDraft(controls.triggers)) === false) return;
         }
         props.onDone();
     };
@@ -264,13 +279,15 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const atWord = word('at');
     // The quiet way out to a fuller editor: beside the actions, or under them on a phone's sheet.
     const elsewhere = here || controls === undefined ? null : <View><TextLinkButton testID={`${testID}-editor`} size="body"
-        label={word('openEditor')} disabled={triggerWhen === null} onPress={() => openEditor(withDraft(controls.triggers))} /></View>;
+        label={word('openEditor')} disabled={triggerWhen === null} onPress={() => {
+            if (confirmShownTime()) openEditor(withDraft(controls.triggers));
+        }} /></View>;
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
         footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={props.titled ? styles.foot : [styles.foot, styles.footSheet]}>
             {props.titled ? elsewhere : null}
             {here && !thisSessionClosed && props.onChooseWorkflow && triggerWhen !== null ? <TextLinkButton testID={`${testID}-workflow`}
                 label={t('workflows.triggers.then.runWorkflow')}
-                onPress={() => props.onChooseWorkflow?.(triggerWhen)} /> : null}
+                onPress={() => { if (confirmShownTime()) props.onChooseWorkflow?.(triggerWhen); }} /> : null}
             <View style={styles.footEnd}>
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={props.onCancel} />
                 {here || controls?.replaceTriggers ? <RoundButton size="small" testID={`${testID}-add`}
@@ -299,6 +316,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
                         placeholder="HH:MM" presentation="inline" style={workflowSentenceStyles.timeField} textAlign="center" onChangeText={(text) => {
                             setRefusal(null);
                             setClockTime(text);
+                            if (when.repeat === 'once') setWhen({ ...when, chosenAt: Date.now() });
                         }} />
                 </WorkflowSentenceUnit> : null}
                 <WorkflowSentenceUnit word={word('in')}>

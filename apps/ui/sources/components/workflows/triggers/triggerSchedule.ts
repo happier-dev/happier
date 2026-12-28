@@ -23,10 +23,18 @@ export function requiresFutureRetainedOnceTime(enabled: boolean, nextRunAt: numb
     return enabled && nextRunAt == null && !spent;
 }
 
+export function isOnceScheduleTimePast(scheduledAt: number, nowMs: number): boolean {
+    return scheduledAt <= nowMs;
+}
+
+export function hasElapsedOnceSchedule(trigger: OnceScheduleSource, nowMs: number): boolean {
+    return trigger.kind === 'schedule' && trigger.schedule?.kind === 'once'
+        && trigger.schedule.scheduledAt !== undefined && isOnceScheduleTimePast(trigger.schedule.scheduledAt, nowMs);
+}
+
 /** Switched on after its time: the Home gave it no next start, so its occurrence never comes. */
 export function isExpiredOnceSchedule(trigger: OnceScheduleSource, nowMs = Date.now()): boolean {
-    return trigger.kind === 'schedule' && trigger.schedule?.kind === 'once' && trigger.nextRunAt === null
-        && !isSpentOnceSchedule(trigger) && trigger.schedule.scheduledAt !== undefined && trigger.schedule.scheduledAt <= nowMs;
+    return trigger.nextRunAt === null && hasElapsedOnceSchedule(trigger, nowMs) && !isSpentOnceSchedule(trigger);
 }
 
 /** A one-time instant in the viewer's clock: the year only when it isn't this year, and no zone. */
@@ -98,9 +106,9 @@ export function readOnceDateTimeBound(draft: OnceScheduleDraft, nowMs = Date.now
 export function resolveOnceSchedule(draft: OnceScheduleDraft, nowMs = Date.now(), requireFutureRetained = false): number | null {
     const relative = draft.relative.trim();
     if (relative.length === 0) {
-        if (draft.scheduledAt !== undefined && !requireFutureRetained) return draft.scheduledAt;
-        const resolved = resolveHappierFutureLocalDateTime(draft, readOnceDateTimeBound(draft, nowMs, requireFutureRetained) ?? nowMs);
-        return resolved === null ? null : draft.scheduledAt ?? resolved;
+        if (draft.scheduledAt === undefined) return resolveHappierFutureLocalDateTime(draft, nowMs);
+        if (requireFutureRetained && (isOnceScheduleTimePast(draft.scheduledAt, nowMs) || parseHappierLocalDateTime(draft) === null)) return null;
+        return draft.scheduledAt;
     }
     const match = /^(?:in\s+)?(\d+(?:\.\d+)?)\s*(min(?:ute)?s?|h(?:ours?)?|d(?:ays?)?)$/iu.exec(relative);
     if (!match) return null;

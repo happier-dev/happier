@@ -166,6 +166,7 @@ import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedC
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import type { NewSessionConnectedServicesResult } from '../modules/useNewSessionConnectedServices';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
+import { hasElapsedOnceSchedule } from '@/components/workflows/triggers/triggerSchedule';
 import {
     adoptNewSessionLaunchAttemptCustody,
     createNewSessionLaunchAttempt,
@@ -900,6 +901,14 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
+            const now = Date.now();
+            if (current.authoringDraft.initialTriggers.some(({ trigger }) => trigger.enabled && hasElapsedOnceSchedule(trigger, now))) {
+                Modal.alert(t('common.error'), t('sessionsList.reminders.futureTimeRequired'));
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
+        }
         if (launchesSession && current.onHomeCloudAccountRequired) {
             current.onHomeCloudAccountRequired();
             reportAfterCreatedSettlement({ status: 'rejected' });

@@ -258,6 +258,39 @@ describe('useCreateNewSession (embedded new chat)', () => {
     } finally { await hook.unmount(); }
   });
 
+  it('keeps a staged This session Once when its shown time passes before Send', async () => {
+    const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
+    const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { buildNewSessionInitialAutomation } = await import('../modules/newSessionAutomationWhen');
+    const { readScheduleWhen } = await import('@/components/workflows/triggers/sessionTriggerForm');
+    const { NewSessionEmbeddedHostProvider } = await import('@/components/sessions/new/navigation/newSessionHost');
+    const shownAt = Date.now() + 60_000;
+    const staged = buildNewSessionInitialAutomation(readScheduleWhen({ kind: 'once', scheduledAt: shownAt }), 'Check again');
+    if (!staged) throw new Error('Expected the staged Once');
+    const authoringDraft = {
+      ...buildNewSessionAuthoringDraftFromTempData({ prompt: 'Review the document', directory: '/tmp', agentType: 'codex' }),
+      initialTriggers: [staged],
+    };
+    const params = createRetryParams(storageState.settings, { authoringDraft });
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
+    }));
+    const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
+    const hook = await renderHook(() => useCreateNewSession(params), {
+      wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(shownAt + 1);
+    try {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(executeSpawnAction).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'sessionsList.reminders.futureTimeRequired');
+      expect(params.authoringDraft?.initialTriggers).toEqual([staged]);
+    } finally {
+      clock.mockRestore();
+      await hook.unmount();
+    }
+  });
+
   it.each([['persisted', undefined], ['direct', 'direct']] as const)(
     'does not send remembered choices over the selected Work Preset; %s on screen is sent as %s', async (shown, sent) => {
     const { useCreateNewSession, storageState, modalAlertSpy } = await setupHarness();
