@@ -3864,6 +3864,11 @@ export class AcpBackend implements AgentBackend {
       && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
   }
 
+  /** Whether a provider-initiated background continuation currently owns the active turn. */
+  hasActiveProviderTurn(): boolean {
+    return this.providerTurn !== null;
+  }
+
   private abortPendingPermissionsForCurrentTurn(reason: string, options?: AcpPendingPermissionAbortOptions): void {
     if (this.permissionFlushTurnGeneration === this.turnGeneration) return;
     this.permissionFlushTurnGeneration = this.turnGeneration;

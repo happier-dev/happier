@@ -402,6 +402,8 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
   ) => Promise<AcpPromptSubmissionEvidence>;
   /** Optional: false while a steer prompt cannot reach the running turn (see AcpBackend). */
   isInFlightSteerWindowOpen?: () => boolean;
+  /** Optional: true while a provider-initiated continuation owns the backend's active turn. */
+  hasActiveProviderTurn?: () => boolean;
   setPlanStatePublisher?: (
     publisher: (snapshot: NormalizedAcpPlanSnapshot) => Promise<void>,
   ) => void;
@@ -692,6 +694,8 @@ export function createAcpRuntime(params: {
     failureContinuations: number;
     pendingTurnOutcome: AcpTurnOutcome | null;
     turnInFlight: boolean;
+    /** True when a host prompt adopted an already-running provider-initiated turn. */
+    adoptedProviderTurn: boolean;
     currentTurnId: string | null;
     responseCompletion: Promise<AcpTurnOutcome | void> | null;
     settlement: Promise<void> | null;
@@ -713,6 +717,7 @@ export function createAcpRuntime(params: {
     failureContinuations: 0,
     pendingTurnOutcome: null,
     turnInFlight: false,
+    adoptedProviderTurn: false,
     currentTurnId: null,
     responseCompletion: null,
     settlement: null,
@@ -871,6 +876,11 @@ export function createAcpRuntime(params: {
     }
   };
 
+  const hasActiveProviderTurn = (): boolean =>
+    !turnState.turnInFlight && turnState.currentTurnId !== null && !turnState.turnAborted;
+  const hasAnyActiveTurn = (): boolean =>
+    turnState.turnInFlight || hasActiveProviderTurn();
+
   const startPendingPumpIfNeeded = () => {
     if (!params.pendingQueue) return;
     if (params.pendingQueue.drainDuringTurn !== true) return;
@@ -881,7 +891,7 @@ export function createAcpRuntime(params: {
     pendingPumpController = controller;
     void pendingQueueInputConsumer.pumpPendingWhileActive({
       abortSignal: controller.signal,
-      shouldContinue: () => turnState.turnInFlight && pendingPumpController === controller,
+      shouldContinue: () => hasAnyActiveTurn() && pendingPumpController === controller,
       logPrefix: '[ACP]',
       reason: 'acp-active-turn',
     }).catch((error) => {
@@ -1691,6 +1701,18 @@ export function createAcpRuntime(params: {
 
   const flushTurn = async (): Promise<ProviderTurnCompletionResult> => {
     const turn = hostCallerTurn ?? turnState;
+    if (
+      turn.adoptedProviderTurn
+      && turn === turnState
+      && backend?.hasActiveProviderTurn?.() === true
+      && !turn.turnAborted
+      && !turn.settlement
+    ) {
+      turn.turnInFlight = false;
+      turn.adoptedProviderTurn = false;
+      hostCallerTurn = null;
+      return { assistantText: turn.modelOutputState.turnText || null };
+    }
     hostCallerTurn = null;
     await flushCapturedTurn(turn);
     return { assistantText: turn.modelOutputState.turnText || null };
@@ -1834,6 +1856,8 @@ export function createAcpRuntime(params: {
       if (msg.type === 'status') {
         if (msg.status === 'running' && !turnState.turnInFlight && !turnState.currentTurnId) {
           ensureCurrentTurnId();
+          publishInFlightSteerCapabilities(true);
+          startPendingPumpIfNeeded();
           setThinking(true);
         }
         if (isModelOutputSegmentBoundary(msg, turnState.modelOutputState) && !readMessageSidechainId(msg)) {
@@ -2634,13 +2658,38 @@ export function createAcpRuntime(params: {
     }
   };
 
+  const scheduleSteerRowCut = (steeredTurn: RuntimeTurnState): void => {
+    void enqueueTurnSettlement(() => {
+      if (
+        steerReplyStartsAfterUsageReport
+        && (steeredTurn.replyStreamingSinceUsageReport || !steeredTurn.modelOutputState.segmentText)
+      ) {
+        steeredTurn.steerRowCutPending = true;
+        return;
+      }
+      return closeModelOutputSegment(steeredTurn);
+    }).catch((error) => {
+      logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
+    });
+  };
+
+  const rebindHostTurn = (): RuntimeTurnState => {
+    turnState.turnInFlight = true;
+    hostCallerTurn = turnState;
+    publishInFlightSteerCapabilities(true);
+    ensureCurrentTurnId();
+    startPendingPumpIfNeeded();
+    setThinking(true);
+    return turnState;
+  };
+
   const sendPromptToProvider = async (
     prompt: string,
     callbacks: ProviderPromptSubmissionCallbacks = {},
     metadata?: Record<string, unknown>,
     hostInputLocalId?: string | null,
   ): Promise<void> => {
-    const turn = turnState;
+    let turn = turnState;
     if (!sessionId) {
       throw createRejectedBeforeProviderEffectError(
         new Error(`${params.provider} ACP session was not started`),
@@ -2653,18 +2702,62 @@ export function createAcpRuntime(params: {
     } catch (error) {
       throw createRejectedBeforeProviderEffectError(error);
     }
+    if (hostCallerTurn !== null && hostCallerTurn !== turnState) {
+      turn = rebindHostTurn();
+    }
     let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
     try {
-      if (metadata && b.sendPromptPayloadWithEvidence) {
-        submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
-      } else if (metadata && b.sendPromptPayload) {
-        await b.sendPromptPayload(sessionId, { text: prompt, meta: metadata });
-      } else if (b.sendPromptWithEvidence) {
-        submissionEvidence = hostInputLocalId
-          ? await b.sendPromptWithEvidence(sessionId, prompt, { hostInputLocalId })
-          : await b.sendPromptWithEvidence(sessionId, prompt);
-      } else {
-        await b.sendPrompt(sessionId, prompt);
+      let handledAsSteer = false;
+      if (b.hasActiveProviderTurn?.() === true) {
+        if (inFlightSteerEnabled && (b.sendSteerPromptWithEvidence || b.sendSteerPrompt)) {
+          scheduleSteerRowCut(turn);
+          const steerOptions: InFlightSteerPromptOptions | undefined = (metadata || hostInputLocalId)
+            ? {
+                ...(metadata ? { metadata } : {}),
+                ...(hostInputLocalId ? { localId: hostInputLocalId } : {}),
+              }
+            : undefined;
+          try {
+            if (b.sendSteerPromptWithEvidence) {
+              submissionEvidence = await b.sendSteerPromptWithEvidence(sessionId, prompt, steerOptions);
+            } else if (steerOptions === undefined) {
+              await b.sendSteerPrompt!(sessionId, prompt);
+            } else {
+              await b.sendSteerPrompt!(sessionId, prompt, steerOptions);
+            }
+            handledAsSteer = true;
+          } catch (steerError) {
+            if (
+              steerError instanceof AcpPromptSubmissionPhaseError
+              && steerError.phase === 'rejected_before_effect'
+              && b.hasActiveProviderTurn?.() !== true
+            ) {
+              await pendingTurnSettlement;
+              if (turn.settlement) await turn.settlement;
+              if (turn !== turnState) turn = rebindHostTurn();
+            } else {
+              throw steerError;
+            }
+          }
+        } else {
+          await waitForTurnResponse(b, turn);
+          await pendingTurnSettlement;
+          if (turn.settlement) await turn.settlement;
+          if (turn !== turnState) turn = rebindHostTurn();
+        }
+      }
+      if (!handledAsSteer) {
+        if (metadata && b.sendPromptPayloadWithEvidence) {
+          submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
+        } else if (metadata && b.sendPromptPayload) {
+          await b.sendPromptPayload(sessionId, { text: prompt, meta: metadata });
+        } else if (b.sendPromptWithEvidence) {
+          submissionEvidence = hostInputLocalId
+            ? await b.sendPromptWithEvidence(sessionId, prompt, { hostInputLocalId })
+            : await b.sendPromptWithEvidence(sessionId, prompt);
+        } else {
+          await b.sendPrompt(sessionId, prompt);
+        }
       }
     } catch (error) {
       rethrowAcpPromptSubmissionError(error, turn);
@@ -2719,7 +2812,7 @@ export function createAcpRuntime(params: {
     getSessionId: () => sessionId,
     promptTurnOwner: params.promptTurnOwner ?? 'host',
     supportsInFlightSteer: () => inFlightSteerEnabled && backend?.isInFlightSteerWindowOpen?.() !== false,
-    isTurnInFlight: () => turnState.turnInFlight,
+    isTurnInFlight: () => hasAnyActiveTurn(),
 
     async isProviderNativeCommand(prompt: string): Promise<boolean> {
       const b = await ensureBackend();
@@ -2733,6 +2826,8 @@ export function createAcpRuntime(params: {
       if (!adoptingTurn) {
         closeOpenStreamedTranscriptSegmentsBeforeTurn();
         resetTurnState();
+      } else {
+        turnState.adoptedProviderTurn = true;
       }
       turnState.turnInFlight = true;
       hostCallerTurn = turnState;
@@ -3047,18 +3142,7 @@ export function createAcpRuntime(params: {
       // reply's remaining text in the current row; the row closes at the reply's usage report.
       // A reply that has not started yet (empty row) also comes before the steer's answer.
       const steeredTurn = turnState;
-      void enqueueTurnSettlement(() => {
-        if (
-          steerReplyStartsAfterUsageReport
-          && (steeredTurn.replyStreamingSinceUsageReport || !steeredTurn.modelOutputState.segmentText)
-        ) {
-          steeredTurn.steerRowCutPending = true;
-          return;
-        }
-        return closeModelOutputSegment(steeredTurn);
-      }).catch((error) => {
-        logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
-      });
+      scheduleSteerRowCut(steeredTurn);
       const {
         onProviderPromptAccepted, onProviderPromptRejected, onProviderPromptUnconfirmed, ...deliveryIdentity
       } = options ?? {};

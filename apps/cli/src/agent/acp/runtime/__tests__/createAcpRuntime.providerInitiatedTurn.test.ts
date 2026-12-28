@@ -1143,3 +1143,327 @@ describe('createAcpRuntime (host input localId on prompt submission)', () => {
     expect(sendPromptPayloadWithEvidence.mock.calls).toEqual([['sess_main', { text: 'with meta', meta: { source: 'cli' } }]]);
   });
 });
+
+describe('createAcpRuntime (in-flight steer during provider-initiated turns)', () => {
+  it('exposes isTurnInFlight, publishes steer availability, and runs the pending pump while a provider turn is active', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const agentStates: Array<Record<string, unknown>> = [];
+    const pumpCalls: Array<() => boolean> = [];
+    let shouldContinueDuringTurn = false;
+    let shouldContinueAfterTurn = true;
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      pendingQueue: {
+        drainDuringTurn: true,
+        inputConsumer: {
+          pumpPendingWhileActive: async (opts: { shouldContinue: () => boolean }) => {
+            pumpCalls.push(opts.shouldContinue);
+            shouldContinueDuringTurn = opts.shouldContinue();
+          },
+        } as any,
+      },
+      session: createBasicSessionClientWithOverrides({
+        updateAgentState: (updater: (state: any) => any) => {
+          agentStates.push(updater({}));
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    expect(runtime.isTurnInFlight()).toBe(false);
+
+    backend.emit({ type: 'status', status: 'running' });
+    expect(runtime.isTurnInFlight()).toBe(true);
+    expect(agentStates.at(-1)?.capabilities).toMatchObject({
+      inFlightSteerAvailable: true,
+      inFlightSteerUnavailableReason: null,
+    });
+    expect(pumpCalls).toHaveLength(1);
+    expect(shouldContinueDuringTurn).toBe(true);
+
+    backend.emit({ type: 'status', status: 'idle' });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+    shouldContinueAfterTurn = pumpCalls[0]!();
+    expect(shouldContinueAfterTurn).toBe(false);
+    expect(agentStates.at(-1)?.capabilities).toMatchObject({
+      inFlightSteerAvailable: false,
+      inFlightSteerUnavailableReason: 'unsafe_window',
+    });
+  });
+
+  it('routes completion notifications through sendSteerPromptWithEvidence on a real AcpBackend provider continuation', async () => {
+    const { createAcpBackend } = await import('@/agent/acp/createAcpBackend');
+    const { writeAcpTestAgentScript } = await import('@/agent/acp/testkit/subprocessHarness');
+    const { withTempDir } = await import('@/testkit/fs/tempDir');
+    type SourceHost = Parameters<NonNullable<Parameters<typeof createAcpBackend>[0]['providerTurnSource']>>[0];
+
+    await withTempDir('acp-rt-provider-steer-', async (dir) => {
+      const script = writeAcpTestAgentScript({
+        dir,
+        fileName: 'steer-agent.cjs',
+        source: `
+          let buf = '';
+          const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
+          process.stdin.on('data', (chunk) => {
+            buf += chunk.toString('utf8');
+            const lines = buf.split('\\n');
+            buf = lines.pop() || '';
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              const msg = JSON.parse(line);
+              if (msg.method === 'initialize') {
+                send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } });
+              } else if (msg.method === 'session/new') {
+                send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-real' } });
+              } else if (msg.method === 'session/prompt') {
+                const text = (msg.params.prompt || []).map((b) => b.text || '').join('');
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-real', update: {
+                  sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'Bash', kind: 'execute', status: 'in_progress', rawInput: { command: 'fixture' },
+                } } });
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-real', update: {
+                  sessionUpdate: 'tool_call_update', toolCallId: 'bg-1', status: 'completed', rawOutput: 'started',
+                } } });
+                send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-real', update: {
+                  sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACK:' + text },
+                } } });
+                send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+              } else if (msg.id !== undefined) {
+                send({ jsonrpc: '2.0', id: msg.id, result: {} });
+              }
+            }
+          });
+        `,
+      });
+      let sourceHost!: SourceHost;
+      const messages: string[] = [];
+      const backend = createAcpBackend({
+        agentName: 'agy',
+        cwd: dir,
+        command: process.execPath,
+        args: [script],
+        permissionHandler: createApprovedPermissionHandler(),
+        providerTurnSource: async (host) => {
+          sourceHost = host;
+          return { catchUp: async () => {}, dispose: () => {} };
+        },
+      });
+      const runtime = createAcpRuntime({
+        provider: 'agy',
+        directory: dir,
+        inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+        session: createBasicSessionClientWithOverrides({
+          sendAgentMessageCommitted: async (_provider, body) => {
+            if (body.type === 'message' && typeof body.message === 'string') messages.push(body.message);
+          },
+        }),
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        ensureBackend: async () => backend as any,
+      });
+
+      try {
+        const sessionId = await runtime.startOrLoad({ resumeId: null });
+        runtime.beginTurn();
+        await runtime.sendPrompt('seed');
+        await runtime.flushTurn();
+
+        expect(sourceHost.registerContinuation({ id: 'bg', parentToolCallId: 'bg-1' })).toBe(true);
+        const sink = sourceHost.beginContinuation({ id: 'bg', turnId: 'cont-1' });
+        expect(sink).not.toBeNull();
+        expect(runtime.isTurnInFlight()).toBe(true);
+
+        const accepted = vi.fn();
+        await runtime.steerPrompt('<happier_execution_run_notification>done</happier_execution_run_notification>', {
+          localId: 'notif-1',
+          onProviderPromptAccepted: accepted,
+        });
+        await sink!.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CONT_TAIL' } });
+        await sink!.finish({ kind: 'completed', stopReason: 'end_turn' });
+        await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+        await expect.poll(() => accepted.mock.calls.length).toBe(1);
+        expect(sessionId).toBe('sess-real');
+        expect(messages.join('\n')).toContain('CONT_TAIL');
+      } finally {
+        await runtime.reset();
+      }
+    });
+  });
+
+  it('steers an adopted provider turn in sendPromptWithMeta when steering is enabled without colliding', async () => {
+    const completion = createDeferred<AcpTurnOutcome>();
+    const sendPromptWithEvidence = vi.fn(async () => {
+      throw new Error('Previous ACP prompt RPC is still settling');
+    });
+    const sendSteerPromptWithEvidence = vi.fn(async () => ({
+      kind: 'accepted_without_exact_final_response' as const,
+    }));
+    let providerTurnActive = false;
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+      waitForResponseComplete: () => completion.promise,
+      sendPromptWithEvidence,
+      sendSteerPromptWithEvidence,
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    const accepted = vi.fn();
+    let sendDone = false;
+    const sendPromise = runtime.sendPromptWithMeta({
+      text: 'notification',
+      localId: 'local-steer-1',
+      meta: { source: 'execution_run' },
+      onProviderPromptAccepted: accepted,
+    }).finally(() => { sendDone = true; });
+
+    await expect.poll(() => sendSteerPromptWithEvidence.mock.calls.length).toBe(1);
+    expect(sendSteerPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'notification', {
+      localId: 'local-steer-1',
+      metadata: { source: 'execution_run' },
+    });
+    expect(sendPromptWithEvidence).not.toHaveBeenCalled();
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(sendDone).toBe(false);
+
+    providerTurnActive = false;
+    completion.resolve({ kind: 'completed', stopReason: 'end_turn' });
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+    await sendPromise;
+    await runtime.flushTurn();
+    expect(runtime.isTurnInFlight()).toBe(false);
+  });
+
+  it('waits for an active provider turn to settle before sending when steering is disabled', async () => {
+    const completion = createDeferred<AcpTurnOutcome>();
+    let providerTurnActive = false;
+    const events: string[] = [];
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+      waitForResponseComplete: async () => {
+        if (providerTurnActive) return await completion.promise;
+        return { kind: 'completed' as const, stopReason: 'end_turn' as const };
+      },
+      sendPromptWithEvidence: vi.fn(async () => {
+        events.push(`send:${providerTurnActive}`);
+        return { kind: 'accepted_without_exact_final_response' as const };
+      }),
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: false },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+
+    const sendPromise = runtime.sendPromptWithMeta({ text: 'after provider turn' });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(backend.sendPromptWithEvidence).not.toHaveBeenCalled();
+
+    providerTurnActive = false;
+    completion.resolve({ kind: 'completed', stopReason: 'end_turn' });
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+    await sendPromise;
+    await runtime.flushTurn();
+    expect(events).toEqual(['send:false']);
+  });
+
+  it('rebinds a fresh host turn when an adopted provider turn finishes before sendPromptWithMeta runs', async () => {
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => false,
+      sendPromptWithEvidence,
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+    backend.emit({ type: 'status', status: 'idle', turnFinished: true });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+
+    await runtime.sendPromptWithMeta({ text: 'fresh turn prompt' });
+    expect(sendPromptWithEvidence).toHaveBeenCalledWith('sess_main', 'fresh turn prompt');
+    await runtime.flushTurn();
+    expect(runtime.isTurnInFlight()).toBe(false);
+  });
+
+  it('releases host ownership in flushTurn without closing a still-active adopted provider turn', async () => {
+    let providerTurnActive = false;
+    const base = createFakeAcpRuntimeBackend();
+    const backend = {
+      ...base,
+      hasActiveProviderTurn: () => providerTurnActive,
+    };
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: null });
+    providerTurnActive = true;
+    backend.emit({ type: 'status', status: 'running' });
+    runtime.beginTurn();
+    await runtime.flushTurn();
+
+    expect(runtime.isTurnInFlight()).toBe(true);
+    providerTurnActive = false;
+    backend.emit({ type: 'status', status: 'idle' });
+    await expect.poll(() => runtime.isTurnInFlight()).toBe(false);
+  });
+});
