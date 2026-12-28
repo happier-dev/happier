@@ -308,10 +308,15 @@ export function decideWorkflowMetricAlertObservation(input: Readonly<{
     viewId === undefined ? condition : { condition, viewId },
   ));
   const previous = prior?.conditionFingerprint === conditionFingerprint ? prior : null;
-  if (previous && previous.lastObservedPeriodTo >= periodTo) return { kind: 'skip' };
+  const pendingRecovery = previous?.signal === 'recovered' && Boolean(previous.reachedDestinations?.length);
+  if (previous && (previous.lastObservedPeriodTo > periodTo
+    || (previous.lastObservedPeriodTo === periodTo && !(pendingRecovery && evaluation.kind === 'normal')))) {
+    return { kind: 'skip' };
+  }
   if (evaluation.kind === 'normal') {
     return {
-      kind: previous?.signal === 'active' && previous.lastDeliveredAt !== null ? 'deliverRecovery' : 'recovery',
+      kind: pendingRecovery || (previous?.signal === 'active' && previous.lastDeliveredAt !== null)
+        ? 'deliverRecovery' : 'recovery',
       state: {
         conditionFingerprint, signal: 'recovered', lastObservedPeriodTo: periodTo,
         lastDeliveredAt: previous?.lastDeliveredAt ?? null,

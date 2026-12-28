@@ -3426,7 +3426,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         priorRunPages: while (true) {
           const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
             origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-            states: ['succeeded', 'failed', 'cancelled', 'interrupted'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
+            states: ['succeeded', 'failed', 'cancelled', 'interrupted', 'skipped'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
             ...(cursor ? { cursor } : {}),
           }, executeContext);
           if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });

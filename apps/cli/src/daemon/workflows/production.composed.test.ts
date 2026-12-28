@@ -1235,10 +1235,16 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
-  'threshold above', 'threshold below',
+  'threshold above', 'threshold below', 'skipped anomaly', 'skipped percentage change', 'skipped threshold',
+  'partial recovery with selected destinations', 'partial recovery with default destinations',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
-  const thresholdDirection = scenario === 'threshold above' ? 'above' : scenario === 'threshold below' ? 'below' : undefined;
-  const seriesAction = thresholdDirection === undefined ? undefined : await (async () => {
+  const finishesWithNoWork = scenario.startsWith('skipped');
+  const defaultRecovery = scenario === 'partial recovery with default destinations';
+  const selectedRecovery = scenario === 'partial recovery with selected destinations';
+  const thresholdDirection = scenario === 'threshold above' || scenario === 'skipped threshold' ? 'above'
+    : scenario === 'threshold below' ? 'below' : undefined;
+  const seriesAction = thresholdDirection === undefined && !finishesWithNoWork && !defaultRecovery && !selectedRecovery
+    ? undefined : await (async () => {
     const { plugin } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
     const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1: ref } = await import('@happier-dev/protocol/actions/actionIds');
     const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
@@ -1269,7 +1275,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     const settings = notificationSettingsFixture(quiet ? { attentionDeliveryPolicyV1: { v: 1,
       quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime: '00:00', endLocalTime: '23:59' }] },
       events: { notify_me: { quietHoursBehavior: 'suppress' } },
-    } } : {});
+    } } : defaultRecovery ? { attentionDeliveryPolicyV1: { v: 1, channels: { expo_push: { enabled: false } } } } : {});
     setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: ++settingsVersion, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
@@ -1287,7 +1293,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     deliveryId: string; channelId: string; title: string; body: string; destination?: unknown;
   }) => {
     const roomId = (destination as { roomId?: string } | undefined)?.roomId;
-    if (roomId && unavailableRoutes.includes(roomId)) {
+    if (unavailableRoutes.includes(roomId ?? channelId)) {
       throw new Error('Test provider cannot reach this room');
     }
     if (rejectNextDelivery) {
@@ -1298,7 +1304,9 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
   });
   const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
     channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.alerts',
-      definition: { id: 'mail', kind: 'plugin', title: 'Mail', defaultEnabled: true } }],
+      definition: { id: 'mail', kind: 'plugin', title: 'Mail', defaultEnabled: true } },
+    ...(defaultRecovery ? [{ provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: 'fixture.alerts',
+      definition: { id: 'backup', kind: 'plugin' as const, title: 'Backup', defaultEnabled: true } }] : [])],
     activateChannel: async () => {},
     readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send }),
   });
@@ -1307,6 +1315,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     if (actionId !== 'workflow.run.get') throw new Error(`Unexpected Home Action: ${actionId}`);
     return {};
   });
+  const notify = vi.spyOn(notificationDeps, 'notificationsNotifyMe');
   const definition = (): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
@@ -1320,23 +1329,26 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       input: { title: { kind: 'literal', value: 'Metric changed' },
         ...(thresholdDirection
           ? { channelDestinations: { kind: 'literal', value: [routedDestinations[0]!] } }
-          : scenario.startsWith('partial delivery')
+          : scenario.startsWith('partial delivery') || selectedRecovery
           ? { channelDestinations: { kind: 'literal', value: selectedDestinations } }
+          : defaultRecovery ? {}
           : { channels: { kind: 'literal', value: ['fixture.alerts/mail'] } }),
         message: { kind: 'result', producer: { blockId: 'alarm-text', scope: { kind: 'current' } }, path: [] } },
       onlyWhen: {
         ...(thresholdDirection
           ? { kind: 'threshold' as const, direction: thresholdDirection, threshold: 50 }
+          : scenario === 'skipped percentage change'
+          ? { kind: 'percent_change' as const, direction: 'increase' as const, percentThreshold: 50, minAbsoluteChange: 5, minPercentChange: 10 }
           : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 }),
         series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
         seasonality: 'none', cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
-    { ...onlyStep, id: 'follow-up' },
+    finishesWithNoWork ? { kind: 'finish', id: 'quiet', outcome: 'no_work' } : { ...onlyStep, id: 'follow-up' },
   ] });
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
   const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
     expectDeliveryFailure = false, manual = false) => {
     const runId = randomUUID();
-    const epoch = thresholdDirection === undefined ? 0 : Date.UTC(2026, 11, 1);
+    const epoch = seriesAction === undefined ? 0 : Date.UTC(2026, 11, 1);
     const scheduledFor = epoch + (period + 1) * day + scheduleOffset;
     const automationCause = AutomationRunCauseSchema.parse(manual ? { kind: 'manual', invokedAt: scheduledFor }
       : { kind: 'trigger', triggerKind: 'schedule', triggerId,
@@ -1412,13 +1424,56 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       accountCurrentness, causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
         inlineDefinition: definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }) });
-    const expectedState = interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
+    const expectedState = finishesWithNoWork ? 'skipped' : interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
     expect(result, 'reason' in result ? result.reason : undefined).toMatchObject({ state: expectedState });
     expect(storage.run().state).toBe(expectedState);
     history.unshift(storage);
     return { storage, observations };
   };
 
+  if (finishesWithNoWork) {
+    await runAt(6, 60, false);
+    expect(send.mock.calls.map(([{ title }]) => title)).toEqual(['Metric changed']);
+    await runAt(7, 60, false);
+    await runAt(8, 10, false);
+    await runAt(9, 10, false);
+    expect(send.mock.calls.map(([{ title }]) => title)).toEqual(['Metric changed', 'Back to normal: Metric changed']);
+    return;
+  }
+  if (defaultRecovery || selectedRecovery) {
+    const recipients = defaultRecovery ? ['fixture.alerts/mail', 'fixture.alerts/backup'] : ['room-a', 'room-b'];
+    const sends = () => send.mock.calls.map(([{ channelId, destination, title }]) => ({
+      recipient: (destination as { roomId?: string } | undefined)?.roomId ?? channelId, title,
+    }));
+    await runAt(6, 40, false);
+    expect(sends()).toHaveLength(2);
+    expect(sends()).toEqual(expect.arrayContaining(recipients.map(recipient => ({ recipient, title: 'Metric changed' }))));
+    unavailableRoutes = [recipients[1]!];
+    await runAt(7, 10, false);
+    const recoveryTitle = 'Back to normal: Metric changed';
+    expect(sends()).toHaveLength(4);
+    expect(sends().slice(2)).toEqual(expect.arrayContaining(recipients.map(recipient => ({ recipient, title: recoveryTitle }))));
+    const firstRecovery = await Promise.allSettled(send.mock.results.slice(2).map(result => result.value));
+    expect(firstRecovery.map((result, index) => ({ status: result.status, ...sends()[index + 2] }))).toEqual(expect.arrayContaining([
+      { recipient: recipients[0], title: recoveryTitle, status: 'fulfilled' },
+      { recipient: recipients[1], title: recoveryTitle, status: 'rejected' },
+    ]));
+    unavailableRoutes = [];
+    await runAt(7, 10, false, 'view-a', 1);
+    expect(sends().slice(4)).toEqual([{ recipient: recipients[1], title: recoveryTitle }]);
+    await expect(send.mock.results[4]?.value).resolves.toMatchObject({ status: 'accepted' });
+    const recoveryReceipts = await Promise.all(notify.mock.results.slice(1).map(result => result.value));
+    expect(recoveryReceipts).toEqual([
+      expect.objectContaining({ attemptedChannels: 2, deliveredChannels: 1,
+        notReached: [expect.objectContaining({ channelId: defaultRecovery ? recipients[1] : 'fixture.alerts/mail' })] }),
+      { attemptedChannels: 1, deliveredChannels: 1, reached: [expect.objectContaining({
+        channelId: defaultRecovery ? recipients[1] : 'fixture.alerts/mail',
+      })] },
+    ]);
+    await runAt(8, 10, false);
+    expect(sends()).toHaveLength(5);
+    return;
+  }
   if (thresholdDirection === 'below') {
     await runAt(6, 40, false);
     expect(send.mock.calls.map(([{ title, destination }]) => ({ title, destination })))

@@ -702,13 +702,13 @@ export const WorkflowResultProvenanceV1Schema = lazyZodSchema(() => z.record(Wor
   z.strictObject({ notificationCondition: WorkflowNotificationConditionV1Schema })));
 export type WorkflowResultProvenanceV1 = z.infer<typeof WorkflowResultProvenanceV1Schema>;
 
-/** Private cooldown observation carried by the latest retained successful trigger Run. */
+/** Private alert observation carried by the latest retained trigger Run with an observation. */
 export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictObject({
   conditionFingerprint: z.string().check(z.minLength(1)),
   signal: z.enum(['active', 'recovered']),
   lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
-  /** Chosen destinations that got the active alarm. Left out when none were chosen. */
+  /** Chosen recipients reached by an active alarm, or recipients still owed a recovery notice after partial delivery. */
   reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }));
 export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;

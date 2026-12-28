@@ -113,7 +113,7 @@ it.each([
         occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)), occurredAt: 2_000_000, evidence: { scheduledFor: 2_000_000 } },
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, acceptedEnvelope,
     })).rejects.toBe(stopAfterInitialize);
-    expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed', 'cancelled', 'interrupted'] }), expect.anything());
+    expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ states: ['succeeded', 'failed', 'cancelled', 'interrupted', 'skipped'] }), expect.anything());
     if (shadowed) expect(executeAction).toHaveBeenCalledWith('workflow.run.list', expect.objectContaining({ cursor: 'older-run' }), expect.anything());
     const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
       envelope: parseWorkflowStoredContentEnvelopeV1(initializedRoot?.contentEnvelope),
