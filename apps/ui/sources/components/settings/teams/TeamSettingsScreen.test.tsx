@@ -1,11 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture, teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCapabilitiesFixture, teamGroupFixture, teamPolicyFixture, teamSummaryFixture, teamCredentialResourceFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { type ManagedSessionDefaultsV1, TeamPolicySetInputV1Schema } from '@happier-dev/protocol/teams';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -30,6 +34,12 @@ vi.mock('@/utils/files/nativePickImages', () => ({
 vi.mock('@/platform/randomUUID', () => ({
     randomUUID: () => '00000000-0000-4000-8000-000000000001',
 }));
+
+// The Group detail mounts its section through the native recycler, which has no viewport in this renderer.
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>() }).module;
+});
 
 // App-bundled plugin bytes are a generated build boundary unrelated to this
 // source-level Team settings contract. The synchronized target intentionally
@@ -81,6 +91,7 @@ const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilit
 // Collect the real graphs after boundary installation, alongside their reset
 // owners, so cold module loading cannot outlive a case and render into its successor.
 const { TeamSettingsScreen } = await import('./TeamSettingsScreen');
+const { TeamGroupDetailScreen } = await import('./groups/TeamGroupDetailScreen');
 const { TeamNewMembersScreen } = await import('./newMembers/TeamNewMembersScreen');
 await import('@/sync/ops/actions/defaultActionExecutor');
 // Resolve the lazily imported review renderer before any interaction deadline starts.
@@ -1166,6 +1177,80 @@ describe('TeamSettingsScreen defaults for members', () => {
             teamId: 'team-1',
             managedTeamDefaults: { permissionModeByAgentTargetKey: { [key]: 'read-only' } },
         });
+    });
+
+    it.each(['team', 'group'] as const)('keeps a permission mode saved while the %s profile offer was open', async (scope) => {
+        onTestFinished(withPopoverWebGlobals());
+        const profileId = 'artifact-reviewed';
+        const profileName = 'Reviewed writes';
+        const header = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: profileName, title: profileName };
+        const summary = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true, manageGroups: true }) });
+        let saved: ManagedSessionDefaultsV1 = {};
+        const readTeam = () => ({
+            ...summary,
+            policy: teamPolicyFixture({ managedDefaultsStatus: 'available', managedDefaults: scope === 'team'
+                ? { team: saved, groups: {} }
+                : { team: {}, groups: { 'group-1': saved } } }),
+        });
+        const serverId = await addHomeWithTeam(readTeam());
+        harness.answer(serverId, TEAM_GET_PATH, { select: () => ({ body: readTeam() }) });
+        harness.answer(serverId, '/v1/teams/groups/get', {
+            body: teamGroupFixture({ capabilities: { updateMetadata: true, archive: true, restore: true, manageNativeMembers: true } }),
+        });
+        harness.answer(serverId, '/v1/teams/groups/members/list', { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, TEAM_POLICY_PATH, { select: (raw) => {
+            const input = TeamPolicySetInputV1Schema.parse(raw);
+            saved = (scope === 'team' ? input.managedTeamDefaults : input.managedGroupDefaults?.defaults) ?? {};
+            return { body: readTeam() };
+        } });
+        harness.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+            id: profileId, title: profileName, isDecrypted: true, header, rawHeader: header,
+            body: JSON.stringify({ kind: header.kind, profile: { name: profileName } }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'account-ada'));
+
+        const id = scope === 'team' ? 'team-new-members-defaults' : 'team-group-member-defaults';
+        const render = () => scope === 'team' ? renderNewMembers(serverId)
+            : renderScreen(<TeamGroupDetailScreen serverId={serverId} teamId="team-1" groupId="group-1" />);
+        const screen = await render();
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const profileMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}-approvalProfile`);
+        await vi.waitFor(() => expect(profileMenu()).toBeDefined());
+        await act(async () => profileMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(profileMenu()?.props.items.map((item: { id: string }) => item.id)).toContain(profileId));
+        await act(async () => profileMenu()!.props.onSelect(profileId));
+        const share = `${id}-approvalProfile-share.share`;
+        await waitForTestId(screen, share);
+
+        await waitForTestId(screen, `${id}-otherAgents:header`);
+        await screen.pressByTestIdAsync(`${id}-otherAgents:header`);
+        await waitForTestId(screen, `${id}-agent:claude:header`);
+        await screen.pressByTestIdAsync(`${id}-agent:claude:header`);
+        const permissionId = `${id}-agent:claude:permission`;
+        const permissionMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === permissionId);
+        await vi.waitFor(() => expect(permissionMenu()).toBeDefined());
+        await act(async () => permissionMenu()!.props.onSelect('read-only'));
+        await vi.waitFor(() => expect(permissionMenu()?.props.selectedId).toBe('read-only'));
+        await screen.pressByTestIdAsync(share);
+        await vi.waitFor(() => expect(saved.approvalProfileId).toBe(profileId));
+        expect(harness.artifacts(serverId).readGrants(profileId)).toEqual([
+            expect.objectContaining({ accessLevel: 'view', principal: scope === 'team'
+                ? { kind: 'team', teamId: 'team-1' }
+                : { kind: 'group', teamId: 'team-1', groupId: 'group-1' } }),
+        ]);
+
+        await screen.unmount();
+        const reopened = await render();
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(profileName));
+        const agentHeader = `${id}-agent:claude:header`;
+        if (!reopened.findByTestId(agentHeader)) {
+            await reopened.pressByTestIdAsync(`${id}-otherAgents:header`);
+        }
+        await waitForTestId(reopened, agentHeader);
+        await reopened.pressByTestIdAsync(agentHeader);
+        const reopenedPermission = reopened.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === permissionId);
+        expect(reopenedPermission?.props.selectedId).toBe('read-only');
     });
 
     it('explains read-only defaults and omits unset Agent choices', async () => {

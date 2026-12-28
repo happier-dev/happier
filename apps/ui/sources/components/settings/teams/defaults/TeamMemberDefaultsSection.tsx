@@ -29,6 +29,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useProjectSessionDefaultsSectionAdapter, type ProjectSessionDefaultsInheritance, type ProjectSessionDefaultsSectionInput } from '@/hooks/projects/useProjectSessionDefaultsSectionAdapter';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
@@ -203,9 +204,8 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       const teamId = context.address.teamId;
       return [scope.kind === 'group' ? { kind: 'group', teamId, groupId: scope.groupId } : { kind: 'team', teamId }];
     }, [context, scope]);
-    const saveApprovalProfile = React.useCallback(
+    const saveApprovalProfile = useEventCallback(
       (approvalProfileId: string | null | undefined) => save(withApprovalProfile(defaults, approvalProfileId)),
-      [defaults, save],
     );
 
     const row: RowState = {

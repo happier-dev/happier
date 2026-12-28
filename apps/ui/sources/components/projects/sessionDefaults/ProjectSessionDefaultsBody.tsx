@@ -203,9 +203,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
           // The editor's own rows hold their places while it reads (lab L11-loading).
           <ProjectSessionDefaultsLoadingSection testID={`${testID}.loading`} shared={scope === 'project'} />
         ) : (
-          <>
+          <React.Fragment key={JSON.stringify([props.addressKey, scope])}>
             <ProjectSessionStartDefaultsSection
-              key={JSON.stringify([props.addressKey, scope])}
               testID={testID}
               accountScope={props.accountScope ?? null}
               projectName={projectName}
@@ -234,7 +233,7 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               busy={props.busy}
               save={props.save}
             />
-          </>
+          </React.Fragment>
         )}
       </ItemList>
     );
