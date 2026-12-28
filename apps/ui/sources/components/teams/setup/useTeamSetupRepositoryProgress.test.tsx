@@ -30,6 +30,8 @@ const { bindPresentUserActionConfirmation } = await import('@/sync/ops/actions/p
 const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 import type { TeamSetupBatch } from './useTeamSetupPlan';
 await import('@/sync/domains/actionOperations/observeActionOperationByRequestId');
+// Load the real dialog after installing the transport boundaries, before timing the review interaction.
+await import('@/components/inbox/actionOperations/ActionOperationDetailModal');
 const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
     await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
