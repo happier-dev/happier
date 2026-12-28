@@ -22,8 +22,8 @@ export function resolveAskUserQuestionAnsweredByLabel(input: Readonly<{
     const name = input.answeringSession?.sessionId === answeredBy.sessionId ? input.answeringSession.name?.trim() : null;
     return t('workflows.run.answeredBy', { name: name || t('message.provenanceSession') });
   }
-  if (answeredBy?.kind !== 'person') return null;
-  const scope = answeredBy.accountId && input.serverId ? { serverId: input.serverId, accountId: answeredBy.accountId } : null;
+  if (answeredBy?.kind !== 'person' || !answeredBy.accountId) return null;
+  const scope = input.serverId ? { serverId: input.serverId, accountId: answeredBy.accountId } : null;
   const actor = areServerAccountScopesEqual(scope, input.answeringAccountActor) ? input.answeringAccountActor : null;
   if (actor) {
     const presentation = resolveAccountActorPresentation(actor, input.viewerScope ?? null);
