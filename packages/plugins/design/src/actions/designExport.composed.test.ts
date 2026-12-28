@@ -167,6 +167,19 @@ describe('Design export through the registered Actions', () => {
         expect(resolutions).toEqual([image.assetId]);
     });
 
+    it.each(['react-inline', 'react-tailwind'] as const)('anchors absolute layers to the exported %s frame', format => {
+        const scene = { ...work.frames.icon!, layerTree: importDesignHtml('<div style="position:absolute;left:12px;top:8px"></div>'), stylesheet: '' };
+        const position = (styles: typeof scene.styles) => {
+            const { code } = exportDesignCode(format, { frame: { ...scene, styles }, viewport: { width: 390, height: 240 }, tokens: {} });
+            const wrapper = code.split('return <div')[1]!.split('><div')[0]!;
+            expect(code).toContain('"left":"12px"');
+            expect(code).toContain('"top":"8px"');
+            return wrapper;
+        };
+        expect(position({})).toMatch(/"position":"relative"|className=\{"relative"\}/u);
+        expect(position({ position: 'fixed' })).toMatch(/"position":"fixed"|className=\{"fixed"\}/u);
+    });
+
     it('reads and exports a packaged Design System with one Artifact open per Action', async () => {
         const { kit, reads } = await startFixture({ packagedSystem: true });
         const context = { accountScope, surface: 'cli' } as const;

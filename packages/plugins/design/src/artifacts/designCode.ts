@@ -609,7 +609,7 @@ export function generateDesignCode(
     }, options && designAssetResolver(options.assets));
     const dimensions: DesignStylesV1 = options ? { width: `${options.viewport.width}px`, height: `${options.viewport.height}px` } : {};
     const wrapper = props({
-        ...dimensions, ...(preserveStylesheet ? { 'container-type': 'size' } : {}), ...tokens, ...frame.styles,
+        position: 'relative', ...dimensions, ...(preserveStylesheet ? { 'container-type': 'size' } : {}), ...tokens, ...frame.styles,
     }, {});
     const css = (options ? serializeDesignFontFaces(options) : '') + (preserveStylesheet ? serializeDesignStyleBlock(frame.stylesheet) : '');
     const typeImport = options ? "import type { CSSProperties } from 'react';\n\n" : '';
