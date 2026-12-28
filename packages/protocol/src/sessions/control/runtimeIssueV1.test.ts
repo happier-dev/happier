@@ -194,6 +194,21 @@ describe('runtime authentication recovery', () => {
       providerErrorMessage: 'The program this Agent needs was not found on this computer. Install it, then try again.',
     });
   });
+  it('retains the declared tool and missing executable reason in a model probe refusal', () => {
+    const privateProgramPath = '/private/preset/opencode';
+    const error = {
+      name: 'PluginError', code: 'plugin_exec_system_tool_unavailable',
+      message: `Could not launch ${privateProgramPath}`,
+      details: { kind: 'systemToolUnavailable', toolId: 'opencode-cli-v2', remedy: 'install_on_machine_and_add_to_daemon_path' },
+    };
+    const cause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models');
+    expect(cause).toMatchObject({
+      actionCause: { phase: 'capabilities.preflight.models', errorCode: error.code },
+      providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.',
+    });
+    expect(JSON.stringify(cause)).not.toContain(privateProgramPath);
+  });
+
   it('retains a typed Action cause on a wrapper without its own recovery code', () => {
     const actionCause = { phase: 'providers.materialization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null };
     expect(readSessionRuntimeFailureCause({ failureCause: actionCause }, 'client_start')).toEqual({

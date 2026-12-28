@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
@@ -1390,17 +1391,20 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 throw new PluginError({ code: 'plugin_managed_server_process_exited',
                     message: observed.diagnostic.message, details: observed.diagnostic.details });
             }
+            const failure = await establishmentFailure(processTerminal.result,
+                spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined);
+            if (failure.lastStderrLine) logger.warnLocalFile('[managed-service] Process exited before readiness', {
+                ...serviceIdentity, ...failure,
+            });
             throw new PluginError({ code: 'plugin_managed_server_process_exited',
                 message: `Managed server process exited (${processExitCode(processTerminal.result)})`,
                 // A launcher exit supplies no target exec errno (notably systemd-run).
-                details: { spawnFailure: classifySpawnFailure(undefined),
-                    establishmentFailure: await establishmentFailure(processTerminal.result,
-                        spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined) } });
+                details: { spawnFailure: classifySpawnFailure(undefined), establishmentFailure: failure } });
         };
         async function establishmentFailure(result: PluginProcessResult | undefined, declaredPort?: number): Promise<LocalServiceEstablishmentFailureV1> {
             const observed = result?.termination.observed;
-            const stderr = result ? Buffer.from(spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal
-                ? result.stdout : result.stderr).toString('utf8') : '';
+            const stderr = result ? stripVTControlCharacters(Buffer.from(spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal
+                ? result.stdout : result.stderr).toString('utf8')) : '';
             // Retained stderr can end in a runtime footer, stack or error metadata.
             // Keep the latest error summary, otherwise the latest substantive line.
             let lastMeaningfulLine: string | undefined;

@@ -379,7 +379,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             : availability === 'notInstalled' && agentType
             ? t('settingsAgents.detailPage.installTitle', { agent: resolveAgentCatalogTitle(agentType) })
             : hasCurrentIdentity && failure.failureCause?.actionCause?.errorCode === 'plugin_managed_server_process_exited' && agentType
-            ? t('localServices.actions.failure.namedStartFailed', { service: resolveAgentCatalogTitle(agentType) })
+            ? startupReason ?? t('localServices.actions.failure.namedStartFailed', { service: resolveAgentCatalogTitle(agentType) })
             : startupReason ?? (hasCurrentIdentity && failure.errorCode
                 ? presentCapabilityInvokeFailure({ errorCode: failure.errorCode, retryable: failure.retryable })
                 : undefined);

@@ -40,6 +40,7 @@ import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inv
 import { createLocalServiceActionConfirmationNonceV1, isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { createWindowsJobCustodyName } from '@/subprocess/supervision/processCustody';
 import { createStablePluginExecService } from './exec';
+import { logger } from '@/ui/logger';
 import { readProcessCensus } from '@/processes/census/processCensus';
 
 // The native helper's marker is an OS boundary; retain real filesystem behavior outside that marker.
@@ -679,6 +680,22 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             expect(evidence.lastStderrLine).not.toContain('fixture-private-value');
             expect(Buffer.byteLength(evidence.lastStderrLine!)).toBeLessThanOrEqual(2_048);
         } else expect(evidence.lastStderrLine).toBe(expected);
+    });
+
+    it('records the redacted startup reason when the service has no durable log', async () => {
+        const log = vi.spyOn(logger, 'warnLocalFile');
+        const terminal = deferred<PluginProcessResult>();
+        terminal.resolve({ ...CLEAN_EXIT, termination: { observed: { kind: 'exit', exitCode: 23 }, requestedBy: { kind: 'none' } },
+            stderr: Buffer.from('Error: rejected fixture-private-value\n') });
+        const { servers } = createHarness([createProcess(42, terminal)]);
+        await expect(servers.supervise(managedSpec('diagnostic', {
+            mode: { kind: 'managedSpawn', endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } },
+            launch: { executable: { kind: 'systemTool', id: 'fixture.server' }, env: { PRIVATE_TOKEN: 'fixture-private-value' } },
+        }))).rejects.toMatchObject({ code: 'plugin_managed_server_process_exited',
+            details: { establishmentFailure: { lastStderrLine: 'Error: rejected [REDACTED]' } } });
+        expect(log.mock.calls).toContainEqual([expect.any(String), expect.objectContaining({
+            lastStderrLine: 'Error: rejected [REDACTED]' })]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('fixture-private-value');
     });
 
     it.each([

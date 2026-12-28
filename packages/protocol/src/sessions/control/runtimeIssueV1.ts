@@ -1,5 +1,6 @@
 import { classifyProviderOutputFailure } from '../../providers/outputFailure.js';
 export { classifyProviderOutputFailure, type ProviderOutputFailureClassification } from '../../providers/outputFailure.js';
+import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { isPluginErrorData } from '../../plugins/errors.js';
 import { REASONING_EFFORT_NOT_ALLOWED, presentTeamReasoningEffortRefusal } from '../../providers/catalog/reasoningEffort.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
@@ -708,8 +709,19 @@ export function projectSessionRuntimeFailureCause(
   actionPhase?: string,
 ): SessionRuntimeIssueV1['failureCause'] {
   if (error === undefined) return undefined;
-  return readSessionRuntimeFailureCause(error, phase)
-    ?? readSessionRuntimeFailureCause({ failureCause: projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: false }) }, phase);
+  const retained = readSessionRuntimeFailureCause(error, phase);
+  if (retained) return retained;
+  const actionCause = projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: false });
+  const projected = readSessionRuntimeFailureCause({ failureCause: actionCause }, phase);
+  if (projected && phase === 'client_start' && actionCause.phase === 'capabilities.preflight.models'
+    && actionCause.errorCode === 'plugin_exec_system_tool_unavailable') {
+    const details = readDataField(error, 'details');
+    const toolId = PluginContributionLocalIdSchema.safeParse(readDataField(details, 'toolId'));
+    if (readDataField(details, 'kind') === 'systemToolUnavailable' && toolId.success) {
+      return { ...projected, providerErrorMessage: `No runnable executable for ${toolId.data} was found on this machine.` };
+    }
+  }
+  return projected;
 }
 
 /** Decode vendor codes without carrying provider prose into public causes. */

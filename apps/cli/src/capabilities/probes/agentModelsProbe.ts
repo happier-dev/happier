@@ -581,6 +581,9 @@ async function probeAgentModels(params: {
     const observeFailure = (error: unknown) => {
       if (error instanceof SpawnFailureError) spawnFailure = error.spawnFailure;
       failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models');
+      if (failureCause?.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable' && failureCause.providerErrorMessage) {
+        logger.warnLocalFile('[agent-preflight] Model list launch refused', { reason: failureCause.providerErrorMessage });
+      }
       return null;
     };
     const failedResult = (cold: ProbedAgentModelsResult, ttlMs = PROBE_MODELS_FAILURE_TTL_MS, catalogObserved = false): ProbedAgentModelsResult => {

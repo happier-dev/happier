@@ -410,6 +410,13 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         && (failureCause?.phase === 'thread_open' || (!issue && failureCause?.phase === 'client_start'))) {
         return failureCause.providerErrorMessage?.trim() || message;
     }
+    if (failureCause?.phase === 'client_start'
+        && (failureCause.actionCause?.phase === 'capabilities.preflight.models'
+            && failureCause.actionCause.errorCode === 'plugin_exec_system_tool_unavailable'
+            || failureCause.actionCause?.errorCode === 'plugin_managed_server_process_exited')) {
+        const reason = failureCause.providerErrorMessage?.trim();
+        if (reason) return reason;
+    }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
     const preparationMessage = message ?? issue?.sanitizedPreview;
     const presented = preparationCause && preparationMessage
