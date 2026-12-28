@@ -2142,12 +2142,15 @@ function deferActionPort<T>(create: () => T): () => T {
           if (!Modal.hasProvider()) return false;
           const { presentApiTokenRevealModal } = await import('@/components/settings/apiTokens/showApiTokenCreateModal');
           const { t } = await import('@/text');
+          const { isApiTokenGrantRestrictedV1 } = await import('@happier-dev/protocol/auth/apiTokenGrantSchemaV1');
           return await presentApiTokenRevealModal({
             token,
             apiToken: { ...apiToken, label },
             revealCopy: {
               title: label,
-              shownOnce: t('settingsApiTokens.reveal.shownOnce'),
+              // The Home says how far the old token went, so the person sees it when the new one is unlimited.
+              shownOnce: isApiTokenGrantRestrictedV1(apiToken.grant) ? t('settingsApiTokens.reveal.shownOnce')
+                : `${t('settingsApiTokens.summary.full')} · ${t('settingsApiTokens.reveal.shownOnce')}`,
               copy: t('settingsApiTokens.reveal.copy'),
             },
             signal: context.signal,

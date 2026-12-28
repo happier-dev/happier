@@ -82,6 +82,21 @@ describe('trusted API token encryption preparation', () => {
             proofPublicKey: encodeBase64(deriveApiTokenProofKeyPairV1(prepared.wrappingSecret).publicKey, 'base64url'),
             computers: [{ machineId: 'laptop', installationId: laptop.installationId, installationXWingPublicKey: laptop.installationXWingPublicKey }] });
         expect(JSON.stringify(access)).not.toContain(encodeBase64(prepared.wrappingSecret, 'base64url'));
+
+        // A replacement keeps exactly what the person signed for the old token, not what the Home shows for it.
+        const wider = { ...grant, permissionModes: null };
+        const old = { tokenId, binding: access.embedSessionRecipientBinding };
+        const replace = (limited: { grant: typeof wider | typeof grant; expiresAt: string | null }, replaces: { tokenId: string; binding?: string }) =>
+            prepareApiTokenEncryptionAccess({ credentials, ...issuanceScope, tokenId: '22222222-2222-4222-8222-222222222222', currentness: {
+                mode: 'e2ee' as const, version: 1, updatedAt: 1, signingKeyFingerprint: 'signing', accountScopedWriteV2At: 1,
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(encryption.contentDataKey),
+                recipientEnvelopeReadiness: { status: 'available' as const },
+            }, limited: { ...limited, replaces, request: async (path, init) => createOwnMachineReadResponseFixture(rows, path, init)! } });
+        const signed = { grant, expiresAt: '2027-01-01T00:00:00.000Z' };
+        expect((await replace(signed, old)).encryptionAccess.v).toBe(3);
+        await expect(replace({ ...signed, grant: wider }, old)).rejects.toThrow('api_token_encryption_stale');
+        await expect(replace({ ...signed, expiresAt: null }, old)).rejects.toThrow('api_token_encryption_stale');
+        await expect(replace(signed, { tokenId })).rejects.toThrow('api_token_encryption_stale');
     });
 
     it('exports the same narrow content key from recovery-secret and data-key devices', async () => {

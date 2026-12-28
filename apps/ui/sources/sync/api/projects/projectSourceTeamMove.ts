@@ -1,5 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1,
     type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -235,7 +236,10 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                                         serverIdentityId: account.serverIdentityId,
                                         accountId: account.accountId,
                                         tokenId: newTokenId,
-                                        ...(token.embedSessionRecipient && token.grant ? { limited: { expiresAt: token.expiresAt, request: account.request,
+                                        // The Home's row alone never becomes a signed rule: a limited token is replaced by its own statement.
+                                        ...(token.embedSessionRecipient || token.embedConfig || isApiTokenGrantRestrictedV1(token.grant) ? { limited: {
+                                            expiresAt: token.expiresAt, request: account.request,
+                                            replaces: { tokenId: token.tokenId, binding: token.embedSessionRecipient?.binding },
                                             grant: token.embedConfig ? withApiTokenApprovalSettingsV1(token.grant) : token.grant } } : {}),
                                         signal: context.signal,
                                     });
