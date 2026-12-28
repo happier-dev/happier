@@ -177,6 +177,7 @@ export async function prepareFirstPartyComponentPayloadFromGitHubRelease(params:
       bundle,
       destDir: join(scratchRoot, 'download'),
       pubkeyFile: String(params.minisignPubkeyFile ?? '').trim() || DEFAULT_MINISIGN_PUBLIC_KEY,
+      githubToken,
       userAgent,
       signal: params.signal,
       onProgress: report,
