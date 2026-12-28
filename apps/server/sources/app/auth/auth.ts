@@ -764,7 +764,7 @@ const API_TOKEN_DISPLAY_ID_LENGTH = 8;
 // token to one durable activity write per interval while retaining useful UI
 // observability; revocation is still a row deletion checked on every request.
 
-function isApiTokenCandidate(token: string): boolean {
+export function isApiTokenCandidate(token: string): boolean {
     return token.startsWith("hap_");
 }
 

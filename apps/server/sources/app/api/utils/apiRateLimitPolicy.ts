@@ -9,6 +9,7 @@ import { getSocketAdapterFromEnv, isRedisStreamsEnabled } from "@/config/backend
 import { parseIntEnv } from "@/config/env";
 import { createRedisRateLimitClient } from "@/storage/redis/redis";
 import { warn } from "@/utils/logging/log";
+import { isApiTokenCandidate } from "@/app/auth/auth";
 
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG as RATE_LIMIT_CONFIG } from "./apiRateLimitDefaults";
 import { isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
@@ -70,7 +71,12 @@ function parseBearerTokenFromRequest(request: ApiRateLimitRequest): string | nul
 
 export function createApiRateLimitKeyGenerator(
     env: Record<string, string | undefined> = {},
-    opts?: Readonly<{ strategy?: ApiRateLimitKeyStrategy; scope?: "route" | "global"; perSignIn?: boolean }>,
+    opts?: Readonly<{
+        strategy?: ApiRateLimitKeyStrategy;
+        scope?: "route" | "global";
+        perSignIn?: boolean;
+        keySignedBearersOnApiTokenRoutes?: boolean;
+    }>,
 ): (request: ApiRateLimitRequest) => Promise<string> {
     const strategy =
         opts?.strategy ??
@@ -80,15 +86,14 @@ export function createApiRateLimitKeyGenerator(
 
     return async (request) => {
         const ipKey = resolveIpKey(request);
-        if (
-            strategy === "ip-only"
-            || request?.routeOptions?.config?.allowApiToken === true
-        ) {
+        if (strategy === "ip-only") return ipKey;
+        if (request?.routeOptions?.config?.allowApiToken === true && !opts?.keySignedBearersOnApiTokenRoutes) {
             return ipKey;
         }
 
         const token = parseBearerTokenFromRequest(request);
-        if (!token) return ipKey;
+        // API-token admission owns PAT verification, including its scope and activity update.
+        if (!token || isApiTokenCandidate(token)) return ipKey;
 
         try {
             const allowLegacyHome = request?.routeOptions?.config?.allowAccountDirectoryToken !== true;
