@@ -201,6 +201,7 @@ describe('ChatList target-window active live-tail gating', () => {
         const newerPage = new Promise<void>(resolve => { finishNewerPage = resolve; });
         await openTargetWindow({ pagedNewer: true, onNextNewerPageRequested: () => newerPage });
         const window = sync.getSessionTargetWindowState(sessionId);
+        const onViewportChange = vi.fn(sync.onSessionViewportChange.bind(sync, sessionId));
         const anchor = { kind: 'message' as const, itemId: 'message-20', itemOffsetPx: 0, messageId: 'message-20', seq: 20, capturedAtMs: Date.now() };
         sync.onSessionViewportChange(sessionId, { isPinned: false, offsetY: 400, shouldRestoreViewport: true, anchor });
         const originalPlatform = Platform.OS;
@@ -216,7 +217,7 @@ describe('ChatList target-window active live-tail gating', () => {
                 const screen = await renderChatList(<ChatList
                     session={chatListHarnessState.sessionState}
                     sessionSurfaceKey={sessionAddressKey({ serverId, sessionId })}
-                    onViewportChange={(state) => sync.onSessionViewportChange(sessionId, state)}
+                    onViewportChange={onViewportChange}
                 />);
                 try {
                     const state = { scroll: 1400, start: 23, end: 33, startBuffered: 21, endBuffered: 35,
@@ -233,7 +234,7 @@ describe('ChatList target-window active live-tail gating', () => {
                     expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({ hasMoreNewer: true });
 
                     await triggerLegendChatListWheel(500, { advanceTimersMs: 0, cycles: 1, turns: 1 });
-                    scroller.scrollTop = contentHeight - layoutHeight - 24;
+                    scroller.scrollTop = contentHeight - layoutHeight;
                     chatListHarnessState.legendListState = { ...chatListHarnessState.legendListState,
                         scroll: scroller.scrollTop, start: 31, end: 41, startBuffered: 29, endBuffered: 41 };
                     await triggerLegendChatListScroll(scroller.scrollTop, geometry, { advanceTimersMs: 0, cycles: 1, turns: 1 });
@@ -243,10 +244,31 @@ describe('ChatList target-window active live-tail gating', () => {
                     } else {
                         expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({ isWindowMode: true, windowId: window.windowId });
                         expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, anchor });
+                        expect(screen.findByTestId('transcript-jump-to-bottom')).not.toBeNull();
                         await screen.pressByTestIdAsync('transcript-jump-to-bottom');
                         await screen.settle({ advanceTimersMs: 0, cycles: 10 });
                         expect(sync.getSessionTargetWindowState(sessionId).isWindowMode).toBe(false);
                         expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: true, anchor: null });
+
+                        // The live projection can measure before Legend has finished moving to its end.
+                        scroller.scrollHeight = contentHeight + 2 * layoutHeight;
+                        chatListHarnessState.legendListState = {
+                            ...chatListHarnessState.legendListState,
+                            contentLength: scroller.scrollHeight,
+                            scroll: scroller.scrollTop,
+                        };
+                        const liveList = requireCapturedLegendListProps();
+                        expect(screen.getTextContent()).toContain(`Message ${newestSeq}`);
+                        await act(async () => { liveList.onLoad?.({ elapsedTimeInMs: 12 }); });
+                        expect(screen.findByTestId('transcript-jump-to-bottom')).not.toBeNull();
+
+                        onViewportChange.mockClear();
+                        scroller.scrollTop = scroller.scrollHeight - layoutHeight;
+                        await triggerLegendChatListScroll(scroller.scrollTop, {
+                            ...geometry, contentSize: { ...geometry.contentSize, height: scroller.scrollHeight },
+                        }, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                        expect(screen.findAllByTestId('transcript-jump-to-bottom')).toHaveLength(0);
+                        expect(onViewportChange).not.toHaveBeenCalled();
                     }
                 } finally {
                     await screen.unmount();
