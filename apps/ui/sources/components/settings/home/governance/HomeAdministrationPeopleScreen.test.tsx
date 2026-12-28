@@ -310,31 +310,33 @@ describe('HomeAdministrationPeopleScreen', () => {
         });
     });
 
-    it('offers retry for a retryable Home search failure and recovers the query', async () => {
+    it.each(['page', 'rail'] as const)('shows a failed new People search and retries it in the %s', async (surface) => {
         const home = await addAdministeredHome();
-        harness.answer(home, LIST_PATH, {
-            body: { items: [homeAccountRowFixture('ada')], nextCursor: null },
+        harness.answer(home, LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(home, SEARCH_PATH, {
+            body: { accounts: [homeAccountPickerRowFixture('ada', 'Ada')] },
         });
+
+        const { HomePeopleCollectionRail } = await import('./HomePeopleCollectionRail');
+        const screen = surface === 'page' ? await renderPeople(home)
+            : await renderScreen(<HomePeopleCollectionRail serverId={home} selectedAccountId={null} />);
+        const prefix = surface === 'page' ? 'home-people' : 'home-people-rail';
+        const row = surface === 'page' ? 'home-people-search-row' : 'home-people-rail-row';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(prefix + '-search')).toBeTruthy());
+        await act(async () => { screen.changeTextByTestId(prefix + '-search', 'Ada'); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row + ':ada')).toBeTruthy());
+
         harness.answer(home, SEARCH_PATH, { status: 503, body: { error: 'unavailable' } });
-
-        const screen = await renderPeople(home);
-        await waitForHomeGovernance(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-row:ada');
-        });
-
-        screen.changeTextByTestId('home-people-search', 'grace');
-        await waitForHomeGovernance(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-search-failed');
-        });
+        await act(async () => { screen.changeTextByTestId(prefix + '-search', 'Grace'); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(prefix + '-search-failed')).toBeTruthy());
+        expect(screen.findByTestId(row + ':ada')).toBeNull();
 
         harness.answer(home, SEARCH_PATH, {
             body: { accounts: [homeAccountPickerRowFixture('grace', 'Grace')] },
         });
-        await screen.pressByTestIdAsync('home-people-search-failed-retry');
-
-        await waitForHomeGovernance(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-search-row:grace');
-        });
+        await screen.pressByTestIdAsync(prefix + '-search-failed-retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row + ':grace')).toBeTruthy());
+        expect(harness.requestsFor(SEARCH_PATH).at(-1)?.input).toMatchObject({ query: 'Grace' });
     });
 
     it.each([
