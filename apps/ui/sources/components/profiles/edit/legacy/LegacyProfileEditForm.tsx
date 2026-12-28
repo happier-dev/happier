@@ -35,7 +35,7 @@ import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } fr
 import { NEUTRAL_AGENT_ICON_NAME } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { buildBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
+import { NavigationRouteContext } from 'expo-router/build/react-navigation/native/index';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { supportsDirectTranscriptStorageForNewSession } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import { readAccountTranscriptStorageDefaults, type SessionTranscriptStorageMode } from '@/sync/domains/session/transcriptStorageDefaults';
@@ -126,24 +126,9 @@ function LegacyProfileEditFormReady({
     const initialProfile = React.useRef(profile).current;
     const { theme, rt } = useUnistyles();
     const router = useRouter();
-    const routeParams = useLocalSearchParams<{
-        agentType?: string | string[];
-        backendTarget?: string | string[];
-        backendTargetKey?: string | string[];
-        previewMachineId?: string | string[];
-    }>();
-    const previewMachineIdParam = Array.isArray(routeParams.previewMachineId) ? routeParams.previewMachineId[0] : routeParams.previewMachineId;
-    const previewMachineRouteParams = React.useMemo(() => {
-        const agentType = Array.isArray(routeParams.agentType) ? routeParams.agentType[0] : routeParams.agentType;
-        const backendTarget = Array.isArray(routeParams.backendTarget) ? routeParams.backendTarget[0] : routeParams.backendTarget;
-        const backendTargetKey = Array.isArray(routeParams.backendTargetKey) ? routeParams.backendTargetKey[0] : routeParams.backendTargetKey;
-        return buildBackendTargetRouteParams({
-            agentType,
-            backendTarget,
-            backendTargetKey,
-            fallbackTarget: null,
-        });
-    }, [routeParams.agentType, routeParams.backendTarget, routeParams.backendTargetKey]);
+    const editorRouteKey = React.useContext(NavigationRouteContext)?.key;
+    const { previewMachineId: previewMachineParam } = useLocalSearchParams<{ previewMachineId?: string | string[] }>();
+    const previewMachineIdParam = Array.isArray(previewMachineParam) ? previewMachineParam[0] : previewMachineParam;
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const popoverBoundaryRef = React.useRef<any>(null);
     const enabledAgentIds = useEnabledAgentIds();
@@ -245,7 +230,7 @@ function LegacyProfileEditFormReady({
     const showMachinePreviewPicker = React.useCallback(() => {
         if (Platform.OS !== 'web') {
             const params = {
-                ...previewMachineRouteParams,
+                ...(editorRouteKey ? { editorRouteKey } : {}),
                 ...(previewMachineId ? { selectedId: previewMachineId } : {}),
             };
             router.push({ pathname: '/new/pick/preview-machine', params } as any);
@@ -260,7 +245,7 @@ function LegacyProfileEditFormReady({
                 dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.85, size: 'md' as const },
             },
         });
-    }, [MachinePreviewModalWrapper, previewMachineId, previewMachineRouteParams, router]);
+    }, [MachinePreviewModalWrapper, editorRouteKey, previewMachineId, router]);
 
     const profileDocs = React.useMemo(() => {
         if (!profile.isBuiltIn) return null;
