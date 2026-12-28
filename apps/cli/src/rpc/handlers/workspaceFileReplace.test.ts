@@ -844,6 +844,24 @@ describe('registered workspace replace transport', () => {
     expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
   });
 
+  it('renames a file nobody may write and still updates its importer', async () => {
+    const source = 'export const value = 1;\n';
+    const importer = "import './a';\n";
+    await writeFile(join(root, 'a.ts'), source, { mode: 0o444 });
+    await writeFile(join(root, 'b.ts'), importer);
+    const result = await applyWorkspaceFileReplace({ rootPath: root, operation: { kind: 'editSet', files: [
+      { path: 'a.ts', expectedHash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      { path: 'b.ts', expectedHash: hash(Buffer.from(importer)), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' },
+      ] },
+    ] } }, root, { kind: 'osUser' });
+    expect(result).toEqual({ ok: true, results: [
+      { path: 'a.ts', status: 'replaced', hash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      expect.objectContaining({ path: 'b.ts', status: 'replaced' }),
+    ] });
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './renamed';\n");
+  });
+
   it('maps an agent write during staging to changed through the real guarded writer', async () => {
     const dest = join(root, 'a.txt');
     await writeFile(dest, 'old');

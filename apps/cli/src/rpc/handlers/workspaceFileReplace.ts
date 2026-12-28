@@ -358,6 +358,8 @@ export async function applyWorkspaceFileReplace(
           const moved = await currentWorkspaceSource().replaceFile({ destPath: destinationPath, expectation: null,
             source: { kind: 'move', path: sourcePath, expectedHash } });
           if (!moved.success) return { path: result.path, status: isFilesystemWriteGuardErrorCode(moved.errorCode) ? 'changed' : 'failed', reason: moved.errorCode };
+          // The move alone is the whole change: rewriting the same text would only fail on a file nobody may write.
+          if (result.hash === expectedHash) return result;
         }
         const write = await currentWorkspaceSource().replaceFile({ destPath: destinationPath, expectation: expectedHash,
           source: { kind: 'bytes', bytes: newBytes } });
