@@ -19,6 +19,7 @@ import {
 } from '@/persistence';
 import { deriveServerIdFromUrl } from '@/server/serverId';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 const first = 'https://first.example.test';
@@ -170,6 +171,64 @@ it('keeps an open sign-in usable while a refresh replaces its file', async () =>
       boundary.mockRestore();
     }
     expect((await readStoredCredentials())?.token).toBe('refreshed-sign-in');
+  });
+});
+
+it.each([false, true])('uses the named pairing address when the announced address is unreachable (saved profile: %s)', async (saved) => {
+  await withTempDir('happier-credential-address-', async dir => {
+    vi.stubEnv('HAPPIER_HOME_DIR', dir);
+    select(carrier);
+    const id = configuration.activeServerId;
+    if (saved) {
+      await writeFile(configuration.settingsFile, JSON.stringify({
+        schemaVersion: 5, activeServerId: id,
+        servers: { [id]: { id, name: 'home', serverUrl: carrier, webappUrl: first } },
+      }));
+      select(carrier);
+    }
+    await writeCredentialsTokenOnly({ token: 'paired-sign-in' });
+    await adoptServerProfileHomeConnectionDescriptor({
+      descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: first,
+        endpoints: [{ kind: 'https', url: first }] },
+      expectedProfileId: id, createIfMissing: !saved, observation: 'exact',
+    });
+
+    select(carrier);
+    expect(configuration.activeServerId).toBe(id);
+    expect((await readStoredCredentials())?.token).toBe('paired-sign-in');
+    expect(configuration.apiServerUrl).toBe(carrier);
+
+    await applyServerSelectionFromArgs(['--server-url', carrier]);
+    expect(configuration.activeServerId).toBe(id);
+    expect((await readStoredCredentials())?.token).toBe('paired-sign-in');
+    expect(configuration.apiServerUrl).toBe(carrier);
+  });
+});
+
+it('refuses another loopback address that resolves to the same profile after learning a Home descriptor', async () => {
+  await withTempDir('happier-credential-address-', async dir => {
+    vi.stubEnv('HAPPIER_HOME_DIR', dir);
+    const unrelated = 'http://127.0.0.1:38002';
+    const id = deriveServerIdFromUrl(unrelated);
+    select(carrier, id);
+    await writeFile(configuration.settingsFile, JSON.stringify({
+      schemaVersion: 5, activeServerId: id,
+      servers: { [id]: { id, name: 'home', serverUrl: carrier, webappUrl: first } },
+    }));
+    select(carrier, id);
+    await writeCredentialsTokenOnly({ token: 'paired-sign-in' });
+    await adoptServerProfileHomeConnectionDescriptor({
+      descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: first,
+        endpoints: [{ kind: 'https', url: first }] },
+      expectedProfileId: id, observation: 'exact',
+    });
+
+    select(first);
+    expect((await readStoredCredentials())?.token).toBe('paired-sign-in');
+    const pairedKeyFile = configuration.privateKeyFile;
+    select(unrelated);
+    expect(configuration.privateKeyFile).toBe(pairedKeyFile);
+    expect(await readStoredCredentials()).toBeNull();
   });
 });
 

@@ -19,6 +19,7 @@ type PersistedServerProfile = Readonly<{
   id: string;
   serverUrl: string;
   localServerUrl?: string;
+  pairingServerUrl?: string;
   webappUrl: string;
   clientCertificate?: unknown;
 }>;
@@ -56,11 +57,16 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
       const homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.safeParse(server.homeConnectionDescriptor);
       const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
       if (!sid || !serverUrl || !webappUrl) continue;
+      // Exact descriptors project the Home's current URL over the address saved for this profile.
+      const pairingServerUrl = homeConnectionDescriptor.success && server.homeConnectionDescriptorAuthority !== 'advisory'
+        ? normalizeUrl(value.serverUrl)
+        : '';
 
       servers[sid] = {
         id: sid,
         serverUrl,
         ...(localServerUrl ? { localServerUrl } : {}),
+        ...(pairingServerUrl ? { pairingServerUrl } : {}),
         webappUrl,
         clientCertificate: value.clientCertificate,
       };
@@ -119,6 +125,12 @@ export function matchesServerProfileAddress(server: Readonly<{ serverUrl: string
   if (local && local === url) return true;
   const localComparableKey = safeCreateComparableServerUrlKey(server.localServerUrl ?? '');
   return Boolean(targetComparableKey && localComparableKey && targetComparableKey === localComparableKey);
+}
+
+function matchesSelectedProfileAddress(profile: PersistedServerProfile, url: string): boolean {
+  const pairingAddress = safeCreateComparableServerUrlKey(profile.pairingServerUrl);
+  return matchesServerProfileAddress(profile, url)
+    || (pairingAddress !== '' && pairingAddress === safeCreateComparableServerUrlKey(url));
 }
 
 export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
@@ -194,7 +206,7 @@ export function resolveServerSelection(params: Readonly<{
       ?? (envPublicServerUrl ? normalizeUrl(params.envServerUrl) : null)
       ?? envCanonicalServerUrl;
 
-    if (explicitActivePersisted && !matchesServerProfileAddress(explicitActivePersisted, envCanonicalServerUrl)) {
+    if (explicitActivePersisted && !matchesSelectedProfileAddress(explicitActivePersisted, envCanonicalServerUrl)) {
       const canonical = normalizeServerUrl(explicitActivePersisted.serverUrl);
       const apiServerUrl = resolveServerProfileApiUrl(explicitActivePersisted);
       return {
@@ -279,7 +291,7 @@ export function resolveServerSelection(params: Readonly<{
       apiServerUrl: envApiServerUrl,
       webappUrl,
       // Without a saved explicit choice, the derived ID can belong to a different address.
-      ...(selectedProfile && !matchesServerProfileAddress(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
+      ...(selectedProfile && !matchesSelectedProfileAddress(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
     };
   }
 

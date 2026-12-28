@@ -832,6 +832,11 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const now = Date.now();
     const origin = new URL(descriptor.canonicalServerUrl);
     const requestedWebappUrl = opts.webappUrl?.trim();
+    // Exact enrollment can create the active URL-only profile. Keep the entered
+    // address in its settings and let the descriptor project the announced URL.
+    const pairingServerUrl = opts.createIfMissing && resolvedId === configuration.activeServerId
+      ? configuration.serverUrl
+      : '';
     outcome = 'updated';
     keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor);
     const nextProfile = {
@@ -842,7 +847,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       } : {
         id: resolvedId,
         name: opts.suggestedName?.trim() || origin.hostname,
-        serverUrl: descriptor.canonicalServerUrl,
+        serverUrl: pairingServerUrl || descriptor.canonicalServerUrl,
         webappUrl: requestedWebappUrl || origin.origin,
         createdAt: now,
         updatedAt: now,

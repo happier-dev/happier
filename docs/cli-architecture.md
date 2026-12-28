@@ -8906,7 +8906,9 @@ URL-only profile retained from 0.2 or created by Stack auth seeding. The shared
 terminal enrollment carrier verifies its selected HTTPS or loopback origin;
 the authenticated features projection supplies the complete Home descriptor.
 `serverProfiles.adoptServerProfileHomeConnectionDescriptor` persists it on that
-same immutable profile before pairing starts. Public fallback observations,
+same immutable profile before pairing starts. When `HAPPIER_SERVER_URL` or
+`--server-url` names the pairing address recorded on that profile, the CLI
+uses the named address for requests. Public fallback observations,
 inconsistent Home identities and existing advisory profiles cannot authorize
 pairing. Stack seeding does not manufacture a descriptor or copy routing trust
 from another Home.
