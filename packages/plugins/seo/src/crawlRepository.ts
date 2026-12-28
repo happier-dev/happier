@@ -268,6 +268,11 @@ export function seoHistoryRowId(table: SeoHistoryTable, ...keys: DaemonDatabaseV
     return JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys]);
 }
 
+// The URL is the final JSON member of both native and transferred page IDs.
+export function cloudCrawlPageUrlOrderKey(url: string) {
+    return Buffer.from(JSON.stringify(url), 'utf8').toString('hex');
+}
+
 type CloudCrawlSelection = { row: Crawl; native: boolean };
 
 function readCloudHeader(item: GrowthRow, siteId: string): CloudCrawlSelection | undefined {
@@ -340,14 +345,18 @@ function projectCloudCrawlPages(pageRows: readonly GrowthRow[], siteId: string, 
             if (row.crawl_id === crawlId) pages.set(string(row.url), row as PageRow);
         }
     }
-    return [...pages.values()].sort((a, b) => a.url < b.url ? -1 : Number(a.url !== b.url));
+    return [...pages.values()];
+}
+
+function comparePageUrls(a: PageRow, b: PageRow) {
+    return a.url < b.url ? -1 : Number(a.url !== b.url);
 }
 
 export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId: string,
     { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal) {
     const pageRows = native ? await listCloudHistory(service, siteId, 'crawlPage', signal, crawlMemberPrefix(crawl.id))
         : await listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawl_pages', crawl.id));
-    return projectCloudCrawlPages(pageRows, siteId, crawl.id);
+    return projectCloudCrawlPages(pageRows, siteId, crawl.id).sort(comparePageUrls);
 }
 
 export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: string,
@@ -364,7 +373,7 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
             const ids = pending.slice(start, end).map(url =>
                 native ? JSON.stringify([crawl.id, url]) : seoHistoryRowId('crawl_pages', crawl.id, url));
             const rows = await service.listSiteRows(siteId, kind, { ids }, { signal });
-            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id));
+            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id).sort(comparePageUrls));
             start = end;
         }
         return { items: items.slice(0, take), hasMore: items.length > take };
@@ -377,6 +386,7 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
     const lastId = items.at(-1)?.id;
     const hasMore = rows.length > take || (take === maxRows && rows.length === take && lastId !== undefined
         && (await service.listSiteRows(siteId, kind, { take: 1, idPrefix, afterId: lastId }, { signal })).length > 0);
+    // Keep the range order so its last URL resumes at the same storage boundary.
     return { items: projectCloudCrawlPages(items, siteId, crawl.id), hasMore };
 }
 
