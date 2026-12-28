@@ -774,6 +774,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           action: askPeople && item.ordinal === human.roundOrdinal ? askPeople : undefined };
     return people ? { ...item, groups: [...item.groups, people] } : item;
   }), [askPeople, human, lastOrdinal, lastRoundPeople, names, personPending, projectedRounds, scope?.accountId]);
+  const retryReviewers = round?.ordinal === lastOrdinal ? newRound.retry : null;
   const unfinishedReviewers = React.useMemo(
     () => (round?.state !== 'partial' ? [] : selectedRoundProjection?.unfinished ?? []),
     [round?.state, selectedRoundProjection],
@@ -1300,13 +1301,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           : item.id === 'new-round' && selectedPrimary === newRoundAction ? [] : [item]) };
       } }}
       qualityReviewerCount={round?.reviewerIds.length ?? 0}
-      qualityAction={newRound.retry && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
+      qualityAction={retryReviewers && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
         testID="review-detail:partial:retry"
         // The same Agent and model would stop again on its limit or sign-in; the press opens the round where another one is picked.
         label={stoppedEngines.length > 0 && stoppedEngines.length === unfinishedReviewers.length ? t('reviewWalkthrough.detail.chooseAnotherModel')
           : unfinishedReviewers.length === 1 ? t('reviewWalkthrough.detail.retryReviewer', { name: unfinishedReviewers[0]!.name })
           : t('reviewWalkthrough.detail.retryUnfinished', { count: unfinishedReviewers.length })}
-        onPress={() => newRound.retry?.(unfinishedReviewers)} /> : null}
+        onPress={() => retryReviewers(unfinishedReviewers)} /> : null}
       notice={<>
         {homeNotice}
         {requiredGroupNotice}
@@ -1370,7 +1371,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
         workflowRunId={detail.data?.review.workflowRunId ?? null}
-        subjectKind={review?.subjectKind ?? null} onRetry={round.ordinal === lastOrdinal ? newRound.retry : null}
+        subjectKind={review?.subjectKind ?? null} onRetry={retryReviewers}
         onChangeEngine={round.ordinal === lastOrdinal ? newRound.changeEngine : null} /> : null}
       {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />

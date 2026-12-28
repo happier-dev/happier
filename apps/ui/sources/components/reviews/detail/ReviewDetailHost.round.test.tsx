@@ -360,6 +360,12 @@ it('keeps the step-2 name in round 2 and says why it did not finish (U8 R5 P7, r
     const shown = screen.getTextContent();
     for (const value of ['provider_model_not_found', 'settled-reviewer-request', 'review.start']) expect(shown).toContain(value);
     expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(t('settingsProviders.errors.modelNotFoundDescription'));
+    expect(screen.findHostByTestId('review-detail:run-change-model:step-2-reviewer-1')).not.toBeNull();
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectRound(1));
+    expect(screen.findHostByTestId('review-detail:run-retry:step-2-reviewer-1')).toBeNull();
+    expect(screen.findHostByTestId('review-detail:partial:retry')).toBeNull();
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectRound(2));
+    expect(screen.findHostByTestId('review-detail:run-change-model:step-2-reviewer-1')).not.toBeNull();
   } finally { await screen.unmount(); }
 });
 
