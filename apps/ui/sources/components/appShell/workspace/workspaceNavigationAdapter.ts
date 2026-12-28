@@ -422,7 +422,9 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             }
             // The navigator is already mounting this URL; adopt it rather than
             // dispatching a replacement before its route is registered.
-            this.openHref(href, { replace: true }, false);
+            // An addressed draft must have its own preview rather than retargeting a saved tab.
+            const retainSourceTab = target !== null && isWorkflowDraftDestination(target) && !state.tabs[focused.tabId].preview;
+            this.openHref(href, { replace: true, retainSourceTab }, false);
         },
         openTemporaryPage(href: string, openerTabId: string, stage?: (tabId: string) => boolean): (() => boolean) | null {
             const opener = focusedEntry();

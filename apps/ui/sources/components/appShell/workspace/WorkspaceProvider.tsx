@@ -859,6 +859,9 @@ export function WorkspaceProvider(props: Readonly<{
                 if (current && sameDestinationRef(current, ref)) runtime.adapter.setParams(tabId, values);
             },
             retainCurrent,
+            persistDraftPreview: () => {
+                if (isCurrentUiOwner()) latest.current.owner.persistDraftPreview(tabId);
+            },
             push: (href) => navigate(href, false),
             pushRetainingCurrent: (href) => {
                 if (!isCurrentUiOwner()) return;

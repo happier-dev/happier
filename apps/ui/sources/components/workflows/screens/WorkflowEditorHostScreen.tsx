@@ -9,7 +9,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Platform, ScrollView, View } from 'react-native';
-import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationInstanceIdentity } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
@@ -423,7 +423,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const navigateWithFocusReturn = useNavigationFocusReturn();
     const runFocusReturnRef = React.useRef<NavigationFocusReturnCapture | null>(null);
     const openSection = useOpenAppSection();
-    const destinationInstanceKey = useDestinationInstanceKey();
+    const destinationInstance = useDestinationInstanceIdentity();
+    const destinationInstanceKey = destinationInstance?.tabId ?? null;
     const nativeEditorRoute = Platform.OS !== 'web' && destinationInstanceKey === null;
     const navigation = useNavigation();
     // A retained editor tab behind another tab parks its Machine inventory and reads the current one when shown.
@@ -1110,6 +1111,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         };
         deviceDraftBasisRef.current = { key: deviceDraft.key, draft: next };
         persistDeviceDraft(next);
+        if (basis === undefined && deviceDraft.key !== null && props.source.kind !== 'saved' && createdDefinitionId === null) {
+            destinationInstance?.navigation?.persistDraftPreview?.();
+        }
     });
     // Each trigger a Save writes is this editor's own: a later one that fails leaves only the rest unsaved.
     React.useLayoutEffect(() => {

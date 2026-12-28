@@ -38,6 +38,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         openTemporaryPage?: OpenTemporaryWorkspacePage;
         /** Retain this pane before acquiring work that outlives its preview. */
         retainCurrent?: () => void;
+        /** Persist a preview's local tab identity when its editor has a device draft. */
+        persistDraftPreview?: () => void;
     };
 
 export type DestinationInstanceContextValue = Readonly<{

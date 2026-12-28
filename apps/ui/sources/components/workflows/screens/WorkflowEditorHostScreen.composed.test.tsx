@@ -89,6 +89,10 @@ import { resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatal
 import { resetAcpCatalogEngineForTests } from '@/sync/engine/settings/acpCatalogEngine';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
+import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
+import { serializeWorkspaceLayout, workspaceLayoutScopeKey } from '@/components/appShell/workspace/workspacePersistence';
+import { projectWorkspaceSharedTabs } from '@/components/appShell/workspace/workspaceSyncedTabs';
+import { workspaceLayoutsState } from '@/sync/domains/state/filePaneUiState';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
@@ -5093,6 +5097,88 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(screen.findHostByTestId('workflow-editor-draft-unavailable')).not.toBeNull();
         expect(screen.findAllByType(WorkflowEditorBody)).toHaveLength(0);
         await screen.unmount();
+    });
+
+    it.each(['edited', 'untouched'] as const)('reloads an %s Workflow opened by its address', async scenario => {
+        const scope = { serverId: editorAccount!.home.id, accountId: 'account-a' };
+        const layoutKey = workspaceLayoutScopeKey({ ...scope, windowId: 'main' });
+        const saved = createWorkspaceState({ id: 'saved-workflows', target: { kind: 'workflows', params: {} },
+            pinned: true, preview: false });
+        const savedLayout = serializeWorkspaceLayout(saved);
+        const expectedShared = projectWorkspaceSharedTabs(saved);
+        const previousLayout = workspaceLayoutsState.readStrict(layoutKey);
+        workspaceLayoutsState.remove(layoutKey);
+        if (scenario === 'untouched') workspaceLayoutsState.set(layoutKey, savedLayout);
+
+        const address = '/workflows/new';
+        nativeRouteBoundary.pathname = address;
+        const location = new URL(address, 'https://happier.invalid');
+        const browserEvents = new EventTarget();
+        let historyState: unknown = { id: 'initial' };
+        const updateHistory = (state: unknown, _title: string, href?: string | URL | null) => {
+            historyState = state;
+            if (href != null) location.href = new URL(href, location).href;
+        };
+        const restoreBrowserGlobals = withPopoverWebGlobals({ window: {
+            ...globalThis.window, location, sessionStorage: { getItem: () => 'main' },
+            history: { get state() { return historyState; }, replaceState: updateHistory, pushState: updateHistory },
+            addEventListener: browserEvents.addEventListener.bind(browserEvents),
+            removeEventListener: browserEvents.removeEventListener.bind(browserEvents),
+            dispatchEvent: browserEvents.dispatchEvent.bind(browserEvents),
+        } });
+        getStorage().setState({ isDataReady: true, settings: { ...settingsDefaults, experiments: true,
+            featureToggles: { ...settingsDefaults.featureToggles, automations: true } } });
+        primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse() } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false } });
+        let owner: WorkspaceNavigationContextValue;
+        const activeTab = () => {
+            const state = owner.state;
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+        };
+        const mount = () => renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            owner = navigation;
+            const tab = activeTab();
+            if (!navigation.active || tab.target.params.workspacePathname !== address) return null;
+            return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={location.pathname} focused visible
+                navigation={navigation.navigationForTab(tab.id)}>
+                <NewWorkflowRoute />
+            </DestinationInstanceHost>;
+        }}</WorkspaceProvider>);
+        try {
+            const initial = await mount();
+            await vi.waitFor(() => expect(readBodyProps()).not.toBeNull());
+            expect(activeTab().preview).toBe(true);
+            const firstTabId = activeTab().id;
+            const sharedBefore = projectWorkspaceSharedTabs(owner!.state);
+            if (scenario === 'edited') {
+                const editor = readBodyProps()!;
+                await act(async () => editor.onChange({ ...editor.draftStore.get(), name: 'Recover this Workflow' }));
+                expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX)))
+                    .toEqual([expect.stringContaining(firstTabId)]);
+                expect(projectWorkspaceSharedTabs(owner!.state)).toEqual(sharedBefore);
+            } else {
+                expect(sharedBefore).toEqual(expectedShared);
+                expect(workspaceLayoutsState.readStrict(layoutKey)).toEqual(savedLayout);
+            }
+            await initial.unmount();
+
+            // The browser keeps the address and history state across reload.
+            const reloaded = await mount();
+            await vi.waitFor(() => expect(readBodyProps()).not.toBeNull());
+            if (scenario === 'edited') {
+                expect(activeTab().id).toBe(firstTabId);
+                expect(readBodyProps()!.draftStore.get().name).toBe('Recover this Workflow');
+            } else {
+                expect(workspaceLayoutsState.readStrict(layoutKey)).toEqual(savedLayout);
+            }
+            expect(projectWorkspaceSharedTabs(owner!.state)).toEqual(sharedBefore);
+            await reloaded.unmount();
+        } finally {
+            restoreBrowserGlobals();
+            if (previousLayout === undefined) workspaceLayoutsState.remove(layoutKey);
+            else workspaceLayoutsState.set(layoutKey, previousLayout);
+        }
     });
 
     it.each(['Previous', 'browser Back', 'menu Discard'] as const)('keeps a dirty new draft on %s and pops its workflow origin after discard', async exit => {
