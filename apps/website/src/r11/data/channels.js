@@ -626,7 +626,7 @@ export default {
         ],
         [
           'Can linked conversations use different Approval Profiles?',
-          'Choose a Home Approval Profile for a linked Session or thread router. Conversations use your approval settings by default. For a pull request from a fork you choose once whether work started by visitors’ text runs by itself or asks you first, and it asks until you choose. An explicit Session choice, including Your approval settings or Trust thread, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
+          'Choose a Home Approval Profile for a linked Session or thread router. Conversations use your approval settings by default. When you set up a trigger that can carry text from strangers, choose <b>Run by itself</b> or <b>Ask me before it changes something</b> under <b>How it runs</b>. Both choices start unselected. For a pull request from a fork you choose once whether work started by visitors’ text runs by itself or asks you first, and it asks until you choose. An explicit Session choice, including <b>Your approval settings</b>, takes precedence. Otherwise, a linked conversation’s choice applies to the turn started by that delivery. The Session transcript labels authenticated Channel messages <b>External input</b>. When External / Restricted holds a send for review, the approval card shows the profile.',
         ],
         [
           'Which commands can I send right inside a chat thread?',

@@ -125,6 +125,9 @@ GitHub issue or pull request: the agent never gets a comment by somebody you
 didn't let in, or, on a linked pull request, by somebody without write access.
 A linked pull request from a fork has [a choice of its own](/code/pull-requests#pr-watch-integration)
 for failed checks and quoted code.
+When you set up a trigger that can carry text from strangers, such as a public
+form, choose **Run by itself** or **Ask me before it changes something** under
+**How it runs**. Both choices start unselected.
 With **Your approval settings**, people in the conversation can have the Agent act
 in your Account, and it asks only where your approval settings ask. When you allow
 a tool for the whole Session in the app, that counts for their messages too. What
@@ -135,15 +138,14 @@ accepted steer into a running turn, when the Session has no approval choice of
 its own. The Session banner shows that turn's effective profile while it is
 active, including when you open it on another device. Steering from the app
 without a profile keeps the turn's admitted profile. A profile chosen in the
-Session takes precedence, including **Your approval settings** or **Trust thread**.
-A new child Session uses the thread router's choice when its recipe leaves the
-profile unset. **Trust thread** changes approval for later actions. Approval
-requests that are already waiting stay in **Needs you**. When **External /
+Session takes precedence, including **Your approval settings**. A new child
+Session uses the thread router's choice when its recipe leaves the profile unset.
+Approval requests that are already waiting stay in **Needs you**. When **External /
 Restricted** held a send for review, the waiting approval card shows that
 profile. A Team viewer can read
 where the external input came from and who can change the profile. Authenticated
 Channel messages delivered to the Session appear as **External input** in its
-transcript, including after the owner trusts the thread.
+transcript.
 
 In the same unreleased source, a Discussion groups each external thread under
 its first message. Later messages appear as replies, including messages with
