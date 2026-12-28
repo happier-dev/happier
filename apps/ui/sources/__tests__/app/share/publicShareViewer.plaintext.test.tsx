@@ -2,6 +2,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import React from 'react';
 import { act } from 'react-test-renderer';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTestHelpers';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -59,7 +60,7 @@ vi.mock('@/sync/http/client', async (importOriginal) => {
     serverFetchSpy.mockImplementation(actual.serverFetch);
     return {
         ...actual,
-        serverFetch: serverFetchSpy,
+        createServerFetchForActiveServer: () => serverFetchSpy,
     };
 });
 
@@ -125,6 +126,8 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         serverFetchSpy.mockReset();
         decryptDataKeyFromPublicShareSpy.mockReset();
         transcriptListSpy.mockClear();
+        // A signed-in person's token lies in this device's storage.
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async () => authCredentials as never);
     });
 
     it('presents the owner-update state for a legacy link before attempting transcript or key reads', async () => {
@@ -275,18 +278,17 @@ describe('PublicShareViewerScreen (plaintext)', () => {
         expect(serverFetchSpy).toHaveBeenCalledWith(
             '/v1/public-share/tok-1',
             expect.anything(),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
         expect(serverFetchSpy).toHaveBeenCalledWith(
             '/v1/public-share/tok-1/messages',
             expect.objectContaining({
                 method: 'GET',
                 headers: expect.objectContaining({
-                    Authorization: 'Bearer auth-token',
                     'x-public-share-messages-access-token': 'messages-token-1',
                 }),
             }),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
         expect(transcriptListSpy).toHaveBeenCalled();
         const last = transcriptListSpy.mock.calls[transcriptListSpy.mock.calls.length - 1]?.[0];
@@ -881,7 +883,7 @@ describe('PublicShareViewerScreen (plaintext)', () => {
                     'x-public-share-messages-access-token': 'messages-token-paged',
                 }),
             }),
-            expect.objectContaining({ includeAuth: false, retry: 'none' }),
+            expect.objectContaining({ includeAuth: true, retry: 'none' }),
         );
 
         const afterOlder = transcriptListSpy.mock.calls[transcriptListSpy.mock.calls.length - 1]?.[0];

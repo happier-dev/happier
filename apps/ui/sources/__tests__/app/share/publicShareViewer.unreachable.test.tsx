@@ -22,7 +22,7 @@ installPublicShareViewerCommonModuleMocks({
 const serverFetchSpy = vi.fn();
 vi.mock('@/sync/http/client', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/http/client')>();
-    return { ...actual, serverFetch: serverFetchSpy };
+    return { ...actual, createServerFetchForActiveServer: () => serverFetchSpy };
 });
 
 vi.mock('@/auth/context/AuthContext', () => ({
