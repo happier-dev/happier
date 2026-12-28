@@ -9343,6 +9343,66 @@ describe('createOpenCodeServerRuntime', () => {
       expect(committedAssistantEvents(runtimeEvents)).toHaveLength(1);
     });
 
+    it.each(['required MCP', 'model selection'] as const)(
+      'mirrors an identical native turn after a pre-dispatch %s refusal and reopening',
+      async (refusal) => {
+        vi.useFakeTimers();
+        const dispatchedAt = 1_798_430_635_800;
+        vi.setSystemTime(dispatchedAt);
+        const { ctx: baseContext, harness, runtimeEvents } = createContextFixture();
+        const ctx = { ...baseContext, sessions: { ...baseContext.sessions, current: {
+          ...baseContext.sessions.current,
+          transcripts: {
+            reconcileSourceIdentities: async () => ({
+              committedSourceMessageIds: [],
+              hostAuthoredUserMessageIds: [],
+              coverage: { complete: true, unmappedUsers: 0, unmappedAgents: 0 },
+            }),
+            publishSessionEvent: async () => {},
+          },
+        } } };
+        const client = createClientFixture();
+        const prompt = 'Check the terminal configuration';
+        const runtime = await createStartedRuntime({
+          ctx, client, harness,
+          ...(refusal === 'required MCP' ? { mcpRegistration: Promise.resolve({
+            requiredHappier: { status: 'failed', error: new Error('MCP registration refused') },
+            registeredServers: [],
+          }) } : {}),
+        });
+        try {
+          beginTestHostTurn(runtime);
+          const send = runtime.sendTurnPrompt(prompt, refusal === 'model selection'
+            ? { modelId: 'missing/model' } : undefined);
+          await expect(send).rejects.toMatchObject(refusal === 'model selection'
+            ? { code: 'provider_model_not_found' } : { code: 'opencode_mcp_registration_failed' });
+          expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+        } finally {
+          await runtime.resetOrDisposeRuntime();
+        }
+
+        vi.setSystemTime(dispatchedAt + 1_000);
+        client.setMessages([
+          externalUserMessage('native-user', prompt, dispatchedAt + 500),
+          externalTerminalAssistantMessage('native-answer', 'Native answer', dispatchedAt + 1_000),
+        ]);
+        const reopened = await createStartedRuntime({
+          ctx, client, harness, openRequest: { kind: 'resume', providerSessionId: 'ses-1' },
+        });
+        try {
+          await reopened.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          await reopened.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          expect(userTextEvents(runtimeEvents)).toEqual([expect.objectContaining({ text: prompt })]);
+          expect(committedAssistantEvents(runtimeEvents)).toEqual([
+            expect.objectContaining({ body: expect.objectContaining({ message: 'Native answer' }) }),
+          ]);
+          expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+        } finally {
+          await reopened.resetOrDisposeRuntime();
+        }
+      },
+    );
+
     it('mirrors settled TUI-authored user + assistant messages into the transcript when no Happier turn is active', async () => {
       const { ctx, harness, runtimeEvents } = createContextFixture();
       const client = createClientFixture();

@@ -3271,17 +3271,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       }
 
       const incumbentPromptAcceptedAtMs = state.currentTurnPromptAcceptedAtMs;
-      if (!nativeCommand) {
-        state.currentTurnProviderPromptTexts.clear();
-        state.currentTurnProviderPromptTexts.add(normalizeString(prompt));
-        state.currentTurnPromptAcceptedAtMs = null;
-      }
-      const promptSubmittedAtMs = Date.now();
-      state.currentTurnPromptSubmittedAtMs = promptSubmittedAtMs;
-      if (!nativeCommand) happierAuthoredProviderUserMessageIds.recordPendingPromptAnchor({
-        text: prompt,
-        submittedAtMs: promptSubmittedAtMs,
-      });
       const [firstInputId, ...remainingInputIds] = meta?.localInputIds ?? [];
       const dispatchedInputIds: PendingPromptAcceptance['inputIds'] = firstInputId === undefined
         ? undefined : [firstInputId, ...remainingInputIds];
@@ -3388,6 +3377,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           meta?.onDispatch?.();
           messageHandlers.add(retirePendingCallback);
           try {
+            state.currentTurnPromptSubmittedAtMs = Date.now();
             nativeInputDispatched = true;
             const response = await Promise.race([retired.promise, client.sessionCommand({ sessionId: providerSessionId, ...nativeCommand,
               parts: (meta?.promptParts ?? []).filter((part, index) => !(index === 0 && part.type === 'text' && part.text === prompt)),
@@ -3445,6 +3435,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         meta?.onDispatch?.();
         pendingPromptAcceptance = acceptanceForThisSend = awaitingResponse;
         messageHandlers.add(retireAcceptance);
+        const promptSubmittedAtMs = Date.now();
+        state.currentTurnProviderPromptTexts.clear();
+        state.currentTurnProviderPromptTexts.add(normalizeString(prompt));
+        state.currentTurnPromptAcceptedAtMs = null;
+        state.currentTurnPromptSubmittedAtMs = promptSubmittedAtMs;
+        happierAuthoredProviderUserMessageIds.recordPendingPromptAnchor({ text: prompt, submittedAtMs: promptSubmittedAtMs });
         nativeInputDispatched = true;
         const submission = client.sessionPromptAsync({
           sessionId: providerSessionId,
