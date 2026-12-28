@@ -2430,6 +2430,8 @@ export async function startDaemonSessionControlRuntime(
             settingsSecretsReadKeys:
               settingsSnapshot?.settingsSecretsReadKeys ?? [],
             expoPushSender: accountApi.push(),
+            accountUsageStore:
+              accountContext?.providerAccountUsageStore ?? providerAccountUsageStore,
             runtimeQuotaSnapshots:
               accountContext?.connectedServiceRuntimeQuotaSnapshots ??
               connectedServiceRuntimeQuotaSnapshots,

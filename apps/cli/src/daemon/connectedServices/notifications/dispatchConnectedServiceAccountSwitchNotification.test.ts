@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { parseOpenAiCodexConnectedAccountQuotaLimits } from '@happier-dev/plugins-codex/agent/auth/services/quota/openaiFetcher';
+import { buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
+import { createProviderAccountUsageStore } from '../accountUsage/store';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { dispatchConnectedServiceAccountSwitchNotificationAsync } from './dispatchConnectedServiceAccountSwitchNotification';
 import { dispatchConnectedServiceCredentialHealthNotificationAsync, dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync } from './dispatchConnectedServiceCredentialHealthNotification';
@@ -47,9 +51,92 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
     afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
     it.each([
+        { name: 'included quota and credits', hasIncludedQuota: true, toUsagePercent: 40 },
+        { name: 'a newer reading of the running Agent', hasIncludedQuota: true, toUsagePercent: 40, publishedPrimary: 15 },
+        { name: 'credits only', hasIncludedQuota: false, toUsagePercent: null },
+    ])('enriches the switch notification from published Codex quota with $name', async ({ hasIncludedQuota, toUsagePercent, publishedPrimary = 100 }) => {
+        const sendToAllDevicesAsync = vi.fn(async () => true);
+        const accountUsageStore = createProviderAccountUsageStore();
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const observedAtMs = 1_767_225_600_000;
+
+        for (const [profileId, used] of [['primary', publishedPrimary], ['backup', hasIncludedQuota ? 40 : null]] as const) {
+            const limits = parseOpenAiCodexConnectedAccountQuotaLimits({
+                plan_type: 'pro',
+                ...(used === null ? {} : { rate_limit: {
+                    allowed: used < 100,
+                    limit_reached: used === 100,
+                    primary_window: { used_percent: used, limit_window_seconds: 18_000, reset_at: 1_767_229_200 },
+                    secondary_window: { used_percent: 35, limit_window_seconds: 604_800, reset_at: 1_767_830_400 },
+                } }),
+                credits: { has_credits: true, unlimited: false, balance: '5.00' },
+            });
+            const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+                profile: { ref: { service, accountId: profileId }, providerIdentity: { accountId: `provider-${profileId}` } },
+                quota: { observedAtMs, limits },
+                staleAfterMs: 60_000,
+            });
+            accountUsageStore.recordSnapshot(snapshot, { sources: [{ serviceId, profileId, bindingKind: 'profile' }] });
+        }
+        const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
+        if (publishedPrimary !== 100) {
+            runtimeQuotaSnapshots.recordSnapshot({
+                serviceId, groupId: 'main', profileId: 'primary',
+                snapshot: {
+                    v: 1, serviceId: 'openai-codex', profileId: 'primary', fetchedAt: observedAtMs + 500, staleAfterMs: 60_000,
+                    planLabel: null, accountLabel: null,
+                    meters: [{ meterId: 'weekly', label: 'Weekly', unit: 'unknown', remainingPct: 0, utilizationPct: 100, used: null, limit: null,
+                        resetAtMs: null, resetsAt: null, status: 'ok', confidence: 'exact', details: { limitCategory: 'usage_limit' } }],
+                },
+            });
+        }
+
+        await dispatchConnectedServiceAccountSwitchNotificationAsync({
+            settings,
+            expoPushSender: { sendToAllDevicesAsync },
+            settingsSecretsReadKeys: [],
+            accountUsageStore,
+            runtimeQuotaSnapshots,
+            listQualifiedConnectedAccounts: createAccountReader([
+                { profileId: 'primary', providerEmail: 'main@example.test' },
+                { profileId: 'backup', providerEmail: 'backup@example.test' },
+            ]),
+            source: {
+                sessionId: 'session-1',
+                sessionTitle: 'Fix checkout flow',
+                serviceId,
+                groupId: 'main',
+                fromProfileId: 'primary',
+                toProfileId: 'backup',
+                reason: 'usage_limit',
+                limitCategory: 'usage_limit',
+            },
+            nowMs: () => observedAtMs + 1_000,
+            dedupeWindowMs: 0,
+        });
+
+        expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
+            'Fix checkout flow',
+            hasIncludedQuota ? expect.stringContaining('40% used') : expect.stringContaining('(100% used)'),
+            expect.objectContaining({
+                sessionId: 'session-1',
+                serviceId,
+                serviceDisplayName: 'ChatGPT',
+                reason: 'usage_limit',
+                fromProfileLabel: 'main@example.test',
+                toProfileLabel: 'backup@example.test',
+                fromUsagePercent: 100,
+                toUsagePercent,
+            }),
+            expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
+        );
+    });
+
+    it.each([
         { name: 'included quota and credits', hasIncludedQuota: true, toUsagePercent: 20 },
         { name: 'credits only', hasIncludedQuota: false, toUsagePercent: null },
-    ])('enriches the switch notification for a backup with $name', async ({ hasIncludedQuota, toUsagePercent }) => {
+    ])('preserves runtime-only quota for a backup with $name', async ({ hasIncludedQuota, toUsagePercent }) => {
         const sendToAllDevicesAsync = vi.fn(async () => { return true; });
         const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
         runtimeQuotaSnapshots.recordSnapshot({
@@ -129,6 +216,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             settings,
             expoPushSender: { sendToAllDevicesAsync },
             settingsSecretsReadKeys: [],
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots,
             listQualifiedConnectedAccounts: createAccountReader([
                     { profileId: 'primary', status: 'connected' as const, providerEmail: 'main@example.test' },
@@ -173,6 +261,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             settings,
             expoPushSender: { sendToAllDevicesAsync },
             settingsSecretsReadKeys: [],
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
             listQualifiedConnectedAccounts,
             source: {
@@ -191,7 +280,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         ] });
         expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
             expect.any(String),
-            expect.not.stringContaining('private@example.test'),
+            expect.stringMatching(/^[^%]*$/),
             expect.objectContaining({
                 serviceId: 'acme.custom/openai-codex',
                 fromProfileLabel: 'Research',
@@ -218,6 +307,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         });
         await dispatchConnectedServiceAccountSwitchNotificationAsync({
             settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts,
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(), source, dedupeWindowMs: 0,
         });
         expect(listQualifiedConnectedAccounts).toHaveBeenCalledTimes(1);
@@ -322,6 +412,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         };
         await dispatchConnectedServiceAccountSwitchNotificationAsync({
             settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts,
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(),
             source: { sessionId: `switch-${scenario}`, serviceId: 'openai-codex', groupId: 'main',
                 fromProfileId: 'from-internal', toProfileId: 'to-internal', reason: 'usage_limit' },
@@ -348,6 +439,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             settings,
             expoPushSender: { sendToAllDevicesAsync },
             settingsSecretsReadKeys: [],
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots,
             listQualifiedConnectedAccounts: createAccountReader([
                     { profileId: 'primary', status: 'connected' as const, providerEmail: 'main@example.test' },
@@ -382,6 +474,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             settings,
             expoPushSender: { sendToAllDevicesAsync },
             settingsSecretsReadKeys: [],
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots,
             listQualifiedConnectedAccounts: createAccountReader([
                     { profileId: 'primary', status: 'connected' as const, providerEmail: 'main@example.test' },
@@ -411,6 +504,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             settings,
             expoPushSender: { sendToAllDevicesAsync },
             settingsSecretsReadKeys: [],
+            accountUsageStore: createProviderAccountUsageStore(),
             runtimeQuotaSnapshots,
             listQualifiedConnectedAccounts: createAccountReader([
                     { profileId: 'primary', status: 'connected' as const, providerEmail: 'main@example.test' },

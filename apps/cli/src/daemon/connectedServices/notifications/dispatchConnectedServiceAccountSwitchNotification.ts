@@ -1,5 +1,6 @@
 import type {
   AccountSettings,
+  ConnectedAccountServiceKey,
 } from '@happier-dev/protocol';
 import { isConnectedServiceQuotaCreditMeter } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 
@@ -8,6 +9,7 @@ import type { ActivityNotificationEvent } from '@/notifications/activity/activit
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { ExpoPushActivityNotificationSender } from '@/notifications/activity/sendExpoPushActivityNotification';
 import type { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
+import type { ProviderAccountUsageStore } from '../accountUsage/store';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
 import {
   loadConnectedServiceNotificationProfilesById,
@@ -19,7 +21,7 @@ import {
 type ConnectedServiceAccountSwitchNotificationSource = Readonly<{
   sessionId: string;
   sessionTitle?: string | null;
-  serviceId: string;
+  serviceId: ConnectedAccountServiceKey;
   groupId: string;
   fromProfileId: string | null;
   toProfileId: string | null;
@@ -36,17 +38,27 @@ function clampUsagePercent(value: number): number {
 }
 
 function resolveUsagePercent(input: Readonly<{
+  accountUsageStore: Pick<ProviderAccountUsageStore, 'resolveBySource'>;
   runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore;
-  serviceId: string;
+  serviceId: ConnectedAccountServiceKey;
   groupId: string;
   profileId: string | null;
 }>): number | null {
   if (!input.profileId) return null;
-  const snapshot = input.runtimeQuotaSnapshots.getSnapshot({
+  const published = input.accountUsageStore.resolveBySource({
+    serviceId: input.serviceId,
+    profileId: input.profileId,
+    bindingKind: 'profile',
+  });
+  const runtime = input.runtimeQuotaSnapshots.getSnapshot({
     serviceId: input.serviceId,
     groupId: input.groupId,
     profileId: input.profileId,
   });
+  // The running Agent often sees a limit fill up after the last published reading.
+  const snapshot = published && runtime
+    ? (runtime.fetchedAt > published.fetchedAtMs ? runtime : published)
+    : published ?? runtime;
   if (!snapshot) return null;
   let maxUtilization = -Infinity;
   let minRemaining = Infinity;
@@ -72,6 +84,7 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
   operationContext?: SavedSecretOperationContextV1;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   expoPushSender?: ExpoPushActivityNotificationSender | null;
+  accountUsageStore: Pick<ProviderAccountUsageStore, 'resolveBySource'>;
   runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore;
   listQualifiedConnectedAccounts: ConnectedServiceNotificationAccountReader;
   source: ConnectedServiceAccountSwitchNotificationSource;
@@ -94,12 +107,14 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
     fromProfileId: params.source.fromProfileId,
     toProfileId: params.source.toProfileId,
     fromUsagePercent: resolveUsagePercent({
+      accountUsageStore: params.accountUsageStore,
       runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
       serviceId: params.source.serviceId,
       groupId: params.source.groupId,
       profileId: params.source.fromProfileId,
     }),
     toUsagePercent: resolveUsagePercent({
+      accountUsageStore: params.accountUsageStore,
       runtimeQuotaSnapshots: params.runtimeQuotaSnapshots,
       serviceId: params.source.serviceId,
       groupId: params.source.groupId,
