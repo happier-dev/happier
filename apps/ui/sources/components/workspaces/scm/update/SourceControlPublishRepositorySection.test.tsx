@@ -181,6 +181,65 @@ describe('SourceControlPublishRepositorySection', () => {
         expect(visibilityDropdown()!.props.selectedId).toBe('public');
     });
 
+    it.each(['same repository', 'another repository'])('settles pending Azure discovery after a rerender for %s', async (scope) => {
+        const first = createDeferred<void>();
+        const second = createDeferred<void>();
+        const adapter = createAzureDevopsOperationsAdapter();
+        const discover = vi.fn(async (name: string, ready: Promise<void>) =>
+            ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
+                success: true,
+                defaultRepositoryName: name,
+                ...await adapter.describePublishTargets({
+                    provider: {
+                        id: 'happier.scm.forge.azure-devops/azure-devops',
+                        kind: 'azure-devops',
+                        displayName: 'Azure DevOps',
+                        baseUrl: 'https://dev.azure.com/acme',
+                        nameWithOwner: `acme/platform/${name}`,
+                        urlSafety: { allowedSchemes: ['https:'] },
+                    },
+                    defaultRepositoryName: name,
+                    runtimeServices: {
+                        executeCommand: async ({ args }) => {
+                            await ready;
+                            const payload = args.includes('project')
+                                ? { value: [{ id: '11111111-1111-4111-8111-111111111111', name: 'platform', visibility: 'private' }] }
+                                : { user: { name: 'user@example.com' } };
+                            return { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify(payload) };
+                        },
+                    },
+                }),
+            }));
+        const section = (name: string, ready: Promise<void>, disabled = false) => {
+            const snapshot = createSnapshot({ projectKey: `machine:/${name}` });
+            return <SourceControlPublishRepositorySection
+                theme={createSourceControlUpdateThemeFixture()}
+                snapshot={{ ...snapshot, repo: { ...snapshot.repo, rootPath: `/${name}` } }}
+                writeEnabled disabled={disabled} publishTargets={null}
+                onDescribePublishTargets={() => discover(name, ready)}
+                onPublishRepository={vi.fn()} onRefresh={vi.fn()}
+            />;
+        };
+        const screen = await renderScreen(section('first', first.promise));
+        expect(discover).toHaveBeenCalledTimes(1);
+
+        const switchesRepository = scope === 'another repository';
+        const name = switchesRepository ? 'second' : 'first';
+        const pending = switchesRepository ? second : first;
+        await screen.update(section(name, pending.promise, true));
+        await screen.update(section(name, pending.promise));
+        expect(discover).toHaveBeenCalledTimes(switchesRepository ? 2 : 1);
+
+        await act(async () => { pending.resolve(); });
+        expect(screen.findByTestId('scm-publish-repository-name-input')?.props.value).toBe(name);
+        expect(screen.findByTestId('scm-publish-repository-submit')?.props.disabled).toBe(false);
+
+        if (switchesRepository) {
+            await act(async () => { first.resolve(); });
+            expect(screen.findByTestId('scm-publish-repository-name-input')?.props.value).toBe('second');
+        }
+    });
+
     it('suppresses publish when any remote already points at a GitHub-family host', async () => {
         const screen = await renderScreen(
             <SourceControlPublishRepositorySection
