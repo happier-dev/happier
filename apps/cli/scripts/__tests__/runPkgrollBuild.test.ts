@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTempDirSync } from '../../src/testkit/fs/tempDir';
 import { collectPkgrollInputPaths, resolvePkgrollCliPath, runPkgrollBuild } from '../runPkgrollBuild.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+import { sourceBuildNodeArgs } from '../../../stack/scripts/utils/proc/sourceBuildNodeArgs.mjs';
 import { bundleWorkspacePackage } from '../../../../packages/cli-common/src/workspaces/index';
 
 const cliPackageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -306,7 +307,7 @@ describe('runPkgrollBuild', () => {
       writeFileSync(join(fixture.packageRoot, 'src', 'index.ts'), 'export { runtime } from "@/value";\n');
       const valuePath = join(fixture.packageRoot, 'src', 'value.ts');
       writeFileSync(valuePath, 'export const runtime: { value: string } = { value: "public" };\n');
-      const build = () => execFileSync(process.execPath, [buildScript], {
+      const build = () => execFileSync(process.execPath, sourceBuildNodeArgs({ repoDir: join(cliPackageRoot, '..', '..'), scriptPath: buildScript }), {
         cwd: fixture.packageRoot, encoding: 'utf8',
         env: { ...process.env, HAPPIER_CLI_BUILD_OUTPUT_DIR: '', HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
         stdio: 'pipe',

@@ -216,7 +216,7 @@ describe('buildCliDist', () => {
       expect(readFileSync(join(packageRoot, 'dist/index.mjs'), 'utf8')).toContain('checked = true');
       expect(readFileSync(join(packageRoot, 'tsconfig.json'), 'utf8')).toBe(authoredConfig);
     } finally { rmSync(packageRoot, { recursive: true, force: true }); }
-  });
+  }, 180_000); // The real compiler reads the published declarations, which takes over 30 seconds on a busy computer.
 
   it('sees each workspace package once when a publication has put copies of them under the CLI', async () => {
     const repoRoot = createTempDirSync('happier-cli-build-package-copies-');

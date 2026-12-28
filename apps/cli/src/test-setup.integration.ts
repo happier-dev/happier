@@ -5,9 +5,13 @@ import type { TestProject } from 'vitest/node'
 import { setup, type CliTestBuildMode } from './test-setup'
 
 /**
- * Integration tests run from source. These few also read built files of the packages named here.
+ * Unit and integration tests run from source. These few also read built files of the packages named here.
  */
 export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = {
+  'scripts/__tests__/artifactPublicationChain.test.ts': ['@happier-dev/cli-common'],
+  'scripts/__tests__/bundleWorkspaceDeps.test.ts': ['@happier-dev/cli-common'],
+  'scripts/__tests__/runPkgrollBuild.test.ts': ['@happier-dev/cli-common', '@happier-dev/sdk'],
+  'scripts/build.test.ts': ['@happier-dev/agents'],
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/triage-protocol', '@happier-dev/triage-sources'],
   'src/daemon/agentRuntime/runnerManagedProviderPublicHandoff.composed.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
@@ -25,7 +29,10 @@ export function resolveIntegrationBuild(files: readonly string[]): CliTestBuildM
   return [...new Set(files.flatMap(file => BUILT_FILES_READ_BY[file] ?? []))]
 }
 
+export function resolveProjectBuild(project: TestProject): CliTestBuildMode {
+  return resolveIntegrationBuild(project.vitest.state.getPaths().map(file => relative(project.config.root, file).replaceAll('\\', '/')))
+}
+
 export default async function globalSetup(project: TestProject) {
-  const files = project.vitest.state.getPaths().map(file => relative(project.config.root, file).replaceAll('\\', '/'))
-  await setup({ buildMode: resolveIntegrationBuild(files) })
+  await setup({ buildMode: resolveProjectBuild(project) })
 }
