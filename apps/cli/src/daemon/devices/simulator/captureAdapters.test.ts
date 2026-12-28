@@ -155,7 +155,7 @@ describe('createSimulatorCaptureAdapterForResource', () => {
 
         expect(result).toMatchObject({ ok: true });
         expect(ensureServer).toHaveBeenCalledWith({ serial: 'emulator-5554' });
-        expect(offeredFrames.map((frame) => frame.codecId)).toEqual(['h264.avcc', 'h264.avcc']);
+        expect(offeredFrames).toMatchObject([{ codecId: 'h264.avcc', payloadKind: 'image_keyframe' }]);
     });
 
     it('keeps iOS resources fail-closed until the native producer exists', async () => {

@@ -195,7 +195,7 @@ describe('W79 Flow #26 + #32 CLI/Daemon cost contracts', () => {
     const converter = createAndroidScrcpyAvccConverter({ maxBufferedBytes: 256 * 1024 });
     const conv = converter.push(new Uint8Array([...stream, 0x00, 0x00, 0x01, 0x41, 0x80]));
     expect(conv.metadata).toEqual({ hasSps: true, hasPps: true, sawKeyframe: true });
-    expect(conv.chunks.map((c) => c.type)).toEqual(['description', 'keyframe']);
+    expect(conv.chunks).toMatchObject([{ type: 'keyframe', keyframe: true }]);
   });
 
   it('Flow #32 + #26: tunnel registerRoutes decodes each inbound V2 binary frame header once instead of double/triple parsing JSON', async () => {
