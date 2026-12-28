@@ -65,13 +65,16 @@ export function presentOperationsOutcomeRows(
     });
   }
   const { operation, receipt, receiptReference } = outcome.appliedEffect;
-  if (operation || receipt || receiptReference || outcome.produced.pendingOperations.length > 0) {
+  const appliedReceipt = receipt ?? receiptReference;
+  if (operation || appliedReceipt || outcome.produced.pendingOperations.length > 0) {
+    const face = !appliedReceipt && operation ? operationFace(operation.snapshot) : null;
     rows.push({
       key: 'applied',
       title: t('workflows.triggers.guided.outcome.applied'),
-      value: receipt || receiptReference
-        ? deploymentStateLabel((receipt ?? receiptReference)!.state)
-        : t(operation ? 'workflows.triggers.guided.outcome.actionRan' : 'workflows.triggers.guided.outcome.working'),
+      value: appliedReceipt
+        ? deploymentStateLabel(appliedReceipt.state)
+        : face?.detail ?? t('workflows.triggers.guided.outcome.working'),
+      ...(face?.tone ? { tone: face.tone } : {}),
     });
   }
   rows.push(recoveryRow(outcome.recovery));
@@ -108,7 +111,7 @@ function namedLink(
   return links.find(link => link.kind === 'operation' && (!operation || link.operationId === operation.snapshot.operationId));
 }
 
-function operationFace(snapshot: QualifiedActionOperation['snapshot']): OperationsOutcomeLinkFace {
+function operationFace(snapshot: QualifiedActionOperation['snapshot']): OperationsOutcomeLinkFace & { detail: string } {
   const status = resolveActionOperationStatus(snapshot, 'available');
   const exitCode = readProjectCommandStepExitCode(snapshot);
   return {
