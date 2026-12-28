@@ -107,7 +107,7 @@ import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/conn
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
-import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -3463,7 +3463,7 @@ describe('UI Workflow Action front door', () => {
                 dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
                     dataKey: sessionKey, randomBytes })),
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    ownerMetadata: { ...owner.ownerMetadata, sessionId }, randomBytes }) };
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sessionKey) }, randomBytes }) };
         };
         let session = served('machine-a');
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
