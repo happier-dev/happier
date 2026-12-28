@@ -6,6 +6,7 @@ import { listPluginWidgetMetricActions } from '@/sync/domains/plugins/ui/widgetM
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerAccountScope, useMachineListForServer, useProfile } from '@/sync/store/hooks';
 
 import type { HomeWidgetSubject } from './homeWidgetData';
@@ -42,9 +43,11 @@ export function useHomeWidgetMetricSubjects(lifetime: ServerAccountScopeLifetime
     const projectRows = useProjectAccountRows(rows => rows?.status === 'ready' && areServerAccountScopesEqual(rows.scope, lifetime?.scope)
         ? rows.workspaceRefs : null, lifetime !== null);
     const machines = useMachineListForServer(lifetime?.scope.serverId ?? '', lifetime !== null && projectRows !== null);
-    const workbenchProjects = React.useMemo(() => lifetime && projectRows && machines ? projectHomeWidgetDatabaseProjectReads(
+    const workbenchProjectReads = React.useMemo(() => lifetime && projectRows && machines ? projectHomeWidgetDatabaseProjectReads(
         lifetime.scope, projectRows, new Map(machines.flatMap(machine => machine.installationId
             ? [[machine.id, machine.installationId] as const] : []))) : [], [lifetime, projectRows, machines]);
+    const projectReadBaseline = React.useRef(workbenchProjectReads);
+    const workbenchProjects = projectReadBaseline.current = retainDeep(projectReadBaseline.current, workbenchProjectReads);
     const inventory = React.useMemo(() => lifetime ? { lifetime, privacy, accounts, workbenchProjects,
         actions: listPluginWidgetMetricActions(actionsById) } : null, [lifetime, privacy, accounts, actionsById, workbenchProjects]);
     const [catalog, setCatalog] = React.useState<Readonly<{

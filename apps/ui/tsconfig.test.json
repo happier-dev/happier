@@ -321,6 +321,7 @@
     "sources/activity/adapters/ios/widgets/homeWidgetData.test.ts",
     "sources/activity/adapters/ios/widgets/homeWidgetGithubData.test.ts",
     "sources/activity/adapters/ios/widgets/homeWidgetMetricData.test.ts",
+    "sources/activity/adapters/ios/widgets/useHomeWidgetMetricSubjects.test.tsx",
     "sources/activity/attention/buildActivityOverviewSnapshot.test.ts",
     "sources/activity/attention/buildActivityPreviewText.test.ts",
     "sources/activity/attention/buildDiscussionListAttention.test.ts",
