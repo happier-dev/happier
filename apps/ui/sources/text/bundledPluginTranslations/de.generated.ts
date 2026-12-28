@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "Danach verschieben",
   "plugins.triage.tasks.order.before": "Davor verschieben",
   "plugins.triage.tasks.order.external": "Externe Aufgaben behalten die Reihenfolge ihrer Quelle.",
+  "plugins.triage.tasks.order.sorted": "Wähle „Neueste zuerst“, „Älteste zuerst“ oder „Intelligent“, um deine Aufgaben von Hand anzuordnen.",
   "plugins.triage.tasks.order.unavailable": "Die Aufgabenreihenfolge ist nicht verfügbar. Aktualisiere und versuche es erneut.",
   "plugins.triage.tasks.order.unfinished": "Nur offene persönliche Aufgaben in derselben Gruppe können umgeordnet werden.",
   "plugins.triage.tasks.origin.label": "Aus Fehler: {title}",

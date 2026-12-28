@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "後に移動",
   "plugins.triage.tasks.order.before": "前に移動",
   "plugins.triage.tasks.order.external": "外部タスクは作成元の順序を維持します。",
+  "plugins.triage.tasks.order.sorted": "タスクを手動で並べ替えるには「新しい順」「古い順」「スマート」のいずれかを選んでください。",
   "plugins.triage.tasks.order.unavailable": "タスクの順序を取得できません。更新して再試行してください。",
   "plugins.triage.tasks.order.unfinished": "同じグループ内の未完了の個人タスクのみ並べ替えられます。",
   "plugins.triage.tasks.origin.label": "エラーから作成: {title}",

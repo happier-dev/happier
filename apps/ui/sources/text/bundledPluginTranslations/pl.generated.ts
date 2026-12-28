@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "Przenieś za",
   "plugins.triage.tasks.order.before": "Przenieś przed",
   "plugins.triage.tasks.order.external": "Zadania zewnętrzne zachowują kolejność źródła.",
+  "plugins.triage.tasks.order.sorted": "Wybierz „Najnowsze”, „Najstarsze” lub „Inteligentna”, aby układać zadania ręcznie.",
   "plugins.triage.tasks.order.unavailable": "Kolejność zadań jest niedostępna. Odśwież i spróbuj ponownie.",
   "plugins.triage.tasks.order.unfinished": "Można zmieniać kolejność tylko niedokończonych osobistych zadań w tej samej grupie.",
   "plugins.triage.tasks.origin.label": "Z błędu: {title}",
