@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { JSDOM } from 'jsdom';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +13,8 @@ import { realBoardActions } from '../sessionBoardActionsTestkit';
 
 import { SessionBoardNoteEditorCard } from './SessionBoardNoteEditorCard';
 import { resolveSessionBoardFailurePresentation } from '../sessionBoardFailurePresentation';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const navigationHarness = vi.hoisted(() => ({
     dispatch: vi.fn(),
@@ -196,6 +199,49 @@ describe('SessionBoardNoteEditorCard', () => {
         expect(item?.source.kind === 'declarative'
             ? readSessionSurfaceNoteTextV1(item.source.document)
             : null).toBe('Body with final keystroke');
+    });
+
+    it.each(['title', 'body'] as const)('leaves the composer shortcut alone and saves from the note %s', async (field) => {
+        const dom = new JSDOM('<textarea id="composer"></textarea><input id="title"><div id="body"><textarea></textarea></div>');
+        vi.stubGlobal('window', dom.window);
+        const document: Document = dom.window.document;
+        const submitted = vi.fn();
+        const savingActions = realBoardActions(async (_path, init) => {
+            if (init?.method !== 'PUT') return Response.json({ record: null });
+            submitted();
+            return Response.json({ operation: 'upsert_item', itemId: 'note-1', outcome: 'created', itemRevision: revision1, layoutRevision: revision1 });
+        }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
+        try {
+            const screen = await renderScreen(<SessionBoardNoteEditorCard
+                sessionId="session-1" itemId="note-1" expectedItemRevision={null}
+                placement={{ tabId: 'overview', tabTitle: 'Overview', width: 'medium' }}
+                initialTitle="Release" initialBody="Body" reachable actions={savingActions} onCancel={vi.fn()}
+            />, {
+                createNodeMock: ({ props }) => props.testID === 'session-board-note-editor-title'
+                    ? document.getElementById('title')
+                    : props.testID === 'session-board-note-editor-body-field' ? document.getElementById('body') : null,
+            });
+            const composer = document.getElementById('composer')!;
+            const send = vi.fn();
+            composer.addEventListener('keydown', send);
+            const press = async (target: Element) => {
+                await act(async () => target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                    key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
+                })));
+            };
+            await press(composer);
+            expect(send).toHaveBeenCalledOnce();
+            expect(submitted).not.toHaveBeenCalled();
+            editorHarness.value = 'Updated note';
+            await press(document.querySelector(field === 'title' ? '#title' : '#body textarea')!);
+            await vi.waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+            expect(send).toHaveBeenCalledOnce();
+            await screen.unmount();
+        } finally {
+            standardCleanup();
+            dom.window.close();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('keeps the draft visible and explains when Save is awaiting approval', async () => {
