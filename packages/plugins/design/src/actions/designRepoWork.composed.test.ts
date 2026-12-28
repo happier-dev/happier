@@ -962,6 +962,36 @@ it('saves a person\'s own edit in a checkout without asking about each one', () 
     }
 });
 
+it.each([[undefined, [360, 1280]], [[390, 1024], [390, 1024]]] as const)(
+    'copies the source Home base widths into the checkout when Work widths are %j', async (breakpoints, expected) => {
+        const io = await checkout();
+        const source = { serverId: 'source-home', artifactId: 'home-work' };
+        const { breakpoints: _breakpoints, ...base } = work;
+        const portable = DesignWorkV1Schema.parse({ ...base, roots: [], frames: {}, nodes: {}, assets: [], breakpoints });
+        const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+                ...io.transfers, admitCheckout: async () => io.admit() },
+            storage: { account: { kv: { async get() { return { value: { breakpoints: [700] } }; } } } } as StorageService,
+            actions: { async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+                if (id === 'artifact.get') {
+                    expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe(source.serverId);
+                    return { artifact: { artifactId: source.artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+                        header: { kind: portable.kind, title: 'Source', projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
+                }
+                expect(id).toBe('projects.sources.read');
+                expect(value).toEqual({ serverId: source.serverId, sourceId: 'source-project' });
+                return { ok: true, source: { id: 'source-project', designBreakpoints: [360, 1280] } };
+            } } as ActionsService,
+        } });
+        const context = { surface: 'plugin', requesterAccount: { accountId: 'requester' } } as const;
+        try {
+            await kit.invokeAction(DESIGN_ACTION_IDS.repoCreate, { ref, source: { kind: 'artifact', ...source } }, context);
+            const opened = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref }, context));
+            expect(opened.work.breakpoints).toEqual(expected);
+        } finally { await kit.dispose(); }
+    },
+);
+
 it('returns a checkout acknowledgement for the file that published a Work, with no receipt for a no-op', async () => {
     const io = await checkout();
     const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {

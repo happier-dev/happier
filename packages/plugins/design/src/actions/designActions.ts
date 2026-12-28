@@ -22,7 +22,7 @@ import {
     DesignRepoWorkReadResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
-import { DesignPreferencesSchema, readOpenedDesignBreakpoints } from './designWorkBreakpoints.js';
+import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
@@ -433,6 +433,18 @@ export async function readDesignSettings(context: Pick<BreakpointContext, 'signa
     return DesignPreferencesSchema.parse(entry && !('deleted' in entry) ? entry.value : {});
 }
 
+function projectBreakpointReader(context: WorkActionContext, serverId: string) {
+    return async (sourceId: string) => {
+        const result = completed(await context.services.actions.execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, { signal: context.signal }));
+        if (!result.ok) fail(result.error, 'The Project Source could not be opened.');
+        return result.source.designBreakpoints;
+    };
+}
+
+export function readWorkBaseWidths(context: WorkActionContext, serverId: string, opened: OpenedDesignBreakpointBasis) {
+    return readOpenedDesignBaseWidths(opened, projectBreakpointReader(context, serverId));
+}
+
 export function readWorkBreakpoints(
     context: BreakpointContext,
     serverId: string,
@@ -442,11 +454,7 @@ export function readWorkBreakpoints(
     const opened = 'repoSaveBasis' in basis ? { artifact: { header: basis.header }, work: basis.work } : basis;
     return readOpenedDesignBreakpoints(opened, {
         readPreferences: () => prefetchedPreferences ?? readDesignSettings(context),
-        async readProjectBreakpoints(sourceId) {
-            const result = completed(await context.services.actions.execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, { signal: context.signal }));
-            if (!result.ok) fail(result.error, 'The Project Source could not be opened.');
-            return result.source.designBreakpoints;
-        },
+        readProjectBreakpoints: projectBreakpointReader(context, serverId),
     });
 }
 

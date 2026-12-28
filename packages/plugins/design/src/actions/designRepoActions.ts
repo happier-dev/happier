@@ -8,7 +8,7 @@ import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js'
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBreakpoints } from './designActions.js';
+import { designAccountStorageAccess, designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
     DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
@@ -136,10 +136,13 @@ export const designRepoActions = {
         async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
             if ('source' in input) {
-                const { artifact, work, media } = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId);
+                const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId);
+                const { artifact, work, media } = opened;
+                const breakpoints = await readWorkBaseWidths(context, input.source.serverId, opened);
                 const title = input.title ?? (typeof artifact.header.title === 'string' ? artifact.header.title : 'Design Work');
                 const { designSystem, ...portableWork } = work;
-                return copyDesignWorkToRepo(checkout, { ref: input.ref, title, work: portableWork,
+                return copyDesignWorkToRepo(checkout, { ref: input.ref, title,
+                    work: breakpoints === undefined ? portableWork : { ...portableWork, breakpoints: [...breakpoints] },
                     ...(media ? { media: { assets: [...media.assets.values()], fontFaces: media.fontFaces } } : {}) });
             }
             const { media, ...work } = input;
