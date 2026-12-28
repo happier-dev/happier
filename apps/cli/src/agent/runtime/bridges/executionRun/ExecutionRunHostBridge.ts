@@ -2347,6 +2347,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
     const start = opts.start;
+    const admittedReviewRequesterId = run?.intent === 'review' && run.runClass === 'bounded'
+      ? (run.admittedAccountId === undefined ? run.requesterWorkAttributionV1?.accountId : run.admittedAccountId)
+      : undefined;
     const workflowUsageBound = start?.workflowUsageBound || Boolean(run?.originWorkflowRunId);
     const finiteAccountUsage = run && start && run.runClass === 'bounded' ? (() => {
       const ingress = opts.projectLaunchContext?.ingress;
@@ -2507,6 +2510,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
       start: start ? { ...start,
+        ...(admittedReviewRequesterId ? { admittedRequesterAccountId: admittedReviewRequesterId } : {}),
         ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
         ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),
         ...(run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1

@@ -1962,7 +1962,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 }
                 opened = { kind: 'conversation', runtime: await openRun(admittedRequest, context) };
             } else if (context) {
-                opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, context) };
+                const accountId = params.options.start?.admittedRequesterAccountId;
+                const invocation = accountId
+                    ? Object.freeze({ ...context, requesterAccount: Object.freeze({ accountId }) })
+                    : context;
+                opened = { kind: 'finite', runtime: await directExecutionRuns!.open(admittedRequest, invocation) };
             } else {
                 throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');
             }
