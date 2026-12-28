@@ -1337,13 +1337,13 @@ type TelemetryEnvironmentReader = Readonly<{ homeUrl: string; headers: Readonly<
 /** Home lists only the Environments this reader may view. */
 async function listTelemetryEnvironments(input: TelemetryEnvironmentReader, environmentIds: readonly string[]) {
   const transport = getActionSpec('deployments.environments.list').serverTransport;
-  if (!transport) return [];
+  if (!transport) return null;
   const { path } = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentListInputV1Schema,
     input: { serverId: input.serverIdentityId, environmentIds: [...environmentIds] } });
   const response = await axios.get(`${input.homeUrl}${path}`, { headers: input.headers, maxRedirects: 0,
     validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}) });
   const page = DeploymentEnvironmentListResultV1Schema.safeParse(response.data);
-  return response.status === 200 && page.success && page.data.ok ? page.data.items : [];
+  return response.status === 200 && page.success && page.data.ok ? page.data : null;
 }
 
 /**
@@ -1354,10 +1354,10 @@ export async function resolveSessionTelemetryCollectorMachineId(input: Readonly<
   serverHttpBaseUrl: string; serverIdentityId: string; token: string; signal?: AbortSignal }>): Promise<string | undefined> {
   const read = projectDeploymentTelemetryReadAdmissionV1(input.actionId, input.input);
   if (!isSessionDeploymentTelemetryReadAdmissionV1(read) || read.telemetryCollector.serverId !== input.serverIdentityId) return undefined;
-  const environments = await listTelemetryEnvironments({ homeUrl: normalizeServerHttpBaseUrl(input.serverHttpBaseUrl),
+  const page = await listTelemetryEnvironments({ homeUrl: normalizeServerHttpBaseUrl(input.serverHttpBaseUrl),
     headers: { Authorization: `Bearer ${input.token}` }, serverIdentityId: input.serverIdentityId,
     ...(input.signal ? { signal: input.signal } : {}) }, read.telemetryCollector.environmentIds);
-  const collectors = new Set(environments.map(environment => environment.telemetryMachineId));
+  const collectors = new Set(page?.items.map(environment => environment.telemetryMachineId));
   const [collector] = collectors;
   return collectors.size === 1 && collector ? collector : undefined;
 }
@@ -1366,7 +1366,7 @@ export async function resolveSessionTelemetryCollectorMachineId(input: Readonly<
 function createTelemetryCollectorKeyPinPorts(input: TelemetryEnvironmentReader & Readonly<{
   credentials: StoredCredentials }>): TelemetryCollectorKeyPinPortsV1 {
   return {
-    listEnvironments: environmentIds => listTelemetryEnvironments(input, environmentIds),
+    listEnvironments: async environmentIds => await listTelemetryEnvironments(input, environmentIds) ?? [],
     readArtifacts: artifactIds => runWithServerHttpBaseUrl(input.homeUrl, () => {
       const artifacts = createCredentialedAccountArtifactStore(input.credentials);
       return Promise.all(artifactIds.map(id => artifacts.read(id, { ...(input.signal ? { signal: input.signal } : {}),

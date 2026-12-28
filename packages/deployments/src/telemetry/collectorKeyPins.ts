@@ -5,7 +5,7 @@ import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identi
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { hasDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseRuntimeLinkCollectorKeyV1, type InstallationKeyPinV1, type SavedHealthWatcherKeyPinV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
@@ -15,11 +15,16 @@ import {
   type DeploymentArtifactDocumentV1,
 } from '../artifacts/deploymentArtifacts.js';
 
+type EnvironmentKeyPinPage = Pick<
+  Extract<ReturnType<typeof DeploymentEnvironmentListResultV1Schema.parse>, { ok: true }>,
+  'items' | 'runtimeTargetLinks' | 'coverage' | 'nextCursor'
+>;
+
 export type TelemetryCollectorKeyPinPortsV1 = Readonly<{
-  /** The reader's own Home header read for these exact Environments. */
+  /** The reader's own Home page for these exact Environments, or headers from a reader without Link projections. */
   listEnvironments(
     environmentIds: readonly string[],
-  ): Promise<readonly DeploymentEnvironmentHeaderV1[]>;
+  ): Promise<EnvironmentKeyPinPage | readonly DeploymentEnvironmentHeaderV1[]>;
   /** The reader's own Account Artifact opener, in request order; null when unavailable. */
   readArtifacts(
     artifactIds: readonly string[],
@@ -69,13 +74,15 @@ export async function readTelemetryCollectorKeyPinsV1(
       environmentContent: { reference, contentKey: artifact.dataKey } }];
   }
   const openedGrants = new Map<string, ReturnType<NonNullable<TelemetryCollectorKeyPinPortsV1['readSourceGrantArtifact']>>>();
-  const headers = await readEnvironmentKeyPinHeaders(environmentIds, ports, 'deployment.telemetry.pin.list');
+  const { headers, runtimeTargetLinks } = await readEnvironmentKeyPinHeaders(environmentIds, ports, 'deployment.telemetry.pin.list');
+  const linksById = new Map(runtimeTargetLinks?.map(link => [link.id, link]));
   const environments = await openEnvironmentKeyPinContents(headers.filter(header => !header.contentRedacted), ports,
     'deployment.telemetry.pin.list');
   const byId = new Map(environments.map(entry => [entry.header.id, entry.content]));
   return Promise.all(headers.map(async header => {
     if (header.contentRedacted) {
-      const link = header.runtimeTargetLinkId && await ports.readRuntimeLink?.(header.id, header.runtimeTargetLinkId);
+      const linkId = header.runtimeTargetLinkId;
+      const link = linkId && (linksById.get(linkId) ?? await ports.readRuntimeLink?.(header.id, linkId));
       if (!link || link.id !== header.runtimeTargetLinkId || link.environmentId !== header.id || !link.contentArtifactId)
         refuseRuntimeLinkCollectorKeyV1(header.id);
       const artifact = await ports.readArtifactWithKey?.(link.contentArtifactId);
@@ -122,24 +129,24 @@ export async function readSavedHealthWatcherKeyPinV1(
 async function readEnvironmentKeyPinContents(
   environmentIds: readonly string[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
 ) {
-  return openEnvironmentKeyPinContents(await readEnvironmentKeyPinHeaders(environmentIds, ports, listPhase), ports, listPhase);
+  const { headers } = await readEnvironmentKeyPinHeaders(environmentIds, ports, listPhase);
+  return openEnvironmentKeyPinContents(headers, ports, listPhase);
 }
 
 async function readEnvironmentKeyPinHeaders(
   environmentIds: readonly string[], ports: TelemetryCollectorKeyPinPortsV1, listPhase: string,
 ) {
-  const headers = new Map(
-    (await ports.listEnvironments(environmentIds)).map((header) => [
-      header.id,
-      header,
-    ]),
-  );
+  const result = await ports.listEnvironments(environmentIds);
+  const items = 'items' in result ? result.items : result;
+  const headers = new Map(items.map(header => [header.id, header]));
   const selected = environmentIds.flatMap(environmentId => {
     const header = headers.get(environmentId);
     return header ? [header] : [];
   });
   if (selected.length !== environmentIds.length) throw unavailable(pinPhase(listPhase));
-  return selected;
+  const runtimeTargetLinks = 'items' in result && result.coverage === 'complete' && result.nextCursor === null
+    ? result.runtimeTargetLinks : undefined;
+  return { headers: selected, runtimeTargetLinks };
 }
 
 async function openEnvironmentKeyPinContents(

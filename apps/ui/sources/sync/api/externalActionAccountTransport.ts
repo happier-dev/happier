@@ -362,7 +362,7 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
                 { includeAuth: true, retry: 'none' });
             const page = DeploymentEnvironmentListResultV1Schema.safeParse(await response.json().catch(() => undefined));
             account.assertCurrent();
-            return response.ok && page.success && page.data.ok ? page.data.items : [];
+            return response.ok && page.success && page.data.ok ? page.data : [];
         },
         readArtifacts: async artifactIds => (await account.readArtifactContents(artifactIds, { ...(signal ? { signal } : {}) }))
             .map(read => read.status === 'fulfilled' ? read.value : null),
