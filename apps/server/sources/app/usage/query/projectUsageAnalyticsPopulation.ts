@@ -1,4 +1,4 @@
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest, type UsageAccountingCoverageReason } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageSessionMembership, matchesUsageFilters } from './usageQueryFilters';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { isReleasedCodexUsageReportKey, LegacyUsageReportDataSchema, legacyUsageReportAgentId, readLegacyUsageReportKey } from '../legacyUsageReportSchema';
@@ -9,6 +9,7 @@ import { isPublicEligibleUsageRow, readKeyedUsageThread, readScopedUsageAccounti
     type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 import { resolveUsageCostMode } from './resolveUsageCostMode';
 import type { UsageCoverageEvidence } from './projectUsageCoverageEvidence';
+import type { UsageResultContribution } from './buildUsageResultProjection';
 import type { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import type { OrderedUsageContributions } from './packedUsageContributions';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
@@ -189,8 +190,10 @@ export function* prepareUsageAnalyticsSnapshotSteps(snapshot: UsageAnalyticsSnap
         normalizedEvidenceById: history.normalizedEvidenceById, replayContext, preparedQueryKey };
 }
 
+type ScopedUsageAnalyticsPopulation = UsageAnalyticsPopulation & { totalContributions: ScopedUsageContribution[] };
+
 /** Normalize, reconcile and select the committed population, independently of output demand. */
-export function projectUsageAnalyticsPopulation(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest): UsageAnalyticsPopulation {
+export function projectUsageAnalyticsPopulation(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest): ScopedUsageAnalyticsPopulation {
     const steps = projectUsageAnalyticsPopulationSteps(snapshot, request, () => false);
     let next = steps.next();
     while (!next.done) next = steps.next();
@@ -200,7 +203,7 @@ export function projectUsageAnalyticsPopulation(snapshot: UsageAnalyticsSnapshot
 /** Preserve the synchronous projection while allowing batch readers to service I/O between subjects. */
 export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSnapshot, request: UsageAnalyticsQueryRequest,
     shouldYield: () => boolean = () => true, prepareHistory?: UsageAnalyticsReplayPreparation):
-    Generator<void, UsageAnalyticsPopulation, void> {
+    Generator<void, ScopedUsageAnalyticsPopulation, void> {
     const prepared = yield* prepareUsageAnalyticsSnapshotSteps(snapshot, request, shouldYield, prepareHistory);
     const scopedRows = yield* normalizeUsageAnalyticsRowsSteps(prepared, shouldYield);
     const sessionMembership = createUsageSessionMembership(request.filters?.sessionIds);
@@ -245,7 +248,8 @@ export function* projectUsageAnalyticsPopulationSteps(snapshot: UsageAnalyticsSn
 export interface UsageAnalyticsPopulation {
     detail?: OrderedUsageContributions;
     sessionEvidence?: ReturnType<ReturnType<typeof createUsageAccountingSessionEvidence>['value']>;
-    totalContributions: ScopedUsageContribution[];
+    totalContributions: Iterable<UsageResultContribution> & { readonly length: number };
+    coverageReasons?: readonly UsageAccountingCoverageReason[];
     evidenceRows: readonly (ScopedUsageEvidenceRow | ScopedUsageEventRow)[];
     costMode: ReturnType<typeof resolveUsageCostMode>;
     coverageEvidence?: UsageCoverageEvidence;

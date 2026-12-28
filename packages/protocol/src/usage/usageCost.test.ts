@@ -313,6 +313,38 @@ it('suspends pricing only when its host checkpoint is due', () => {
   expect(JSON.stringify(next.value)).toBe(JSON.stringify(first.value));
 });
 
+it('prices a one-shot projection in order across slices, including unpriced rows and a joined reply', () => {
+  const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
+  const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+  const catalog = { ...bundledUsageModelPriceCatalog, models: { present: { inputUsdPerMillion: 1, outputUsdPerMillion: 0 } } };
+  const rows: NonNullable<UsageAnalyticsQueryResponse['contributions']> = ['present', 'absent', 'present'].map((modelId, index) => ({
+    id: String(index), observedAtMs: index, eventCount: index === 1 ? 2 : 1,
+    sessionId: 'session', turnId: null, agentId: null, modelId, machineId: null, projectKey: null,
+    workspaceId: null, source: null, tokens, tokenCategories: tokens, cost,
+  }));
+  const value: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 4, tokens, cost }, contributions: undefined };
+  let pulled = 0;
+  function* projectRows() {
+    for (const row of rows) {
+      pulled++;
+      yield { ...row };
+    }
+  }
+  const steps = repriceUsageAnalyticsResponseSteps(value, catalog, {}, 'auto', undefined, () => true, undefined, {
+    projectedRows: projectRows(),
+  });
+  const firstSlice = steps.next();
+  expect(firstSlice.done).toBe(false);
+  expect(pulled).toBe(1);
+  let next = steps.next();
+  while (!next.done) next = steps.next();
+  const expected = repriceUsageAnalyticsResponse({ ...value, contributions: rows }, catalog);
+  expect(JSON.stringify(next.value)).toBe(JSON.stringify(expected));
+  expect(next.value.contributions?.map(row => row.id)).toEqual(['0', '1', '2']);
+  expect(next.value.costFacts).toContainEqual(expect.objectContaining({ kind: 'unpriced', eventCount: 2 }));
+  expect(rows.every(row => row.cost === cost)).toBe(true);
+});
+
 it('builds requested rankings directly from the priced population without preliminary money rankings', () => {
   const tokens = { input: 1_000_000, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1_000_000 };
   const cost = { reportedUsd: 0, estimatedUsd: 1, currency: 'USD' };

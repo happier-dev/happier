@@ -13,22 +13,22 @@ function rankModels(rows: readonly (Omit<UsageLeaderContribution, "eventCount"> 
 describe("buildUsagePremiumSections", () => {
     it("ranks insight labels by per-contribution measured tokens while preserving reported zero", () => {
         const base = { sessionId: "session", agentId: "codex", backendMode: null,
-            projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: ["event"],
+            projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
             tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
             cost: { reportedUsd: null, estimatedUsd: null, currency: "USD" } };
         const result = buildUsageInsights([
-            { ...base, modelId: "reported", observedAt: new Date("2026-01-01T01:00:00Z"), tokens: { ...base.tokens, total: 80 } },
-            { ...base, modelId: "parts", observedAt: new Date("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, input: 50 } },
-            { ...base, modelId: "parts", observedAt: new Date("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, total: 40 } },
-            { ...base, modelId: "zero", observedAt: new Date("2026-03-03T03:00:00Z"), tokens: { ...base.tokens, input: 1000, total: 0 } },
+            { ...base, modelId: "reported", observedAtMs: Date.parse("2026-01-01T01:00:00Z"), tokens: { ...base.tokens, total: 80 } },
+            { ...base, modelId: "parts", observedAtMs: Date.parse("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, input: 50 } },
+            { ...base, modelId: "parts", observedAtMs: Date.parse("2026-02-02T02:00:00Z"), tokens: { ...base.tokens, total: 40 } },
+            { ...base, modelId: "zero", observedAtMs: Date.parse("2026-03-03T03:00:00Z"), tokens: { ...base.tokens, input: 1000, total: 0 } },
         ], { messageCount: 0 });
         expect(result).toMatchObject({ favoriteModel: { key: "parts" }, busiestMonth: { key: "2026-02" },
             busiestDay: { key: "2026-02-02" }, busiestHour: { key: "02:00" } });
     });
 
     it("ranks a measured zero above an unknown model in insights", () => {
-        const base = { sessionId: "session", observedAt: new Date(100), agentId: "codex", backendMode: null,
-            projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: ["event"],
+        const base = { sessionId: "session", observedAtMs: 100, agentId: "codex", backendMode: null,
+            projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
             tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
             cost: { reportedUsd: null, estimatedUsd: null, currency: "USD" } };
         const result = buildUsageInsights([
@@ -41,19 +41,19 @@ describe("buildUsagePremiumSections", () => {
 
     it("leaves a day that only repeats counted usage out of the active days", () => {
         const base = { sessionId: "session", agentId: "codex", backendMode: null, modelId: "model",
-            projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: ["event"],
+            projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
             tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
             cost: { reportedUsd: null, estimatedUsd: null, currency: "USD" } };
         expect(buildUsageInsights([
-            { ...base, observedAt: new Date("2026-01-01T01:00:00Z") },
-            { ...base, observedAt: new Date("2026-01-02T01:00:00Z"), repeatsCountedUsage: true },
+            { ...base, observedAtMs: Date.parse("2026-01-01T01:00:00Z") },
+            { ...base, observedAtMs: Date.parse("2026-01-02T01:00:00Z"), eventCount: 0 },
         ], { messageCount: 0 })).toMatchObject({ activeDays: 1, longestStreakDays: 1 });
     });
 
     it("does not count the real QA snapshot alias as a different model or model switch", () => {
         const rows = ["claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"].map((modelId, index) => ({
-            sessionId: "session", observedAt: new Date(1791720000000 + index), agentId: "claude", backendMode: null,
-            modelId, projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: [`event-${index}`],
+            sessionId: "session", observedAtMs: 1791720000000 + index, agentId: "claude", backendMode: null,
+            modelId, projectKey: null, workspaceId: null, source: "runtime", eventCount: 1,
             tokens: { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: "USD" },
         }));

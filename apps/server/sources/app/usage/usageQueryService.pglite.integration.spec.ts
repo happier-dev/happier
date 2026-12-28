@@ -124,7 +124,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const steps = history.project(native, () => false);
         let next = steps.next();
         while (!next.done) next = steps.next();
-        expect.soft(next.value[0]?.totalContributions.map(row => row.tokens.total)).toEqual([7]);
+        expect.soft([...next.value[0]!.totalContributions].map(row => row.tokens.total)).toEqual([7]);
         // One search finds all of them, in two portions.
         expect(count.rowCounts).toEqual([2]);
     });

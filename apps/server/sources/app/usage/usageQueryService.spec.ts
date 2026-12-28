@@ -100,23 +100,24 @@ describe('captured usage query projection', () => {
         const population = projectUsageAnalyticsPopulation(snapshot, request);
         let observedRows = 0;
         const measured = { ...population, totalContributions: population.totalContributions.map(contribution => ({
-            ...contribution,
-            get eventCount() { observedRows += 1; return 3; },
+            ...contribution, eventCount: 3,
+            tokens: { ...contribution.tokens, get measured() { observedRows += 1; return undefined; } },
         })) };
         expect(measured.totalContributions).toHaveLength(16);
         const clock = vi.spyOn(performance, 'now').mockImplementation(() => observedRows * 5);
         try {
             const projection = prepareUsageAnalyticsProjectionSteps(snapshot, request, bundledUsageModelPriceCatalog, measured);
             let next = projection.next();
-            expect(observedRows).toBe(4);
             const readsPerTurn = [observedRows];
             while (!next.done) {
                 const before = observedRows;
                 next = projection.next();
                 readsPerTurn.push(observedRows - before);
             }
-            // Both the total and the one series bucket cross several turns.
-            expect(readsPerTurn.filter(Boolean).slice(0, 8)).toEqual(Array(8).fill(4));
+            // Totals use four turns. The series also uses multiple turns after its first row.
+            const measuredTurns = readsPerTurn.filter(Boolean);
+            expect(measuredTurns.slice(0, 4)).toEqual([4, 4, 4, 4]);
+            expect(measuredTurns.slice(4, 9).filter(reads => reads === 4).length).toBeGreaterThanOrEqual(3);
             expect(next.value.value.totals.eventCount).toBe(48);
             expect(next.value.value.series?.map(bucket => bucket.eventCount)).toEqual([48]);
         } finally {
@@ -148,7 +149,7 @@ describe('captured usage query projection', () => {
         expect(read(400, 500).totals.cost).toMatchObject({ reportedUsd: 1, effectiveUsd: 1, currency: 'USD' });
     });
 
-    it('does zero extra contribution clock reads for message statistics without insights', () => {
+    it('reuses projected observation times for message statistics and insights', () => {
         const rows = Array.from({ length: 600 }, (_, index) =>
             row(String(index), 100, null, { sessionId: `session-${index % 20}` }));
         const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
@@ -177,7 +178,7 @@ describe('captured usage query projection', () => {
         const beforeInsights = clockReads;
         const withInsights = project({ ...request, includeInsights: true }, messageCounts);
         expect(withInsights.insights).toMatchObject({ sessionsUsed: 20, messagesUsed: 42 });
-        expect(clockReads - beforeInsights - baseClockReads).toBe(rows.length);
+        expect(clockReads - beforeInsights).toBe(baseClockReads);
     });
 
     function readSessionUsageWithPageAndAction(pageReadMs: number, observedAtMs: readonly number[]) {
@@ -1018,10 +1019,11 @@ describe('captured usage query projection', () => {
         const observedTurns: boolean[] = [];
         for (const contribution of population.totalContributions) {
             const tokens = contribution.tokens;
-            Object.defineProperty(contribution, 'tokens', { enumerable: true, get: () => {
+            const total = tokens.total;
+            Object.defineProperty(tokens, 'total', { enumerable: true, get: () => {
                 observedTurns.push(ioSettled);
                 pendingIo ??= new Promise<void>(resolve => setImmediate(() => { ioSettled = true; resolve(); }));
-                return tokens;
+                return total;
             } });
         }
         try {

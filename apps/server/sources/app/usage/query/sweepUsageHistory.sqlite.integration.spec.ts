@@ -68,7 +68,7 @@ describe('the usage history of a period', () => {
         let next = steps.next();
         while (!next.done) next = steps.next();
         expect(next.value.map(({ totalContributions }) =>
-            totalContributions.reduce((sum, row) => sum + (row.tokens.total ?? 0), 0))).toEqual([1, 2, 3]);
+            [...totalContributions].reduce((sum, row) => sum + (row.tokens.total ?? 0), 0))).toEqual([1, 2, 3]);
     });
 
     it.each(['retained', 'recorded', 'new'])('counts a %s report that is written between any two portions in its old or its new form', async kind => {
@@ -99,7 +99,7 @@ describe('the usage history of a period', () => {
             const steps = history.project(undefined, () => false);
             let next = steps.next();
             while (!next.done) next = steps.next();
-            const [before, after] = next.value.map(({ totalContributions }) => totalContributions.reduce((sum, row) => sum + (row.tokens.total ?? 0), 0));
+            const [before, after] = next.value.map(({ totalContributions }) => [...totalContributions].reduce((sum, row) => sum + (row.tokens.total ?? 0), 0));
             expect({ writeAfter, before }).toEqual({ writeAfter, before: now });
             expect([now, 9], `written after read ${writeAfter}`).toContain(after);
             seen.add(String(after));

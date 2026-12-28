@@ -1,9 +1,11 @@
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { joinedUsageContributions } from '@happier-dev/protocol/usage/usageJoinedContributions';
-import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { describe, expect, it } from 'vitest';
-import type { UsageAnalyticsSnapshot } from '../usageQueryService';
+import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsSnapshot } from '../usageQueryService';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import type { UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
 import type { ScopedUsageContribution } from './resolveScopedUsageContributions';
 import { toScopedUsageEventRow } from './scopedUsageEventRow';
@@ -37,10 +39,10 @@ function project(rows: readonly Row[], { startMs, endMs = noon + 24 * 60 * minut
     while (!next.done) next = steps.next();
     return next.value[0]!;
 }
-const read = (rows: readonly Row[], options: Read = {}) => project(rows, options).totalContributions;
+const read = (rows: readonly Row[], options: Read = {}) => [...project(rows, options).totalContributions];
 const sources = (rows: readonly Row[], options: Read) => project(rows, options).coverageEvidence!.sources
     .map(({ source, eventCount }) => [source, eventCount]).sort();
-const totals = (rows: readonly ScopedUsageContribution[]) => rows.map(row => row.tokens.total);
+const totals = (rows: readonly Pick<ScopedUsageContribution, 'tokens'>[]) => rows.map(row => row.tokens.total);
 
 describe('the history of a period', () => {
     it('releases completed quarter joins as it reads ordered detail, preserving the totals and their order', () => {
@@ -57,10 +59,47 @@ describe('the history of a period', () => {
         let next = steps.next();
         while (!next.done) next = steps.next();
         expect(next.value[0]?.detail?.length).toBe(rows.length);
-        expect(next.value[0]?.totalContributions.map(row => [row.observedAt.getTime(), row.eventCount, row.tokens.total]))
+        expect([...next.value[0]!.totalContributions].map(projectScopedUsageContribution).map(row => [row.observedAtMs, row.eventCount, row.tokens.total]))
             .toEqual([[7, 1, 5], [8, 3, 15], [15, 2, 10], [24, 3, 15]]
                 .map(([at, count, tokens]) => [noon + at! * minute, count, tokens]));
         expect(held).toBe(1);
+    });
+
+    it('keeps joined replies, tariff gaps, and lower bounds through sliced query projection', () => {
+        const dateRange = { startMs: noon, endMs: noon + 60 * minute };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange, includeSeries: true });
+        const history = new UsageHistory([{ query, timeZoneOffsetsMinutes: [0], single: true, paged: true, modelOrder: false }]);
+        const add = (...rows: Row[]) => history.add(rows.map(toScopedUsageEventRow));
+        add(reply('a', noon + minute, { turnId: null }));
+        add(reply('b', noon + 2 * minute, { turnId: null }),
+            reply('c', noon + 16 * minute, { modelId: 'without-tariff', reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }));
+        const folded = history.project(undefined, () => true);
+        let admission = folded.next();
+        while (!admission.done) admission = folded.next();
+        const population = admission.value[0]!;
+        const firstScan = [...population.totalContributions];
+        const secondScan = [...population.totalContributions];
+        expect(secondScan).toEqual(firstScan);
+        expect(secondScan[0]).not.toBe(firstScan[0]);
+        expect(firstScan[0]).toMatchObject({ observedAtMs: noon + minute, eventCount: 2 });
+        const steps = prepareUsageAnalyticsProjectionSteps({ messageCountsBySession: undefined }, query,
+            bundledUsageModelPriceCatalog, population, undefined, true);
+        let projected = steps.next();
+        while (!projected.done) projected = steps.next();
+        const { value, pricingPartitions } = projected.value;
+        const summary = prepareUsageAnalyticsSummarySteps(value, query, pricingPartitions, () => true);
+        let facts = summary.next();
+        while (!facts.done) facts = summary.next();
+
+        expect(value.contributions?.map(row => [row.observedAtMs, row.eventCount, row.tokens.total]))
+            .toEqual([[noon + minute, 2, 10], [noon + 16 * minute, 1, 5]]);
+        expect(value.totals).toMatchObject({ eventCount: 3, tokens: { total: 15 } });
+        expect(value.series?.map(bucket => bucket.tokens.total)).toEqual([15]);
+        expect(value.costFacts).toContainEqual(expect.objectContaining({
+            kind: 'unpriced', source: 'model_price_unknown', eventCount: 1, complete: false,
+        }));
+        expect(readUsageCoverageTotalBound(value.coverage, 'tokens')).toBe('at_least');
+        expect(facts.value?.pricing?.totals?.groups.reduce((sum, group) => sum + group.contributionCount, 0)).toBe(3);
     });
 
     it.each([false, true])('preserves connected-account attribution in quarter summaries (paged: %s)', paged => {
@@ -83,7 +122,7 @@ describe('the history of a period', () => {
                 { turnId: 'turn-a', connectedAccount }, { turnId: 'turn-b', connectedAccount },
             ]);
         }
-        expect(totalContributions.map(projectScopedUsageContribution)).toMatchObject([
+        expect([...totalContributions].map(projectScopedUsageContribution)).toMatchObject([
             { connectedAccount, providerSource: 'native', providerAttribution: 'known', turnId: null,
                 eventCount: 2, tokens: { total: 10 }, cost: { estimatedUsd: 0.2 } },
         ]);
@@ -99,7 +138,7 @@ describe('the history of a period', () => {
         expect(history['rows'].length).toBe(0);
         while (!next.done) next = steps.next();
         expect(next.value[0]?.detail?.length).toBe(64);
-        expect(next.value[0]?.totalContributions[0]?.eventCount).toBe(64);
+        expect([...next.value[0]!.totalContributions][0]?.eventCount).toBe(64);
     });
 
     it.each(['replies', 'reports'])('holds a long history of %s in a fraction of the memory of its rows', kind => {
@@ -133,7 +172,7 @@ describe('the history of a period', () => {
         expect(others).toEqual([]);
         expect(row).toMatchObject({ tokens: { total: 15 }, eventCount: 3, observedAt: new Date(noon + minute),
             [joinedUsageContributions]: { count: 3, lastAtMs: noon + 3 * minute, withoutTurn: true } });
-        expect(row![joinedUsageContributions]!.turns.map(turn => turn.turnId).sort()).toEqual(['turn-a', 'turn-b']);
+        expect(row && joinedUsageContributions in row && row[joinedUsageContributions]!.turns.map(turn => turn.turnId).sort()).toEqual(['turn-a', 'turn-b']);
         expect(row!.cost.estimatedUsd).toBe(0.3);
     });
 

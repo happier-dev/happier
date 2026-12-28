@@ -13,6 +13,14 @@ const number: Shape = { kind: 'number' };
 const bigint: Shape = { kind: 'bigint' };
 const date: Shape = { kind: 'date' };
 const text: Shape = { kind: 'text' };
+const shapeTokens = {
+    number: Symbol(), date: Symbol(), text: Symbol(), bigint: Symbol(),
+    object: Symbol(), list: Symbol(), end: Symbol(),
+};
+type ShapeKey = string | symbol | boolean | null | undefined;
+type ShapeIndex = { next: Map<ShapeKey, ShapeIndex>; shape?: number };
+const createShapeIndex = (): ShapeIndex => ({ next: new Map() });
+
 const rowsPerBlock = 4096;
 
 type Block = { shapes: ArrayLike<number>; numberStarts: ArrayLike<number>; textStarts: ArrayLike<number>; numbers: ArrayLike<number>; texts: string[] };
@@ -54,8 +62,7 @@ function shapeOf(value: unknown, name: string | symbol, keepSymbols: boolean): S
 export class PackedRows<Row extends object> {
     private readonly blocks: Block[] = [];
     private readonly shapes: Shape[] = [];
-    private readonly shapeIndex = new Map<string, number>();
-    private readonly symbolIndices = new Map<symbol, number>();
+    private shapeIndex = createShapeIndex();
     private open = createOpenBlock();
     length = 0;
 
@@ -64,8 +71,7 @@ export class PackedRows<Row extends object> {
     clear(): void {
         this.blocks.length = 0;
         this.shapes.length = 0;
-        this.shapeIndex.clear();
-        this.symbolIndices.clear();
+        this.shapeIndex = createShapeIndex();
         this.open = createOpenBlock();
         this.length = 0;
     }
@@ -75,45 +81,42 @@ export class PackedRows<Row extends object> {
         open.numberStarts.push(open.numbers.length);
         const textStart = open.texts.length;
         open.textStarts.push(textStart);
-        const write = (value: unknown, name: string | symbol): string => {
-            if (value === null) return '~';
+        let position = this.shapeIndex;
+        const advance = (key: ShapeKey) => {
+            let next = position.next.get(key);
+            if (!next) position.next.set(key, next = createShapeIndex());
+            position = next;
+        };
+        // Walk the existing shape index while writing the row slots. Shape
+        // tokens delimit values so strings and symbol keys need no encoding.
+        const write = (value: unknown, name: string | symbol): void => {
+            if (value === null) return advance(null);
             switch (typeof value) {
-                case 'number': open.numbers.push(value); return '#';
-                case 'bigint': open.texts.push(String(value)); return '!';
+                case 'number': open.numbers.push(value); return advance(shapeTokens.number);
+                case 'bigint': open.texts.push(String(value)); return advance(shapeTokens.bigint);
                 case 'string': {
-                    if (typeof name !== 'string' || !ownTexts.has(name)) return `${value.length}:${value}`;
+                    if (typeof name !== 'string' || !ownTexts.has(name)) return advance(value);
                     // The same text can stand in a row twice.
                     const known = open.texts.indexOf(value, textStart);
                     open.texts.push(known < 0 ? value : open.texts[known]!);
-                    return '$';
+                    return advance(shapeTokens.text);
                 }
-                case 'boolean': return value ? '+' : '-';
-                case 'undefined': return '?';
+                case 'boolean': return advance(value);
+                case 'undefined': return advance(undefined);
                 case 'object': break;
                 default: throw new Error('A packed row holds plain values only');
             }
-            if (value instanceof Date) { open.numbers.push(value.getTime()); return '@'; }
+            if (value instanceof Date) { open.numbers.push(value.getTime()); return advance(shapeTokens.date); }
             const list = Array.isArray(value);
-            let shape = list ? '[' : '{';
+            advance(list ? shapeTokens.list : shapeTokens.object);
             for (const key of ownKeys(value, this.keepSymbols)) {
-                let keyId: string;
-                if (typeof key === 'symbol') {
-                    let index = this.symbolIndices.get(key);
-                    if (index === undefined) this.symbolIndices.set(key, index = this.symbolIndices.size);
-                    keyId = `!${index}`;
-                } else {
-                    keyId = `${key.length}:${key}`;
-                }
-                shape += `${keyId}=${write(Reflect.get(value, key), list ? name : key)},`;
+                advance(key);
+                write(Reflect.get(value, key), list ? name : key);
             }
-            return shape + '}';
+            advance(shapeTokens.end);
         };
-        const key = write(row, '');
-        let shape = this.shapeIndex.get(key);
-        if (shape === undefined) {
-            shape = this.shapes.push(shapeOf(row, '', this.keepSymbols)) - 1;
-            this.shapeIndex.set(key, shape);
-        }
+        write(row, '');
+        const shape = position.shape ??= this.shapes.push(shapeOf(row, '', this.keepSymbols)) - 1;
         open.shapes.push(shape);
         if (open.shapes.length === rowsPerBlock) {
             this.blocks.push({ shapes: Uint32Array.from(open.shapes), numberStarts: Uint32Array.from(open.numberStarts),
@@ -121,6 +124,10 @@ export class PackedRows<Row extends object> {
             this.open = createOpenBlock();
         }
         return this.length++;
+    }
+
+    *[Symbol.iterator](): IterableIterator<Row> {
+        for (let index = 0; index < this.length; index += 1) yield this.read(index);
     }
 
     read(index: number): Row {

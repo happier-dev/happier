@@ -83,7 +83,7 @@ export function* projectUsageContributionTotalsSteps(rows: Iterable<UsageTotalsR
 }
 
 /** Category totals include only witnessed nonoverlapping measurements. An output whose reasoning part is unknown stays whole. */
-export function projectUsageContributionTokenCategories(rows: readonly Pick<UsageAnalyticsContribution, 'tokenCategories'>[]): UsageTokenCategories | undefined {
+export function projectUsageContributionTokenCategories(rows: Iterable<Pick<UsageAnalyticsContribution, 'tokenCategories'>>): UsageTokenCategories | undefined {
     let totals: UsageTokenCategories | undefined;
     for (const { tokenCategories } of rows) {
         if (hasWholeUsageTokenCategories(tokenCategories)) totals = addUsageTokenCategories(totals ?? createEmptyUsageTokens(), tokenCategories);

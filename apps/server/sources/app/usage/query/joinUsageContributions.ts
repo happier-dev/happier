@@ -93,7 +93,7 @@ export class UsageContributionJoin {
     }
 
     /** Consume the join in the order of the first contribution of each row. */
-    *drain(shouldYield: () => boolean, target: ScopedUsageContribution[]): Generator<void, void, void> {
+    *drain(shouldYield: () => boolean, push: (row: ScopedUsageContribution) => void): Generator<void, void, void> {
         const rows = [...this.single];
         this.single.length = 0;
         for (const { order, last, row, count, eventCount, tokens, longCacheWriteTokens, costs, turns, withoutTurn, attribution } of this.joined.values()) {
@@ -109,7 +109,7 @@ export class UsageContributionJoin {
         this.joined.clear();
         rows.sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id));
         for (const { row } of rows) {
-            target.push(row);
+            push(row);
             if (shouldYield()) yield;
         }
     }

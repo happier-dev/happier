@@ -1,4 +1,4 @@
-import type { UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { UsageAccountingCoverageReason, UsageAnalyticsContribution, UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageAccountingSessionEvidence } from '@happier-dev/protocol/usage/usageAccountingMembership';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { readLegacyUsageReportKey } from '../legacyUsageReportSchema';
@@ -6,6 +6,7 @@ import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 import type { UsageAnalyticsSnapshot } from '../usageQueryService';
 import { compareUsageContributionOrder, type UsageContributionOrder } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import { UsageContributionJoin, withUsageContextOrder } from './joinUsageContributions';
+import { projectScopedUsageContribution } from './buildUsageResultProjection';
 import { PackedUsageContributions } from './packedUsageContributions';
 import { PackedRows } from './packedRows';
 import { legacyReportBridgeKey, toUsageLegacyReportRow, type UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
@@ -210,7 +211,14 @@ class UsageHistoryPopulationFold {
     *value(shouldYield: () => boolean): Generator<void, UsageAnalyticsPopulation, void> {
         const detail = this.packed?.ordered();
         const evidence = detail && this.population.sessionEvidence ? createUsageAccountingSessionEvidence() : undefined;
-        let totalContributions: ScopedUsageContribution[] = [];
+        const rows: ScopedUsageContribution[] = [];
+        const operands = detail ? new PackedRows<UsageAnalyticsContribution>(true) : undefined;
+        const coverageReasons = new Set<UsageAccountingCoverageReason>();
+        const push = operands ? (row: ScopedUsageContribution) => {
+            operands.add(projectScopedUsageContribution(row));
+            for (const reason of row.coverageReasons ?? []) coverageReasons.add(reason);
+        } : (row: ScopedUsageContribution) => { rows.push(row); };
+        let totalContributions: UsageAnalyticsPopulation['totalContributions'] = operands ?? rows;
         if (detail) {
             let quarter: string | undefined;
             for (let index = 0; index < detail.length; index += 1) {
@@ -218,7 +226,7 @@ class UsageHistoryPopulationFold {
                 const nextQuarter = this.join.quarterOf(row.observedAt.getTime());
                 // Replay is ordered by the contribution's original observation, so
                 // no row after this boundary can join a contribution before it.
-                if (quarter !== undefined && quarter !== nextQuarter) yield* this.join.drain(shouldYield, totalContributions);
+                if (quarter !== undefined && quarter !== nextQuarter) yield* this.join.drain(shouldYield, push);
                 quarter = nextQuarter;
                 this.join.add(row, order, this.referenced.has(row.id), quarter);
                 evidence?.add({ sessionId: row.sessionId, turnId: row.turnId,
@@ -230,10 +238,10 @@ class UsageHistoryPopulationFold {
             totalContributions = this.singles
                 .sort((left, right) => compareUsageContributionOrder(left.order, right.order) || left.row.id.localeCompare(right.row.id)).map(({ row }) => row);
         } else {
-            yield* this.join.drain(shouldYield, totalContributions);
+            yield* this.join.drain(shouldYield, push);
         }
         yield;
-        return { totalContributions, detail, sessionEvidence: evidence?.value(), evidenceRows: [],
+        return { totalContributions, ...(operands && { coverageReasons: [...coverageReasons] }), detail, sessionEvidence: evidence?.value(), evidenceRows: [],
             costMode: resolveUsageCostMode(this.population.query.costMode), coverageEvidence: this.evidence.value(),
             ...(this.population.modelOrder && (!this.population.single || detail) ? { modelOrder: this.modelOrder.values() } : {}) };
     }

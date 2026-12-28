@@ -37,24 +37,23 @@ export function resolveUsageContributionProviderAttribution(row: ScopedUsageCont
     };
 }
 
+export type UsageResultContribution = ScopedUsageContribution | UsageAnalyticsContribution;
+
 export interface UsageResultProjectionInput {
-    contributions: readonly ScopedUsageContribution[];
+    contributions: Iterable<UsageResultContribution>;
     evidenceRows: Parameters<typeof projectUsageCoverageEvidence>[0];
     coverageEvidence?: UsageCoverageEvidence;
-    coverageReasons: readonly UsageAccountingCoverageReason[];
+    coverageReasons?: readonly UsageAccountingCoverageReason[];
+    scope?: ReadonlySet<UsageAnalyticsBreakdownDimension>;
     missingDimensions?: UsageAnalyticsBreakdownDimension[];
     request: UsageAnalyticsQueryRequest;
     ranked?: readonly RankedCoverage[];
     timelineTruncated?: boolean;
 }
 
-export function projectScopedUsageContribution(row: ScopedUsageContribution): UsageAnalyticsContribution {
-    return projectScopedUsageContributionWithCategories(row,
-        resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting));
-}
-
-function projectScopedUsageContributionWithCategories(row: ScopedUsageContribution,
-    categories: UsageObservationTokens | null): UsageAnalyticsContribution {
+export function projectScopedUsageContribution(row: UsageResultContribution): UsageAnalyticsContribution {
+    if ('observedAtMs' in row) return row;
+    const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
     const joined = row[joinedUsageContributions];
     const contextOrder = (row as UsageContextOrder)[usageContextOrder];
     return {
@@ -94,7 +93,9 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
     return [...new Set<UsageAnalyticsBreakdownDimension>(['model', 'machine', ...request.breakdowns ?? []])];
 }
 
-export function* projectUsageResultDimensions(rows: readonly ScopedUsageContribution[], request: UsageAnalyticsQueryRequest,
+type DimensionRow = Parameters<typeof resolveUsageContributionDimensionKey>[0];
+
+export function* projectUsageResultDimensions(rows: Iterable<DimensionRow>, request: UsageAnalyticsQueryRequest,
     scope: ReadonlySet<UsageAnalyticsBreakdownDimension>,
     shouldYield?: () => boolean) {
     const coverage = new Set(coverageDimensions(request));
@@ -160,6 +161,7 @@ function createUsageResultCoverageProjector(facts: UsageResultCoverageFacts, evi
 }
 
 type UsageResultProjection = {
+    scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']>;
     coverage: UsageAnalyticsCoverage;
     contributions: NonNullable<UsageAnalyticsQueryResponse["contributions"]>;
     tokenCategories?: UsageObservationTokens;
@@ -176,35 +178,28 @@ export function buildUsageResultProjection(input: UsageResultProjectionInput): U
 /** Projects selected canonical contributions; it never reconciles or admits observations. */
 export function* buildUsageResultProjectionSteps(input: UsageResultProjectionInput,
     shouldYield: () => boolean): Generator<void, UsageResultProjection, void> {
-    let unknownTokenCategories = false;
     const contributions: UsageResultProjection['contributions'] = [];
-    for (const row of input.contributions) {
-        const categories = resolveObservedUsageTokenCategories(row.tokens, readScopedUsageAccountingEvidence(row).accounting);
-        if (!hasWholeUsageTokenCategories(categories)) unknownTokenCategories = true;
-        contributions.push(projectScopedUsageContributionWithCategories(row, categories));
+    const coverageReasons = new Set(input.coverageReasons);
+    let unknownTokenCategories = false;
+    for (const scoped of input.contributions) {
+        const row = projectScopedUsageContribution(scoped);
+        if (!hasWholeUsageTokenCategories(row.tokenCategories)) unknownTokenCategories = true;
+        if (!input.coverageReasons && 'coverageReasons' in scoped) {
+            for (const reason of scoped.coverageReasons ?? []) coverageReasons.add(reason);
+        }
+        contributions.push(row);
         if (shouldYield()) yield;
     }
-    let missingDimensions = input.missingDimensions;
-    if (!missingDimensions) {
-        const dimensions = projectUsageResultDimensions(input.contributions, input.request, new Set());
-        let next = dimensions.next();
-        while (!next.done) next = dimensions.next();
-        missingDimensions = next.value.missingDimensions;
-    }
+    const { scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(contributions, input.request, input.scope ?? new Set(), shouldYield);
     const coverageFacts: UsageResultCoverageFacts = {
-        coverageReasons: [...new Set(input.coverageReasons)],
-        missingDimensions,
+        coverageReasons: [...coverageReasons],
+        missingDimensions: input.missingDimensions ?? missingDimensions,
         unknownTokenCategories,
     };
     const tokenCategories = projectUsageContributionTokenCategories(contributions);
     const ranked = [...input.ranked ?? []];
     const evidence = input.coverageEvidence ?? projectUsageCoverageEvidence(input.evidenceRows, input.request.dateRange);
-    // Monetary facts and selection belong to the protocol pricing projection.
     const projectCoverage = createUsageResultCoverageProjector(coverageFacts, evidence, input.request);
-    return {
-        coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
-        projectCoverage,
-        contributions,
-        ...(tokenCategories ? { tokenCategories } : {}),
-    };
+    return { coverage: projectCoverage(input.request, ranked, input.timelineTruncated === true),
+        projectCoverage, contributions, scopeKeys, ...(tokenCategories ? { tokenCategories } : {}) };
 }
