@@ -28,7 +28,7 @@ export type CrewMcpNeedSelection = Readonly<{ kind: 'existing'; serverId: string
     kind: 'import'; definition: SetupNeedsV1['mcpServers'][number]['definition'];
     inputs: Readonly<Record<string, ValueRefV1>>;
 }>;
-type AccountFacts = AccountProfile['connectedAccountsV4'];
+type AccountFacts = Readonly<AccountProfile['connectedAccountsV4']>;
 type SetupExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'> &
     Readonly<{ binding?: Readonly<{ scope: ServerAccountScope }> | null }>;
 
