@@ -1762,7 +1762,7 @@ export async function handleUpdateContainer(params: {
         }
     } else if (updateData.body.t === 'update-session') {
         const state = storage.getState();
-        const session = getSocketSessionApplyBase(updateData.body.id);
+        const session = getSessionApplyBaseForSource(updateData.body.id);
         const metadataOmitted = updateData.body.metadataDocument === 'omitted';
         const projectionAddress = getProjectionAddress(updateData.body.id);
         const projection = session ?? (projectionAddress ? readSessionListRenderable(projectionAddress) : undefined);
@@ -1973,7 +1973,7 @@ export async function handleUpdateContainer(params: {
         const resolvedUpdate = shouldHydrateSessionState
             ? await buildUpdatedSessionFromSocketUpdate({
                 session,
-                getCurrentSession: () => getSocketSessionApplyBase(session.id) ?? session,
+                getCurrentSession: () => getSessionApplyBaseForSource(session.id) ?? session,
                 updateBody: updateData.body,
                 updateSeq: updateData.seq,
                 updateCreatedAt: updateData.createdAt,
@@ -1996,7 +1996,7 @@ export async function handleUpdateContainer(params: {
                 }),
             };
         if (!shouldContinue()) return;
-        const currentSession = getSocketSessionApplyBase(updateData.body.id) ?? session;
+        const currentSession = getSessionApplyBaseForSource(updateData.body.id) ?? session;
         const sourceRequestTuple = {
             ...resolvedUpdate.nextSession,
             metadataLayoutVersion: updateData.body.metadataLayoutVersion,
