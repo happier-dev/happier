@@ -243,7 +243,7 @@ const AtmospherePicture = React.memo(function AtmospherePicture(
     rendered.current.picture = pixels;
     publish();
   }, [publish]);
-  const onHazeRendered = React.useCallback((pixels: AtmospherePixels) => {
+  const onHazeRendered = React.useCallback((pixels: AtmospherePixels | undefined) => {
     rendered.current.haze = pixels;
     publish();
   }, [publish]);
