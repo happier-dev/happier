@@ -93,8 +93,12 @@ export type BundledPluginTranslationKey =
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
     | 'connectedServices.accountStatusConsent.githubCopilotNotice'
     | 'connectedServices.accountStatusConsent.googleAccountServiceNotice'
+    | 'deepSec.options.changedOnly.description'
+    | 'deepSec.options.changedOnly.title'
     | 'deepSec.options.concurrency.description'
     | 'deepSec.options.concurrency.unset'
+    | 'deepSec.options.count.description'
+    | 'deepSec.options.count.title'
     | 'deepSec.options.limit.description'
     | 'deepSec.options.limit.title'
     | 'deepSec.options.limit.unset'
@@ -9508,6 +9512,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.draftSaved'
     | 'plugins.social.compose.draftUnsaved'
     | 'plugins.social.compose.failed'
+    | 'plugins.social.compose.failed.rejected'
     | 'plugins.social.compose.handoff'
     | 'plugins.social.compose.handoffRefusedImage'
     | 'plugins.social.compose.hint.designWarnings'
@@ -11928,8 +11933,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "connectedServices.accountStatusConsent.devinNoticeBody",
   "connectedServices.accountStatusConsent.githubCopilotNotice",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice",
+  "deepSec.options.changedOnly.description",
+  "deepSec.options.changedOnly.title",
   "deepSec.options.concurrency.description",
   "deepSec.options.concurrency.unset",
+  "deepSec.options.count.description",
+  "deepSec.options.count.title",
   "deepSec.options.limit.description",
   "deepSec.options.limit.title",
   "deepSec.options.limit.unset",
@@ -21343,6 +21352,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.draftSaved",
   "plugins.social.compose.draftUnsaved",
   "plugins.social.compose.failed",
+  "plugins.social.compose.failed.rejected",
   "plugins.social.compose.handoff",
   "plugins.social.compose.handoffRefusedImage",
   "plugins.social.compose.hint.designWarnings",
