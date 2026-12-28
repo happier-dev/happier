@@ -102,6 +102,8 @@ import {
     invalidateAccountEncryptionModeCacheForChanges,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
+import { resolveCanonicalMachineId } from '@/sync/domains/machines/identity/resolveCanonicalMachineId';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { hasUncommittedLocalOutboundProjection } from '@/sync/store/domains/pending';
 import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 import {
@@ -1975,6 +1977,28 @@ class Sync {
             evict: ids => storage.getState().evictArtifactContent(ids),
         });
         storage.subscribe(() => this.artifactBodyRetention.scheduleSweep(), { artifactRetainedContentIds: true });
+        // Rebuild publishes the predecessor in the Machine inventory. Socket delivery and
+        // change-feed catch-up both land there. Session lists stay untouched by this read demand.
+        if (!isEmbedWindowContext()) storage.subscribe((state, previous) => {
+            for (const { serverId, sessionId } of getVisibleSessionSurfaces()) {
+                const machines = state.machineRecordsByServerId[serverId];
+                const previousMachines = previous.machineRecordsByServerId[serverId];
+                if (!machines || machines === previousMachines) continue;
+                const session = readExactServerScopedSession(sessionId, serverId);
+                if (!session || session.archivedAt != null) continue;
+                const machineId = resolveSessionMachineId(readSessionOwnerMetadataView(session));
+                const replacement = resolveCanonicalMachineId(machineId, machines);
+                // A changed link is sufficient, even if the successor row is still in flight.
+                // The Home decides whether its Session can continue on that successor.
+                if (!replacement?.chain.some(id => {
+                    const successor = machines[id]?.replacedByMachineId;
+                    return successor && successor !== previousMachines?.[id]?.replacedByMachineId;
+                })) continue;
+                fireAndForget(this.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, fresh: true, hydrateMessages: false,
+                }), { tag: 'Sync.machineReplacement.sessionDetail' });
+            }
+        }, { machineRecordsByServerId: true });
         subscribeSessionTranscriptConsumerReleases(() => {
             this.sessionTranscriptRetention.scheduleSweep();
         });

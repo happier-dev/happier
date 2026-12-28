@@ -272,6 +272,7 @@ type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeShowsMachine = true;
 let replacementAgentInstalled = true;
 let queueComputerOffline = false;
+let focusedSocket: Socket | undefined;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
 let loseResumeReply: Promise<void> | null = null;
@@ -299,6 +300,7 @@ function configureSocket(socket: Socket) {
     // Socket.IO is the external transport boundary. Its actual listener and
     // acknowledgement owners remain in use; no Sync or lifecycle method is spied.
     configureConnectedServerSocketBoundary(socket);
+    if (typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync') focusedSocket = socket;
     vi.spyOn(socket, 'timeout').mockReturnValue(socket);
     // Fire-and-forget presence/demand packets also cross this cold Socket
     // boundary; no Engine.IO connection is created by the fixture.
@@ -2767,6 +2769,126 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             });
             expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: row.localId, pendingRequestedAction: { kind: 'enqueue' } }]);
             expect(pendingWrites()).toEqual([]);
+            expect(actionWrites()).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { delivery: 'socket push', staleActive: false },
+        { delivery: 'reconnect', staleActive: false },
+        { delivery: 'socket push before the inactive update', staleActive: true },
+    ])('offers Resume in the open Session after a Rebuild via $delivery', async ({ delivery, staleActive }) => {
+        const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { deliverServerSocketUpdate } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { getVisibleSessionSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const { sync } = await import('@/sync/syncEngine');
+        const replacementId = 'open-session-replacement';
+        const continuation = { status: 'resume' as const, predecessorMachineId: 'm-target',
+            machineId: replacementId, installationId: 'replacement-installation' };
+        const successor = createHydratedPlainMachineFixture({ id: replacementId, accountId: 'account-a', machine: {
+            accessClass: 'full', installationId: continuation.installationId, active: true, activeAt: Date.now(),
+        } });
+        const successorRow = createPlainMachineRowFixture({ id: replacementId, accountId: 'account-a', machine: successor });
+        setMachineOnline(false);
+        publishMachineActivityForTest([successor]);
+        storage.getState().applyMachines([successor], false, { sourceServerId: runtime.serverId });
+        const closed = Array.from({ length: 50 }, (_, index) => createSessionListRenderableSessionFixture({
+            id: `closed-${index}`, metadata: { ...currentSession().metadata!, machineId: 'm-target' },
+        }));
+        storage.getState().applyServerScopedSessionListRows(runtime.serverId, closed, { source: 'ordinary', mode: 'append' });
+
+        const oldMachine = ownerMachineRow('m-target');
+        const replacedAt = Date.now();
+        const retired = { ...oldMachine, active: false, replacedByMachineId: replacementId, replacedAt,
+            replacementReason: 'managed_native_rebuild', replacementSource: 'automatic' };
+        let linked = false;
+        const detailReads: string[] = [];
+        guestResumeHttp = { machine: oldMachine, request: async (input, init) => {
+            const url = new URL(String(input));
+            const predecessor = linked ? retired : oldMachine;
+            if (url.pathname === '/v1/machines') return Response.json([predecessor, successorRow]);
+            if (url.pathname === '/v1/machines/read-batch') {
+                return createMachineReadBatchResponseFixture(init?.body,
+                    id => id === successor.id ? successorRow : id === predecessor.id ? predecessor : null);
+            }
+            if (url.pathname === '/v2/changes') {
+                const changes = linked && Number(url.searchParams.get('after')) < 2
+                    ? [{ cursor: 2, kind: 'machine', entityId: predecessor.id, changedAt: replacedAt }]
+                    : [];
+                return Response.json({ changes, nextCursor: linked ? 2 : 0 });
+            }
+            const id = /^\/v2\/sessions\/(s1|closed-\d+)$/.exec(url.pathname)?.[1];
+            if (!id || (init?.method ?? 'GET') !== 'GET') return null;
+            if (linked) detailReads.push(id);
+            if (id !== 's1') return new Response(null, { status: 404 });
+            const current = currentSession();
+            const { session } = createPlainSessionByIdResponseFixture({
+                ...current, ...(linked ? { active: false, presence: 0 } : {}),
+                pendingCount: current.pendingActivationAuthorization ? 1 : 0,
+            });
+            return Response.json({ session: linked ? { ...session, replacementContinuation: continuation } : session });
+        } };
+        resumeResponse = async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+            errorMessage: 'Agent executable is missing' });
+
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await changeText(screen, 'Keep this queued input');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(1);
+            const [accepted] = pendingWrites();
+            expect(accepted!.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
+            const row = { ...durablePendingRow(String(accepted!.body.localId), 'enqueue'), authorAccountId: 'account-a' };
+            pendingReadOverride = () => Response.json({ pending: [{ localId: row.localId, messageRole: 'user',
+                authorAccountId: row.authorAccountId, requestedAction: row.pendingRequestedAction, content: { t: 'plain', v: row.rawRecord },
+                status: 'queued', deliveryStatus: { status: 'queued' }, position: 0, createdAt: row.createdAt, updatedAt: row.updatedAt,
+            }] });
+            await publishDurablePendingState(row, { requestId: row.localId!, requestedAt: row.createdAt, status: 'waiting' });
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting_offline.title');
+            expect(currentSession().replacementContinuation).toBeFalsy();
+            expect(getVisibleSessionSurfaces()).toContainEqual({ serverId: runtime.serverId, sessionId: 's1' });
+            expect(closed.filter(session => storage.getState().sessionListRowsByServerId[runtime.serverId]?.[session.id])).toHaveLength(50);
+            if (staleActive) {
+                // The client still has the old run's active status when the replacement link arrives.
+                await act(async () => { updateSession({ active: true, presence: 'online' }); });
+                expect(currentSession().active).toBe(true);
+            }
+            const socket = focusedSocket;
+            if (!socket?.connected) throw new Error('Expected the connected Account sync socket');
+            const publishReplacement = (seq: number) => deliverServerSocketUpdate(socket, { id: `rebuilt-${seq}`, seq, createdAt: replacedAt,
+                body: { t: 'update-machine', machineId: retired.id, active: false, devcontainerChild: null,
+                    replacedByMachineId: replacementId, replacedAt, replacementReason: retired.replacementReason,
+                    replacementSource: retired.replacementSource, replacementActorUserId: 'account-a' },
+            });
+            await act(async () => {
+                if (delivery === 'reconnect') {
+                    socket.connected = false;
+                    for (const listener of socket.listeners('disconnect')) listener('transport close');
+                    linked = true;
+                    socket.connect();
+                    await sync.resumeSync('socket-reconnect');
+                } else {
+                    linked = true;
+                    publishReplacement(2);
+                }
+            });
+            await vi.waitFor(() => expect(storage.getState().machineRecordsByServerId[runtime.serverId]?.[retired.id]?.replacedByMachineId)
+                .toBe(replacementId));
+            await vi.waitFor(() => expect(detailReads).toEqual(['s1']));
+            await vi.waitFor(() => expect(currentSession().replacementContinuation).toEqual(continuation));
+            await vi.waitFor(() => expect(queueLine(screen)?.action?.label).toBe('session.pendingActivation.actions.resume'));
+            await act(async () => { publishReplacement(3); });
+            await flushHookEffects();
+            expect(detailReads).toEqual(['s1']);
+
+            await pressQueueLineAction(screen, 'session.pendingActivation.actions.resume');
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[0]).toBe('machineAgents.spawnCliMissing'));
+            expect(resumeCalls().map(call => call.targetId)).toEqual([replacementId]);
+            expect(storage.getState().sessionPending.s1.messages.map(message => message.localId)).toEqual([row.localId]);
+            expect(pendingWrites()).toHaveLength(1);
             expect(actionWrites()).toEqual([]);
         } finally { await screen.unmount(); }
     });

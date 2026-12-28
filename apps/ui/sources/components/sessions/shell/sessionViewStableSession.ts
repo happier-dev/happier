@@ -135,6 +135,7 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         pendingUserActionRequestCount: session.pendingUserActionRequestCount ?? null,
         pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
+        replacementContinuation: session.replacementContinuation ?? null,
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         // latestUsage moves with each usage report of a turn; its readers subscribe to the usage owner
         // (useSessionUsage), so it is not a shell fact either.
