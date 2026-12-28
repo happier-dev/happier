@@ -1,4 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import {
+  ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+  OPENAI_CONNECTED_ACCOUNT_SERVICE,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
   PI_REQUEST_AUTH_CAPABILITY_PATH_ENV,
@@ -60,7 +66,10 @@ describe('buildPiToolsForPermissionMode', () => {
 
 describe('buildPiRpcArgs', () => {
   it('selects the bound source without treating slashes in its model id as provider identity', () => {
-    const args = buildPiRpcArgs({ providerModelId: 'vendor/selected-model', connectedServiceId: 'openai' });
+    const args = buildPiRpcArgs({
+      providerModelId: 'vendor/selected-model',
+      connectedServiceId: buildQualifiedPluginContributionKey(OPENAI_CONNECTED_ACCOUNT_SERVICE),
+    });
     expect(args.slice(0, 6)).toEqual(['--provider', 'happier-provider', '--model', 'vendor/selected-model', '--models', 'happier-provider/*']);
   });
 
@@ -104,7 +113,7 @@ describe('buildPiRpcArgs', () => {
   it('adds provider, startup model, and model scope derived from the connected service selection', () => {
     expect(buildPiRpcArgs({
       permissionMode: 'default',
-      connectedServiceId: 'openai-codex',
+      connectedServiceId: buildQualifiedPluginContributionKey(OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE),
     })).toEqual([
       '--provider',
       'openai-codex',
@@ -121,7 +130,7 @@ describe('buildPiRpcArgs', () => {
   it('starts the Anthropic connected service on Pi\'s own pinned Claude model', () => {
     expect(buildPiRpcArgs({
       permissionMode: 'default',
-      connectedServiceId: 'anthropic',
+      connectedServiceId: buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE),
     })).toEqual([
       '--provider',
       'anthropic',

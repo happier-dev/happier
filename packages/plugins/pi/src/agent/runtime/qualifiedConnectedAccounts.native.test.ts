@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
@@ -115,7 +116,7 @@ describe('Pi native selected accounts through service materialization and launch
         ? { type: 'oauth', refresh: selectedKey, access: '', expires: 0 }
         : { type: 'api_key', key: prepared.launchEnvironment.values[row.key] });
       expect(auth.openai).toBeUndefined();
-      expect(buildPiRpcArgs({ connectedServiceId: row.service.localId, env: prepared.launchEnvironment.values })).toContain(row.provider);
+      expect(buildPiRpcArgs({ connectedServiceId: buildQualifiedPluginContributionKey(row.service), env: prepared.launchEnvironment.values })).toContain(row.provider);
       const args = buildPiRpcArgs({ env: prepared.launchEnvironment.values });
       expect(args[args.indexOf('--model') + 1]).toBe('selected-model');
       await prepared.dispose();
@@ -134,7 +135,7 @@ describe('Pi native selected accounts through service materialization and launch
       expect(prepared.launchEnvironment.values.GOOGLE_APPLICATION_CREDENTIALS).toBe(credentialPath);
       expect(prepared.launchEnvironment.values.GOOGLE_CLOUD_PROJECT).toBe('fake-project');
       expect(prepared.launchEnvironment.values.GOOGLE_CLOUD_LOCATION).toBe('global');
-      expect(buildPiRpcArgs({ connectedServiceId: 'gemini-account', env: prepared.launchEnvironment.values })).toContain('google-vertex');
+      expect(buildPiRpcArgs({ connectedServiceId: buildQualifiedPluginContributionKey(cases[2].service), env: prepared.launchEnvironment.values })).toContain('google-vertex');
       await prepared.dispose();
       expect(await readFile(credentialPath, 'utf8')).toBe(adc);
     } finally { await rm(directory, { recursive: true, force: true }); }

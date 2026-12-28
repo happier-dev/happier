@@ -19,6 +19,16 @@ import type {
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { InteractionTransientAuthorRequestV1Schema } from '@happier-dev/plugin-sdk/interactions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import {
+  ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+  OPENAI_CONNECTED_ACCOUNT_SERVICE,
+} from '@happier-dev/plugin-sdk/connected-accounts';
+import {
+  HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  serializeConnectedServiceChildSelectionValues,
+} from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -1874,13 +1884,40 @@ describe('createPiRuntimeOperations', () => {
     subscription.dispose();
   });
 
+  function connectedServiceProfileEnvironment(service: Parameters<typeof buildQualifiedPluginContributionKey>[0]) {
+    const selection = serializeConnectedServiceChildSelectionValues([{
+      kind: 'profile',
+      serviceId: buildQualifiedPluginContributionKey(service),
+      profileId: 'primary',
+    }]);
+    if (!selection) throw new Error('Expected the daemon to serialize the selection');
+    return { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: selection };
+  }
+
+  it('starts Default in the model scope of the OpenAI selection written by the daemon', async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture),
+      cwd: '/tmp/pi-workspace',
+      sessionId: 'happier-session-1',
+      env: connectedServiceProfileEnvironment(OPENAI_CONNECTED_ACCOUNT_SERVICE),
+    });
+    try {
+      const args = capture.specs[0]?.launch.args ?? [];
+      const start = args.indexOf('--provider');
+      expect(args.slice(start, start + 6)).toEqual([
+        '--provider', 'openai', '--model', 'gpt-5.4', '--models', 'openai/*',
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('derives launch provider and startup model from the selected connected service', async () => {
     const capture: Capture = { specs: [], written: [] };
 
     await createRuntimeWithEnv(capture, {
-      HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
-        { kind: 'profile', serviceId: 'openai-codex', profileId: 'primary' },
-      ]),
+      ...connectedServiceProfileEnvironment(OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE),
       PI_CODING_AGENT_DIR: '/tmp/happier-pi-agent-dir',
       [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: '/tmp/request-auth-capability.json',
     });
@@ -1981,9 +2018,7 @@ describe('createPiRuntimeOperations', () => {
     const capture: Capture = { specs: [], written: [] };
 
     await createRuntimeWithEnv(capture, {
-      HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
-        { kind: 'profile', serviceId: 'anthropic', profileId: 'primary' },
-      ]),
+      ...connectedServiceProfileEnvironment(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE),
       PI_CODING_AGENT_DIR: '/tmp/happier-pi-agent-dir',
     });
 

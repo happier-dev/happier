@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 
 import { PI_PROVIDER_ID, PI_PROVIDER_MODELS_FILE } from '../../providerBinding.js';
@@ -16,8 +18,6 @@ import {
 import { buildPiToolsForPermissionMode } from './permissions.js';
 import { parsePiVersionOutput } from './requestAuthCompatibility.js';
 import type { PiPermissionMode } from './types.js';
-
-const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 
 export function readPiSessionStoreEnvironment(params: Readonly<{
   env: Readonly<Record<string, string | undefined>>;
@@ -85,7 +85,7 @@ function readString(value: unknown): string | null {
 }
 
 function resolvePiLaunchSelectionForConnectedService(serviceId: string | null | undefined): PiConnectedServiceLaunchSelection | null {
-  const row = PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.find((row) => row.service.localId === serviceId);
+  const row = PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES.find((row) => buildQualifiedPluginContributionKey(row.service) === serviceId);
   return row ? { provider: row.native.providerId,
     ...('startupModel' in row.native ? { startupModel: row.native.startupModel } : {}), modelScope: row.native.modelScope } : null;
 }
@@ -98,7 +98,7 @@ function readPreparedConnectedAccountModel(env: Readonly<Record<string, string |
 }
 
 export function readPiConnectedServiceIdFromEnv(env: Readonly<Record<string, string | undefined>>): string | null {
-  const raw = env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
+  const raw = env[HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV];
   if (!raw) return null;
   let parsed: unknown;
   try {
