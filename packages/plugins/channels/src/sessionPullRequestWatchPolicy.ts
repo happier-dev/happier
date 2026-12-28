@@ -1,7 +1,7 @@
 import type { ConversationBindingV1, SessionPullRequestFixProgressV1, SessionPullRequestFixSubjectV1,
     SessionPullRequestWatchPolicyV1 } from '@happier-dev/channels-protocol/v1';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS,
-    SessionPullRequestFixAttemptLimitV1JsonSchema } from '@happier-dev/channels-protocol/v1';
+    SessionPullRequestFixAttemptLimitV1JsonSchema, resolveSessionPullRequestFixAllowanceV1 } from '@happier-dev/channels-protocol/v1';
 import type { SessionPullRequestUpdateV1 } from '@happier-dev/channels-protocol/v1';
 import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 
@@ -51,7 +51,8 @@ export function readSessionPullRequestWatchPolicy(binding: ConversationBindingV1
     return binding.target.kind === 'session' ? binding.target.pullRequestWatch?.policy ?? SESSION_PULL_REQUEST_OFF_POLICY : SESSION_PULL_REQUEST_OFF_POLICY;
 }
 export function isSessionPullRequestFixSequenceExhausted(progress: SessionPullRequestFixProgressV1 | undefined, limit: number | null): boolean {
-    return limit !== null && (progress?.roundsStarted ?? 0) >= limit + (progress?.continuationRounds ?? 0);
+    const allowance = resolveSessionPullRequestFixAllowanceV1(limit, progress);
+    return allowance !== null && (progress?.roundsStarted ?? 0) >= allowance;
 }
 export type SessionPullRequestWatchAdmission =
     | Readonly<{ kind: 'observe' }>

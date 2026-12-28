@@ -301,6 +301,28 @@ describe('PR glance projection', () => {
     ).toEqual({ kind: 'paused', mode: 'notify', machine: 'MacBook Pro' });
   });
 
+  it.each([
+    { base: 3, total: 6 },
+    { base: 2, total: 5 },
+    { base: null, total: null },
+  ])('shows the remaining allowance after continuing with a base limit of $base', ({ base, total }) => {
+    const activeWatch = {
+      ...binding().watch,
+      policy: { mode: 'autoFix' as const, archiveAfterMerge: false },
+      fixAttemptLimit: base,
+      roundsStarted: 4,
+      progress: { roundsStarted: 4, continuationRounds: 3, activeRound: { obligationId: 'o', started: true } },
+    };
+    expect(projectPullRequestGlanceV1(binding({ watch: activeWatch })).watch)
+      .toEqual({ kind: 'fixing', mode: 'autoFix', round: 4, limit: total });
+    if (total !== null) {
+      expect(projectPullRequestGlanceV1(binding({
+        watch: { ...activeWatch, reason: 'exhausted', roundsStarted: total,
+          progress: { roundsStarted: total, continuationRounds: 3 } },
+      })).watch).toEqual({ kind: 'exhausted', mode: 'autoFix', rounds: total });
+    }
+  });
+
   it('a merged link ends the facts and reports the terminal state', () => {
     const model = projectPullRequestGlanceV1(
       binding({
