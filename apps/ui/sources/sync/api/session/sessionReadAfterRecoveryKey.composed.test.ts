@@ -88,9 +88,10 @@ it.each(['its own key', 'no key of its own'] as const)('reads a Session with %s 
     try {
         const serverId = served.homes.home!.id;
         const scope = { serverId, accountId };
-        // A sweep over many Sessions names none of them, so it leaves the history alone.
+        // This metadata sweep explicitly suppresses historical Session demand.
         await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: async () => { throw new Error('Expected the captured Account'); } },
-            async authority => { await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], includeTurns: false }); });
+            async authority => { await readSessionSnapshotsForAuthority({ authority, sessionIds: [sessionId], includeTurns: false,
+                isHistoricalSessionDemandCurrent: () => false }); });
         expect(historyReads).toBe(0);
 
         expect(await readSessionLatestExternalShareableActivity({ scope, sessionId,

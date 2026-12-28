@@ -104,18 +104,20 @@ describe('natively confirmed Team mutation results', () => {
         homes.answer(serverId, path, { body: membership });
         await homes.requireUiApproval(serverId, 'teams.members.add');
         snapshots.applyTeamProjection({ scope, address, team: teamSummaryFixture(), observedAt: 1 });
-        const revalidation = createDeferred<void>();
-        homes.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture(), respondAfter: revalidation.promise });
+        const teamPath = '/v1/teams/get';
+        homes.answer(serverId, teamPath, { body: teamSummaryFixture() });
         const pending = await pendingConfirmation(() => addTeamMember({ scope, address, accountId: 'account-grace', role: 'member',
             historyAccess: 'all_existing' }));
         expect(homes.requestsFor(path)).toHaveLength(0);
         expect(snapshots.getTeamSnapshot(scope, address)?.stale).toBe(false);
-        expect(homes.requestsFor('/v1/teams/get')).toHaveLength(0);
+        expect(homes.requestsFor(teamPath)).toHaveLength(1);
+        const revalidation = createDeferred<void>();
+        homes.answer(serverId, teamPath, { body: teamSummaryFixture(), respondAfter: revalidation.promise });
         try {
             pending.decision.resolve(true);
             await expect(pending.result).resolves.toEqual({ kind: 'succeeded', value: membership });
             expect(snapshots.getTeamSnapshot(scope, address)?.stale).toBe(true);
-            await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/teams/get')).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(homes.requestsFor(teamPath)).toHaveLength(2));
             expect(homes.requestsFor(path)).toHaveLength(1);
         } finally {
             revalidation.resolve();

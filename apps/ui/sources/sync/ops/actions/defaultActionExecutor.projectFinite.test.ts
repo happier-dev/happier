@@ -1534,8 +1534,14 @@ describe('Project finite delivery through the default UI Action host', () => {
                 }) })]);
                 const mutations = homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`);
                 expect(mutations).toEqual([expect.objectContaining({ serverUrl, token: requesterToken })]);
-                expect(homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/read`)).toEqual([expect.objectContaining({ serverUrl, token: requesterToken, input: { project } })]);
-                expect(homes.requests.indexOf(homes.requestsFor('/v1/actions/projects.prepare')[0]!)).toBeLessThan(homes.requests.indexOf(mutations[0]!));
+                const trustReads = homes.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/read`);
+                const expectedTrustRead = expect.objectContaining({ serverUrl, token: requesterToken, input: { project } });
+                expect(trustReads).toEqual([expectedTrustRead, expectedTrustRead]);
+                const admitted = homes.requests.indexOf(homes.requestsFor('/v1/actions/projects.prepare')[0]!);
+                // Offer saved consent at admission, then read the current row basis before updating it.
+                expect(homes.requests.indexOf(trustReads[0]!)).toBeLessThan(admitted);
+                expect(homes.requests.indexOf(trustReads[1]!)).toBeGreaterThan(admitted);
+                expect(homes.requests.indexOf(trustReads[1]!)).toBeLessThan(homes.requests.indexOf(mutations[0]!));
             }
         } finally {
             await controller.unmount();

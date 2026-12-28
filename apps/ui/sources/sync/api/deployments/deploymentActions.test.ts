@@ -1585,11 +1585,13 @@ it.each(['historical own UI', 'web terminal Session'] as const)('consumes one ap
     const caller = { kind: 'session' as const, sessionId: 'create-agent-session', starterDepth: 0, turnDepth: 0 };
     const target = { kind: 'machine' as const, machineId: input.controllerMachineId! };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'agent-create-proposal', target, input });
+    const { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'create-agent-source', binding: {
         accountId: writer.accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, accountEncryptionMode: encryption ? 'e2ee' : 'plain',
         serverIdentityId: writer.serverIdentityId, machineId: target.machineId, custodianAccountId: writer.accountId,
         installationId: boundary.machine.installationId ?? undefined, actionId, requestId: envelope.requestId, target,
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope }),
         sessionActionOrigin: { v: 1, caller, sourceTurnId: 'create-agent-turn', callerPermissionMode: 'default', requestId: envelope.requestId },
         sessionActionSource: { machineId: target.machineId, installationId: boundary.machine.installationId },
     } });

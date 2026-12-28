@@ -345,7 +345,8 @@ describe('builtin push configuration Action authority', () => {
       const raw = fixture.readRaw();
       const policy = accountSettingsParse(raw).attentionDeliveryPolicyV1;
       expect(policy.channels.expo_push.enabled).toBe(true);
-      expect(policy.channels.expo_push.previewBehavior).toBe('include_preview');
+      expect(policy.channels.expo_push.events.ready.previewBehavior).toBe('include_preview');
+      expect(policy.channels.expo_push.previewBehavior).toBe(originalPolicy.channels.expo_push.previewBehavior);
       expect(policy.channels.expo_push.events.connected_service_quota_blocked.enabled).toBe(true);
       expect(policy.events.connected_service_quota_blocked.enabled).toBe(true);
       expect(policy.channels.expo_push.events.connected_service_quota_recovered).toEqual(originalPolicy.channels.expo_push.events.connected_service_quota_recovered);

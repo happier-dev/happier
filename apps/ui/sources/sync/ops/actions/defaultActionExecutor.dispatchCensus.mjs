@@ -297,6 +297,8 @@ for (const file of [protocol + '/actionExecutor.ts', ...readDispatchers(protocol
                 const name = expression.text;
                 if (name === 'actionId') return id;
                 if (name === 'ctx') return { surface: 'ui', actionCaller: { kind: 'host' } };
+                // The census starts at a fresh invocation, before a reviewed continuation is retained.
+                if (name === 'existingAdmission' && file === protocol + '/actionExecutor.ts') return undefined;
                 if (name === 'undefined') return undefined;
                 if (Object.hasOwn(local, name)) return local[name];
                 if (imported[name] !== undefined) return imported[name];

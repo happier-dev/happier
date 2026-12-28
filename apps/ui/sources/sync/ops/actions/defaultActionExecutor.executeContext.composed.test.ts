@@ -362,7 +362,7 @@ describe('withDefaultActionExecuteContext', () => {
             expect({
                 active: getSessionComposerDraftSnapshot(activeScope, address)?.composer.text.value,
                 target: getSessionComposerDraftSnapshot(targetScope, address)?.composer.text.value,
-            }).toEqual({ active: 'Draft on A', target: 'Recovered prompt from Home B' });
+            }).toEqual({ active: 'Draft on A', target: 'Recovered prompt from Home B\n\nDraft on B' });
         }
         expect(rewinds).toBe(1);
     }, 120_000);

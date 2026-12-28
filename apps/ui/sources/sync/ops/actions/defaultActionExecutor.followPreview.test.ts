@@ -29,6 +29,7 @@ installDisconnectedServerSocketBoundary();
 const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const { executeSessionFollowAction } = await import('@/sync/api/session/sessionFollowApi');
 const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { useFollowRuleMatchCounts } = await import('@/components/sessions/follow/followRuleMatchCounts');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -357,7 +358,7 @@ it('reports unreadable Project candidates as unavailable and withholds stale Acc
     expect(stale).not.toHaveProperty('result');
 });
 
-it('offers overlaps only with other Session receivers, not personal rules or the current receiver', async () => {
+it('shows Matching independently of saved rules and compares other Session receivers when reviewing a rule', async () => {
     const serverId = await addAppliedHome('Overlaps', 'https://overlaps-preview.test');
     const session = createSessionFixture({ id: 'payments', serverId, projectKey: 'payments', metadata: { path: '/repo', host: 'test', projectId: 'payments' } });
     getStorage().setState({ isDataReady: true, sessions: { [session.id]: session },
@@ -377,7 +378,9 @@ it('offers overlaps only with other Session receivers, not personal rules or the
         attentionHasNext: false, attentionNextCursor: null,
     }) });
     expect(await createDefaultActionExecutor().execute('follow.preview', { receiver, filter }, { surface: 'ui', serverId }))
-        .toMatchObject({ ok: true, result: { coverage: 'complete', matchCount: 1,
+        .toMatchObject({ ok: true, result: { coverage: 'complete', matchCount: 1, overlaps: [] } });
+    expect(await executeSessionFollowAction({ actionId: 'follow.preview', input: { receiver, filter }, serverId }))
+        .toMatchObject({ kind: 'ok', value: { coverage: 'complete', matchCount: 1,
             overlaps: [{ ruleId: 'other', matches: [{ serverId, source: { kind: 'session', sessionId: session.id } }] }] } });
 });
 

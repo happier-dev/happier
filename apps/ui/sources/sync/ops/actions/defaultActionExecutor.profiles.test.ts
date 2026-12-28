@@ -20,6 +20,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage, useCurrentSecretBindingsByProfileIdMutable } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { refreshProfileCatalog, resetProfileCatalogEngineForTests } from '@/sync/engine/settings/profileCatalogEngine';
 import { beginProfileCatalogLoad, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadRequestV1Schema,
@@ -86,6 +87,7 @@ afterEach(async () => {
     standardCleanup();
     await disposeConnection?.();
     disposeConnection = undefined;
+    resetAccountSettingsRawSnapshotsForTests();
     resetProfileCatalogEngineForTests();
     resetProfileCatalogSnapshotsForTests();
     retireActiveServerAccountScopeLifetime();

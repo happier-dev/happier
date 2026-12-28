@@ -82,7 +82,8 @@ describe('registered UI Pending recovery Action delivery', () => {
         { workflowsEnabled: false, indexReply: 'missing', reads: [0, 0, 0] },
         { workflowsEnabled: true, indexReply: 'missing', reads: [1, 0, 0] },
         { workflowsEnabled: true, indexReply: 'empty', reads: [1, 0, 0] },
-        { workflowsEnabled: true, indexReply: 'unreachable', reads: [1, 1, 1] },
+        // A dropped idempotent Home request gets one transport retry per demanded read.
+        { workflowsEnabled: true, indexReply: 'unreachable', reads: [2, 2, 2] },
         { workflowsEnabled: true, indexReply: 'refused', reads: [1, 1, 1] },
     ] as const)('uses index demand for Workflows enabled=$workflowsEnabled and a $indexReply index', async ({ workflowsEnabled, indexReply, reads }) => {
         const { path, serverId, input, context } = await targetFixture('session.pending.action.set', false, { workflowsEnabled, indexReply });

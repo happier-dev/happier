@@ -199,7 +199,7 @@ describe('Account certificate step-up carrier', () => {
         expectGatewayEvidence(context, 'account_encryption_first_key', requestDigest);
         expect(await context.pending()).toMatchObject({
             provider: 'mtls', proof: result.externalAuthProof.proof, secret: fixture.proposedCredentials.secret,
-            serverId: target.serverId, serverUrl: 'http://localhost:39112',
+            serverId: target.serverId, serverUrl: target.serverUrl,
             accountEncryptionFirstKey: { requestDigest, pending: 'gateway-proof' },
         });
         context.setGatewayUnavailable();

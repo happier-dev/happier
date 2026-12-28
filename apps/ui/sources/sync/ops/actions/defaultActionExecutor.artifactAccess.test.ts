@@ -682,8 +682,18 @@ describe('UI Artifact sharing Action front door', () => {
                 .toEqual({ headerIds: [definition.id], bodyReads: [] });
             expect(requests).not.toContain('/v1/artifacts');
             mixedInstalledPlacement = true;
-            expect(await f.executor.execute('home.hub.layout.get', {}, f.context))
-                .toEqual({ ok: false, errorCode: 'widget_catalog_unavailable', error: 'widget_catalog_unavailable', requestId: expect.any(String) });
+            const installed = { v: 1, id: 'installed-copy',
+                definition: { kind: 'installed', surface: { pluginId: 'acme.tools', localId: 'glance' } }, bindings: {} };
+            const mixed = await f.executor.execute('home.hub.layout.get', {}, f.context);
+            expect(mixed).toMatchObject({ ok: true, result: {
+                layout: { ...layout, items: [...layout.items, { kind: 'widget', instance: installed }] },
+                sections: expect.arrayContaining([
+                    ...[instance, duplicate].map(copy => expect.objectContaining({ id: copy.id, size: 'wide', frameStyle: 'plain' })),
+                    expect.objectContaining({ id: installed.id, instance: installed, size: 'medium' }),
+                ]),
+            } });
+            expect({ headerIds, bodyReads: requests.filter(path => path === '/v1/artifacts/authored') })
+                .toEqual({ headerIds: [definition.id, definition.id], bodyReads: [] });
         } finally { f.account.dispose(); }
     });
     it.each(['widget-area-layout.v1', 'home-hub-layout.v1'])('refuses public publication of %s before transport', async kind => {
