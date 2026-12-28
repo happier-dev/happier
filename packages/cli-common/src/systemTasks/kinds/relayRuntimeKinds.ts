@@ -92,7 +92,7 @@ type RelayRuntimeStatusResult = Readonly<{
   installed: boolean;
   version: string | null;
   relayUrl: string;
-  healthy: boolean;
+  healthy: boolean | null;
   service: RelayRuntimeStatusSnapshot['service'];
   warnings?: readonly string[];
   purpose?: ManagedRelayPurpose;
@@ -822,11 +822,11 @@ export function createRelayRuntimeUninstallTaskKind(deps: Pick<RelayRuntimeKindD
 async function buildRelayRuntimeStatusResult(
   snapshot: RelayRuntimeStatusSnapshot,
   checkHealth: (params: Readonly<{ baseUrl: string }>) => Promise<boolean>,
-  runtimeTarget: Pick<RelayRuntimeTaskParams, 'channel' | 'mode'>,
+  runtimeTarget: Pick<RelayRuntimeTaskParams, 'channel' | 'mode' | 'target'>,
 ): Promise<RelayRuntimeStatusResult> {
-  const healthy = typeof snapshot.healthy === 'boolean'
-    ? snapshot.healthy
-    : await checkHealth({ baseUrl: snapshot.baseUrl });
+  const healthy = snapshot.healthy ?? (runtimeTarget.target.kind === 'local'
+    ? await checkHealth({ baseUrl: snapshot.baseUrl })
+    : null);
 
   return {
     channel: runtimeTarget.channel ?? 'stable',

@@ -1,4 +1,6 @@
-import { createRemoteSshManageHostTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { createRelayRuntimeRestartTaskKind, createRelayRuntimeStatusTaskKind, createRemoteSshManageHostTaskKind } from '@happier-dev/cli-common/systemTasks';
+import { EventEmitter } from 'node:events';
+
 import { describe, expect, it, vi } from 'vitest';
 
 function decodeBashSingleQuotedArgument(value: unknown): string {
@@ -31,7 +33,97 @@ import {
   createRemoteSshPersonalHomeRelocationDestinationDefault,
   runRemoteDaemonServiceCommandDefault,
   runRemotePersonalHomeCommandDefault,
+  runRemoteRelayRuntimeCommandDefault,
 } from './remoteSshManageHostTasks.js';
+
+import {
+  checkRelayRuntimeHealthDefault,
+  controlRelayRuntimeDefault,
+  readRelayRuntimeStatusDefault,
+} from './relayRuntimeTasks.js';
+
+const localConnect = vi.hoisted(() => vi.fn());
+
+vi.mock('node:net', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:net')>(),
+  createConnection: localConnect,
+}));
+
+const relaySsh = { target: 'dev@example.test', auth: 'agent' } as const;
+const relayTarget = { target: { kind: 'ssh', ssh: relaySsh }, channel: 'stable', mode: 'user' } as const;
+const relayStatus = createRelayRuntimeStatusTaskKind({
+  readStatus: readRelayRuntimeStatusDefault,
+  checkHealth: checkRelayRuntimeHealthDefault,
+});
+const relayRestart = createRelayRuntimeRestartTaskKind({
+  control: controlRelayRuntimeDefault,
+  readStatus: readRelayRuntimeStatusDefault,
+  checkHealth: checkRelayRuntimeHealthDefault,
+});
+const relayContext = {
+  params: relayTarget,
+  emit: () => undefined,
+  prompt: async () => { throw new Error('Unexpected prompt'); },
+};
+
+function replyToRelaySsh(remoteActive: boolean | null, failRestart = false) {
+  runRemoteTextSyncMock.mockReset();
+  runRemoteTextSyncMock.mockImplementation(({ remoteCommand }: { remoteCommand: string }) => {
+    const reply = (stdout = '', status = 0) => ({ status, stdout, stderr: status ? 'SSH command failed' : '' });
+    if (remoteCommand.includes('uname')) return reply(JSON.stringify({ platform: 'linux', arch: 'x86_64' }));
+    if (remoteCommand.includes('"$HOME"')) return reply('/home/fixture');
+    if (remoteCommand.includes('systemctl --user show')) {
+      if (remoteActive === null) return reply('', 1);
+      return reply(`ActiveState=${remoteActive ? 'active' : 'inactive'}\nUnitFileState=enabled`);
+    }
+    if (remoteCommand.includes('systemctl --user restart')) return reply('', failRestart ? 1 : 0);
+    if (remoteCommand.includes('self-host-state.json')) return reply('{"version":"1.2.3"}');
+    if (remoteCommand.includes('server.env')) return reply('HOST=127.0.0.1\nPORT=43123');
+    if (remoteCommand.includes('happier-server')) return reply('yes');
+    if (remoteCommand.includes('curl')) return reply();
+    throw new Error(`Unexpected SSH command: ${remoteCommand}`);
+  });
+}
+
+describe('remote Home health', () => {
+  it.each([
+    { localHealthy: true, remoteHealthy: null },
+    { localHealthy: false, remoteHealthy: null },
+    { localHealthy: false, remoteHealthy: true },
+    { localHealthy: true, remoteHealthy: false },
+  ])('reports $remoteHealthy over SSH when local health is $localHealthy', async ({ localHealthy, remoteHealthy }) => {
+    replyToRelaySsh(remoteHealthy);
+    localConnect.mockReset();
+    localConnect.mockImplementation(() => {
+      const socket = Object.assign(new EventEmitter(), { setTimeout: () => undefined, destroy: () => undefined });
+      queueMicrotask(() => socket.emit('connect'));
+      return socket;
+    });
+    const localFetch = vi.fn(async () => new Response('{}', { status: localHealthy ? 200 : 503 }));
+    vi.stubGlobal('fetch', localFetch);
+    try {
+      const expected = { healthy: remoteHealthy, service: { active: remoteHealthy }, installed: true, version: '1.2.3' };
+      const [desktop, runtime, restarted] = await Promise.all([
+        runRemoteRelayRuntimeCommandDefault({
+          ssh: relaySsh, auth: { mode: 'agent' }, knownHostsMode: 'system', action: 'status', channel: 'stable', mode: 'user',
+        }),
+        relayStatus.run(relayContext),
+        relayRestart.run(relayContext),
+      ]);
+      expect({ desktop, runtime, restarted }).toMatchObject({ desktop: expected, runtime: expected, restarted: expected });
+      expect(localConnect).not.toHaveBeenCalled();
+      expect(localFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
+  it('surfaces a failed remote restart before checking health', async () => {
+    replyToRelaySsh(null, true);
+    await expect(relayRestart.run(relayContext)).rejects.toThrow('SSH command failed');
+    expect(runRemoteTextSyncMock.mock.calls.some(([request]) => request.remoteCommand.includes('systemctl --user show'))).toBe(false);
+  });
+});
 
 function successfulHomeTask(data: Record<string, unknown>): string {
   return JSON.stringify({

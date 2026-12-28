@@ -23,7 +23,7 @@ import {
 } from '@happier-dev/cli-common/ssh';
 
 import { redactSshText } from '../ssh/index.js';
-import { checkRelayRuntimeHealthDefault, controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
+import { controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
 import { normalizeBootstrapChannel, resolveBootstrapSshKnownHosts } from './taskRuntime.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyPayloadInstaller.js';
 
@@ -191,14 +191,11 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
 
   if (params.action === 'status') {
     const snapshot = await readRelayRuntimeStatusDefault(taskParams);
-    const healthy = typeof snapshot.healthy === 'boolean'
-      ? snapshot.healthy
-      : await checkRelayRuntimeHealthDefault({ baseUrl: snapshot.baseUrl });
     return {
       installed: snapshot.installed,
       version: snapshot.version,
       relayUrl: snapshot.baseUrl,
-      healthy,
+      healthy: snapshot.healthy ?? null,
       service: {
         active: snapshot.service.active,
         enabled: snapshot.service.enabled,
