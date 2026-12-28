@@ -253,7 +253,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     preparation.current = controller;
     setReplanning(true);
     setError(null);
-    const retry = row ? () => { void reviewSelection(machineId, removeItemKeys); } : undefined;
+    const retry = row || effectivePreset ? () => { void reviewSelection(machineId, removeItemKeys, selectedHost); } : undefined;
     try {
       const request = { executeAction: execute,
         context: { surface: 'ui' as const, serverId: props.scope.serverId, expectedAccountId: props.scope.accountId, signal: controller.signal },
@@ -292,12 +292,12 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       if (next.ok) setPrepared(next);
       else {
         // The plan on screen no longer matches the choice, so it can't be carried out.
-        if (row) setPrepared(null);
+        if (retry) setPrepared(null);
         setError({ plan: next, retry });
       }
     } catch {
       if (!controller.signal.aborted && binding.isCurrent()) {
-        if (row) setPrepared(null);
+        if (retry) setPrepared(null);
         setError(retry ? {
           plan: { ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' },
           retry,
@@ -321,6 +321,8 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
       : t('capabilities.store.softwarePage.installOnMany', {
           count: targets.length,
         });
+  const typedFailure = typeof error === 'string' ? null : error;
+  const planFailure = typedFailure && 'plan' in typedFailure ? typedFailure : null;
   const footer = React.useMemo(
     () => (
       <MachineSetupReviewFooter
@@ -332,13 +334,13 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           label, testID: props.intent === 'remove' ? 'store.software.review.remove' : 'store.software.review.install', loading: pending,
           disabled: pending || replanning || Boolean(setupUnavailableReason), disabledReason: setupUnavailableReason,
           onPress: () => { void install(); },
-        } : effectivePreset && selectedId ? {
+        } : effectivePreset && selectedId && !planFailure?.retry ? {
           label: t('capabilities.store.appPage.review'), testID: 'store.software.review.prepare', loading: replanning, disabled: replanning,
           onPress: () => { void reviewSelection(selectedId); },
         } : undefined}
       />
     ),
-    [effectivePreset, install, label, nameOf, onClose, pending, prepared, props.intent, replanning, reviewSelection, selectedId, setupUnavailableReason, waiting],
+    [effectivePreset, install, label, nameOf, onClose, pending, planFailure?.retry, prepared, props.intent, replanning, reviewSelection, selectedId, setupUnavailableReason, waiting],
   );
   const chrome = React.useMemo(
     () => ({
@@ -354,8 +356,6 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [footer, pickingSetupMachine, props.name, props.intent],
   );
   useModalCardChrome(props.setChrome, chrome);
-  const typedFailure = typeof error === 'string' ? null : error;
-  const planFailure = typedFailure && 'plan' in typedFailure ? typedFailure : null;
   const actionFailure = typedFailure && ('plan' in typedFailure ? typedFailure.plan : typedFailure);
   const failurePresentation = actionFailure ? presentActionExecutionFailure(actionFailure, '') : null;
   return (

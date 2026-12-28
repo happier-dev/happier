@@ -1315,7 +1315,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.apply')).toBe(false);
     expect(hook.getCurrent().approvalId).toBeNull();
   });
-  it('uses a bundled Store preset through the existing enrolled-machine picker and review without applying during selection', async () => {
+  it('uses a bundled Store preset through the existing enrolled-machine picker and review and drops a stale removal when replanning fails', async () => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
@@ -1323,9 +1323,31 @@ describe('Machine → Setup tab (P-M1)', () => {
     harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
     harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
     const setup = { scripts: [{ body: 'echo bundled' }] };
-    const plans: unknown[] = [];
+    const plans: MachineSetupPlanInputV1[] = [];
+    const presetRef = { pluginId: 'example.setup', localId: 'secure', revision: '2' };
+    const item = { kind: 'softwareRecipe' as const, selection: {
+      ref: { pluginId: 'example.setup', recipeId: 'owned', revision: '1' }, inputs: {},
+    } };
+    const { machineSetupItemKeyV1, machineSetupSourceOriginKeyV1 } = await import('@happier-dev/protocol/machines/setup/machineSetupSourcesV1');
+    const { PluginProjectedMachineRecipeEntryV1Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const itemKey = machineSetupItemKeyV1(item);
+    const previous = { kind: 'bundledPreset' as const, ref: { ...presetRef, revision: '1' }, setup: { items: [item] } };
+    const recipe = PluginProjectedMachineRecipeEntryV1Schema.parse({
+      id: 'example.setup/owned', pluginId: 'example.setup', pluginVersion: '1',
+      definition: { id: 'owned', revision: '1', title: 'Owned package', software: true,
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        steps: [{ id: 'install', kind: 'command', executable: 'install-owned', args: [],
+          check: { executable: 'test', args: ['-e', 'owned'], unsatisfiedExitCodes: [1] } }],
+        removeSteps: [{ id: 'remove', kind: 'command', executable: 'remove-owned', args: [],
+          check: { executable: 'test', args: ['!', '-e', 'owned'], unsatisfiedExitCodes: [1] } }],
+      },
+    });
+    let refuseReplan = false;
     const current = await getMachineSetupDesiredV1({
-      read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
+      read: async () => ({ status: 'ready', metadataVersion: 1, metadata: { setup: {
+        version: 1, revision: 1, sources: [previous, { kind: 'direct', setup: {} }], exclusions: [],
+        sourceFacts: { [machineSetupSourceOriginKeyV1(previous)]: { firstPresence: { [itemKey]: 'absent' } } },
+      } } }),
       compareAndSwap: async () => { throw new Error('Planning cannot publish setup'); },
     });
     // The HTTP response comes from the receiving planner, including exact removal-review operands.
@@ -1333,8 +1355,14 @@ describe('Machine → Setup tab (P-M1)', () => {
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
       const request = MachineSetupPlanInputV1Schema.parse(envelope.input);
       plans.push(request);
-      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
-        result: await prepareMachineSetupPlanV1({ input: request, current }) } } };
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: refuseReplan
+        ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+        : { ok: true, result: await prepareMachineSetupPlanV1({ input: request, current,
+          readRecipes: async () => [recipe], runNative: async command => {
+            if (command.executable !== 'test') throw new Error('Review must not run a native effect');
+            return { code: command.args.includes('!') ? 1 : 0, stdout: '', stderr: '' };
+          },
+        }) } } };
     } });
     const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
     const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
@@ -1369,8 +1397,24 @@ describe('Machine → Setup tab (P-M1)', () => {
       reviewFound: screen.findByTestId('store.software.review.target.devbox') !== null,
     }).toMatchObject({ error: null, plans: expect.arrayContaining([expect.objectContaining({ mode: 'effects' })]), reviewFound: true }));
     expect(plans.at(-1)).toMatchObject({ machineId: 'devbox', mode: 'effects', sources: [
-      { kind: 'bundledPreset', ref: { pluginId: 'example.setup', localId: 'secure', revision: '2' }, setup }, { kind: 'direct' },
+      { kind: 'bundledPreset', ref: presetRef, setup }, { kind: 'direct' },
     ] });
+    const removalSwitch = () => screen.findByTestId(`store.software.review.remove.devbox.${itemKey}.switch`);
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(false));
+    await act(async () => { removalSwitch()!.props.onValueChange(true); });
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(true));
+    expect(screen.findByTestId('store.software.review.install')).not.toBeNull();
+
+    refuseReplan = true;
+    await act(async () => { removalSwitch()!.props.onValueChange(false); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review.error')).not.toBeNull());
+    expect(screen.findByTestId('store.software.review.install')).toBeNull();
+
+    refuseReplan = false;
+    await screen.pressByTestIdAsync('store.software.review.retry');
+    await waitForHomeGovernance(() => expect(removalSwitch()?.props.value).toBe(false));
+    expect(plans.at(-1)).toMatchObject({ mode: 'effects', removeItemKeys: [] });
+    expect(screen.findByTestId('store.software.review.install')).not.toBeNull();
     expect(harness.requests.some(request => request.path === '/v1/actions/machines.setup.apply')).toBe(false);
     await screen.pressByTestIdAsync('store.software.review.cancel');
     await screen.unmount();
