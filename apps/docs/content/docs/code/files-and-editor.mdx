@@ -506,9 +506,11 @@ revert that no longer matches rather than guessing where it belongs.
 </Callout>
 
 The File page Changes model uses **This turn**, **This session** and
-**Uncommitted** scopes. A file opened from a Session defaults to that Session;
-a turn-card link keeps its turn, and a Project file defaults to Uncommitted.
-Switching scope changes the comparison you read, not repository state.
+**Uncommitted** scopes. A file opened without a scope from a Session starts in
+**This session**. If the Session comparison omits the file and the checkout has
+an uncommitted change to it, Changes shows **Uncommitted**. A tab or link with a
+chosen scope uses that scope. A Project file defaults to **Uncommitted**.
+Switching scope changes which comparison you read.
 
 **Keep** records that you reviewed a change. It does not stage or rewrite a
 file, and an offline Machine does not block it. Marks follow unchanged content

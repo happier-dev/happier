@@ -18,6 +18,8 @@ export function useFilePageShareContext(input: Readonly<{
     sessionId?: string | null;
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
+    changesScope?: WorkspaceFileOpenInput['changesScope'];
+    view?: WorkspaceFileOpenInput['view'];
 }>) {
     const refs = useWorkspaceRefs();
     const resolution = input.workspaceRefId
@@ -35,6 +37,8 @@ export function useFilePageShareContext(input: Readonly<{
     const linkInput: WorkspaceFileOpenInput | undefined = target ? {
         target,
         path: input.filePath,
+        ...(input.changesScope ? { changesScope: input.changesScope } : {}),
+        ...(input.view ? { view: input.view } : {}),
         ...(target.kind === 'session' && input.fileRootPath ? { rootPath: input.fileRootPath } : {}),
     } : undefined;
     const linkTarget = sessionSource || (input.targetKind === 'project' && input.workspaceRefId) ? target : undefined;

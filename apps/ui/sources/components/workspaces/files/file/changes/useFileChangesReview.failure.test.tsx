@@ -33,6 +33,83 @@ function fileAtPath(path: string) {
     })) };
 }
 
+describe('Implicit File changes scope', () => {
+    const liveDiff = '@@ -1 +1 @@\n-old\n+uncommitted\n';
+    const liveEntry = { path: 'a.ts', kind: 'modified', hasIncludedDelta: false } as const;
+
+    it('opens the checkout diff when the session missed this file and stays there when it is committed', async () => {
+        const pending = createDeferred<void>();
+        const missing = ScmComparisonSchema.parse({ ...comparison, inventory: { ...comparison.inventory, files: [] } });
+        let reads = 0;
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: async request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            reads += 1;
+            await pending.promise;
+            return { success: true, comparison: missing, metadata: { sourceKey: missing.id, source: missing.source },
+                page: { totalFiles: 0, nextCursor: null } };
+        } });
+        const currentFixture = fixture;
+        const onChangesScopeChange = vi.fn();
+        let review!: FileChangesReview;
+        let commit!: () => void;
+        function Probe() {
+            const [changed, setChanged] = React.useState(true);
+            commit = () => setChanged(false);
+            review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                liveEntry: changed ? liveEntry : null, liveDiff: changed ? liveDiff : null, liveDiffLoading: false,
+                refreshLiveDiff: () => {}, onChangesScopeChange, active: true });
+            return <FileChangesBody review={review} keyboardActive={false}>{surface => <>{surface.unifiedDiff}</>}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        expect(review.scopeKind).toBe('session');
+        await act(async () => pending.resolve());
+        expect(review.scopeKind).toBe('workingTree');
+        expect(screen.getTextContent()).toContain('+uncommitted');
+        expect(review.menuChanges.discardAll).toBeTypeOf('function');
+
+        await act(async () => commit());
+        expect(review.scopeKind).toBe('workingTree');
+        expect(screen.findByTestId('file-changes-empty')).not.toBeNull();
+        expect(review.menuChanges.discardAll).toBeUndefined();
+        expect(onChangesScopeChange).not.toHaveBeenCalled();
+        expect(reads).toBe(1);
+    });
+
+    it.each(['session-file', 'other-file-diff', 'stored-session', 'linked-session', 'read-only', 'unavailable', 'failed'] as const)(
+        'keeps This session for %s despite a checkout change', async scenario => {
+            const reason = 'Session comparison unavailable';
+            const selected = ScmComparisonSchema.parse({ ...comparison, inventory: {
+                state: scenario === 'unavailable' ? 'unavailable' : 'complete',
+                reasons: scenario === 'unavailable' ? [reason] : [],
+                files: scenario === 'session-file' ? comparison.inventory.files : [],
+            } });
+            fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+                if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+                if (scenario === 'failed') throw new RpcError(reason, 'FORBIDDEN');
+                return { success: true, comparison: selected, metadata: { sourceKey: selected.id, source: selected.source } };
+            } });
+            const currentFixture = fixture;
+            let review!: FileChangesReview;
+            function Probe() {
+                review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                    ...(scenario === 'stored-session' ? { view: { changesScope: { kind: 'session' } } } : {}),
+                    ...(scenario === 'linked-session' ? { initialChanges: { kind: 'session' } } : {}),
+                    readOnly: scenario === 'read-only', liveEntry: scenario === 'other-file-diff' ? null : liveEntry, liveDiff,
+                    refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+                return <FileChangesBody review={review} keyboardActive={false}>{surface => <>{surface.unifiedDiff}</>}</FileChangesBody>;
+            }
+            const screen = await fixture.render(<Probe />);
+            const failed = scenario === 'unavailable' || scenario === 'failed';
+            await vi.waitFor(() => expect(review.status).toBe(failed ? 'error' : scenario === 'session-file' ? 'ready' : 'empty'));
+            expect(review.scopeKind).toBe('session');
+            expect(screen.getTextContent()).not.toContain('+uncommitted');
+            if (scenario === 'unavailable') expect(screen.getTextContent()).toContain(reason);
+            if (scenario === 'failed') expect(screen.findByTestId('file-changes-error-action')).not.toBeNull();
+            if (scenario === 'session-file') expect(screen.getTextContent()).toContain('+new');
+        },
+    );
+});
+
 describe('File changes dependency settlement', () => {
     it.each(['turn', 'session'] as const)('shows the non-Git unavailable reason in %s scope instead of claiming no changes', async kind => {
         const reason = 'Git comparison evidence is unavailable outside a Git repository';

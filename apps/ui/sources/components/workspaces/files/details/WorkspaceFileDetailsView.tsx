@@ -40,7 +40,6 @@ import { CheckoutUnreachableState, describeCheckoutUnreachable, useCheckoutReach
 import { FileContentPanel, resolveFileCodeGeometry } from '@/components/workspaces/files/file/FileContentPanel';
 import { FileChangesSection, type FileChangesDiffSurface } from '@/components/workspaces/files/file/changes/FileChangesRegions';
 import { useFileChangesReview } from '@/components/workspaces/files/file/changes/useFileChangesReview';
-import { useFileChangesRollback } from '@/components/workspaces/files/file/changes/useFileChangesActions';
 import { createSessionCommitDetailsTab, type SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { createProjectCommitDetailsTab } from '@/components/projects/detail/projectDetailsTabBuilders';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -1283,32 +1282,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const fileViewActionOwner = React.useRef<FileViewActionOwner | null>(null);
     const presentedDetailsFilePath = paneFacts?.presentedFilePath ?? null;
     const isDetailsFileSurface = props.openableContentViewer !== undefined || presentation === 'panel';
-    fileViewActionOwner.current = {
-        // A retained destination keeps its local File tab selected, but cannot own current-File commands.
-        // A Project can show a Code reader and a Details file together. The
-        // active Details file owns current-file commands, as it does in Sessions.
-        tabId: editorState.documentId, legacyTabId: tabKey, active: isActive && destinationFocused
-            && (presentedDetailsFilePath === null || (isDetailsFileSurface && presentedDetailsFilePath === filePath)), serverId: scope?.serverId ?? null,
-        accountId: editorAccountScope?.accountId ?? null,
-        mode: isEditorSelected ? 'edit' : headerModel.modes.find(option => option.displayMode === displayMode)?.id ?? 'view',
-        changesScope: fileView.changesScope, blame: fileView.blame ?? false,
-        availableModes: [...headerModel.modes.map(option => option.id), ...(headerModel.editUnavailableReason === null ? ['edit' as const] : [])],
-        blameAvailable: !evidenceOnly && scmSnapshot?.capabilities?.readBlame === true,
-        changesScopeAvailable: !evidenceOnly && scope !== null,
-        get search() { return codeIntelligence.search; },
-        set: async patch => {
-            if (evidenceOnly && ((patch.mode !== undefined && patch.mode !== 'changes') || patch.changesScope !== undefined || patch.blame === true)) return false;
-            if (patch.mode === 'edit') handleStartEditingFile();
-            else if (patch.mode) {
-                const option = headerModel.modes.find(option => option.id === patch.mode);
-                if (!option) return false;
-                if (!await applyDisplayMode(option.displayMode)) return false;
-            }
-            const { mode: _mode, ...viewPatch } = patch;
-            if (Object.keys(viewPatch).length > 0) patchFileView(viewPatch);
-            return true;
-        },
-    };
     // Main Code and Details can hold the same path independently; closing one
     // must leave the other surface's existing registration in place.
     const fileViewSurface = isDetailsFileSurface ? 'details' : 'screen';
@@ -1501,24 +1474,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             complete: !fileContent.isBinary && !fileContent.partial, encoding: fileContent.encoding });
         return bytes ? { bytes, fileName, mimeType: fileContent.binaryMime ?? fileViewer.mimeType ?? 'text/plain' } : null;
     }, [fileContent, fileName, fileViewer.mimeType]);
-    const share = useFilePageSharing({
-        scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
-        workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
-        machineReachable,
-        unavailableReason,
-        cachedContent,
-        sourceFacts: [filePathDir.split('/').filter(Boolean).join(' › '),
-            typeof fileContent?.binarySizeBytes === 'number' ? formatFilePageBytes(fileContent.binarySizeBytes) : null,
-            checkoutReachability.machineName ? t('files.pane.page.fromMachine', { machine: checkoutReachability.machineName }) : null,
-        ].filter(Boolean).join(' · '),
-    });
-    const openInDefaultApp = share.originalFile?.open ?? share.openInDefaultApp;
     const fileDetails = useFilePageDetailsActions({ path: filePath, kind: fileViewer.kind, kindLabel: t(fileViewer.labelKey as never) as string, language, content: fileContent });
     const effectiveWrapLines = fileView.wrap ?? wrapLinesInDiffs;
     const isBinaryContent = fileContent?.isBinary === true;
-    const offerWholeTurnRollback = useFileChangesRollback(isActive && !evidenceOnly
-        && (fileView.changesScope?.kind === 'turn' || (!fileView.changesScope && initialChanges?.kind === 'turnCheckpoint'))
-        ? sessionAddress : null, scope.rootPath);
     // P5's Changes owner, once per page: the Changes body draws it, and its comparison arm is the only
     // whole-file Discard / Restore (View, Changes and the deleted tab alike; no HEAD-arm fallback, RV-B M8).
     const changesReview = useFileChangesReview({
@@ -1534,11 +1492,25 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         agentName: editorAttribution.agentName,
         hasUnsavedEdits: () => editorDirty,
         onReplacedUnsavedEdits: cancelEditingFile,
-        offerWholeTurnRollback,
+        rollbackAddress: isActive ? sessionAddress : null,
+        accountId: editorAccountScope?.accountId,
         workspaceRefId: props.workspaceRefId,
         getAskTargetContext,
         changedPaths,
     });
+    const share = useFilePageSharing({
+        scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
+        workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
+        ...(displayMode === 'diff' ? { changesScope: changesReview.changesScope, view: 'changes' } : {}),
+        machineReachable,
+        unavailableReason,
+        cachedContent,
+        sourceFacts: [filePathDir.split('/').filter(Boolean).join(' › '),
+            typeof fileContent?.binarySizeBytes === 'number' ? formatFilePageBytes(fileContent.binarySizeBytes) : null,
+            checkoutReachability.machineName ? t('files.pane.page.fromMachine', { machine: checkoutReachability.machineName }) : null,
+        ].filter(Boolean).join(' · '),
+    });
+    const openInDefaultApp = share.originalFile?.open ?? share.openInDefaultApp;
     // The peek names who made the change: the agent, and its turn when the marks come from one turn (ED3 "Claude, turn 3").
     const peekTurnNumber = changesReview.scopeKind === 'turn' ? changesReview.turnNumber : null;
     const peekAttribution = editorAttribution.agentName
@@ -1569,6 +1541,32 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         },
     });
     bindCodeIntelligenceEditor.current = codeIntelligence.bindEditor;
+    fileViewActionOwner.current = {
+        // A retained destination keeps its local File tab selected, but cannot own current-File commands.
+        // A Project can show a Code reader and a Details file together. The
+        // active Details file owns current-file commands, as it does in Sessions.
+        tabId: editorState.documentId, legacyTabId: tabKey, active: isActive && destinationFocused
+            && (presentedDetailsFilePath === null || (isDetailsFileSurface && presentedDetailsFilePath === filePath)), serverId: scope?.serverId ?? null,
+        accountId: editorAccountScope?.accountId ?? null,
+        mode: isEditorSelected ? 'edit' : headerModel.modes.find(option => option.displayMode === displayMode)?.id ?? 'view',
+        changesScope: evidenceOnly ? undefined : changesReview.changesScope, blame: fileView.blame ?? false,
+        availableModes: [...headerModel.modes.map(option => option.id), ...(headerModel.editUnavailableReason === null ? ['edit' as const] : [])],
+        blameAvailable: !evidenceOnly && scmSnapshot?.capabilities?.readBlame === true,
+        changesScopeAvailable: !evidenceOnly && scope !== null,
+        get search() { return codeIntelligence.search; },
+        set: async patch => {
+            if (evidenceOnly && ((patch.mode !== undefined && patch.mode !== 'changes') || patch.changesScope !== undefined || patch.blame === true)) return false;
+            if (patch.mode === 'edit') handleStartEditingFile();
+            else if (patch.mode) {
+                const option = headerModel.modes.find(option => option.id === patch.mode);
+                if (!option) return false;
+                if (!await applyDisplayMode(option.displayMode)) return false;
+            }
+            const { mode: _mode, ...viewPatch } = patch;
+            if (Object.keys(viewPatch).length > 0) patchFileView(viewPatch);
+            return true;
+        },
+    };
     // The phone key row offers Suggest / Expand / Shrink once this page's controller reports the server can answer them.
     const editorAccessoryWithLanguage = React.useMemo(
         () => editorAccessory ? { ...editorAccessory, languageIntelligence: codeIntelligence.controller } : null,
@@ -1668,7 +1666,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         // Phones show the page in the bottom toolbar, so only one thing floats.
         showPagePill: !phonePage,
     }), [filePath, patchFileView, pdfPosition, pdfZoom, phonePage, reportFindOpen]);
-    const pageFindAvailable = (displayMode === 'diff' ? typeof diffContent === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
+    const pageFindAvailable = (displayMode === 'diff' ? typeof changesReview.unifiedDiff === 'string' : pdfBody || (typeof fileContent?.content === 'string' && !isBinaryContent))
         && headerModel.findAvailable !== false;
     const pageFind = React.useMemo(
         () => pageFindAvailable ? { onOpen: () => findRuntime.open(findSurfaceId) } : null,
