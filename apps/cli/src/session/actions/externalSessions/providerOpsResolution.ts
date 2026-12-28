@@ -241,6 +241,7 @@ export async function resolveExternalSessionSourceSurface(
 export async function resolveOccurrenceBoundExternalSessionFollowSurface(
     agentId: ExternalSessionsAgentId,
     linkGeneration: string,
+    recordedNativeSource?: true,
 ): Promise<Readonly<{
     providerOps: ExternalSessionExecutionSurface;
     resource: ExternalSessionFollowResource;
@@ -276,6 +277,8 @@ export async function resolveOccurrenceBoundExternalSessionFollowSurface(
         const providerOps = await resolveExternalSessionSurfaceOpsAfterDemand(
             agentId,
             runtimeRegistryLease.registry,
+            undefined,
+            recordedNativeSource,
         );
         if (!runtimeLease.isCurrent() || retirementSignal.aborted) {
             throw new ExternalSessionFollowFailureError(

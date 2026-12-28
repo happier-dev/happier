@@ -48,7 +48,7 @@ export type ExternalSessionObservationLinkInput = Readonly<{
 
 export type ExternalSessionObservationLinkedSession = Pick<
     LoadedLinkedExternalSession,
-    'agentId' | 'linkGeneration' | 'metadata' | 'remoteSessionId' | 'source'
+    'agentId' | 'linkGeneration' | 'metadata' | 'remoteSessionId' | 'source' | 'recordedNativeSource'
 >;
 
 type ResolveExternalSessionObservationLinkInputParams = Readonly<{
@@ -176,6 +176,7 @@ async function resolveObservationLinkInputWithSnapshot(params: Readonly<{
         if (!qualified.ok || !qualified.link.qualifiedIdentity) return null;
         const resolved = await runtimeSnapshot.externalSessions.resolveLinkedIdentity({
             source: qualified.link.source as AgentExternalSessionSource,
+            ...(params.linked.recordedNativeSource ? { recordedNativeSource: true as const } : {}),
             remoteSessionId: qualified.link.remoteSessionId,
             linkData: qualified.link.linkData ?? {},
             signal,

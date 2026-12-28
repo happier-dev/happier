@@ -173,6 +173,7 @@ describe('external-session follow lease actions', () => {
 
         expect(loadLinkedExternalSessionMock).toHaveBeenCalledWith({
             credentials: expect.any(Object),
+            follow: true,
             sessionId: 'session-1',
             machineId: 'machine-1',
             expectedIdentity: {
@@ -215,6 +216,7 @@ describe('external-session follow lease actions', () => {
 
         expect(loadPersistedLinkedExternalSessionMock).toHaveBeenCalledWith({
             credentials: expect.any(Object),
+            follow: true,
             sessionId: 'session-1',
             machineId: 'machine-1',
             expectedIdentity: {

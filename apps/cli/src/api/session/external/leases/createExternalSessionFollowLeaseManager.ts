@@ -1499,6 +1499,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
             expectedLinkGeneration?: string;
             resource?: ExternalSessionFollowResource;
             acquireFollowLease?: FollowLeaseAcquirer;
+            admitAcquisition?: true;
         }>) {
             return await runSessionExclusive(input.sessionId, async () => {
                 if (disposed) {
@@ -1530,6 +1531,7 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
                         ? 'viewer_attached'
                         : 'background_follow',
                     propagateAcquisitionError: input.enabled,
+                    ...(input.admitAcquisition ? { admittedAcquirer: input.acquireFollowLease } : {}),
                 });
                 return result.acquired && result.followLease
                     ? {

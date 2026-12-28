@@ -98,7 +98,7 @@ export function canAttemptCanonicalExternalSessionLiveFollow(params: Readonly<{
 }
 
 type CanonicalExternalSessionFollowLink = Pick<ExternalSessionFollowSource,
-    'agentId' | 'machineId' | 'remoteSessionId' | 'source' | 'linkGeneration' | 'rawSession'>;
+    'agentId' | 'machineId' | 'remoteSessionId' | 'source' | 'linkGeneration' | 'rawSession' | 'recordedNativeSource'>;
 
 export async function acquireCanonicalExternalSessionFollowLease(params: Readonly<{
     sessionId: string;
@@ -177,6 +177,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
             sessionId: params.sessionId,
             machineId: params.machineId,
             signal,
+            follow: params.linked.recordedNativeSource,
             expectedIdentity: {
                 agentId: params.linked.agentId,
                 machineId: params.linked.machineId,

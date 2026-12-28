@@ -72,29 +72,33 @@ export async function executeExternalSessionAttachAction(
             sessionId,
             machineId,
             expectedIdentity,
+            follow: true,
         });
         if (!loaded.ok) {
             return externalSessionsError(loaded.errorCode, loaded.error) satisfies ExternalSessionAttachResponse;
         }
-        let validatedSource: Awaited<ReturnType<typeof validateExternalMachineSource>>;
-        try {
-            validatedSource = await validateExternalMachineSource({
-                agentId: loaded.session.agentId,
-                source: loaded.session.source,
-                env: process.env,
-            });
-        } catch (error) {
-            const typedFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
-            if (typedFailure) return typedFailure satisfies ExternalSessionAttachResponse;
-            return internalErrorResponse('external_session_attach.validate_source', error, 'external_session_attach_failed') satisfies ExternalSessionAttachResponse;
-        }
-        if (!validatedSource.ok) {
-            return externalSessionsError(validatedSource.errorCode ?? 'invalid_request', validatedSource.error) satisfies ExternalSessionAttachResponse;
+        if (!loaded.session.recordedNativeSource) {
+            let validatedSource: Awaited<ReturnType<typeof validateExternalMachineSource>>;
+            try {
+                validatedSource = await validateExternalMachineSource({
+                    agentId: loaded.session.agentId,
+                    source: loaded.session.source,
+                    env: process.env,
+                });
+            } catch (error) {
+                const typedFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
+                if (typedFailure) return typedFailure satisfies ExternalSessionAttachResponse;
+                return internalErrorResponse('external_session_attach.validate_source', error, 'external_session_attach_failed') satisfies ExternalSessionAttachResponse;
+            }
+            if (!validatedSource.ok) {
+                return externalSessionsError(validatedSource.errorCode ?? 'invalid_request', validatedSource.error) satisfies ExternalSessionAttachResponse;
+            }
         }
         const { providerOps, resource } =
             await resolveOccurrenceBoundExternalSessionFollowSurface(
                 loaded.session.agentId,
                 loaded.session.linkGeneration,
+                loaded.session.recordedNativeSource,
             );
         const observation = await resolveExternalSessionObservationLinkInput({
             linked: loaded.session,

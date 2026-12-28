@@ -210,6 +210,7 @@ export async function executeExternalSessionTranscriptReadAfterAction(
             const resolvedSurface = await resolveOccurrenceBoundExternalSessionFollowSurface(
                 linked.agentId,
                 linked.linkGeneration,
+                linked.recordedNativeSource,
             );
             const providerOps = resolvedSurface.providerOps;
             if (

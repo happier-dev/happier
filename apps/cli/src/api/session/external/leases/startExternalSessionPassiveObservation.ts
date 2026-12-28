@@ -18,6 +18,7 @@ import {
     loadLinkedExternalSession,
     loadLinkedExternalSessionFromRaw,
     loadPersistedLinkedExternalSession,
+    readPersistedLinkedExternalSessionFromAdmission,
     type ExpectedCurrentExternalSessionLinkIdentity,
     type LoadedLinkedExternalSession,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
@@ -52,7 +53,8 @@ type FollowCandidates = ReturnType<ReturnType<typeof getExternalSessionFollowInv
 
 type PassiveFollowRestoreSource = Readonly<{
     credentials: Credentials;
-    linked: ExternalSessionObservationLinkedSession & ExpectedCurrentExternalSessionLinkIdentity;
+    linked: ExternalSessionObservationLinkedSession & ExpectedCurrentExternalSessionLinkIdentity
+        & Pick<LoadedLinkedExternalSession, 'rawSession'>;
 }>;
 
 type PassiveFollowRestoreAdmission = PassiveFollowRestoreSource & Readonly<{
@@ -70,6 +72,8 @@ type CurrentExternalSessionPassivePolicy =
     | Readonly<{
         state: 'active';
         observation: ExternalSessionObservationLinkInput;
+        linked: LoadedLinkedExternalSession;
+        credentials: Credentials;
     }>
     | Readonly<{
         state: 'archived';
@@ -150,17 +154,11 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
             return [];
         }
         if (typeof rawSession.archivedAt === 'number' && Number.isFinite(rawSession.archivedAt)) return [];
-        return [{
-            sessionId,
-            linked: {
-                agentId: persisted.agentId,
-                machineId: persisted.machineId,
-                linkGeneration: String(persisted.linkedAtMs),
-                metadata,
-                remoteSessionId: persisted.remoteSessionId,
-                source: persisted.source,
-            },
-        }];
+        const admitted = readPersistedLinkedExternalSessionFromAdmission({
+            rawSession, ownerMetadata: metadata, accountEncryptionMode: currentness.mode,
+            accountEncryptionCurrentness: currentness,
+        }, params.machineId, {});
+        return admitted.ok ? [{ sessionId, linked: admitted.session }] : [];
     });
     try {
         candidates.prune(discardedIds);
@@ -276,6 +274,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     sessionId: input.sessionId,
                     machineId: input.machineId,
                     signal: input.signal,
+                    follow: true,
                 });
             } catch {
                 return { state: 'unavailable' };
@@ -328,7 +327,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 if (!observation || input.signal.aborted) {
                     return { state: 'unavailable' };
                 }
-                return { state: 'active', observation };
+                return { state: 'active', observation, linked: loaded.session, credentials };
             } catch {
                 return { state: 'unavailable' };
             }
@@ -369,6 +368,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     sessionId,
                     machineId: params.machineId,
                     signal,
+                    follow: true,
                 });
                 if (
                     !loaded.ok
@@ -380,6 +380,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     admission?.surface ?? await resolveOccurrenceBoundExternalSessionFollowSurface(
                         loaded.session.agentId,
                         loaded.session.linkGeneration,
+                        loaded.session.recordedNativeSource,
                     );
                 const observation = admission ? admission.observation : await resolveExternalSessionObservationLinkInput({
                     linked: loaded.session,
@@ -399,11 +400,13 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     sessionId,
                     enabled: true,
                     resource,
-                    acquireFollowLease: async (reacquisitionCursor) =>
+                    admitAcquisition: loaded.session.recordedNativeSource,
+                    acquireFollowLease: async (reacquisitionCursor, admittedForAttach) =>
                         await acquireCanonicalExternalSessionFollowLease({
                             sessionId,
                             machineId: params.machineId,
                             linked: loaded.session,
+                            admittedForAttach,
                             resource,
                             observation,
                             providerOps,
@@ -1068,7 +1071,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
 
                 const followEstablished =
                     await restoreFollowPolicy?.(sessionId, controller.signal, observation.link.linkGeneration,
-                        admission?.state === 'active' ? admission : undefined);
+                        current);
                 if (controller.signal.aborted || isStale()) {
                     if (observeBeforeFollow) {
                         await releaseStaleProjection(
