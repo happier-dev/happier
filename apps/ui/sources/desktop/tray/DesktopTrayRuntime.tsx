@@ -143,7 +143,7 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
     // side replays them in menu-bar mode.
     const taskParams = React.useMemo(
         () => buildLocalDaemonServiceSystemTaskSpec('daemon.service.status.v1').params as Record<string, unknown>,
-        [activeServer.serverUrl],
+        [activeServer.serverId, activeServer.serverUrl],
     );
 
     const openDestinationRef = React.useRef(openDestination);

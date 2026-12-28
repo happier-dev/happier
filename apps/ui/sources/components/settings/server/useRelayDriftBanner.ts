@@ -1,8 +1,7 @@
 import * as React from 'react';
 
-import { getDefaultSystemTaskRunner, useSystemTaskSnapshot } from '@/components/systemTasks';
+import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { useCachedMachineDoctorSnapshot, type CachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
-import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
@@ -146,9 +145,7 @@ export function useRelayDriftBannerFromLocalControl(
     const executionTarget = resolveRelayExecutionTarget();
     const doctorServerId = executionTarget?.serverId;
     const doctorMachineId = executionTarget?.machine.id;
-    const [repairTaskId, setRepairTaskId] = React.useState<string | null>(null);
     const [isRepairStarting, setIsRepairStarting] = React.useState(false);
-    const repairTaskSnapshot = useSystemTaskSnapshot(runner, repairTaskId);
     const appAccount = useAppAccountIdentity();
     const localDaemonStatus = localDaemonControl.status;
     // The desktop's own read describes this computer and wins; the doctor cache answers only for an
@@ -207,69 +204,32 @@ export function useRelayDriftBannerFromLocalControl(
         localDaemonFacts,
     ]);
 
-    const repairBackgroundService = localDaemonControl.repairBackgroundService;
-    const canonicalRepairSnapshot = localDaemonControl.activeTaskSnapshot;
-    const visibleRepairTaskSnapshot = canonicalRepairSnapshot ?? repairTaskSnapshot;
+    const startRepair = connection?.status === 'daemon_not_running'
+        ? localDaemonControl.restartDaemonService
+        : localDaemonControl.repairBackgroundService;
+    const visibleRepairTaskSnapshot = localDaemonControl.activeTaskSnapshot
+        ?? (connection?.status === 'daemon_not_running' ? localDaemonControl.failedRestartSnapshot : null);
     const handleStartRepair = React.useCallback(async () => {
-        if (isRepairUnavailable || isRepairStarting || (visibleRepairTaskSnapshot != null && visibleRepairTaskSnapshot.result == null)) {
-            return;
-        }
+        if (isRepairUnavailable || isRepairStarting || localDaemonControl.isBusy) return;
         if (!localDaemonFacts) {
             const currentTarget = resolveRelayExecutionTarget();
-            if (
-                !currentTarget
-                || localDaemonControl.status?.machineId !== currentTarget.machine.id
-            ) return;
+            if (!currentTarget || localDaemonControl.status?.machineId !== currentTarget.machine.id) return;
         }
         setIsRepairStarting(true);
         try {
-            await repairBackgroundService();
+            await startRepair();
         } finally {
             setIsRepairStarting(false);
         }
     }, [
         isRepairUnavailable,
         isRepairStarting,
-        localDaemonFacts,
-        visibleRepairTaskSnapshot,
-        resolveRelayExecutionTarget,
-        repairBackgroundService,
+        localDaemonControl.isBusy,
         localDaemonControl.status?.machineId,
+        localDaemonFacts,
+        resolveRelayExecutionTarget,
+        startRepair,
     ]);
-
-    const startLocalBackgroundServiceTask = React.useCallback(async (
-        kind: 'daemon.service.start.v1' | 'daemon.service.restart.v1',
-    ) => {
-        if (isRepairUnavailable || isRepairStarting || (repairTaskSnapshot != null && repairTaskSnapshot.result == null)) {
-            return;
-        }
-        if (!localDaemonFacts) {
-            const currentTarget = resolveRelayExecutionTarget();
-            if (
-                !currentTarget
-                || localDaemonControl.status?.machineId !== currentTarget.machine.id
-            ) return;
-        }
-
-        setIsRepairStarting(true);
-        try {
-            const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec(kind));
-            setRepairTaskId(taskId);
-        } finally {
-            setIsRepairStarting(false);
-        }
-    }, [isRepairStarting, isRepairUnavailable, localDaemonControl.status?.machineId, localDaemonFacts, repairTaskSnapshot, resolveRelayExecutionTarget, runner]);
-
-    const cancelLocalRepair = localDaemonControl.cancel;
-    const handleCancelRepair = React.useCallback(() => {
-        if (canonicalRepairSnapshot && canonicalRepairSnapshot.result == null) {
-            cancelLocalRepair();
-            return;
-        }
-        if (repairTaskId && repairTaskSnapshot && repairTaskSnapshot.result == null) {
-            void runner.cancel(repairTaskId);
-        }
-    }, [cancelLocalRepair, canonicalRepairSnapshot, repairTaskId, repairTaskSnapshot, runner]);
 
     return React.useMemo(() => {
         if (!connection) return null;
@@ -289,23 +249,18 @@ export function useRelayDriftBannerFromLocalControl(
                 : localDaemonControl.lastErrorMessage && !isRepairStarting && !visibleRepairTaskSnapshot
                     ? { actionHint: localDaemonControl.lastErrorMessage }
                 : {}),
-            onPress: connection.status === 'daemon_not_running'
-                ? async () => {
-                    await startLocalBackgroundServiceTask('daemon.service.restart.v1');
-                }
-                : handleStartRepair,
-            isRepairStarting,
+            onPress: handleStartRepair,
+            isRepairStarting: isRepairStarting && !visibleRepairTaskSnapshot,
             repairTaskSnapshot: visibleRepairTaskSnapshot,
-            onCancelRepair: handleCancelRepair,
+            onCancelRepair: localDaemonControl.cancel,
         } satisfies RelayDriftBanner;
     }, [
         connection,
-        handleCancelRepair,
+        localDaemonControl.cancel,
         handleStartRepair,
         isRepairUnavailable,
         isRepairStarting,
         localDaemonControl.lastErrorMessage,
         visibleRepairTaskSnapshot,
-        startLocalBackgroundServiceTask,
     ]);
 }

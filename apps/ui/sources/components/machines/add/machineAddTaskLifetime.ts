@@ -3,6 +3,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { createAwaitedMachineArrivalBaseline } from '@/components/onboarding/detection/useAwaitedMachineArrival';
+import { readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import type { MachineAddPathId } from './machineAddPaths';
 import { readMachineAddFlowDraft, updateMachineAddFlowDraft, type MachineAddTaskHandle } from './machineAddFlowStore';
@@ -55,7 +56,10 @@ export function startMachineAddTask(kind: 'thisComputer' | 'ssh', runner: System
     }).catch((error: unknown) => {
         const handle = readMachineAddFlowDraft()[key];
         if (handle?.startPromise === promise) updateMachineAddFlowDraft((draft) => ({ ...draft, [key]: {
-            ...handle, starting: false, startPromise: undefined, startError: error instanceof Error ? error.message : t('settings.systemTaskStartFailed'),
+            ...handle, starting: false, startPromise: undefined,
+            startError: (kind === 'thisComputer'
+                ? readSystemTaskStartErrorMessage(error)
+                : (error instanceof Error ? error.message : null)) ?? t('settings.systemTaskStartFailed'),
         } }));
         return null;
     });

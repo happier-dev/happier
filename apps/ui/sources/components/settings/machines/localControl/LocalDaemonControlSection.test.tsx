@@ -244,6 +244,46 @@ describe('LocalDaemonControlSection', () => {
 
     // R17: Settings › This computer names the CLI version and offers exactly one Update when the
     // CLI's own check reports a newer managed build; a CLI the app did not install shows its origin.
+    it('shows and cancels Start and CLI Update after a completed Repair', async () => {
+        const { SystemTaskProgressCard } = await import('@/components/systemTasks');
+        const { LocalDaemonControlSection } = await import('./LocalDaemonControlSection');
+        const manual = createManualSystemTaskRunner();
+        const screen = await renderScreen(<LocalDaemonControlSection runner={manual.runner} />);
+        const stopped = {
+            serviceInstalled: true, daemonRunning: false, needsAuth: false, machineId: 'machine-local',
+            daemonServerUrl: 'https://relay.example.test', daemonAccountId: 'acct_app',
+            cliUpdate: { currentVersion: '0.3.0', latestVersion: '0.3.1', updateAvailable: true, managed: true },
+        };
+        const deliver = async (index: number, data: Record<string, unknown> = {}) => {
+            await vi.waitFor(() => expect(manual.bridge.start.mock.results.length).toBeGreaterThan(index));
+            const taskId = await manual.bridge.start.mock.results[index]!.value;
+            await renderer.act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data }));
+            return taskId;
+        };
+        await deliver(0, stopped);
+        await screen.pressByTestIdAsync('settings.localDaemonControl.repair');
+        await deliver(1);
+        await deliver(2, stopped);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.start');
+        await vi.waitFor(() => expect(manual.bridge.start.mock.calls[3]?.[0].kind).toBe('daemon.service.start.v1'));
+        const serviceId = await manual.bridge.start.mock.results[3]!.value;
+        const serviceCard = screen.findAllByType(SystemTaskProgressCard)[0];
+        expect(serviceCard?.props).toMatchObject({ title: 'machine.daemon', snapshot: { taskId: serviceId } });
+        await renderer.act(async () => serviceCard?.props.onCancel());
+        await vi.waitFor(() => expect(manual.bridge.cancel).toHaveBeenCalledWith(serviceId));
+        await deliver(3);
+        await deliver(4, stopped);
+
+        await screen.pressByTestIdAsync('settings.localDaemonControl.cliUpdate');
+        await vi.waitFor(() => expect(manual.bridge.start.mock.calls[5]?.[0].kind).toBe('cli.update.v1'));
+        const updateId = await manual.bridge.start.mock.results[5]!.value;
+        const updateCard = screen.findAllByType(SystemTaskProgressCard)[0];
+        expect(updateCard?.props).toMatchObject({ title: 'machine.thisComputer.cli.progressTitle', snapshot: { taskId: updateId } });
+        await renderer.act(async () => updateCard?.props.onCancel());
+        await vi.waitFor(() => expect(manual.bridge.cancel.mock.calls).toEqual([[serviceId], [updateId]]));
+    });
+
     it('offers one CLI update for a managed CLI and names the origin of one it did not install', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
         const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
@@ -818,6 +858,14 @@ describe('LocalDaemonControlSection', () => {
         await renderer.act(async () => {
             await selectHome('https://relay-updated.example.test', 'Home B');
         });
+
+        expect(manual.bridge.start).toHaveBeenLastCalledWith(expect.objectContaining({
+            kind: 'daemon.service.status.v1', params: expect.objectContaining({ relayUrl: 'https://relay-updated.example.test' }),
+        }));
+        await renderer.act(async () => manual.emitResult('personal-home-task-2', {
+            protocolVersion: 1, taskId: 'personal-home-task-2', ok: true,
+            data: { serviceInstalled: false, daemonRunning: false, needsAuth: false, machineId: null },
+        }));
 
         await screen.pressByTestIdAsync('settings.localDaemonControl.repair');
 

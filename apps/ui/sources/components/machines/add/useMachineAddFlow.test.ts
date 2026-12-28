@@ -411,6 +411,45 @@ describe('machine add flow lifetime', () => {
         } finally { await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
     });
 
+    it('keeps a declined Account move quiet and offers Retry when the native start refuses', async () => {
+        const { Modal } = await import('@/modal');
+        const { readLocalDaemonSharedState } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+        const previous = storage.getState();
+        const serverUrl = 'https://local-start.example.test';
+        const serverId = await harness.addHome({ serverUrl, name: 'Local start', accountId: 'alice' });
+        vi.stubGlobal('isTauri', true);
+        const manual = createManualSystemTaskRunner('tauri');
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const hook = await renderHook(() => useMachineAddFlow({ runner: manual.runner, initialPath: 'thisComputer' }));
+            try {
+                await act(async () => manual.emitResult('personal-home-task-1', {
+                    protocolVersion: 1, taskId: 'personal-home-task-1', ok: true, data: {
+                        serviceInstalled: true, daemonRunning: true, needsAuth: false, machineId: 'machine-bob',
+                        daemonServerUrl: serverUrl, daemonAccountId: 'bob',
+                    },
+                }));
+                vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+                await act(async () => hook.getCurrent().startThisComputer());
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+                expect(hook.getCurrent().run).toBeNull();
+                expect(manual.bridge.start.mock.calls.map(([spec]) => spec.kind)).toEqual(['daemon.service.status.v1']);
+
+                vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+                manual.bridge.start.mockRejectedValueOnce('Native service refused to launch');
+                await act(async () => hook.getCurrent().startThisComputer());
+                await vi.waitFor(() => expect(hook.getCurrent().run?.failure?.body).toBe('Native service refused to launch'));
+                expect(readLocalDaemonSharedState(manual.runner).setup.errorMessage).toBe('Native service refused to launch');
+
+                vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+                await act(async () => hook.getCurrent().retry());
+                await vi.waitFor(() => expect(readMachineAddFlowDraft().thisComputerTask?.taskId).toBeTruthy());
+                expect(hook.getCurrent().run).toMatchObject({ running: true, failure: null });
+            } finally { await hook.unmount(); }
+        } finally { await act(async () => discardMachineAdd()); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
     it('enforces disabled This computer Action policy before the mounted Add flow starts setup', async () => {
         const previous = storage.getState();
         const serverId = await harness.addHome({ serverUrl: 'https://disabled-local.example.test', name: 'Disabled local', accountId: 'alice' });

@@ -75,7 +75,7 @@ export function createLocalDaemonServiceAction(options: Readonly<{ runner?: Syst
                 ? LocalCliPathExposureSetInputSchema.parse(input).enabled ? 'cli.pathExposure.ensure.v1' : 'cli.pathExposure.remove.v1'
                 : kinds[actionId];
             const taskId = await runner.start(buildLocalDaemonServiceSystemTaskSpec(kind, scope));
-            if (actionId === 'machines.local.service.start') publishLocalDaemonServiceStartTask(runner, taskId,
+            if (kind === 'daemon.service.start.v1' || kind === 'daemon.service.restart.v1') publishLocalDaemonServiceStartTask(runner, taskId,
                 { serverId: account.serverId, accountId: account.accountId });
             let result: SystemTaskResult;
             try { result = await waitForSystemTaskResult(runner, taskId, { signal }); }

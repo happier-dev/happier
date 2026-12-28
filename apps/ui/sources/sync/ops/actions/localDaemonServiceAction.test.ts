@@ -11,7 +11,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { markUpdateCompletionsSeen, readUnseenUpdateCompletions } from '@/updates/updateCompletions';
 import { buildUpdateItemId } from '@/updates/items/updateItem';
-import { resolveServerProfileScopeIdForIdentifier, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setDesktopLoginStartMode } from '@/components/settings/desktop/desktopLoginStart';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
@@ -68,6 +68,29 @@ describe('local daemon service Actions through the native task owner', () => {
         } finally {
             await hook.unmount();
         }
+    });
+
+    it.each(['machines.local.service.status', 'machines.local.service.restart'] as const)('shows what %s read back when the Home is saved at another address than its main one', async actionId => {
+        const { manual, executor } = await fixture();
+        const serverId = await harness.addHome({ name: 'Own Home', serverUrl: 'http://127.0.0.1:3005', serverIdentityId: 'srv_own-home', accountId: 'alice' });
+        await adoptHomeProfile({ source: 'manual', descriptor: { serverUrl: 'http://localhost:3005',
+            canonicalServerUrl: 'http://localhost:3005', homeServerIdentityId: 'srv_own-home' } });
+        await upsertServerProfile({ serverUrl: 'http://127.0.0.1:3005', replaceEquivalentStoredUrl: true });
+        await setActiveServerId(serverId);
+        const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+        storage.setState({ settingsScope: { serverId, accountId: 'alice' }, profileScope: { serverId, accountId: 'alice' } });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        expect(getServerProfileById(serverId)?.serverUrl).not.toBe(getActiveServerSnapshot().serverUrl);
+        publishLocalDaemonStatus(manual.runner, { ...status, daemonRunning: false });
+        const pending = executor.execute(actionId, { serverId }, context);
+        await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledOnce());
+        manual.emitResult('personal-home-task-1', { protocolVersion: 1, taskId: 'personal-home-task-1', ok: true, data: status });
+        if (actionId === 'machines.local.service.restart') {
+            await vi.waitFor(() => expect(manual.bridge.start).toHaveBeenCalledTimes(2));
+            manual.emitResult('personal-home-task-2', { protocolVersion: 1, taskId: 'personal-home-task-2', ok: true, data: status });
+        }
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(readLocalDaemonSharedState<LocalDaemonStatusData>(manual.runner).status?.daemonRunning).toBe(true);
     });
 
     it('refuses explicit Settings refresh when the displayed Account differs from the Home credential', async () => {
@@ -290,9 +313,18 @@ describe('local daemon service Actions through the native task owner', () => {
             });
             expect(returned.getCurrent().activeTaskSnapshot).toBeNull();
             expect(returned.getCurrent().isBusy).toBe(true);
+            expect(manual.bridge.start).toHaveBeenLastCalledWith(expect.objectContaining({
+                kind: 'daemon.service.status.v1', params: expect.objectContaining({ relayUrl: 'https://other-settings-home.test' }),
+            }));
+            const otherHomeReadId = await manual.bridge.start.mock.results.at(-1)!.value;
+            await act(async () => manual.emitResult(otherHomeReadId, {
+                protocolVersion: 1, taskId: otherHomeReadId, ok: true,
+                data: { ...status, machineId: 'other-settings-machine', daemonAccountId: 'bob' },
+            }));
             let otherRun: string | null = null;
             await act(async () => { otherRun = await returned.getCurrent().repairBackgroundService(); });
             expect(otherRun).toBeNull();
+            expect(manual.bridge.start.mock.calls.filter(([spec]) => spec.kind.startsWith('setup.'))).toHaveLength(1);
             await act(async () => {
                 await setActiveServerId(serverId);
                 storage.setState({ settingsScope: { serverId, accountId: 'alice' }, profileScope: { serverId, accountId: 'alice' },

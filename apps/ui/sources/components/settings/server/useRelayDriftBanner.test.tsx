@@ -1156,6 +1156,64 @@ describe('useRelayDriftBanner', () => {
         expect(resolvedBanner?.actionLabel).toBe('machine.thisComputer.action.daemon_needs_auth');
     });
 
+    it('shares banner restart progress, keeps a failure visible and refreshes after retry', async () => {
+        const { useRelayDriftBanner } = await import('./useRelayDriftBanner');
+        const { useLocalDaemonControl } = await import('@/components/settings/machines/localControl/useLocalDaemonControl');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+        const manual = createManualSystemTaskRunner('dev');
+        state.runner = manual.runner;
+        const stopped = {
+            serviceInstalled: true, daemonRunning: false, needsAuth: false, machineId: 'machine-1',
+            daemonServerUrl: 'https://relay.example.test', daemonAccountId: 'acct_1',
+        };
+        localDaemonControlState.status = stopped;
+        let observed: {
+            banner: RelayDriftBanner | null;
+            control: ReturnType<typeof useLocalDaemonControl>;
+        } | undefined;
+        function Probe() {
+            const banner = useRelayDriftBanner();
+            const control = useLocalDaemonControl({ runner: manual.runner });
+            observed = { banner, control };
+            return null;
+        }
+        await renderScreen(<Probe />);
+        const scope = storage.getState().settingsScope!;
+        const settings = { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({
+            v: 1, approvalWaivedSurfaces: { 'machines.local.service.restart': ['ui'] },
+        }) };
+        storage.getState().applySettingsForScope(scope, settings, 2);
+        homes.answer(scope.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 2 } });
+
+        const statusId = await manual.bridge.start.mock.results[0]!.value;
+        await renderer.act(async () => manual.emitResult(statusId, { protocolVersion: 1, taskId: statusId, ok: true, data: stopped }));
+        await renderer.act(async () => { void observed?.banner?.onPress(); });
+        await waitForHomeGovernance(() => expect(observed?.banner?.repairTaskSnapshot?.taskId).toBeTruthy());
+        const firstRestart = observed!.banner!.repairTaskSnapshot!.taskId;
+        expect(observed?.control.activeTaskSnapshot?.taskId).toBe(firstRestart);
+
+        await renderer.act(async () => observed?.banner?.onCancelRepair?.());
+        await waitForHomeGovernance(() => expect(manual.bridge.cancel).toHaveBeenCalledWith(firstRestart));
+        await renderer.act(async () => manual.emitResult(firstRestart, {
+            protocolVersion: 1, taskId: firstRestart, ok: false, error: { code: 'restart_failed', message: 'Restart failed' },
+        }));
+        expect(observed?.banner?.repairTaskSnapshot?.result).toMatchObject({ ok: false, error: { code: 'restart_failed' } });
+
+        await renderer.act(async () => { void observed?.banner?.onPress(); });
+        await waitForHomeGovernance(() => expect(observed?.banner?.repairTaskSnapshot?.taskId).not.toBe(firstRestart));
+        const retry = observed!.banner!.repairTaskSnapshot!.taskId;
+        await renderer.act(async () => manual.emitResult(retry, { protocolVersion: 1, taskId: retry, ok: true }));
+        await waitForHomeGovernance(() => expect(manual.bridge.start.mock.calls.map(([spec]) => spec.kind)).toEqual([
+            'daemon.service.status.v1', 'daemon.service.restart.v1', 'daemon.service.restart.v1', 'daemon.service.status.v1',
+        ]));
+        const refreshed = await manual.bridge.start.mock.results[3]!.value;
+        await renderer.act(async () => manual.emitResult(refreshed, {
+            protocolVersion: 1, taskId: refreshed, ok: true, data: { ...stopped, daemonRunning: true },
+        }));
+        expect(observed?.banner).toBeNull();
+    });
+
     it('restarts the existing local background service instead of launching full repair when the relay matches but the daemon is not running', async () => {
         const { useRelayDriftBanner } = await import('./useRelayDriftBanner');
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
@@ -1170,7 +1228,10 @@ describe('useRelayDriftBanner', () => {
             mode: 'dev',
             bridge: {
                 start: startMock,
-                async subscribe() {
+                async subscribe(taskId, listeners) {
+                    if (taskId === 'task_restart') queueMicrotask(() => listeners.onResult({
+                        protocolVersion: 1, taskId, ok: false, error: { code: 'restart_failed', message: 'Restart failed' },
+                    }));
                     return () => {};
                 },
                 async cancel() {},
@@ -1226,6 +1287,8 @@ describe('useRelayDriftBanner', () => {
         const resolvedBanner = banner as RelayDriftBanner | null;
         expect(resolvedBanner).not.toBeNull();
 
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         await renderer.act(async () => {
             await resolvedBanner?.onPress();
         });
@@ -1247,7 +1310,10 @@ describe('useRelayDriftBanner', () => {
             mode: 'dev',
             bridge: {
                 start: startMock,
-                async subscribe() {
+                async subscribe(taskId, listeners) {
+                    if (taskId === 'task_restart') queueMicrotask(() => listeners.onResult({
+                        protocolVersion: 1, taskId, ok: false, error: { code: 'restart_failed', message: 'Restart failed' },
+                    }));
                     return () => {};
                 },
                 async cancel() {},
@@ -1292,6 +1358,8 @@ describe('useRelayDriftBanner', () => {
         expect(resolvedBanner).not.toBeNull();
         expect(resolvedBanner?.actionLabel).toBe('machine.thisComputer.action.daemon_not_running');
 
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         await renderer.act(async () => {
             await resolvedBanner?.onPress();
         });
