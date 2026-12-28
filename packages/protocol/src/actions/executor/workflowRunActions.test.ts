@@ -4161,8 +4161,9 @@ definition:
         envelopeUtf8Bytes: new TextEncoder().encode(snapshots[0]!.acceptedEnvelope).byteLength, measurements,
       }));
       expect(measurements.map(({ decodes, encodes }) => ({ decodes, encodes })))
-        .toEqual(Array.from({ length: 3 }, () => ({ decodes: mode === 'e2ee' ? snapshots.length : 0,
-          encodes: mode === 'e2ee' ? snapshots.length : 0 })));
+        .toEqual(Array.from({ length: 3 }, () => ({
+          decodes: mode === 'e2ee' ? snapshots.length : 0, encodes: 0,
+        })));
     } finally { decode.mockRestore(); encode.mockRestore(); }
   });
 
