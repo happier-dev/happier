@@ -78,17 +78,21 @@ beforeEach(() => {
 });
 afterEach(async () => { await homes.reset(); });
 
-async function renderDiscussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false) {
+async function discussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false) {
     // The SDK context establishes a standalone screen. Its focus measurement is
     // the native boundary; Home qualification and the view are real.
     const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
-    return renderScreen(<runtime.Wrapper>
+    return <runtime.Wrapper>
         <navigationBoundary.NavigationContext.Provider value={navigationBoundary.useNavigation()}>
             <AppShellColumnContext.Provider value={{ present: columnVisible, columnVisible }}>
                 <DiscussionRouteScreen kind={kind} />
             </AppShellColumnContext.Provider>
         </navigationBoundary.NavigationContext.Provider>
-    </runtime.Wrapper>);
+    </runtime.Wrapper>;
+}
+
+async function renderDiscussionRoute(...route: Parameters<typeof discussionRoute>) {
+    return renderScreen(await discussionRoute(...route));
 }
 
 /** Message bodies render as Markdown, so their text sits below the content host. */
@@ -379,5 +383,24 @@ describe('DiscussionRouteScreen', () => {
             standaloneSurface: true,
             target: { address: { serverId: runtime.serverId } },
         });
+    });
+
+    it.each(['discussion', 'list'] as const)('leaves the page opened above a covered %s in place and names its Home once it is shown again', async (kind) => {
+        // A link without a Home keeps its native scene below the Team sign-in opened from it.
+        routeParams = (kind === 'list' ? {} : { discussionId: 'discussion-1' }) as typeof routeParams;
+        routeFocused = false;
+        const { t } = await import('@/text');
+        const screen = await renderDiscussionRoute(kind);
+        try {
+            await act(async () => { await flushHookEffects(); });
+            expect(screen.getTextContent()).not.toContain(t('common.unavailable'));
+            expect(routerReplaceSpy).not.toHaveBeenCalled();
+
+            routeFocused = true;
+            await screen.update(await discussionRoute(kind));
+            const query = `serverId=${encodeURIComponent(runtime.serverId)}`;
+            await waitForHomeGovernance(() => expect(routerReplaceSpy).toHaveBeenCalledWith(kind === 'list'
+                ? `/discussions?${query}` : `/discussions/discussion-1?${query}&sourceSurface=discussions`));
+        } finally { await screen.unmount(); }
     });
 });

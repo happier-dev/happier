@@ -100,7 +100,8 @@ export function DiscussionRouteScreen(props: Readonly<{
     const fallbackHref = returnArtifactId ? artifactViewRoute(returnArtifactId)
         : serverId ? buildDiscussionsRouteHref({ serverId }) : '/';
     React.useEffect(() => {
-        if (explicitServerId && (kind !== 'new' || params.draftId !== undefined)
+        // Covered by a page opened above it, this screen no longer decides the address.
+        if (!routeFocused || explicitServerId && (kind !== 'new' || params.draftId !== undefined)
             || !address || anchor === null || kind === 'new' && draftId === null) return;
         const href = kind === 'list'
             ? buildDiscussionsRouteHref(address)
@@ -111,7 +112,7 @@ export function DiscussionRouteScreen(props: Readonly<{
                     ? buildDiscussionRouteHref({ target: { kind: 'discussion', address, discussionId, ...(messageId ? { messageId } : {}) }, sourceSurface, ...(returnArtifactId ? { returnArtifactId } : {}) })
                     : null;
         if (href) router.redirect(href as Href);
-    }, [address, anchor, discussionId, draftId, messageId, explicitServerId, params.draftId, kind, returnArtifactId, router, sourceSurface]);
+    }, [address, anchor, discussionId, draftId, messageId, explicitServerId, params.draftId, kind, returnArtifactId, routeFocused, router, sourceSurface]);
     const onBack = React.useCallback(() => safeRouterBack({
         router,
         navigation,
