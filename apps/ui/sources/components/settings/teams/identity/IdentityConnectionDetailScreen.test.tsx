@@ -473,16 +473,27 @@ describe('IdentityConnectionDetailScreen test return', () => {
                 admissionModeApplicability: { v: 1, modes: { invite_only: { status: 'available' }, provisioned: { status: 'available' }, jit: { status: 'available' } } },
             }) };
         } });
+        // The Home also announces the saved change, so the Team itself is read again.
+        const teamReread = createDeferred<void>();
+        harness.answer(serverId, '/v1/teams/get', { select: async () => {
+            await teamReread.promise;
+            return { body: teamSummaryFixture({ archivedAt: null, capabilities: teamCapabilitiesFixture({ manageAuthentication: true }) }) };
+        } });
         const reads = harness.requestsFor(listPath).length;
+        const teamReads = harness.requestsFor('/v1/teams/get').length;
         await screen.pressByTestIdAsync('identity-settings-save');
-        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads));
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads);
+            expect(harness.requestsFor('/v1/teams/get').length).toBeGreaterThan(teamReads);
+        });
 
         for (const testID of [...fields, 'identity-external-group-id']) expect(screen.findByTestId(testID)?.props.editable).toBe(true);
         await act(async () => screen.changeTextByTestId(field, later));
         // Another Save waits until the list is current again.
         expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(true);
         if (changedElsewhere) connection = { ...connection, revision: connection.revision + 1 };
-        await act(async () => reread.resolve());
+        await act(async () => { reread.resolve(); teamReread.resolve(); });
 
         if (changedElsewhere) {
             await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-reload-conflict')).not.toBeNull());
