@@ -191,7 +191,6 @@ function TimePicker(props: DateTimePickerPopoverProps) {
             <TimeColumn label="HH" values={HOURS_24} selected={selectedHour} accentColor={props.accentColor} onSelect={(hour) => props.onChange(withTimePart(props.value, hour, selectedMinute))} />
             <TimeColumn label="MM" divided values={MINUTES_60} selected={selectedMinute} accentColor={props.accentColor} onSelect={(minute) => props.onChange(withTimePart(props.value, selectedHour, minute))} />
         </View>
-        <View style={styles.timeFooter}><RoundButton size="small" title={t('common.done')} onPress={props.onDismiss} /></View>
     </View>;
 }
 
@@ -200,6 +199,7 @@ export function DateTimePickerPopover(props: DateTimePickerPopoverProps) {
         open={true}
         anchorRef={props.anchorRef}
         placement="bottom"
+        fit="shift"
         gap={8}
         maxWidthCap={360}
         maxHeightCap={390}
@@ -210,7 +210,9 @@ export function DateTimePickerPopover(props: DateTimePickerPopoverProps) {
     >
         {({ maxHeight }) => <FloatingOverlay
             maxHeight={maxHeight}
-            scrollEnabled={false}
+            footer={props.mode === 'time'
+                ? <View style={styles.timeFooter}><RoundButton size="small" title={t('common.done')} onPress={props.onDismiss} /></View>
+                : undefined}
             surfaceChrome="theme"
             containerStyle={{ width: props.mode === 'date' ? 344 : 280 }}
         >
@@ -231,7 +233,7 @@ const styles = StyleSheet.create(() => ({
     day: { width: DAY_SIZE, height: DAY_SIZE, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
     dayText: {  ...Typography.variant('body'), fontVariant: ['tabular-nums'] },
     // The columns run to the popover's edges like every menu; the header and Done keep the inset.
-    timePicker: { paddingVertical: 12 },
+    timePicker: { paddingTop: 12 },
     timeInset: { paddingHorizontal: 12 },
     timeColumns: { height: 230, flexDirection: 'row' },
     timeColumn: { flex: 1, minWidth: 0 },
@@ -241,5 +243,5 @@ const styles = StyleSheet.create(() => ({
     timeOption: { ...HAPPIER_MENU_ROW_SHAPE, height: TIME_OPTION_HEIGHT, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     timeOptionText: { ...Typography.variant('label', 'regular'), fontVariant: ['tabular-nums'] },
     selectionDot: { width: 5, height: 5, borderRadius: 3 },
-    timeFooter: { alignItems: 'flex-end', paddingTop: 10, paddingHorizontal: 12 },
+    timeFooter: { alignItems: 'flex-end', paddingTop: 10, paddingBottom: 12, paddingHorizontal: 12 },
 }));
