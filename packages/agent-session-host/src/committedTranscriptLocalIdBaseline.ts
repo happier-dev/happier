@@ -1,5 +1,9 @@
 import { readStreamedTranscriptSourceMessageId } from './streamedTranscriptSourceMessageId.js';
 
+import type { CommittedHolderReplayStream } from './streamedTranscriptWriter/holderReplayCoverage.js';
+
+export type ObserveCommittedTranscriptMeta = (meta: unknown, seq?: unknown, openStream?: CommittedHolderReplayStream) => void;
+
 export type CommittedTranscriptLocalIdBaseline = Readonly<{
   localIds: Set<string>;
   complete: boolean;
@@ -47,6 +51,7 @@ type TranscriptLocalIdBaselinePage = Readonly<{
     seq?: unknown;
     localId?: unknown;
     meta?: unknown;
+    openStream?: CommittedHolderReplayStream;
     /** The identity under which this stored row's source would replay it. */
     replayLocalId?: string;
     /** Set when this row acknowledges a background launch and holds no result yet. */
@@ -60,7 +65,7 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
   localIds?: Set<string>;
   signal?: AbortSignal;
   deadlineAtMs?: number;
-  observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
+  observeCommittedMeta?: ObserveCommittedTranscriptMeta;
   fetchPage(input: Readonly<{
     limit: number;
     beforeSeq?: number;
@@ -85,7 +90,7 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
         : { deadlineAtMs: params.deadlineAtMs }),
     });
     for (const row of page.messages) {
-      params.observeCommittedMeta?.(row.meta, row.seq);
+      params.observeCommittedMeta?.(row.meta, row.seq, row.openStream);
       if (row.replayLocalId) localIds.add(row.replayLocalId);
       if (typeof row.localId === 'string' && row.localId.trim().length > 0) {
         localIds.add(row.localId);

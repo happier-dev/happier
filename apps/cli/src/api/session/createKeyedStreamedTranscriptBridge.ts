@@ -9,7 +9,7 @@ import {
   type StreamedTranscriptWriterSession,
 } from './streamedTranscriptWriter';
 
-type FlushReason = 'tool-call-boundary' | 'turn-end' | 'abort';
+type FlushReason = Parameters<StreamedTranscriptWriter['flushAll']>[0]['reason'];
 type Delta = Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>;
 type CommittedHolderMetadata = readonly CommittedHolderReplayRow[];
 
@@ -48,7 +48,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       session: params.createSessionForStream(args),
       ...(committedHolderReplayMetadata ? { committedHolderReplayMetadata } : {}),
       runtimeTurnId: args.foregroundTurnId ?? null,
-      ...(messageId ? { makeLocalId: () => messageId } : {}),
+      ...(messageId ? { namedMessageId: messageId, makeLocalId: () => messageId } : {}),
       initialCheckpointDelayMs: params.initialCheckpointDelayMs,
       checkpointIntervalMs: params.checkpointIntervalMs,
       checkpointMinChars: params.checkpointMinChars,
@@ -60,6 +60,15 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
     return writer;
   };
 
+  const loadHolderMetadata = () => {
+    if (!params.loadCommittedHolderReplayMetadata) throw new Error('Missing committed holder replay baseline');
+    holderMetadata ??= params.loadCommittedHolderReplayMetadata().catch(error => {
+      holderMetadata = undefined;
+      throw error;
+    });
+    return holderMetadata;
+  };
+
   const append = (kind: 'appendAssistantDelta' | 'appendThinkingDelta', args: TArgs & Delta): void | Promise<void> => {
     const write = (metadata?: CommittedHolderMetadata) => {
       getOrCreateWriter(args, metadata)[kind](args.deltaText, {
@@ -69,12 +78,7 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
       });
     };
     if (!args.holderReplay?.adopted) return write();
-    if (!params.loadCommittedHolderReplayMetadata) throw new Error('Missing committed holder replay baseline');
-    holderMetadata ??= params.loadCommittedHolderReplayMetadata().catch(error => {
-      holderMetadata = undefined;
-      throw error;
-    });
-    return holderMetadata.then(write);
+    return loadHolderMetadata().then(write);
   };
 
   return {
@@ -100,12 +104,15 @@ export function createKeyedStreamedTranscriptBridge<TArgs extends KeyedStreamArg
 
     async finalizeSegment(args: TArgs & Readonly<{
       channel: 'assistant' | 'reasoning';
-      text: string;
+      text: string | undefined;
       sourceMessageId: string;
       holderReplay?: HolderReplayCommit;
       unnamedStreamKey?: string;
       admission?: CommittedTranscriptAdmission;
     }>) {
+      if (args.holderReplay?.adopted && args.holderReplay.finishFromStream && !writerByStreamKey.has(args.streamKey)) {
+        getOrCreateWriter(args, await loadHolderMetadata());
+      }
       // A native identity takes precedence over the foreground unnamed handoff.
       // Both paths finalize through the same writer, including empty corrections.
       const streamKey = writerByStreamKey.has(args.streamKey)

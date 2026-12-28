@@ -2,8 +2,16 @@ import { expect, it, vi } from 'vitest';
 
 import { bindHostedSessionId, readHostedSessionScope, runAddedHostedSession, saveHostedSessionForHandover, type HostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { handOverSessionHolderClients, pauseSessionHolderDelivery, SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { withGeminiEngine } from './acp';
+import { withGeminiEngine, withGrokEngine, withKiloEngine } from './acp';
 import { openSession } from './host';
+import { encodeBase64, encrypt } from '@/api/encryption';
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
+import { extractSemanticTranscriptItem } from '@/session/services/transcript/extractSemanticTranscriptItem';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
+import { fetchCommittedTranscriptLocalIdBaseline } from '@/api/session/transcriptQueries';
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { resolveCommittedAcpTranscriptTimestamps } from '@happier-dev/agent-session-host/transcriptPort';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 
 type HeldAgent = Readonly<{ socketPath: string; holderPid: number; agentPid: number }>;
 // The runner tells the daemon which Agent it holds (the control API is the boundary).
@@ -14,7 +22,23 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 }));
 
 // Home's boundary: it keeps the last version of each row, and the next host reads there what is already saved.
-const saved = vi.hoisted(() => new Map<string, Readonly<{ body: unknown; meta: unknown; seq: number }>>());
+const saved = vi.hoisted(() => new Map<string, Readonly<{ body: ACPMessageData; meta: Readonly<Record<string, unknown>> | undefined; seq: number; sourceCreatedAt: number }>>());
+const home = vi.hoisted(() => ({ encrypted: false, key: new Uint8Array(32).fill(5) }));
+vi.mock('@/session/replay/fetchEncryptedTranscriptMessages', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/replay/fetchEncryptedTranscriptMessages')>();
+  return { ...actual, fetchEncryptedTranscriptMessagesPage: async () => ({
+    messages: [...saved.entries()].map(([localId, { body, meta, seq, sourceCreatedAt }]) => {
+      const payload = buildAcpAgentMessageEnvelope({ provider: 'grok', body, meta });
+      return { id: localId, localId, seq, sidechainId: null, createdAt: seq,
+        sourceCreatedAt,
+        content: home.encrypted
+          ? { t: 'encrypted', c: encodeBase64(encrypt(home.key, 'dataKey', payload)) }
+          : { t: 'plain', v: payload },
+      };
+    }),
+    hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+  }) };
+});
 const holdNextFixture = vi.hoisted(() => ({ write: undefined as ((body: unknown) => Promise<void>) | undefined }));
 vi.mock('@/testkit/backends/sessionFixtures', async importOriginal => {
   const actual = await importOriginal<typeof import('@/testkit/backends/sessionFixtures')>();
@@ -25,16 +49,23 @@ vi.mock('@/testkit/backends/sessionFixtures', async importOriginal => {
     holdNextFixture.write = undefined;
     session.enqueueAgentMessageCommitted = (async (...row: Parameters<typeof commit>) => {
       if (holdWrite) await holdWrite(row[1]);
-      const receipt = await commit(...row);
       const id = row[2]?.localId ?? `row-${saved.size}`;
-      saved.set(id, { body: row[1], meta: row[2]?.meta, seq: saved.get(id)?.seq ?? saved.size + 1 });
+      const previous = saved.get(id);
+      const { createdAt: sourceCreatedAt } = resolveCommittedAcpTranscriptTimestamps(row[2]);
+      if (previous && sourceCreatedAt !== previous.sourceCreatedAt) return { persisted: false, delivered: false };
+      const receipt = await commit(...row);
+      saved.set(id, { body: row[1], meta: row[2]?.meta, seq: previous?.seq ?? saved.size + 1, sourceCreatedAt });
+      getSessionCommittedTranscriptLocalIds(session).add(id);
       return receipt;
     }) as typeof session.enqueueAgentMessageCommitted;
     session.flushDurableMutationDelivery = async () => undefined as never;
-    session.fetchCommittedTranscriptLocalIdBaseline = (async ({ observeCommittedMeta }: { observeCommittedMeta?: (meta: unknown, seq: number) => void }) => {
-      for (const { meta, seq } of saved.values()) observeCommittedMeta?.(meta, seq);
-      return { complete: true };
-    }) as unknown as typeof session.fetchCommittedTranscriptLocalIdBaseline;
+    session.fetchCommittedTranscriptLocalIdBaseline = opts => fetchCommittedTranscriptLocalIdBaseline({
+      sessionId: session.sessionId, token: 'test',
+      ...(home.encrypted
+        ? { encryptionMode: 'e2ee', encryptionKey: home.key, encryptionVariant: 'dataKey' }
+        : { encryptionMode: 'plain' }),
+      localIds: getSessionCommittedTranscriptLocalIds(session), ...opts,
+    });
     return session;
   } };
 });
@@ -106,9 +137,10 @@ it('replays a tool call and result to the next primary until Home durably stores
     reports.length = 0;
     saved.clear();
     const open = (env: typeof environment, text: string | null, metadata?: Parameters<typeof openSession>[2]) =>
-      runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, () => {
+      runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, async () => {
+        const scope = readHostedSessionScope()!;
         bindHostedSessionId('engine-session');
-        return openSession(engine, text, metadata);
+        return { ...await openSession(engine, text, metadata), scope };
       });
     const first = await open(environment, 'Run a tool');
     let second: Awaited<ReturnType<typeof openSession>> | undefined;
@@ -143,6 +175,134 @@ it('replays a tool call and result to the next primary until Home durably stores
     } finally {
       abandonedWrite.resolve();
       await second?.dispose();
+      await first.dispose();
+    }
+  }), 120_000);
+
+it.each([
+  { suffix: 'one entry.', encrypted: false, handover: 'none' },
+  { suffix: 'one entry.', encrypted: false, handover: 'abrupt' },
+  { suffix: 'one entry.', encrypted: true, handover: 'planned' },
+  { suffix: '', encrypted: false, handover: 'planned' },
+])('finishes a named background reply ($suffix, encrypted: $encrypted, handover: $handover)', ({ suffix, encrypted, handover }) =>
+  withGrokEngine(async engine => {
+    const { vendor } = engine;
+    const environment = { ...readHostedSessionScope()!.environment };
+    const messageId = 'task-completed-2';
+    const prefix = 'The report contains ';
+    const chunk = (text: string) => ({
+      method: 'session/update',
+      params: { sessionId: '$conversation', _meta: { promptId: messageId, turnStartMs: 1000 },
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } },
+    });
+    const open = (env: typeof environment, text: string | null, metadata?: Parameters<typeof openSession>[2]) =>
+      runAddedHostedSession({ environment: env, workingDirectory: engine.cwd, end() {} }, async () => {
+        const scope = readHostedSessionScope()!;
+        bindHostedSessionId('engine-session');
+        return { ...await openSession(engine, text, metadata), scope };
+      });
+    saved.clear();
+    reports.length = 0;
+    home.encrypted = encrypted;
+    const first = await open(environment, 'Check the report');
+    let second: Awaited<ReturnType<typeof openSession>> | undefined;
+    try {
+      await vi.waitFor(() => {
+        expect(vendor.prompts).toHaveLength(1);
+        expect(reports.at(-1)?.heldAgentsV1).toHaveLength(1);
+      }, { timeout: 15_000 });
+      const held = reports.at(-1)!.heldAgentsV1[0]!;
+      const { turnId } = (JSON.parse(first.shown()) as { action?: string; turnId?: string }[]).find(row => row.action === 'begin')!;
+      await vendor.replay!([chunk(prefix)]);
+      await vi.waitFor(() => expect(saved.get(messageId)).toMatchObject({
+        body: { message: prefix },
+        meta: { happierStreamSegmentV1: { segmentState: 'streaming', startedAtMs: expect.any(Number) } },
+      }), { timeout: 15_000 });
+      const original = saved.get(messageId)!;
+      const startedAtMs = original.sourceCreatedAt;
+
+      if (handover === 'planned') {
+        pauseSessionHolderDelivery();
+        await saveHostedSessionForHandover(first.scope);
+        expect(saved.get(messageId)?.meta).toMatchObject({ happierStreamSegmentV1: { segmentState: 'streaming' } });
+      }
+      if (handover !== 'none') {
+        await handOverSessionHolderClients();
+        second = await open({ ...environment, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId }) },
+          null, first.readMetadata()!);
+      }
+      await vendor.replay!([
+        ...(suffix ? [chunk(suffix)] : []),
+        { method: '_x.ai/session_notification', params: { sessionId: '$conversation', update: {
+          sessionUpdate: 'turn_completed', prompt_id: messageId, stop_reason: 'end_turn',
+          usage: { inputTokens: 34928, outputTokens: 219, cachedReadTokens: 34688, cacheCreationTokens: 0 }, elapsed_ms: 4520,
+        } } },
+        { id: '$prompt', result: { stopReason: 'end_turn' } },
+      ]);
+      await vi.waitFor(() => expect(saved.get(messageId)).toMatchObject({
+        body: { message: prefix + suffix },
+        seq: original.seq,
+        meta: { happierStreamSegmentV1: { segmentState: 'complete', startedAtMs } },
+      }), { timeout: 5_000 });
+      const replyRows = [...saved.values()].filter(row => typeof row.body === 'object' && row.body !== null
+        && 'message' in row.body && typeof row.body.message === 'string'
+        && (row.body.message.includes(prefix) || (suffix && row.body.message.includes(suffix))));
+      expect(replyRows).toEqual([saved.get(messageId)]);
+      const reopened = await fetchEncryptedTranscriptMessagesPage({ token: 'test', sessionId: 'engine-session', limit: 500 });
+      const row = reopened.messages.find(candidate => candidate.localId === messageId)!;
+      expect(row).toMatchObject({ seq: original.seq, sourceCreatedAt: startedAtMs });
+      const { item } = extractSemanticTranscriptItem({ row, index: 0,
+        ctx: encrypted ? { encryptionKey: home.key, encryptionVariant: 'dataKey' } : null,
+        options: { mode: 'transcript' },
+      });
+      expect(item).toMatchObject({ role: 'assistant', text: (prefix + suffix).trim() });
+    } finally {
+      await second?.dispose();
+      await first.dispose();
+      home.encrypted = false;
+    }
+  }), 120_000);
+
+it('completes a Kilo background reply at planned handover without a native end notice', () =>
+  withKiloEngine(async engine => {
+    const { vendor } = engine;
+    const environment = { ...readHostedSessionScope()!.environment };
+    const messageId = 'msg_2bb7d0d52001NIZXcZV6f6J64A';
+    const text = 'SAYMAIN2.';
+    const chunk = (id: string, value: string) => ({
+      method: 'session/update', params: { sessionId: '$conversation',
+        update: { sessionUpdate: 'agent_message_chunk', messageId: id, content: { type: 'text', text: value } } },
+    });
+    saved.clear();
+    reports.length = 0;
+    const first = await runAddedHostedSession({ environment, workingDirectory: engine.cwd, end() {} }, async () => {
+      const scope = readHostedSessionScope()!;
+      bindHostedSessionId('engine-session');
+      return { ...await openSession(engine, 'Launch a background helper'), scope };
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(vendor.prompts).toHaveLength(1);
+        expect(reports.at(-1)?.heldAgentsV1).toHaveLength(1);
+      }, { timeout: 15_000 });
+      await vendor.replay!([
+        chunk('msg_2bb7ce9d60010btqPYPGbkYZbP', 'SAYMAIN1.'),
+        { id: '$prompt', result: { stopReason: 'end_turn' } },
+        chunk(messageId, text),
+      ]);
+      expect(await first.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(saved.get(messageId)).toMatchObject({
+        body: { message: text },
+        meta: { runtimeTurnId: null, happierHolderReplayV1: expect.any(Object),
+          happierStreamSegmentV1: { segmentState: 'streaming' } },
+      }), { timeout: 15_000 });
+      const original = saved.get(messageId)!;
+      await saveHostedSessionForHandover(first.scope);
+      expect(saved.get(messageId)).toMatchObject({
+        body: { message: text }, seq: original.seq, sourceCreatedAt: original.sourceCreatedAt,
+        meta: { happierStreamSegmentV1: { segmentState: 'complete' } },
+      });
+    } finally {
       await first.dispose();
     }
   }), 120_000);

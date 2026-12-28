@@ -560,7 +560,7 @@ function createExtensionRegistrations(
   options: AgentAcpRuntimeOptions,
   dispatchNotification: (notification: () => void | Promise<void>) => void | Promise<void>,
   observeNativeChild: AcpBackend['observeNativeChild'],
-  completeBackgroundReply: (evidence: BackgroundReplyCompletion) => void,
+  completeBackgroundReply: (evidence: BackgroundReplyCompletion, holderReplay?: HolderReplayCommit) => void,
 ): ReadonlyArray<AcpExtensionRegistration> {
   const registrations: AcpExtensionRegistration[] = [];
   for (const [method, handler] of Object.entries(options.extensions?.requests ?? {})) {
@@ -578,16 +578,21 @@ function createExtensionRegistrations(
   const backgroundReply = options.definition?.sessionUpdates?.backgroundReplyCompletion;
   for (const method of new Set([...Object.keys(notifications), ...childMethods, ...(backgroundReply?.methods ?? [])])) {
     assertExtensionMethod(method);
+    const completesBackgroundReply = backgroundReply?.methods.includes(method);
     registrations.push(defineAcpExtensionNotification({
       method,
+      ...(completesBackgroundReply ? { holdsTranscript: true } : {}),
       params: { parse: parseExtensionJson },
-      handler: (params, context) => dispatchNotification(() => {
-        const evidence = childMethods.has(method) ? childLifecycle?.project(params) : null;
-        if (evidence) observeNativeChild(evidence);
-        const completion = backgroundReply?.methods.includes(method) ? backgroundReply.project(params) : null;
-        if (completion) completeBackgroundReply(completion);
-        return notifications[method]?.(params, context);
-      }),
+      handler: (params, context) => {
+        const completion = completesBackgroundReply ? backgroundReply?.project(params) : null;
+        const replay = completion && params && typeof params === 'object' ? getHolderReplayRecord(params)?.beginEffect() : undefined;
+        return dispatchNotification(() => {
+          const evidence = childMethods.has(method) ? childLifecycle?.project(params) : null;
+          if (evidence) observeNativeChild(evidence);
+          if (completion) completeBackgroundReply(completion, replay);
+          return notifications[method]?.(params, context);
+        });
+      },
     }));
   }
   return Object.freeze(registrations);
@@ -904,7 +909,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     pendingExtensionNotifications.length = 0;
   };
   const extensions = createExtensionRegistrations(options, dispatchExtensionNotification,
-    evidence => backend.observeNativeChild(evidence), evidence => publishBackgroundReplyCompletion(evidence));
+    evidence => backend.observeNativeChild(evidence), publishBackgroundReplyCompletion);
   const transportHandler = options.definition
     ? createAcpTransportHandlerFromDefinition({
         backendId: dependencies.agentId,
@@ -1087,6 +1092,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const publish = <Event extends UnsequencedAgentSessionRuntimeEvent>(
     event: Event & Readonly<{ emittedAtMs?: number }>,
     holderSource?: ProjectedBackendMessage,
+    holderCommit?: HolderReplayCommit,
   ): void => {
     if (disposed || runtimeEnded && event.kind !== 'runtime-ended') return;
     if (event.kind === 'runtime-ended') {
@@ -1111,7 +1117,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       emittedAtMs,
     } as AgentSessionRuntimeEvent);
     const replay = holderSource && getHolderReplayRecord(holderSource);
-    if (replay) setHolderReplayCommit(normalized, replay.beginEffect());
+    if (holderCommit) setHolderReplayCommit(normalized, holderCommit);
+    else if (replay) setHolderReplayCommit(normalized, replay.beginEffect());
     publishTail = publishTail.then(async () => {
       const result = await sessionStream!.publish(normalized);
       if (result.status !== 'accepted' && !disposed) {
@@ -1195,14 +1202,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   let backendMessageProjectionTail: Promise<void> = Promise.resolve();
   const backgroundReplyText = sessionUpdates?.backgroundReplyCompletion ? new Map<string, string>() : null;
-  function publishBackgroundReplyCompletion(evidence: BackgroundReplyCompletion): void {
-    if (evidence.providerSessionId !== providerSessionId) return;
+  function publishBackgroundReplyCompletion(evidence: BackgroundReplyCompletion, holderReplay?: HolderReplayCommit): void {
+    if (evidence.providerSessionId !== providerSessionId) {
+      holderReplay?.onCommitted();
+      return;
+    }
     backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
       const { messageId } = evidence;
       const text = backgroundReplyText?.get(messageId);
-      if (text === undefined) return;
+      if (text === undefined && !holderReplay?.adopted) {
+        holderReplay?.onCommitted();
+        return;
+      }
       backgroundReplyText?.delete(messageId);
-      publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text });
+      publish({ kind: 'transcript-message-committed', messageId, role: 'assistant', text: text ?? '' },
+        undefined, holderReplay && { ...holderReplay, finishFromStream: true });
     });
   }
   const isSidechainImportCurrent = () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent();
@@ -1992,10 +2006,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       backendMessageProjectionTail = backendMessageProjectionTail.then(() => {
         const { textDelta, messageId } = message;
         if (textDelta) {
+          let holderCommit: HolderReplayCommit | undefined;
           if (backgroundReplyText && messageId) {
             backgroundReplyText.set(messageId, (backgroundReplyText.get(messageId) ?? '') + textDelta);
+            if (replay) holderCommit = { ...replay.beginEffect(), finishFromStream: true };
           }
-          publish({ kind: 'message-delta', channel: 'assistant', text: textDelta, messageId }, message);
+          publish({ kind: 'message-delta', channel: 'assistant', text: textDelta, messageId }, message, holderCommit);
         }
         pendingHolderMessageProjections.get(message)?.onCommitted();
       });

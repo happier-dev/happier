@@ -46,6 +46,7 @@ export function carryHolderReplayRange<T extends object>(source: object | undefi
 export type HolderReplayCommit = Readonly<{
     range: HolderReplayRange;
     adopted?: boolean;
+    finishFromStream?: true;
     onCommitted(committedSequence?: number): void;
 }>;
 

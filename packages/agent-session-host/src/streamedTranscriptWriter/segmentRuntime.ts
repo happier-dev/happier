@@ -20,6 +20,7 @@ export type StreamedTranscriptSegmentRuntime = {
   sourceMessageId?: string;
   startedAtMs: number;
   accumulatedText: string;
+  finishFromStream?: true;
   holderReplayRanges?: HolderReplayRange[];
   pendingHolderReplayCommits?: HolderReplayCommit[];
   textVersion: number;

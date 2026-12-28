@@ -18,7 +18,7 @@ export type StreamedTranscriptWriter = Readonly<{
   finalizeSegment: (opts: {
     kind: StreamedTranscriptSegmentKind;
     sidechainId: string | null;
-    text: string;
+    text: string | undefined;
     sourceMessageId: string;
     holderReplay?: HolderReplayCommit;
     admission?: CommittedTranscriptAdmission;
@@ -26,7 +26,7 @@ export type StreamedTranscriptWriter = Readonly<{
     retainForTurnEnd?: boolean;
   }) => Promise<StreamedTranscriptFlushSummary | null>;
   flushAll: (opts: {
-    reason: 'tool-call-boundary' | 'turn-end' | 'abort';
+    reason: 'tool-call-boundary' | 'turn-end' | 'abort' | 'handover';
     interruptedReason?: string;
     admission?: CommittedTranscriptAdmission;
     keepOpen?: boolean;

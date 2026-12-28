@@ -859,6 +859,48 @@ describe('projectRuntimeTranscriptEvent', () => {
     } finally { bridge.clear(); }
   });
 
+  it('finishes a held background reply separately from a stopped reply with the same text', async () => {
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const rows = new Map<string, Readonly<{ body: CommittedAgentMessageBody; meta: unknown }>>();
+    const session = {
+      sessionId: 'stopped-session',
+      enqueueAgentMessageCommitted: async (_provider, body, options) => {
+        rows.set(options.localId, { body, meta: options.meta });
+        return { persisted: true, delivered: true };
+      },
+    } satisfies RuntimeTranscriptProjectionSession;
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'grok', createSessionForStream: () => session });
+    const nativeEvent = (input: Record<string, unknown>) => canonicalRuntimeEvent({
+      sessionId: session.sessionId, emittedAtMs: 1, ...input,
+    });
+    const project = (event: AgentSessionRuntimeEventV1) => projectRuntimeTranscriptEvent({
+      session, provider: 'grok', runtimeMessageDeltaBridge: bridge, event,
+    });
+    const accepted: number[] = [];
+    const record = bindHolderReplayRecord({
+      holderInstanceId: 'grok-holder',
+      start: { sequence: 14, byteOffset: 0 },
+      end: { sequence: 14, byteOffset: 80 },
+    }, { adopted: false, acceptRange: range => { accepted.push(range.start.sequence); } });
+    try {
+      await project(nativeEvent({ kind: 'message-delta', turnId: 'stopped-turn', channel: 'assistant', text: 'Done.' }));
+      await project(nativeEvent({ kind: 'turn-cancelled', turnId: 'stopped-turn', cause: 'user' }));
+      const stopped = [...rows.entries()].find(([, row]) => row.body.type === 'message')!;
+      await project(nativeEvent({ kind: 'message-delta', channel: 'assistant', messageId: 'background', text: 'Done.' }));
+      const completion = setHolderReplayCommit(nativeEvent({
+        kind: 'transcript-message-committed', role: 'assistant', messageId: 'background', text: 'Done.',
+      }), { ...record.beginEffect(), finishFromStream: true });
+      record.finishDispatch();
+      await project(completion);
+      expect(rows.get('background')).toMatchObject({
+        body: { type: 'message', message: 'Done.' },
+        meta: { happierStreamSegmentV1: { segmentState: 'complete' } },
+      });
+      expect(rows.get(stopped[0])).toEqual(stopped[1]);
+      expect(accepted).toEqual([14]);
+    } finally { bridge.clear(); }
+  });
+
   it.each([undefined, 'named-message'])('retains the checkpoint identity when native final custody is refused and retried (messageId=%s)', async messageId => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');

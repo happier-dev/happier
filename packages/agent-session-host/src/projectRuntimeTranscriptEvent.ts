@@ -52,7 +52,7 @@ type RuntimeMessageDeltaBridge = Readonly<{
   appendThinkingDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>) => void | Promise<void>;
   finalizeSegment: (args: RuntimeMessageStreamArgs & Readonly<{
     channel: 'assistant' | 'reasoning';
-    text: string;
+    text: string | undefined;
     sourceMessageId: string;
     holderReplay?: HolderReplayCommit;
     unnamedStreamKey?: string;
@@ -591,7 +591,7 @@ export function joinStreamedAnswersToTranscript({ writer, session, sidechainId, 
         return receipt;
       });
       // The target puts the sidechain on what it writes; events for it carry none.
-      commits.set(opts.sourceMessageId, { role: 'assistant', sidechainId: null, hasText: opts.text.trim().length > 0, result });
+      commits.set(opts.sourceMessageId, { role: 'assistant', sidechainId: null, hasText: !!opts.text?.trim(), result });
       result.catch(() => commits.delete(opts.sourceMessageId));
       return finished;
     },
@@ -1276,7 +1276,7 @@ async function projectRuntimeTranscriptEventContent(
     holderReplay?.onCommitted(result.committedSequence);
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   }
-  if (committedLocalIds.has(event.messageId)) {
+  if (committedLocalIds.has(event.messageId) && !holderReplay?.finishFromStream) {
     const readSequence = params.replayCloudTranscript && params.session.readCommittedCloudReplySequence;
     if (readSequence && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
       && isForegroundTurnRuntimeTranscriptEvent(event) && event.text.trim()) {
@@ -1291,8 +1291,8 @@ async function projectRuntimeTranscriptEventContent(
   if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
     return { projected: true, kind: event.kind };
   }
-  if (event.role === 'assistant' && event.phase !== 'commentary' && !event.turnId && !event.sidechainId && !event.peer
-    && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
+  if (!holderReplay?.finishFromStream && event.role === 'assistant' && event.phase !== 'commentary'
+    && !event.turnId && !event.sidechainId && !event.peer && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
     // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
     // a later start that reads the Agent's own record finds the answer already told.
     assertStreamedTranscriptFlushDurability([await projection.stoppedAnswer.nameSource(event.messageId, params.admission)], event.kind);
@@ -1338,7 +1338,7 @@ async function projectRuntimeTranscriptEventContent(
       const summary = await params.runtimeMessageDeltaBridge.finalizeSegment({
         ...buildRuntimeMessageStreamArgs(event, event.role),
         channel: event.role,
-        text: event.text,
+        text: holderReplay?.finishFromStream ? undefined : event.text,
         sourceMessageId: event.messageId,
         ...(holderReplay ? { holderReplay } : {}),
         ...(isForegroundTurnRuntimeTranscriptEvent(event)
@@ -1352,6 +1352,10 @@ async function projectRuntimeTranscriptEventContent(
         committedLocalIds.add(event.messageId);
         return receipt;
       }
+    }
+    if (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text)) {
+      holderReplay.onCommitted();
+      return { persisted: false, delivered: false };
     }
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
@@ -1381,6 +1385,7 @@ async function projectRuntimeTranscriptEventContent(
     hasText: event.text.trim().length > 0, result: publication });
   try {
     const result = await publication;
+    if (holderReplay?.finishFromStream && !result.persisted) pending.delete(event.messageId);
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   } catch (error) {
     pending.delete(event.messageId);

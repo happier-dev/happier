@@ -911,9 +911,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       const metadata: CommittedHolderReplayRow[] = [];
       const baseline = await params.session.fetchCommittedTranscriptLocalIdBaseline({
         signal: abortController.signal,
-        observeCommittedMeta(meta, seq) {
+        observeCommittedMeta(meta, seq, openStream) {
           if (meta && typeof meta === 'object' && HOLDER_REPLAY_METADATA_KEY in meta) {
-            metadata.push({ meta, seq });
+            metadata.push({ meta, seq, openStream });
           }
         },
       });
@@ -933,7 +933,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // holder and never replayed, so its streamed transcript is saved before the holder is released.
   const disposeHandoverSave = onHostedSessionHandover(async () => {
     await runtimeTranscriptProjectionSerial;
-    await runtimeMessageDeltaBridge.flushAll({ reason: 'turn-end' });
+    await runtimeMessageDeltaBridge.flushAll({ reason: 'handover' });
   });
   // Identity lookup mutates the recorded account, so preserve native arrival
   // order without making daemon/metadata I/O part of transcript durability.

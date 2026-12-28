@@ -13,9 +13,10 @@ import { SessionMessageContentSchema, type PermissionMode, type SessionMessageCo
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline, type ObserveCommittedTranscriptMeta } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { HOLDER_REPLAY_METADATA_KEY } from './streamedTranscriptWriter/holderReplayCoverage';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
-import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
+import { readStoredStreamedTranscriptSegment, readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import {
   createSessionTranscriptStoredContentUnavailableError,
@@ -111,13 +112,33 @@ function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechai
   return type === 'tool-call' ? replayed.callLocalId : replayed.resultLocalId;
 }
 
+function readOpenHolderReplayStream(payload: object, row: Readonly<{
+  localId?: string | null;
+  sidechainId?: string | null;
+  sourceCreatedAt?: number;
+}>) {
+  const meta: unknown = Reflect.get(payload, 'meta');
+  if (row.sidechainId || !row.localId || row.sourceCreatedAt === undefined || !meta || typeof meta !== 'object'
+    || Reflect.get(meta, 'runtimeTurnId') !== null || !Reflect.has(meta, HOLDER_REPLAY_METADATA_KEY)) return undefined;
+  const segment = readStoredStreamedTranscriptSegment(meta);
+  if (segment?.segmentKind !== 'assistant' || segment.segmentState !== 'streaming'
+    || segment.segmentLocalId !== row.localId) return undefined;
+  const content: unknown = Reflect.get(payload, 'content');
+  if (Reflect.get(payload, 'role') !== 'agent' || !content || typeof content !== 'object' || Reflect.get(content, 'type') !== 'acp') return undefined;
+  const data: unknown = Reflect.get(content, 'data');
+  if (!data || typeof data !== 'object' || Reflect.get(data, 'type') !== 'message') return undefined;
+  const text: unknown = Reflect.get(data, 'message');
+  if (typeof text !== 'string') return undefined;
+  return { localId: row.localId, startedAtMs: row.sourceCreatedAt, text, textGeneration: segment.textGeneration ?? 0 };
+}
+
 /** Source identity lives inside the Session's mode-protected message metadata. */
 export async function fetchCommittedTranscriptLocalIdBaseline(
   params: SessionTranscriptQueryParams & Readonly<{
     signal?: AbortSignal;
     deadlineAtMs?: number;
     localIds?: Set<string>;
-    observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
+    observeCommittedMeta?: ObserveCommittedTranscriptMeta;
   }>,
 ): Promise<CommittedTranscriptLocalIdBaseline> {
   return await loadCommittedTranscriptLocalIdBaseline({
@@ -138,7 +159,9 @@ export async function fetchCommittedTranscriptLocalIdBaseline(
         }
         const replayLocalId = readReplayedToolLocalId(payload, params.sessionId, row.sidechainId);
         const launchCreatedAtMs = readLaunchCreatedAtMs(payload, row.sourceCreatedAt);
+        const openStream = params.observeCommittedMeta ? readOpenHolderReplayStream(payload, row) : undefined;
         return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta'),
+          ...(openStream ? { openStream } : {}),
           ...(replayLocalId ? { replayLocalId } : {}),
           ...(launchCreatedAtMs === null ? {} : { launchCreatedAtMs }) };
       }) };

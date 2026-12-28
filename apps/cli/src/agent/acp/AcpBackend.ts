@@ -1395,7 +1395,9 @@ export class AcpBackend implements CatalogAcpBackend {
             if (!('method' in frame)) return;
             const range = getHolderReplayRange(frame);
             if (!range) return;
-            if (frame.method === 'session/update') {
+            if (frame.method === 'session/update'
+              || (!('id' in frame) && asRecord(frame.params)
+                && this.options.extensions?.some(extension => extension.holdsTranscript && extension.method === frame.method))) {
               bindHolderReplayRecord(range, {
                 adopted: transcriptHolder.adoptedMeta !== null,
                 acceptRange: value => transcriptHolder.acceptTranscriptRange(value),

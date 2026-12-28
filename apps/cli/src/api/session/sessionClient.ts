@@ -4089,7 +4089,7 @@ export class ApiSessionClient extends EventEmitter {
     async fetchCommittedTranscriptLocalIdBaseline(opts?: {
         signal?: AbortSignal;
         deadlineAtMs?: number;
-        observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
+        observeCommittedMeta?: Parameters<typeof fetchCommittedTranscriptLocalIdBaseline>[0]['observeCommittedMeta'];
         waitForHome?: AbortSignal;
         onWaitingForHome?: () => void;
     }) {
