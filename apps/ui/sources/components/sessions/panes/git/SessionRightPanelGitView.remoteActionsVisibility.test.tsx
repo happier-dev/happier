@@ -165,6 +165,34 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
         expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_PUSH)).toBe(true);
     });
 
+    it.each([
+        { key: 'push', ahead: 2, behind: 0, count: 2 },
+        { key: 'pull', ahead: 0, behind: 3, count: 3 },
+    ])('keeps the last $key count beside the offline notice without offering a write', async ({ key, ahead, behind, count }) => {
+        const { GitNextActionButton } = await import('./GitNextActionButton');
+        snapshot = { ...snapshot, branch: { ...snapshot.branch, ahead, behind } };
+        const screen = await renderHeader();
+        try {
+            expect(screen.findByType(GitNextActionButton)?.props.primary).toMatchObject({ key, count, disabled: false });
+            const lastHeartbeat = Date.now();
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(lastHeartbeat + 24 * 60 * 60 * 1000);
+            await act(async () => {
+                storage.getState().applySessions([{ ...storage.getState().sessions.s1!, active: false }]);
+                storage.getState().applyMachines([createMachineFixture({
+                    id: 'm1', storageMode: 'plain', active: false, activeAt: lastHeartbeat, seq: 2, updatedAt: Date.now(),
+                })], true, { sourceServerId: runtime.serverId });
+            });
+            expect(screen.findHostByTestId('session-rightpanel-git-paused')).not.toBeNull();
+            const action = screen.findByType(GitNextActionButton)?.props;
+            expect(action?.primary).toMatchObject({ key, count, disabled: true });
+            expect(action?.menu.find((entry) => entry.key === key)).toMatchObject({ disabled: true });
+        } finally {
+            vi.useRealTimers();
+            await screen.unmount();
+        }
+    });
+
     it('offers Publish when the repository has a remote but no tracking branch', async () => {
         snapshot = { ...snapshot, branch: { ...snapshot.branch, upstream: null, ahead: 0 } };
         const screen = await renderHeader();

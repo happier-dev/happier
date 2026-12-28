@@ -52,6 +52,7 @@ export function resolveSessionGitPaneActions(input: Readonly<{
     /** Something is selected and has a message: the commit form is the one primary. */
     commitReady: boolean;
     remoteActions: readonly RemoteActionLike[];
+    offline?: boolean;
     writeOperation?: ScmWriteOperation | null;
 }>): SessionGitPaneActions {
     const offered = (key: string) => input.remoteActions.find((action) => action.key === key);
@@ -87,11 +88,11 @@ export function resolveSessionGitPaneActions(input: Readonly<{
         primary = { key: 'resolve', count: input.conflictCount ?? 0, disabled: false, emphasis: 'primary' };
     } else if (!input.upstream && offered('publish')) {
         primary = step(publish);
-    } else if (input.behind > 0 && offered('pull')) {
+    } else if (input.behind > 0 && (offered('pull') || input.offline)) {
         primary = step(remote('pull', input.behind));
         const operation = input.writeOperation;
         if (!primary.disabled && operation?.phase === 'needs_input' && operation.action === 'push' && operation.outcome.errorCode === 'REMOTE_NON_FAST_FORWARD') primary = { ...primary, emphasis: 'attention' };
-    } else if (input.ahead > 0 && offered('push')) {
+    } else if (input.ahead > 0 && (offered('push') || input.offline)) {
         primary = step(remote('push', input.ahead));
     } else if (input.prState === 'open' && typeof input.prNumber === 'number') {
         primary = { key: 'open-pr', count: input.prNumber, disabled: false, emphasis: 'quiet' };

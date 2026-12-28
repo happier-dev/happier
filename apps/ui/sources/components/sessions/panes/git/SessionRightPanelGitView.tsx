@@ -490,9 +490,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
             commitReady,
             // A paused session cannot reach its remote: the menu keeps every step, each unavailable.
             remoteActions: sessionPaused ? [] : remoteActions,
+            offline: !machineReachable,
             writeOperation,
         });
-    }, [canCreatePr, changedFileCount, commitReady, conflictPaths.length, effectiveScmSnapshot, isRepo, openPullRequest, pullRequestModel.kind, pullRequestModel.blockedReason, remoteActions, sessionPaused, writeOperation]);
+    }, [canCreatePr, changedFileCount, commitReady, conflictPaths.length, effectiveScmSnapshot, isRepo, machineReachable, openPullRequest, pullRequestModel.kind, pullRequestModel.blockedReason, remoteActions, sessionPaused, writeOperation]);
     const headerLineLeadingColor = theme.colors.text.secondary;
     const branchBusy = branchWritesBlocked || scmOperationBusy || publishBusy;
     const headerBranchButton = React.useMemo(
