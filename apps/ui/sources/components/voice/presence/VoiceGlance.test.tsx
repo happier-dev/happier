@@ -135,7 +135,12 @@ afterEach(async () => {
 });
 
 describe('VoiceGlance', () => {
-    it.for([false, true])('shows a Computer share admitted while Glance is open and stops it (Browser tools: %s)', async (canUseBrowserTools, { skip }) => {
+    it.for([
+        { presentation: 'companion', canUseBrowserTools: false },
+        { presentation: 'companion', canUseBrowserTools: true },
+        { presentation: 'popover', canUseBrowserTools: true },
+        { presentation: 'sheet', canUseBrowserTools: true },
+    ] as const)('shows and stops a Computer share in $presentation (Browser tools: $canUseBrowserTools)', async ({ presentation, canUseBrowserTools }, { skip }) => {
         const profileScope = storage.getState().profileScope;
         const scope = { serverId: 'visual-home', accountId: 'visual-person' };
         const attemptSnapshot = {
@@ -146,7 +151,7 @@ describe('VoiceGlance', () => {
         try {
             const feature = await getRegisteredVoiceVisualFeature();
             if (!feature?.available) return skip();
-            const card = (state: Partial<VoiceSurfaceViewModel>) => <VoiceGlance presentation="companion" model={surface({
+            const card = (state: Partial<VoiceSurfaceViewModel>) => <VoiceGlance presentation={presentation} model={surface({
                 ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
             }, { providerLabel: canUseBrowserTools ? null : 'Voice service', ...state })} />;
             screen = await renderScreen(card({ mode: 'listening', canBargeIn: false }));
@@ -180,7 +185,21 @@ describe('VoiceGlance', () => {
             await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
-            expect(screen.getTextContent()).toContain(t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') }));
+            const paused = t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') });
+            expect(screen.findByTestId('voice-computer-share-announcement')?.findAll(node => node.props.children === paused).length)
+                .toBeGreaterThan(0);
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === paused)).toHaveLength(0);
+            await act(async () => feature.publishComputerControlResult(share, { ok: false, code: 'permission_denied' }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('errors.permissionDenied')).length).toBeGreaterThan(0);
+            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
+                status: 'interrupted', completion: 'unknown', sourceId: share.sourceId, target: share.source.target,
+            } }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('computerUse.presentation.inputUnknown')).length).toBeGreaterThan(0);
+            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
+                status: 'target_selection_required',
+                approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: true },
+            } }));
+            expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === t('computerUse.request.choose')).length).toBeGreaterThan(0);
             // The person may have given the window back on another device, so Stop stays while it is shared for use.
             expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await screen.pressByTestIdAsync('voice-glance-computer-stop');

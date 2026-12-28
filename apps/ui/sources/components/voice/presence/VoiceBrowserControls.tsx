@@ -91,6 +91,8 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     if (computerShare) {
         const name = computerShare.title ?? t('computerUse.presentation.tabFallback');
         const status = t('computerUse.request.shared', { target: name });
+        const confirmedInterruption = controlResult?.ok && controlResult.value.status === 'interrupted'
+            && controlResult.value.completion === 'known';
         const controlStatus = !controlResult ? null
             : !controlResult.ok ? resolveActionExecutionFailureMessage(
                 controlResult.actionFailure ?? { ok: false, errorCode: controlResult.code }, t('common.requestFailed'),
@@ -111,7 +113,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
                         onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
                     : null}
             </View>
-            {controlStatus && <Text variant="meta">{controlStatus}</Text>}
+            {controlStatus && !confirmedInterruption && <Text variant="meta">{controlStatus}</Text>}
             {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
             <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
                 transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />

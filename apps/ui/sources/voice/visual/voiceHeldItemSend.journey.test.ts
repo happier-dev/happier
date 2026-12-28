@@ -969,12 +969,23 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
 
     it('still stops the shared window after the person handed it back on another device', async () => {
         await begin({ useComputer: true });
-        await held.control('pause');
-        await held.onOtherDevice('computer.control.handBack');
-        expect(held.controller()).toBe('idle');
-        expect(held.canStop()).toBe(true);
-        expect(await held.control('stop')).toMatchObject({ ok: true, value: { status: 'interrupted' } });
-        expect(held.controller()).toBe('human');
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
+        const card = await renderScreen(createElement(VoiceVisualControls, { canUseBrowserTools: false, processor: 'Voice', onStop() {} }));
+        try {
+            await vi.waitFor(() => expect(card.findByTestId('voice-glance-computer-stop')).not.toBeNull());
+            await act(async () => { await held.control('pause'); });
+            await act(async () => { await held.onOtherDevice('computer.control.handBack'); });
+            expect(held.controller()).toBe('idle');
+            expect(card.findAll(node => node.props.variant === 'meta' &&
+                typeof node.props.children === 'string' && node.props.children.includes(t('computerUse.strip.pausedDetail', { target: '' }).trim())))
+                .toHaveLength(0);
+            expect(held.canStop()).toBe(true);
+            expect(await held.control('stop')).toMatchObject({ ok: true, value: { status: 'interrupted' } });
+            expect(held.controller()).toBe('human');
+        } finally {
+            await card.unmount();
+        }
     });
 
     it.each(['person', 'synthetic'] as const)('accepts a spoken yes for a recording requested in a %s reply', async origin => {
