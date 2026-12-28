@@ -283,9 +283,9 @@ function readDepartingNativeReturnAuth(metadata: Record<string, unknown>): Local
   if (parsed && !parsed.success) return null;
   const profilesByServiceId = readNativeReturnProfiles(parsed?.data, (_serviceId, appliedProfileId) => appliedProfileId);
   if (!profilesByServiceId) return null;
-  if (Object.keys(profilesByServiceId).length === 0) return { profilesByServiceId };
   const materializationIdentity = readConnectedServiceMaterializationIdentityV1FromMetadata(metadata);
-  return materializationIdentity ? { profilesByServiceId, materializationIdentity } : null;
+  if (!materializationIdentity && Object.keys(profilesByServiceId).length > 0) return null;
+  return { profilesByServiceId, ...(materializationIdentity ? { materializationIdentity } : {}) };
 }
 
 function matchesNativeReturnAuth(

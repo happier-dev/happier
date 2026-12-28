@@ -286,6 +286,12 @@ function mapTransportResolutionFailure(
   return code === 'encryption_material_unavailable' ? 'forbidden' : 'unsupported_operation';
 }
 
+type TransitionConnectedServiceBinding = Readonly<{
+  connectedServices: ConnectedServiceBindingsV2;
+  connectedServicesUpdatedAt: number;
+  materializationIdentity: ConnectedServiceMaterializationIdentityV1;
+}>;
+
 /**
  * The projector owns identity and state disposition; the canonical intent
  * writers own the selected target intents. An omitted model/mode/override means
@@ -305,11 +311,8 @@ function buildTargetCurrentViewProjection(params: Readonly<{
    * Resolved once by the caller and passed as a value so this projector stays
    * pure and a cutover retry re-derives byte-identical bytes.
    */
-  connectedServices: Readonly<{
-    connectedServices: ConnectedServiceBindingsV2;
-    connectedServicesUpdatedAt: number;
-    materializationIdentity: ConnectedServiceMaterializationIdentityV1;
-  }> | null;
+  connectedServices: Omit<TransitionConnectedServiceBinding, 'materializationIdentity'> | null;
+  materializationIdentity?: ConnectedServiceMaterializationIdentityV1;
   poolLeg?: Readonly<{ pin: MultiProviderPoolPinV1; permission: PermissionMode }>;
   updatedAtMs: number;
 }>): (metadata: Record<string, unknown>) => Record<string, unknown> {
@@ -366,21 +369,17 @@ function buildTargetCurrentViewProjection(params: Readonly<{
       }) as Record<string, unknown>;
     }
 
-    // The projector cleared the SOURCE Agent's binding, its `updatedAt` and the
-    // materialized credential home that carried it. A target with a configured
-    // account default takes its own; a target without one continues on native
-    // CLI auth, exactly as a Session created for that Agent would.
+    // The current-view projector cleared the source Agent's bindings and home.
+    // The target may have a recorded home even without Connected Accounts.
     if (params.connectedServices) {
       next = {
         ...next,
         connectedServices: params.connectedServices.connectedServices,
         connectedServicesUpdatedAt: params.connectedServices.connectedServicesUpdatedAt,
-        // A materialized home is per-binding: reusing the source's id would
-        // point the target at the departed Agent's home, and an existing-Session
-        // spawn carrying connected bindings with NO identity is refused outright
-        // (`missing_identity_and_resume_state`).
-        connectedServiceMaterializationIdentityV1: params.connectedServices.materializationIdentity,
       };
+    }
+    if (params.materializationIdentity) {
+      next = { ...next, connectedServiceMaterializationIdentityV1: params.materializationIdentity };
     }
 
     if (params.poolLeg) {
@@ -427,7 +426,7 @@ async function resolveTargetConnectedServiceBinding(params: Readonly<{
 }>): Promise<
   | Readonly<{
     ok: true;
-    connectedServices: Parameters<typeof buildTargetCurrentViewProjection>[0]['connectedServices'];
+    connectedServices: TransitionConnectedServiceBinding | null;
     /**
      * The Session Team slot bindings the target's Team defaults need, resolved
      * by the same owner against the same catalog read. The cutover carries them
@@ -1487,8 +1486,8 @@ export async function runSessionAgentTransition(
     modelSelectionRef,
     nativeResumeIdentity: nativeReturn?.identity ?? null,
     activationSeed: brief.seed,
-    connectedServices: targetBinding && materializationIdentity
-      ? { ...targetBinding, materializationIdentity } : null,
+    connectedServices: targetBinding,
+    ...(materializationIdentity ? { materializationIdentity } : {}),
     ...(pin && targetLegIndex !== undefined && sourcePermission !== null
       ? { poolLeg: { pin: { ...pin, activeLegIndex: targetLegIndex }, permission: sourcePermission } } : {}),
     updatedAtMs,
