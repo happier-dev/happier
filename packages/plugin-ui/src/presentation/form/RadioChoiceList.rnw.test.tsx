@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
@@ -108,6 +108,32 @@ describe('radio choice list', () => {
     // An unavailable option stays visible and cannot be chosen.
     act(() => { option('stop').click(); });
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each(['compact', 'rows'] as const)('keeps the %s group in the tab order with a disabled selection', (presentation) => {
+    const theme = createSurfaceContext().theme;
+    const onChange = vi.fn();
+    function Group() {
+      const [value, setValue] = useState<(typeof OPTIONS)[number]['id']>('stop');
+      return <HappierRadioChoiceList accessibilityLabel="Keep it" options={OPTIONS} value={value}
+        onChange={(next) => { onChange(next); setValue(next); }} presentation={presentation}
+        theme={theme} testIDPrefix="keep" />;
+    }
+    const view = mountThroughReactNativeWeb(<Group />);
+    onTestFinished(() => view.unmount());
+    const option = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="keep:${id}"]`)!;
+    const tabStops = () => Array.from(view.container.querySelectorAll<HTMLElement>('[role="radio"]'))
+      .filter(choice => choice.tabIndex === 0);
+    expect(option('stop').getAttribute('aria-checked')).toBe('true');
+    expect(tabStops()).toEqual([option('keep')]);
+    act(() => { option('keep').focus(); });
+    expect(document.activeElement).toBe(option('keep'));
+    expect(onChange).not.toHaveBeenCalled();
+    act(() => { option('keep').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    expect(onChange).toHaveBeenLastCalledWith('delete');
+    expect(document.activeElement).toBe(option('delete'));
+    expect(option('delete').getAttribute('aria-checked')).toBe('true');
+    expect(tabStops()).toEqual([option('delete')]);
   });
 
   it('moves the choice with the arrow keys, past an unavailable option and around the ends', () => {

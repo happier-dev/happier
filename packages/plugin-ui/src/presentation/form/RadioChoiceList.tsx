@@ -5,6 +5,7 @@ import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappie
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
+import { resolveHappierRovingTabStop } from '../collection/semantics.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierSkeletonRows } from '../feedback/Skeleton.js';
@@ -108,9 +109,9 @@ export type HappierRadioChoiceListProps<T extends string> = Readonly<{
  * inside a summary, a settings section or a provisioner's options page. State the chosen option's
  * consequence in one line beneath it; the list itself draws only the options.
  *
- * It is a real radio group: one tab stop on the chosen option, arrow keys move and choose (a radio
- * group has no separate focus and selection), and each option announces its checked state. The mark
- * is the shared `HappierRadioMark`.
+ * The chosen option holds the group's tab stop if available; otherwise the first available option
+ * does. Arrow keys move and choose, and each option announces its checked state. The mark is the
+ * shared `HappierRadioMark`.
  */
 export function HappierRadioChoiceList<T extends string>(props: HappierRadioChoiceListProps<T>) {
   return props.presentation === 'rows' ? <HappierChoiceRows {...props} /> : <HappierCompactRadioChoices {...props} />;
@@ -146,7 +147,7 @@ function HappierCompactRadioChoices<T extends string>(props: HappierRadioChoiceL
             accessibilityLabel={option.title}
             {...(described ? { accessibilityHint: option.description, describedById: descriptionId } : {})}
             checked={selected}
-            tabIndex={option.id === tabStop ? 0 : -1}
+            tabIndex={index === tabStop ? 0 : -1}
             disabled={disabled}
             onPress={() => props.onChange(option.id)}
             onKeyDown={onKeyDown(index)}
@@ -197,7 +198,7 @@ function HappierCompactRadioChoices<T extends string>(props: HappierRadioChoiceL
 }
 
 /** The keyboard model both presentations share: arrows move and choose, skipping unavailable options, around the ends. */
-function useRadioGroupKeys<T extends string>(props: Readonly<{ options: readonly HappierRadioChoiceOption<T>[]; value: T | null; onChange: (id: T) => void }>) {
+function useRadioGroupKeys<T extends string>(props: Pick<HappierRadioChoiceListProps<T>, 'options' | 'value' | 'onChange' | 'disabled'>) {
   const controls = useRef<Array<Readonly<{ focus: () => void }> | null>>([]);
   const move = (from: number, delta: number) => {
     const count = props.options.length;
@@ -210,9 +211,10 @@ function useRadioGroupKeys<T extends string>(props: Readonly<{ options: readonly
       return;
     }
   };
-  const tabStop = props.options.some((option) => option.id === props.value)
-    ? props.value
-    : (props.options[0]?.id ?? null);
+  const tabStop = props.disabled ? null : resolveHappierRovingTabStop({
+    entries: props.options.map(option => ({ disabled: option.disabled === true })),
+    selectedIndex: props.options.findIndex(option => option.id === props.value),
+  });
   const onKeyDown = (index: number) => (key: string) => {
     if (key === 'ArrowDown' || key === 'ArrowRight') {
       move(index, 1);
@@ -310,7 +312,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
               {...(hint.length > 0 ? { accessibilityHint: hint } : {})}
               {...(described ? { describedById: descriptionId } : {})}
               checked={selected}
-              tabIndex={option.id === tabStop ? 0 : -1}
+              tabIndex={index === tabStop ? 0 : -1}
               disabled={disabled}
               onPress={() => props.onChange(option.id)}
               onKeyDown={onKeyDown(index)}
