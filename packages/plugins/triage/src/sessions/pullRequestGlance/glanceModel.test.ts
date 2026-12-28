@@ -62,6 +62,19 @@ describe('PR glance projection', () => {
     expect(review([])).toEqual({ kind: 'none' });
   });
 
+  it('keeps comments from a partial review read inconclusive unless the forge gave a decision', () => {
+    const reviewers = [{ id: 'a', name: 'Ada', verb: 'commented' }] as const;
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: null, incomplete: true, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'unknown' });
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: null, incomplete: false, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'none' });
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: 'approved', incomplete: true, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'approved', people: [] });
+  });
+
   it.each([
     { state: 'passed' as const, expected: 'unknown' },
     { state: 'failed' as const, expected: 'failing' },

@@ -155,7 +155,7 @@ function projectReview(review: Status['review']): PullRequestGlanceReviewV1 {
   if (by('changesRequested').length > 0) return { kind: 'changesRequested', people: by('changesRequested') };
   if (by('approved').length > 0) return { kind: 'approved', people: by('approved') };
   if (by('pending').length > 0) return { kind: 'reviewRequired', people: by('pending') };
-  return { kind: 'none' };
+  return { kind: review.incomplete ? 'unknown' : 'none' };
 }
 
 function projectMerge(
