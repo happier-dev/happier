@@ -445,3 +445,23 @@ describe('browser analytics', () => {
     }
   });
 });
+
+it('never sends events from a disposed client, even after optIn', async () => {
+  const transport = vi.fn<typeof fetch>(async () => new Response());
+  const client = createAnalyticsClient({ url: 'https://analytics.example.test/events', key: 'pub_test', fetch: transport });
+  client.capture('queued_before_dispose');
+  client.dispose();
+  client.capture('capture_after_dispose');
+  await client.flush();
+  expect(transport).not.toHaveBeenCalled();
+
+  client.reset();
+  client.optIn();
+  client.capture('capture_after_opt_in');
+  client.pageview('/after-dispose');
+  client.screen('settings');
+  client.identify('anonymous');
+  client.group('device', 'device-1');
+  await client.flush();
+  expect(transport).not.toHaveBeenCalled();
+});

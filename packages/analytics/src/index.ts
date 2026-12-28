@@ -200,7 +200,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   const queue: (AnalyticsEventPayload & { id: string; at: number })[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
-  let optedOut = false;
+  let consent: 'allowed' | 'optedOut' | 'disposed' = 'allowed';
   let distinctId: string | undefined;
   let hasPageview = false;
   const browserDocument = typeof document === 'undefined' ? undefined : document;
@@ -211,7 +211,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
 
   function trackingDisabled() {
     const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
-    return optedOut || (options.respectDoNotTrack !== false
+    return consent !== 'allowed' || (options.respectDoNotTrack !== false
       && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
   }
 
@@ -365,7 +365,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   if (vitals) browserDocument?.addEventListener('visibilitychange', onVisibilityChange);
 
   function optOut(): void {
-    optedOut = true;
+    if (consent === 'disposed') return;
+    consent = 'optedOut';
     stopVitals();
     queue.length = 0;
     clearTimer();
@@ -393,7 +394,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     group: (type, key, properties) =>
       void enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
     flush,
-    optIn: () => { optedOut = false; },
+    optIn: () => { if (consent !== 'disposed') consent = 'allowed'; },
     optOut,
     reset() {
       distinctId = undefined;
@@ -402,9 +403,9 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       clearTimer();
     },
     dispose() {
-      stopVitals();
-      clearTimer();
-      queue.length = 0;
+      if (consent === 'disposed') return;
+      optOut();
+      consent = 'disposed';
       if (attachUnload) {
         globalThis.removeEventListener('pagehide', onPageHide);
       }

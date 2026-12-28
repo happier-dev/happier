@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { expect, it } from 'vitest';
 
-it('counts Back and Forward restorations once each without repeating campaign attribution', async () => {
+async function buildScript() {
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL('./auto.ts', import.meta.url))],
     bundle: true,
@@ -11,31 +11,37 @@ it('counts Back and Forward restorations once each without repeating campaign at
     format: 'iife',
     write: false,
   });
-  const events: Record<string, unknown>[] = [];
+  return outputFiles[0].text;
+}
 
-  function open(path: string) {
-    const dom = new JSDOM('<script src="/v1/analytics/script.js" data-key="pub_test"></script>', {
-      url: `https://site.example.test${path}`,
-      referrer: 'https://referrer.example.test/entry',
-      runScripts: 'outside-only',
-    });
-    const { window } = dom;
-    window.fetch = async (_url, init) => {
-      events.push(...JSON.parse(String(init?.body)).events);
-      return new Response();
-    };
-    Object.defineProperty(window.document, 'currentScript', { value: window.document.querySelector('script') });
-    window.eval(outputFiles[0].text);
-    return { window, client: window.happierAnalytics! };
-  }
+function open(path: string, script: string, events: Record<string, unknown>[]) {
+  const dom = new JSDOM('<script src="/v1/analytics/script.js" data-key="pub_test"></script>', {
+    url: `https://site.example.test${path}`,
+    referrer: 'https://referrer.example.test/entry',
+    runScripts: 'outside-only',
+  });
+  const { window } = dom;
+  window.fetch = async (_url, init) => {
+    events.push(...JSON.parse(String(init?.body)).events);
+    return new Response();
+  };
+  Object.defineProperty(window.document, 'currentScript', { value: window.document.querySelector('script') });
+  window.eval(script);
+  return { window, client: window.happierAnalytics! };
+}
+
+
+it('counts Back and Forward restorations once each without repeating campaign attribution', async () => {
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
 
   function show(window: ReturnType<typeof open>['window'], persisted: boolean) {
     window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted }));
     window.dispatchEvent(new window.PopStateEvent('popstate', { state: {} }));
   }
 
-  const a = open('/a?utm_source=first');
-  const b = open('/b?utm_source=second');
+  const a = open('/a?utm_source=first', script, events);
+  const b = open('/b?utm_source=second', script, events);
   try {
     show(a.window, false);
     await a.client.flush();
@@ -63,5 +69,62 @@ it('counts Back and Forward restorations once each without repeating campaign at
       client.dispose();
       window.close();
     }
+  }
+});
+
+it('releases browser navigation on dispose and sends only from the restarted client', async () => {
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
+  const { window, client } = open('/initial', script, events);
+  const wrappedPush = window.history.pushState;
+  const hostPush: History['pushState'] = function (...args) {
+    return wrappedPush.apply(window.history, args);
+  };
+  window.history.pushState = hostPush;
+
+  try {
+    await client.flush();
+    events.length = 0;
+    client.dispose();
+
+    window.history.pushState({}, '', '/disposed');
+    window.history.replaceState({}, '', '/replaced');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+    await client.flush();
+    expect(events).toEqual([]);
+    expect(window.history.pushState).toBe(hostPush);
+    expect(window.history.replaceState).toBe(window.History.prototype.replaceState);
+
+    window.eval(script);
+    const restarted = window.happierAnalytics!;
+    await restarted.flush();
+    events.length = 0;
+
+    restarted.optOut();
+    window.history.pushState({}, '', '/off');
+    window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+    await Promise.all([client.flush(), restarted.flush()]);
+    expect(events).toEqual([]);
+
+    restarted.optIn();
+    window.history.pushState({}, '', '/on');
+    await Promise.all([client.flush(), restarted.flush()]);
+    expect(events.map(({ name, path }) => [name, path])).toEqual([['$pageview', '/on']]);
+
+    window.eval(script);
+    const replacement = window.happierAnalytics!;
+    await replacement.flush();
+    events.length = 0;
+    window.history.pushState({}, '', '/replacement');
+    await Promise.all([client.flush(), restarted.flush(), replacement.flush()]);
+    expect(events.map(({ name, path }) => [name, path])).toEqual([['$pageview', '/replacement']]);
+
+    replacement.dispose();
+    expect(window.history.pushState).toBe(hostPush);
+  } finally {
+    window.happierAnalytics?.dispose();
+    client.dispose();
+    window.close();
   }
 });

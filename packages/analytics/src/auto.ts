@@ -34,12 +34,11 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     const serviceName = script?.getAttribute('data-service')?.trim() || undefined;
     const serviceVersion = script?.getAttribute('data-version')?.trim() || undefined;
     const client = createAnalyticsClient({ url, key, serviceName, serviceVersion });
-    if (typeof window !== 'undefined') window.happierAnalytics = client;
 
     let lastPath = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : undefined;
     client.pageview();
 
-    const onRouteChange = (restored = false) => {
+    let onRouteChange: ((restored?: boolean) => void) | undefined = (restored = false) => {
       try {
         if (typeof location === 'undefined') return;
         const nextPath = `${location.pathname}${location.search}`;
@@ -51,26 +50,45 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
       }
     };
 
-    if (typeof history !== 'undefined') {
-      const wrapHistory = (method: 'pushState' | 'replaceState') => {
-        const original = history[method];
-        if (typeof original !== 'function') return;
-        history[method] = function wrappedHistoryState(this: History, ...args: Parameters<History['pushState']>) {
-          const result = original.apply(this, args);
-          onRouteChange();
-          return result;
-        } as History['pushState'];
+    const browserHistory = typeof history === 'undefined' ? undefined : history;
+    const wrapHistory = (method: 'pushState' | 'replaceState') => {
+      const original = browserHistory?.[method];
+      if (!browserHistory || typeof original !== 'function') return;
+      const wrapped: History[typeof method] = function (this: History, ...args) {
+        const result = original.apply(this, args);
+        onRouteChange?.();
+        return result;
       };
-      wrapHistory('pushState');
-      wrapHistory('replaceState');
-    }
-    if (typeof globalThis.addEventListener === 'function') {
-      globalThis.addEventListener('popstate', () => onRouteChange());
-      globalThis.addEventListener('pageshow', (event) => {
-        if (event.persisted) onRouteChange(true);
-      });
-    }
-    return client;
+      browserHistory[method] = wrapped;
+      return () => {
+        if (browserHistory[method] === wrapped) browserHistory[method] = original;
+      };
+    };
+
+    // The global represents the browser script installed on this document.
+    if (typeof window !== 'undefined') window.happierAnalytics?.dispose?.();
+    const restorePushState = wrapHistory('pushState');
+    const restoreReplaceState = wrapHistory('replaceState');
+    const onPopState = () => onRouteChange?.();
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) onRouteChange?.(true);
+    };
+    globalThis.addEventListener?.('popstate', onPopState);
+    globalThis.addEventListener?.('pageshow', onPageShow);
+
+    const browserClient: AnalyticsClient = {
+      ...client,
+      dispose() {
+        onRouteChange = undefined;
+        restorePushState?.();
+        restoreReplaceState?.();
+        globalThis.removeEventListener?.('popstate', onPopState);
+        globalThis.removeEventListener?.('pageshow', onPageShow);
+        client.dispose();
+      },
+    };
+    if (typeof window !== 'undefined') window.happierAnalytics = browserClient;
+    return browserClient;
   } catch {
     return undefined;
   }
