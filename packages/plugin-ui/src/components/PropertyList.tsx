@@ -12,6 +12,7 @@ import { Button, IconButton, useButtonFace } from './Button.js';
 import type { HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { Row, Stack } from './Layout.js';
 import { Menu, Popover, type MenuItem } from './Overlay.js';
+import { useHappierUiLocalization } from '../environment/context.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Text } from './Text.js';
 import { Badge } from './Foundation.js';
@@ -220,6 +221,31 @@ function validCalendarDay(text: string): boolean {
     date.getUTCMonth() === month - 1 &&
     date.getUTCDate() === day
   );
+}
+
+function readCalendarDay(text: string, locale: string): string | null {
+  if (DATE_PATTERN.test(text)) return validCalendarDay(text) ? text : null;
+
+  // Match the App's medium calendar date, then round-trip it to rule out overflow and ambiguity.
+  const formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
+  const normalizeText = (value: string) => value.replace(/\s/gu, ' ').replace(/\b0+(?=\d)/gu, '');
+  const pattern = formatter.formatToParts(Date.UTC(2000, 0, 1)).map(({ type, value }) => {
+    if (type === 'year' || type === 'day') return `(?<${type}>\\d+)`;
+    if (type === 'month') return '.+?';
+    return normalizeText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join('');
+  const displayed = normalizeText(text);
+  const parts = new RegExp(`^${pattern}$`, 'u').exec(displayed)?.groups;
+  if (!parts?.year || !parts.day) return null;
+
+  let match: string | null = null;
+  for (let month = 1; month <= 12; month++) {
+    const candidate = `${parts.year.padStart(4, '0')}-${String(month).padStart(2, '0')}-${parts.day.padStart(2, '0')}`;
+    if (!validCalendarDay(candidate) || normalizeText(formatter.format(Date.parse(candidate))) !== displayed) continue;
+    if (match !== null) return null;
+    match = candidate;
+  }
+  return match;
 }
 
 /**
@@ -767,7 +793,7 @@ function PropertyFieldPopover(
   }>,
 ): ReactElement {
   const theme = usePluginTheme();
-  const translate = usePluginTranslation();
+  const { locale, translate } = useHappierUiLocalization();
   const { editor, item } = props;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Readonly<{ text: string; names: readonly string[] }>>({ text: '', names: [] });
@@ -784,7 +810,7 @@ function PropertyFieldPopover(
   };
   const widget = editor.kind === 'text' ? (editor.multiline === true ? 'textarea' as const : 'text' as const)
     : editor.kind === 'number' ? (editor.integer === true ? 'integer' as const : 'number' as const) : 'text' as const;
-  const placeholder = editor.kind === 'date' ? 'YYYY-MM-DD'
+  const placeholder = editor.kind === 'date' ? translate('happier.plugin-ui.propertyList.datePlaceholder', 'YYYY-MM-DD')
     : editor.kind === 'list' ? editor.placeholder ?? translate('happier.plugin-ui.propertyList.listPlaceholder', 'Separate names with commas')
       : editor.kind === 'text' ? editor.placeholder : undefined;
   const descriptor: HappierInputFieldDescriptor = { path: item.id, title: item.label, widget, ...(placeholder === undefined ? {} : { placeholder }) };
@@ -825,13 +851,13 @@ function PropertyFieldPopover(
       void commit(value);
       return;
     }
-    if (editor.kind === 'date' && !validCalendarDay(text)) {
-      setIssue(
-        translate(
-          'happier.plugin-ui.propertyList.date',
-          'Enter a day as YYYY-MM-DD.',
-        ),
-      );
+    if (editor.kind === 'date') {
+      const day = readCalendarDay(text, locale);
+      if (day === null) {
+        setIssue(translate('happier.plugin-ui.propertyList.date', 'Enter a day as YYYY-MM-DD.'));
+        return;
+      }
+      void commit(day);
       return;
     }
     void commit(editor.kind === 'text' ? draft.text : text);
