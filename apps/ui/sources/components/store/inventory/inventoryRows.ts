@@ -274,7 +274,7 @@ function presentInventoryRowInternal(
             ].filter(Boolean).join(' · ');
             // A switched-off Check files under the same Off filter every other kind uses.
             statuses = row.native.enabled ? null : ['off'];
-            href = buildServiceCheckHref(row);
+            href = buildServiceCheckHref({ ...row, serverId: row.scope.serverId });
             const trigger = row.native.triggers.find(candidate => candidate.id === row.triggerId);
             const home = trigger && isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger);
             const observer = row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null;

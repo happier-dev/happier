@@ -11,6 +11,7 @@ import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugi
 import { storage } from '@/sync/domains/state/storage';
 import * as kvClient from '@/sync/api/plugins/data/activePluginAccountKvClient';
 import * as watches from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useConfiguredHealthResults } from './useConfiguredHealthResults';
 import { configuredHealthResultKey } from './configuredHealthResults';
 
@@ -19,7 +20,7 @@ afterEach(async () => { standardCleanup(); await account.reset(); vi.restoreAllM
 
 it('keeps existing source watches and results through the 205-Check progressive publication', async () => {
     await account.restore({ serverIdentityId: 'srv_health_incremental', machines: [] });
-    let scope = storage.getState().settingsScope!;
+    const scope = storage.getState().settingsScope!;
     const parsed = ingestPluginManifestV2(plugin.manifest);
     if (!parsed.ok) throw new Error('Expected bundled health plugin manifest');
     const archive = createPackageAssetArchiveV1({ manifest: parsed.manifest,
@@ -52,7 +53,7 @@ it('keeps existing source watches and results through the 205-Check progressive 
     const registrations = vi.spyOn(watches, 'registerActivePluginCollectionChangeWatch');
     const sourceWatches = () => registrations.mock.calls.filter(([input]) => input.kvKey?.startsWith('health:'));
     let sourceIds: readonly string[] = sources.slice(0, 100);
-    const hook = await renderHook(() => useConfiguredHealthResults(scope, true, sourceIds));
+    const hook = await renderHook(() => useConfiguredHealthResults(useActiveServerAccountScopeLifetime(), true, sourceIds));
     const results = () => {
         const value = hook.getCurrent()?.value;
         return value && !('kind' in value) ? value.results : undefined;
@@ -73,7 +74,6 @@ it('keeps existing source watches and results through the 205-Check progressive 
     expect(results()).toBe(settled);
     expect(sourceWatches()).toHaveLength(205);
     await account.restore({ accountId: 'other-health-account', serverIdentityId: 'srv_health_incremental', machines: [] });
-    scope = storage.getState().settingsScope!;
     await hook.rerender(); await flushHookEffects();
     expect(results()).toBeUndefined();
     await hook.unmount();
@@ -112,10 +112,11 @@ it('shares 1 KV client and 1 checkpoint watch across M concurrent useConfiguredH
     const kvSpy = vi.spyOn(kvClient, 'createActivePluginAccountKvClient');
     const watchSpy = vi.spyOn(watches, 'registerActivePluginCollectionChangeWatch');
     const sharedIds = [sharedId];
+    const useResults = () => useConfiguredHealthResults(useActiveServerAccountScopeLifetime(), true, sharedIds);
     const hooks = await Promise.all([
-        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
-        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
-        renderHook(() => useConfiguredHealthResults(scope, true, sharedIds)),
+        renderHook(useResults),
+        renderHook(useResults),
+        renderHook(useResults),
     ]);
     try {
         for (const hook of hooks) {

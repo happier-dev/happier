@@ -194,7 +194,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     if (result.kind === 'added') {
       fireAndForget(sync.refreshAutomations());
       onClose();
-      router.push(buildServiceCheckHref({ automationId: result.automationId, triggerId: result.triggerId,
+      router.push(buildServiceCheckHref({ serverId: lifetime.scope.serverId, automationId: result.automationId, triggerId: result.triggerId,
         checkId: result.triggerId }));
       return;
     }

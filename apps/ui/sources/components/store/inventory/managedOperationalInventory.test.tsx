@@ -344,7 +344,7 @@ it('lists saved Checks from their presented definition page, keeps never-run and
     const savedChecks = () => hook.getCurrent().operationalFamilies.configuredCheck.rows.filter(check => check.automationId === 'b');
     await vi.waitFor(() => expect(savedChecks().map(check => check.checkId)).toEqual(['readiness', 'liveness']));
     const [original, sibling] = savedChecks();
-    const exactAddress = { automationId: row.automationId, triggerId: row.triggerId };
+    const exactAddress = { serverId: row.scope.serverId, automationId: row.automationId, triggerId: row.triggerId };
     expect(presented.home.href).toBe(buildServiceCheckHref({ ...exactAddress, checkId: 'readiness' }));
     expect(presentInventoryRow(original!, query).home.href).toBe(presented.home.href);
     expect(original!.key).toBe(row.key);

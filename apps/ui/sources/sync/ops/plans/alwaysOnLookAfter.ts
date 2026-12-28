@@ -202,7 +202,7 @@ export async function buyServerMonitorPack(params: Readonly<{
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: scope.serverId });
     }
 }
 
@@ -325,6 +325,6 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: scope.serverId });
     }
 }

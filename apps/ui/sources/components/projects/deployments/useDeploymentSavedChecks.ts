@@ -31,12 +31,13 @@ export function useDeploymentSavedChecks(
     const homeChecks = snapshot?.definitions.homeChecks;
     const result = snapshot?.result;
     const rows = React.useMemo<readonly DeploymentSavedCheck[]>(() => {
+        if (!lifetime) return [];
         const names = environmentName ? new Map([[environmentId, environmentName]]) : undefined;
         const row = (source: DeploymentSavedCheck['source'] & Pick<SavedSource, 'source'>, check: DeploymentSavedCheck['check'],
             observed: ReturnType<typeof observedSavedCheck>): DeploymentSavedCheck => {
             const definition = projectServiceCheckDefinition(source.source, check);
             return { source, check, title: serviceCheckTitle(definition, names).title, targetLabel: definition.targetLabel,
-                href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }),
+                href: buildServiceCheckHref({ serverId: lifetime.scope.serverId, automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }),
                 healthStatus: observed?.status ?? null, observedAt: observed?.observedAt ?? null,
                 addressRemoved: observed?.addressRemoved === true };
         };
@@ -44,7 +45,7 @@ export function useDeploymentSavedChecks(
             ...(sources ?? []).flatMap(source => source.source.checks.map(check => row(source, check, observedSavedCheck(result, source, check.checkId)))),
             ...(homeChecks ?? []).flatMap(home => home.source.checks.map(check => row({ ...home, observer: null }, check, observedHomeCheck(home, check.checkId)))),
         ];
-    }, [sources, homeChecks, environmentId, environmentName, result]);
+    }, [lifetime, sources, homeChecks, environmentId, environmentName, result]);
     // Each check source holds its own alert choice; a check's page is where that choice is changed.
     const alerts = React.useMemo(() => {
         const choosing = [...(sources ?? []), ...(homeChecks ?? [])].filter(({ source }) => source.alerts !== undefined);

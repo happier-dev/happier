@@ -75,7 +75,7 @@ it('offers each Check row to the workspace as the Check page its press opens whe
       scope={{ serverId: 'server-1', accountId: 'account-1' } as never} selection={SELECTION} accessibilityLabel="Checks" />,
   );
   expect(screen.findAllByType(WorkspaceDestinationRow).map(node => node.props.href))
-    .toEqual([buildServiceCheckHref({ automationId: 'a-ok', triggerId: 't-ok' })]);
+    .toEqual([buildServiceCheckHref({ serverId: 'server-1', automationId: 'a-ok', triggerId: 't-ok' })]);
 });
 
 // Design review N2: a host the title names is said once; the row's meta keeps only the path beyond it.
@@ -92,19 +92,20 @@ it('says an HTTP check\'s host once, in its title, and keeps only the path as me
 // The row and its opened detail use the Check kind and saved target together.
 it('names an opened Check by what it checks, as its row does', async () => {
   const rows = [row('down', 'n8n.acme.dev', results('down', 900))];
-  function Harness() {
+  const neighbor = row('other', 'other.acme.dev', results('up', 120));
+  function Harness({ shownRows }: Readonly<{ shownRows: typeof rows }>) {
     const { selection, details } = useServiceCheckSelection(true);
     return (
       <>
-        <ServiceCheckList testID="monitoring.checks" rows={rows} scope={{ serverId: 'server-1', accountId: 'account-1' } as never}
-          selection={selection} accessibilityLabel="Checks" />
+        {shownRows.length > 0 ? <ServiceCheckList testID="monitoring.checks" rows={shownRows} scope={{ serverId: 'server-1', accountId: 'account-1' } as never}
+          selection={selection} accessibilityLabel="Checks" /> : <Text testID="checks.empty" />}
         {details ? <Text testID="pane.title">{details.header.title}</Text> : null}
         {details ? <Text testID="pane.subtitle">{String(details.header.subtitle ?? '')}</Text> : null}
         {details ? details.content : null}
       </>
     );
   }
-  const screen = await renderScreen(<Harness />);
+  const screen = await renderScreen(<Harness shownRows={[...rows, neighbor]} />);
   const expectedName = 'HTTP · n8n.acme.dev';
   expect(screen.getTextContent()).toContain(expectedName);
   await screen.pressByTestIdAsync('services.checks.row.a-down.t-down');
@@ -114,6 +115,11 @@ it('names an opened Check by what it checks, as its row does', async () => {
   // What it is stands under the name in the pane's band (lab A3), never again as the body's first line (R2-D2).
   expect(screen.findHostByTestId('pane.subtitle')?.props.children).toContain('HTTP');
   expect(screen.findByTestId('services.check.meta')).toBeNull();
+  await screen.update(<Harness shownRows={rows} />);
+  expect(screen.findHostByTestId('pane.title')?.props.children).toBe(expectedName);
+  await screen.update(<Harness shownRows={[]} />);
+  expect(screen.findHostByTestId('checks.empty')).not.toBeNull();
+  expect(screen.findHostByTestId('pane.title')).toBeNull();
 });
 
 // MONITOR-ACCEPT-1116 F1 (live: "eadc runs this check and is offline" while eadc reported every minute and the Machines

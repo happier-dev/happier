@@ -177,12 +177,12 @@ export function loadAccountPlan(): Promise<void> {
 }
 
 /** Check again / Retry: the read-your-own-write path. A read already running may predate the write, so it settles first. */
-export async function refreshAccountPlan(): Promise<void> {
-    const serverId = activeServerId();
+export async function refreshAccountPlan(options: Readonly<{ serverId?: string }> = {}): Promise<void> {
+    const serverId = planHome(options.serverId);
     const sentBefore = inFlight.get(serverId);
     if (sentBefore) await sentBefore.promise;
     // Another Home came into focus meanwhile: it reads its own plan.
-    if (activeServerId() === serverId) await load(serverId);
+    if (options.serverId !== undefined || activeServerId() === serverId) await load(serverId);
 }
 
 /**

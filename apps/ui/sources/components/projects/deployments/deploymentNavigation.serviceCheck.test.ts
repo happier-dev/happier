@@ -10,6 +10,12 @@ describe('a saved Check opens as its own Services page', () => {
     expect(readServiceCheckRouteParams(params)).toEqual({ automationId: 'automation a/1', triggerId: 'trigger?b' });
   });
 
+  it('keeps an addressed Home on a shared Environment check link', () => {
+    const address = { serverId: 'secondary/home', automationId: 'a', triggerId: 't', environmentId: 'production', checkId: 'http' };
+    const href = buildServiceCheckHref(address);
+    expect(readServiceCheckRouteParams(Object.fromEntries(new URL(href, 'https://happier.test').searchParams))).toEqual(address);
+  });
+
   it('an incomplete address names no Check', () => {
     expect(readServiceCheckRouteParams({ automation: 'a' })).toBeNull();
     expect(readServiceCheckRouteParams({ automation: ['a', 'b'], trigger: 't' })).toBeNull();

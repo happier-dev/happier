@@ -997,7 +997,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                             {homeCheckTriggerId !== null ? <Item testID="automation-run-home-check"
                                 title={t('projects.deployments.services.checkPageTitle')}
                                 onPress={() => router.push(buildServiceCheckHref({ automationId: run.automationId,
-                                    triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId }))} /> : null}
+                                    triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId, serverId: accountLifetime?.scope.serverId }))} /> : null}
                             {presetPlacement && accountLifetime ? <RunPresetItem placement={presetPlacement} serverId={accountLifetime.scope.serverId} /> : null}
                             {triggerRetired ? (
                                 <Item

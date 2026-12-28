@@ -161,7 +161,7 @@ export function AddCheckSetup(
         label: t('projects.deployments.services.openSavedCheck'),
         onPress: () => {
           props.onClose();
-          router.push(buildServiceCheckHref(remedyTarget) as never);
+          router.push(buildServiceCheckHref({ ...remedyTarget, serverId: lifetime.scope.serverId }) as never);
         },
       } } : {}),
     });

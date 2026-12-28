@@ -26,7 +26,7 @@ import {
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { t } from '@/text';
-import { createDeferred } from '@/dev/testkit';
+import { act, createDeferred } from '@/dev/testkit';
 
 // The log viewport's recycler depends on native layout; render its rows deterministically at that boundary.
 vi.mock('@legendapp/list/react-native', async () =>
@@ -186,6 +186,58 @@ const render = () =>
       target={target}
     />,
   );
+
+it('returns to the command output when a Machine asks for approval', async () => {
+  const { createUiApprovalRequest, decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } =
+    await import('@/dev/testkit/harness/approvalInbox');
+  const { Modal } = await import('@/modal');
+  const show = vi.spyOn(Modal, 'show').mockReturnValue('command-approval');
+  const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
+  const onClose = vi.fn();
+  const output = { exitCode: 7, stdout: 'approved command output', stderr: '' };
+  const executed = vi.fn(async () => output);
+  await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'account', machineId: 'machine',
+    machineServiceEffects: {
+      machineServiceScope: async ({ input }) => ({ kind: 'machine', machineId: input.machineId }),
+      machineServiceExec: executed,
+    },
+  });
+  let artifactId: string | null = null;
+  const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+  const real = createFrontDoorActionExecute();
+  const execute = Object.assign(real, { confirmed: async (...args: Parameters<typeof real.confirmed>) => {
+    const [, actionInput, options] = args;
+    artifactId = await createUiApprovalRequest({ serverId, actionId, actionRequestId: options?.actionRequestId ?? 'command-approval',
+      actionInput, externalActionTarget: { kind: 'machine', machineId: 'machine' } });
+    return { ok: true as const, result: { kind: 'approval_request_created', artifactId, actionId } };
+  } });
+  const screen = await renderScreen(<ServiceCommandSheet
+    serverId={serverId} machineId="machine" machineName="shop-prod" serviceName="web"
+    place={null} target={target} onClose={onClose} execute={execute} />);
+  try {
+    screen.changeTextByTestId('service-command.input', 'node --version');
+    await vi.waitFor(() => expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('service-command.run');
+    await vi.waitFor(() => expect(screen.findHostByTestId('service-command.approval.open'), screen.getTextContent()).not.toBeNull());
+    await screen.pressByTestIdAsync('service-command.approval.open');
+    expect(onClose).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(show.mock.calls.find(([config]) => config.chrome?.testID === 'approvals.in-place.modal')
+      ?.[0].props).toMatchObject({ artifactId, serverId: 'srv_service_command' }));
+    if (!artifactId) throw new Error('Expected the Machine approval');
+    const approvedArtifact = artifactId;
+    await act(async () => {
+      const decision = await decideApprovalAsInbox(serverId, approvedArtifact, 'approve');
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(output.stdout));
+    expect(screen.findHostByTestId('service-command.status')?.props.children).toMatch(/\b7\b/u);
+    expect(executed).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.unmount();
+    show.mockRestore();
+    hide.mockRestore();
+  }
+});
 
 it("hands the typed words and the person's press to the Machine once, then shows the redacted output and exit code", async () => {
   let output = {

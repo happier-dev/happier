@@ -115,7 +115,7 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
-    if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref(notice.homeCheck);
+    if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref({ ...notice.homeCheck, serverId });
     const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const deploymentId = readInboxNoticeDeploymentId(notice);

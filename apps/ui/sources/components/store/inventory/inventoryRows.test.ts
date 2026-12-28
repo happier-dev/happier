@@ -115,7 +115,7 @@ it.each([{ name: undefined, status: 'down' }, { name: 'Storefront readiness', st
     expect(presentation.facts.context?.startsWith(serviceCheckStatusWord(status))).toBe(true);
     const destination = new URL(String(presentation.home.href), 'https://app.example');
     expect(destination.pathname).toBe(new URL(buildServiceCheckHref(row), destination).pathname);
-    expect(readServiceCheckRouteParams(Object.fromEntries(destination.searchParams))).toEqual({ automationId: row.automationId, triggerId: row.triggerId });
+    expect(readServiceCheckRouteParams(Object.fromEntries(destination.searchParams))).toEqual({ serverId: row.scope.serverId, automationId: row.automationId, triggerId: row.triggerId });
 });
 
 it('keeps a paused Check visibly paused, and places Home and Machine checks truthfully even in a one-Machine fleet', async () => {

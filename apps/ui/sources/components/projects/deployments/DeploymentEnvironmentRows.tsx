@@ -262,7 +262,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
   const actions = React.useMemo(() => ({
     testID,
     openCheck: (check: DeploymentSavedCheckSummaryV1) => router.push(buildServiceCheckHref({
-      automationId: check.automationId, triggerId: check.triggerId, checkId: check.checkId,
+      serverId, automationId: check.automationId, triggerId: check.triggerId, checkId: check.checkId,
     }) as never),
     openTab: (row: Row, tab: EnvironmentRowMenuTab) => router.push(deploymentEnvironmentRoute({
       serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId, tab,

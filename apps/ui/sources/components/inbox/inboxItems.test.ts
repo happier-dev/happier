@@ -634,8 +634,8 @@ describe('one Inbox row projection', () => {
             homeCheck: { automationId: 'site/workflow', triggerId: 'check-2', name: 'Private checkout' },
         });
         const artifact = createAccountNoticeArtifactFixture();
-        const project = (noticeHeader: typeof header) => buildInboxItems({ ...emptyInput, notices: [{ artifact, header: noticeHeader }] });
-        const pageRoute = '/projects/deployments/check?automation=site%2Fworkflow&trigger=check-2';
+        const project = (noticeHeader: typeof header) => buildInboxItems({ ...emptyInput, accountServerId: 'home-b', notices: [{ artifact, header: noticeHeader }] });
+        const pageRoute = '/projects/deployments/check?automation=site%2Fworkflow&trigger=check-2&serverId=home-b';
         expect(project(header)).toEqual([
             expect.objectContaining({ view: 'needs_you', title: 'Private checkout is failing', pageRoute }),
         ]);

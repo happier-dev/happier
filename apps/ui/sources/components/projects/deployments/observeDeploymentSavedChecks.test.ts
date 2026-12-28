@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { healthResultCheckpointKey, healthResultProjectionSchema } from '@happier-dev/plugins-machine-services/health-results';
+import type { AccountKvEntry } from '@happier-dev/plugin-sdk/storage';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
     workflowTriggerHealthSourceRevisionV1,
@@ -10,12 +12,12 @@ import type { DeploymentSavedCheckSnapshot } from './observeDeploymentSavedCheck
 
 const {
     listWorkflowTriggerPageMock,
-    readHealthResultProjectionsForSourcesMock,
+    readCheckpointMock,
     ensureAvailabilityMock,
     availabilityState,
 } = vi.hoisted(() => ({
     listWorkflowTriggerPageMock: vi.fn(),
-    readHealthResultProjectionsForSourcesMock: vi.fn(),
+    readCheckpointMock: vi.fn<(key: string) => Promise<AccountKvEntry | null>>(),
     ensureAvailabilityMock: vi.fn(),
     availabilityState: {
         admitted: false,
@@ -27,11 +29,6 @@ vi.mock('@/sync/domains/workflows/workflowTriggerActions', () => ({
     listWorkflowTriggerPage: listWorkflowTriggerPageMock,
 }));
 
-vi.mock('@happier-dev/plugins-machine-services/health-results', () => ({
-    healthResultCheckpointKey: (id: string) => `checkpoint:${id}`,
-    readHealthResultProjectionsForSources: readHealthResultProjectionsForSourcesMock,
-}));
-
 vi.mock('@/sync/api/plugins/data/activePluginAccountKvClient', () => ({
     createActivePluginAccountKvClient: (input: {
         pluginId: string;
@@ -39,11 +36,12 @@ vi.mock('@/sync/api/plugins/data/activePluginAccountKvClient', () => ({
             readCurrentAccountKvCapability: (arg: { pluginId: string }) => { kind: string };
         };
     }) => ({
-        assertAdmitted: () => {
+        async transaction<T>(operation: (snapshot: { get: typeof readCheckpointMock }) => Promise<T>) {
             const admission = input.readAvailability().readCurrentAccountKvCapability({ pluginId: input.pluginId });
             if (admission.kind !== 'available') {
                 throw new Error('plugin_account_storage_unavailable');
             }
+            return operation({ get: readCheckpointMock });
         },
     }),
 }));
@@ -72,7 +70,7 @@ const { observeDeploymentSavedChecks } = await import('./observeDeploymentSavedC
 
 afterEach(() => {
     listWorkflowTriggerPageMock.mockReset();
-    readHealthResultProjectionsForSourcesMock.mockReset();
+    readCheckpointMock.mockReset().mockResolvedValue(null);
     ensureAvailabilityMock.mockReset();
     availabilityState.admitted = false;
     availabilityState.listeners.clear();
@@ -105,14 +103,22 @@ function createDegradedFixture(environmentId: string) {
             }],
         },
     };
-    const projection = {
-        source: { sourceInstanceId, subject: { kind: 'environment' as const, environmentId } },
-        projection: {
-            members: [{ automationId, triggerId, triggerRevision: 1 }],
-            checks: [{ checkId, result: { status: 'down' as const, observedAt: 1 } }],
-        },
+    const checkpoint = {
+        source: { sourceInstanceId, subject: source.source.subject },
+        current: healthResultProjectionSchema.parse({
+            v: 1,
+            members: [{ automationId, triggerId, triggerRevision: 1, sourceSelectorId: 'environment-check' }],
+            checks: [{ checkId, result: { status: 'down', observedAt: 1, evidence: { v: 1, items: [{
+                source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' }, text: 'Unavailable',
+            }] } } }],
+        }),
     };
-    return { environmentId, sourceInstanceId, source, projection };
+    return { environmentId, sourceInstanceId, source, checkpoint };
+}
+
+function storeCheckpoint(fixture: ReturnType<typeof createDegradedFixture>) {
+    readCheckpointMock.mockImplementation(async (key) =>
+        key === healthResultCheckpointKey(fixture.sourceInstanceId) ? { value: fixture.checkpoint, version: 1 } : null);
 }
 
 describe('observeDeploymentSavedChecks availability hydration', () => {
@@ -130,16 +136,7 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
             for (const listener of availabilityState.listeners) listener();
         });
 
-        readHealthResultProjectionsForSourcesMock.mockImplementation(
-            async (kv: { assertAdmitted: () => void }, sourceIds: readonly string[]) => {
-                kv.assertAdmitted();
-                const map = new Map();
-                if (sourceIds.includes(fixture.sourceInstanceId)) {
-                    map.set(fixture.sourceInstanceId, fixture.projection);
-                }
-                return map;
-            },
-        );
+        storeCheckpoint(fixture);
 
         listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [fixture.source] });
 
@@ -154,7 +151,7 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
                 expect(latest?.observations).toHaveLength(1);
             });
             expect(ensureAvailabilityMock).toHaveBeenCalledTimes(1);
-            expect(ensureAvailabilityMock).toHaveBeenCalledWith(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
+            expect(ensureAvailabilityMock).toHaveBeenCalledWith(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { signal: expect.any(AbortSignal) });
             expect(latest?.observations[0]).toMatchObject({
                 environmentId: fixture.environmentId,
                 name: 'Harbor arrival p95',
@@ -174,16 +171,7 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
             onRetire: () => ({ dispose() {} }),
         };
 
-        readHealthResultProjectionsForSourcesMock.mockImplementation(
-            async (kv: { assertAdmitted: () => void }, sourceIds: readonly string[]) => {
-                kv.assertAdmitted();
-                const map = new Map();
-                if (sourceIds.includes(fixture.sourceInstanceId)) {
-                    map.set(fixture.sourceInstanceId, fixture.projection);
-                }
-                return map;
-            },
-        );
+        storeCheckpoint(fixture);
         listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [fixture.source] });
 
         let latest: DeploymentSavedCheckSnapshot | undefined;
@@ -211,16 +199,7 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
         };
 
         ensureAvailabilityMock.mockRejectedValueOnce(new Error('network_offline'));
-        readHealthResultProjectionsForSourcesMock.mockImplementation(
-            async (kv: { assertAdmitted: () => void }, sourceIds: readonly string[]) => {
-                kv.assertAdmitted();
-                const map = new Map();
-                if (sourceIds.includes(fixture.sourceInstanceId)) {
-                    map.set(fixture.sourceInstanceId, fixture.projection);
-                }
-                return map;
-            },
-        );
+        storeCheckpoint(fixture);
         listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [fixture.source] });
 
         let latest: DeploymentSavedCheckSnapshot | undefined;
@@ -258,7 +237,6 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
         const { environmentId, sourceInstanceId, source } = createDegradedFixture('env-home-check');
         const lifetime = { scope: { serverId: 'srv-home', accountId: 'acct-home' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const homeCheck = { automationId: 'home-check', triggerId: source.triggerId, enabled: true, source: source.source };
-        readHealthResultProjectionsForSourcesMock.mockResolvedValue(new Map());
         listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [], homeHealthChecks: [homeCheck] });
         let latest: DeploymentSavedCheckSnapshot | undefined;
         const sub = observeDeploymentSavedChecks(lifetime, environmentId, snap => { latest = snap; });

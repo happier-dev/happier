@@ -5,8 +5,6 @@ import { buildLogIndexV1 } from '@happier-dev/forge-ci/runtime';
 import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { NativeLogLines, isNativeLogBlank } from '@/components/machines/services/MachineServiceLogs';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -78,7 +76,7 @@ export function ServiceCommandSheet(
   const target = React.useMemo((): ServiceCommandTarget => member === null ? props.target : { ...props.target, service: member },
     [member, props.target]);
   const where = member ?? props.serviceName;
-  const { state, run } = useServiceCommand({
+  const { state, run, approvalPending, openApproval } = useServiceCommand({
     serverId: props.serverId,
     machineId: props.machineId,
     target,
@@ -101,7 +99,7 @@ export function ServiceCommandSheet(
       cancelTestID="service-command.close"
       note={t('machineServices.command.note')}
       primary={
-        state.kind === 'running' && state.approval
+        running && approvalPending
           ? undefined
           : {
               label: t(
@@ -179,10 +177,10 @@ onPress: press,
       </ItemGroup>
       <ServiceCommandResult
         state={state}
-        serverId={props.serverId}
         serviceName={where}
         machineName={props.machineName}
-        onClose={() => onClose?.()}
+        approvalPending={approvalPending}
+        openApproval={openApproval}
       />
       {/* Rendered outside a modal (a test, a pushed page) the footer stays in the body. */}
       {props.setChrome ? null : footer}
@@ -230,28 +228,22 @@ function ServiceMemberChoice(
 function ServiceCommandResult(
   props: Readonly<{
     state: ServiceCommandState;
-    serverId: string;
     serviceName: string;
     machineName: string;
-    onClose: () => void;
+    approvalPending: boolean;
+    openApproval: () => void;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const router = useRouter();
   const { state } = props;
   if (state.kind === 'idle') return null;
-  if (state.kind === 'running' && state.approval) {
-    // The press is the approval, so this appears only when the Machine's own policy still asks (lab `services/exec`).
-    const artifactId = state.approval.artifactId;
+  if (state.kind === 'running' && props.approvalPending) {
     return (
       <ActionApprovalPendingNotice
         testID="service-command.approval"
         presentation="banner"
         message={t('machineServices.command.approval')}
-        onOpenApproval={() => {
-          props.onClose();
-          router.push(buildApprovalHref(artifactId, props.serverId) as never);
-        }}
+        onOpenApproval={props.openApproval}
       />
     );
   }

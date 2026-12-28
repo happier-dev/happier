@@ -46,7 +46,7 @@ export type ServiceCheckRow = ManagedConfiguredCheckRow | SharedServiceCheckRow;
 
 /** Where a Check opens as its page: a colleague's is read through the Environment it belongs to. */
 export function serviceCheckRowHref(row: ServiceCheckRow, checkId = row.kind === 'configuredCheck' ? row.checkId : undefined): string {
-  return buildServiceCheckHref({ automationId: row.automationId, triggerId: row.triggerId,
+  return buildServiceCheckHref({ serverId: row.scope.serverId, automationId: row.automationId, triggerId: row.triggerId,
     ...(checkId === undefined ? {} : { checkId }),
     ...(row.kind === 'sharedCheck' ? { environmentId: row.environment.id } : {}) });
 }

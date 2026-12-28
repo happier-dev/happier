@@ -127,15 +127,17 @@ export function useMachineDeploymentRoleCensus(input: Readonly<{ serverId: strin
 /** Combine a Machine's deployment-reference census with already-loaded admitted Environment headers, retaining `environments` identity across status-only transitions. */
 export function useProjectedMachineDeploymentRoles(
   census: ReturnType<typeof useMachineDeploymentRoleCensus>,
-  loaded: Pick<ReturnType<typeof useMachineServiceEnvironments>, 'headers' | 'settled' | 'status'>,
+  loaded: Pick<ReturnType<typeof useMachineServiceEnvironments>, 'headers' | 'settled' | 'status' | 'result'>,
 ) {
-  const { currentRead, value, environmentIds, refresh } = census;
+  const { currentRead, value, environmentIds } = census;
   const environments = React.useMemo(() => (value?.references ?? []).flatMap(reference => {
     const header = loaded.headers.get(reference.id);
     return header ? [{ ...header, environmentId: reference.id, roles: reference.deploymentRoles ?? [] }] : [];
   }), [value, loaded.headers]);
   const status = currentRead === null || environmentIds.length > 0 && !loaded.settled ? 'loading' as const
     : currentRead.unavailable || !value || loaded.status === 'unavailable' ? 'unavailable' as const : 'ready' as const;
+  const refresh = !currentRead?.unavailable && loaded.status === 'unavailable' && loaded.result.status === 'unavailable'
+    ? loaded.result.retry : census.refresh;
   return React.useMemo(() => ({ environments, status, refresh }), [environments, status, refresh]);
 }
 

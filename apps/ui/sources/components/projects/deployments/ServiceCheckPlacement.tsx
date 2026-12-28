@@ -9,7 +9,7 @@ import {
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
-import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { alwaysOnOutcomeLine, useAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -38,7 +38,10 @@ const h = 'projects.deployments.monitoring.homeCheck' as const;
  */
 export async function readSavedCheckAgain(lifetime: ServerAccountScopeLifetime, automationId: string): Promise<void> {
   publishHomeAccountChange(lifetime.scope.serverId, [automationId], { changeKinds: ['automation'] });
-  await sync.refreshAutomationDefinitionDetail(automationId, { afterTriggerMutation: true }).catch(() => null);
+  const focused = captureActiveServerAccountScopeLifetime();
+  if (focused && areServerAccountScopesEqual(focused.scope, lifetime.scope)) {
+    await sync.refreshAutomationDefinitionDetail(automationId, { afterTriggerMutation: true }).catch(() => null);
+  }
 }
 
 /** The computer already treated this failure as one, so the Home starts nothing for it a second time. */
@@ -61,6 +64,7 @@ type Keyed<T> = Readonly<{ key: string; value: T }>;
  */
 export function ServiceCheckPlacement(props: Readonly<{
   row: ManagedConfiguredCheckRow;
+  lifetime: ServerAccountScopeLifetime | null;
   /** The one check the page shows, of the several a computer's source can hold. */
   checkId: string | null;
   placementSeed: HealthCheckMonitorPlacementEditSeed | null;
@@ -68,10 +72,10 @@ export function ServiceCheckPlacement(props: Readonly<{
   /** The check's own Machine setting; `chosen` when it stands inside the choice, which then names the field. */
   machineDetail: (chosen: boolean) => React.ReactNode;
 }>) {
-  const { row, checkId, placementSeed: seed, onPlacementChanged } = props;
+  const { row, lifetime, checkId, placementSeed: seed, onPlacementChanged } = props;
   const router = useRouter();
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
-  const offer = useActiveHomeAlwaysOnOffer(row.scope.serverId);
+  const offer = useAlwaysOnOffer(row.scope.serverId, { enabled: Boolean(lifetime) });
   const [choice, setChoice] = React.useState<Keyed<AlwaysOnPlacement> | null>(null);
   const [outcome, setOutcome] = React.useState<Keyed<string> | null>(null);
   const [applying, setApplying] = React.useState(false);
@@ -98,8 +102,7 @@ export function ServiceCheckPlacement(props: Readonly<{
   const canApply = value !== saved && !moving?.blocked && offNotice === null && machineNotice === null;
   const notice = machineNotice ?? offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
   const apply = async () => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    if (applying || !lifetime?.isCurrent()) return;
     setApplying(true);
     let line: string | null;
     let settled = true;
@@ -110,7 +113,7 @@ export function ServiceCheckPlacement(props: Readonly<{
         if (!lifetime.isCurrent()) return;
         await readSavedCheckAgain(lifetime, row.automationId);
         if (!lifetime.isCurrent()) return;
-        router.replace(buildServiceCheckHref({ automationId: row.automationId, triggerId: result.triggerId, checkId: result.checkId }));
+        router.replace(buildServiceCheckHref({ serverId: lifetime.scope.serverId, automationId: row.automationId, triggerId: result.triggerId, checkId: result.checkId }));
         if (result.startError) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(result.startError).message);
         return;
       }

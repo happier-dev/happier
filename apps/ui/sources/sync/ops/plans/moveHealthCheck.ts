@@ -143,7 +143,7 @@ export async function moveHealthCheckToMachine({ lifetime, seed }: Readonly<{
     } catch (error) {
         return { kind: 'runsInBoth', error };
     } finally {
-        void refreshAccountPlan();
+        void refreshAccountPlan({ serverId: lifetime.scope.serverId });
     }
     return await moved({ automationId, triggerId: source.triggerId, checkId }, lifetime);
 }

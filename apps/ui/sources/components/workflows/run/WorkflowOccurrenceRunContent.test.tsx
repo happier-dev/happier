@@ -1364,7 +1364,7 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('automation-run-home-check')).not.toBeNull());
         expect(screen.findAll(node => node.props.title === 'Observation source')).toHaveLength(0);
         await screen.pressByTestIdAsync('automation-run-home-check');
-        expect(routerPushSpy).toHaveBeenLastCalledWith(buildServiceCheckHref({ automationId: 'a1', triggerId: 'trigger-1', checkId: 'trigger-1' }));
+        expect(routerPushSpy).toHaveBeenLastCalledWith(buildServiceCheckHref({ serverId: RUN_HOME_IDENTITY, automationId: 'a1', triggerId: 'trigger-1', checkId: 'trigger-1' }));
     });
 
     it('opens admitted recipe, evidence, result and failure through canonical codecs and keeps them route-local', async () => {

@@ -1638,7 +1638,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               {...(failingChecks.length > 0 ? { action: {
                 label: t(onlyCheck ? 'projects.deployments.overviewStatus.openCheck' : 'projects.deployments.overviewStatus.openChecks'),
                 onPress: onlyCheck
-                  ? () => router.push(buildServiceCheckHref(onlyCheck) as never)
+                  ? () => router.push(buildServiceCheckHref({ ...onlyCheck, serverId: props.serverId }) as never)
                   : () => openTab('settings', 'checks-alerts'),
               } } : {})}
             />

@@ -340,7 +340,7 @@ it('names a Small card’s Checks in one strip under the summary, the failing on
     expect(screen.findByTestId('w.strip.billing')?.props.accessibilityLabel).toMatch(/^Billing, ./);
     expect(screen.findByTestId('w.strip.site')?.props.accessibilityLabel).toBe('Site');
     await screen.pressByTestIdAsync('w.strip.billing');
-    expect(router.push).toHaveBeenLastCalledWith(buildServiceCheckHref(rows[2]!));
+    expect(router.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ ...rows[2]!, serverId: rows[2]!.scope.serverId }));
   } finally { await screen.unmount(); }
   const narrow = await renderScreen(allChecks('small', 120).element);
   try { expect(narrow.findByTestId('w.more')).not.toBeNull(); } finally { await narrow.unmount(); }

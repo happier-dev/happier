@@ -109,7 +109,8 @@ export function TriggerPluginEventRows(props: Readonly<{
     // The check a Home runs has its own page, with its own Edit; the Event editor only knows sources a machine watches.
     const homeCheck = props.eventEdit && eventRef && arePluginContributionIdentitiesEqual(eventRef, HOME_MONITOR_EVENT_REFS_V1.monitor)
         ? props.eventEdit : null;
-    const open = () => homeCheck ? router.push(buildServiceCheckHref(homeCheck) as never) : setEditing(true);
+    const open = () => homeCheck ? router.push(buildServiceCheckHref({ ...homeCheck,
+        serverId: props.accountLifetime?.scope.serverId ?? props.serverId ?? undefined }) as never) : setEditing(true);
     const retained = props.retainedEvent;
     const matchesRetained = source && retained && source.sourceInstanceId === retained.sourceInstanceId
         && source.sourceContractVersion === retained.sourceContractVersion

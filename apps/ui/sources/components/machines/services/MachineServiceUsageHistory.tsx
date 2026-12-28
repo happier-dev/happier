@@ -40,10 +40,14 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
     serviceId: props.serviceId, range, enabled: props.active });
   const read = React.useMemo(() => buildMachineServiceTimeline({ range, serviceId: props.serviceId, history: usage.history }),
     [range, props.serviceId, usage.history]);
-  // While another range reads, the last drawn history stays (never a flash of nothing); the axis still names the new range.
-  const lastDrawn = React.useRef<MachineVitalsTimeline | null>(null);
-  if (read) lastDrawn.current = read;
-  const timeline = read ?? (usage.status === 'loading' ? lastDrawn.current : null);
+  const history = usage.history;
+  const hasServiceHistory = history?.service?.serviceId === props.serviceId;
+  // While another range reads, keep the same service's history view and name the new range on its axis.
+  const serviceKey = JSON.stringify([props.serverId, props.machineId, props.serviceId]);
+  const lastDrawn = React.useRef<{ serviceKey: string; supported: boolean; timeline: MachineVitalsTimeline | null } | null>(null);
+  if (history) lastDrawn.current = { serviceKey, supported: hasServiceHistory, timeline: read };
+  const retained = usage.status === 'loading' && lastDrawn.current?.serviceKey === serviceKey ? lastDrawn.current : null;
+  const timeline = read ?? retained?.timeline ?? null;
   const freshness = usage.status === 'error' ? 'stale' : 'live';
   const axis = React.useMemo(() => resolveVitalsAxis(range, timeline, false), [range, timeline, language]);
   const accent = usageSignatureAccent(theme);
@@ -54,10 +58,9 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
     : null;
   const accessRefused = usage.status === 'error'
     && describeActionExecutionPrerequisite(usage.failure?.errorCode)?.recovery === 'access';
-  // The range picker shows with a history to draw; a service with none says so in one line, without a picker over nothing.
   return (
     <>
-      {timeline && charts ? (
+      {hasServiceHistory || retained?.supported ? (
         <ItemGroup header="none" surface="none">
           <MachineVitalsRangeBar freshness={NO_FRESHNESS} showRange />
         </ItemGroup>
@@ -86,10 +89,9 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
             action={accessRefused ? undefined : { label: t('common.retry'), onPress: usage.retry }} />
         </ItemGroup>
       ) : timeline && charts || usage.status === 'loading' ? null : (
-        // An older Machine, or one that kept no minute for this service in the range: said, never drawn empty.
         <ItemGroup header="none" surface="none">
-          <SurfaceStateCard testID="machine-service-usage-history-none" size="line" kind="unavailable"
-            title={t('machineVitals.notReported')} />
+          <SurfaceStateCard testID="machine-service-usage-history-none" size="line" kind={hasServiceHistory ? 'empty' : 'unavailable'}
+            title={hasServiceHistory ? t('pluginUi.empty') : t('machineVitals.notReported')} />
         </ItemGroup>
       )}
     </>

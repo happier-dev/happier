@@ -236,14 +236,14 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
     const listed = demand.presented && !!scope && !input.projectKey && !input.machine;
     const triggerId = selection?.triggerId;
     const addressed = selection !== undefined;
-    const ready = useStorage(state => listed && state.isDataReady);
+    const ready = useStorage(state => listed && (addressed || state.isDataReady));
     const lifetime = React.useMemo(() => admitted.binding ? readServerAccountScopeOwnerLifetime(admitted.binding) : null, [admitted.binding]);
     const complete = completeCoverage && !selection;
     const definitions = useConfiguredCheckDefinitions(lifetime, listed, selection, complete);
     const { automations, nextCursor } = definitions;
     const needsCheckFacts = listed && automations.some(native => native.triggers.some(trigger =>
         isPluginEventAutomationTrigger(trigger) && isHealthCheckEventSourceV1(trigger)));
-    const healthResults = useConfiguredHealthResults(scope, needsCheckFacts, definitions.sourceIds);
+    const healthResults = useConfiguredHealthResults(lifetime, needsCheckFacts, definitions.sourceIds);
     const previous = React.useRef(EMPTY_CHECK_ROWS);
     const rows = React.useMemo(() => {
         if (!listed || !scope) return EMPTY_CHECK_ROWS;

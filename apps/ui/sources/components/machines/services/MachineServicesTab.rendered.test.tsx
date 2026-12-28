@@ -1264,6 +1264,33 @@ describe('MachineServicesTab rendered production wiring', () => {
         } });
     });
 
+    it('retries failed Environment headers while the Machine role census stays fixed', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId,
+            id: 'edge-environment', projectSourceId: 'shop-source' });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: '{}' });
+        } finally { writer.dispose(); }
+        homes.answer(serverId, '/v1/deployments/machine-references', { body: { homeId: serverIdentityId, machineId,
+            coverage: 'complete', nextCursor: null,
+            references: [{ kind: 'deployment_environment', id: environment.id, name: '', deploymentRoles: ['edge'] }] } });
+        let available = false;
+        homes.answer(serverId, '/v1/deployments/environments', { select: () => available
+            ? { body: { ok: true, items: [environment], nextCursor: null } }
+            : { status: 503, body: { error: 'temporarily_unavailable' } } });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        const { screen } = await mount();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-roles-unavailable')).not.toBeNull());
+        const censusReads = homes.requestsFor('/v1/deployments/machine-references').length;
+        available = true;
+        await screen.pressByTestIdAsync('machine-services-roles-unavailable-action');
+        await vi.waitFor(() => expect(screen.findHostByTestId(`machine-services-role:${environment.id}`)).not.toBeNull());
+        expect(homes.requestsFor('/v1/deployments/machine-references')).toHaveLength(censusReads);
+        expect(screen.findHostByTestId('machine-services-roles-unavailable')).toBeNull();
+    });
+
     it('says when the role census can’t be read and reads it again on Retry', async () => {
         let available = false;
         homes.answer(serverId, '/v1/deployments/machine-references', { select: () => available
@@ -1321,6 +1348,52 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.getTextContent()).toContain(t('machineDetailPage.security.staleFailed'));
         expect(screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === 'machine-services-recipient')).toHaveLength(1);
         expect(list.reads).toBeGreaterThan(1);
+    });
+
+    it('keeps longer service history reachable from an hour without samples', async () => {
+        const row = service('History');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { machineVitalsRangeState, MACHINE_VITALS_RANGE_UI_KEY } = await import('@/sync/domains/state/navigationUiState');
+        const now = Date.now();
+        const requested: string[] = [];
+        machineTransport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { range?: string } }) => {
+            if (method !== RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return { kind: 'service', service: row };
+            const range = payload?.range ?? '1h';
+            requested.push(range);
+            const empty = range === '1h';
+            return { range, bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 }, service: {
+                serviceId: row.serviceId, points: [{
+                    t: now - (empty ? 60_000 : 7_200_000), cpuPercent: empty ? null : 4, cpuMaxPercent: empty ? null : 9,
+                    memoryBytes: empty ? null : 200, memoryMaxBytes: empty ? null : 210,
+                }],
+            } };
+        });
+        machineVitalsRangeState.set(MACHINE_VITALS_RANGE_UI_KEY, '1h');
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        const chart = () => screen.findHostByTestId('machine-service-usage-history');
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-vitals-range-bar')).not.toBeNull());
+        expect(chart()).toBeNull();
+        expect(screen.getTextContent()).toContain(t('pluginUi.empty'));
+        for (const range of ['24h', '7d', '1h', '24h'] as const) {
+            await screen.pressByTestIdAsync(`machine-vitals-range:${range}`);
+            if (range === '7d') await vi.waitFor(() => expect(requested).toContain('7d'));
+            await vi.waitFor(() => expect(Boolean(chart())).toBe(range !== '1h'));
+            expect(screen.findHostByTestId('machine-vitals-range-bar')).not.toBeNull();
+        }
+    });
+
+    it('says when a Machine does not report per-service history', async () => {
+        const row = service('Machine totals only');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockImplementation(async ({ method }: { method: string }) =>
+            method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET
+                ? { range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 } }
+                : { kind: 'service', service: row });
+        const { machineVitalsRangeState, MACHINE_VITALS_RANGE_UI_KEY } = await import('@/sync/domains/state/navigationUiState');
+        machineVitalsRangeState.set(MACHINE_VITALS_RANGE_UI_KEY, '1h');
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineVitals.notReported')));
+        expect(screen.findHostByTestId('machine-vitals-range-bar')).toBeNull();
     });
 
     it('keeps a service history visible with its failed-refresh state and recovers on Retry', async () => {

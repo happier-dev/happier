@@ -176,9 +176,11 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         return () => { controller.abort(); retirement.dispose(); release(); };
     }, [listEnabled, lifetime, complete, attempt, catalogRevision]);
     React.useEffect(() => {
-        if (!presented || !lifetime) return;
-        const active = captureActiveServerAccountScopeLifetime();
-        if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
+        if (!presented || !lifetime?.isCurrent()) return;
+        if (automationId === undefined) {
+            const active = captureActiveServerAccountScopeLifetime();
+            if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
+        }
         const prior = snapshotRef.current?.lifetime === lifetime && snapshotRef.current.automationId === automationId
             && snapshotRef.current.triggerId === triggerId
             ? snapshotRef.current : null;

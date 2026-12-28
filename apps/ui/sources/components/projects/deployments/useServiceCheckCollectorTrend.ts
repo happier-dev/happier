@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { TelemetryKeyFlowConfigV1, TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
 
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 
 import { SERVICE_CHECK_RESPONSE_WINDOW_MS, type ServiceCheckCollectorTrend } from './serviceCheckPresentation';
 import { readTelemetryCheckHistory } from './telemetryMetricSeries';
@@ -63,7 +63,7 @@ export function useServiceCheckCollectorTrend(
   React.useEffect(() => {
     const selected = latest.current;
     if (!key || !selectionKey || !selected) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const lifetime = readCurrentServerCredentialAccountScopeLifetime(scope.serverId);
     let activeRead: AbortController | null = null;
     const run = () => {
       if (activeRead || lifetime?.isCurrent() === false) return;

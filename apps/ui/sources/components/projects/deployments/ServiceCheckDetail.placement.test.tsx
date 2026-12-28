@@ -204,7 +204,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
     if (!response) throw new Error(`Automation boundary has no answer for ${request.init?.method} ${request.url}`);
     return { status: response.status, body: await response.json() as unknown };
   };
-  await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines: [observer],
+  const home = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines: [observer],
     ...(savedAs.secret ? { e2eeSecret: savedAs.secret } : {}), httpAnswers: {
     [`POST ${ADD_ON_PATH}`]: { select: (input: unknown) => {
       events.push(`addOn:${JSON.stringify(input)}`);
@@ -299,7 +299,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
     && trigger.eventRef.localId === HOME_MONITOR_EVENT_REFS_V1.monitor.localId
     ? [{ triggerId: trigger.id, ...JSON.parse(trigger.triggerDefinitionEnvelope) as { definition: object; previousStatus?: string } }] : []);
   await vi.waitFor(() => expect(choice()).toBeDefined());
-  return { screen, row, rerender, choice, choose, apply, save, notice, placements, events, has, text, scope, automations, source, homeChecks };
+  return { screen, row, rerender, choice, choose, apply, save, notice, placements, events, has, text, scope, home, automations, source, homeChecks };
 }
 
 const h = 'projects.deployments.monitoring.homeCheck' as const;
@@ -335,7 +335,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       }] } });
       await act(async () => refusal?.remedy?.onPress());
       expect(close).toHaveBeenCalledOnce();
-      expect(routerMock.spies.push).toHaveBeenCalledWith(buildServiceCheckHref({ automationId: id, triggerId }));
+      expect(routerMock.spies.push).toHaveBeenCalledWith(buildServiceCheckHref({ serverId: view.scope.serverId, automationId: id, triggerId }));
     } finally {
       await screen.unmount();
       await view.screen.unmount();
@@ -355,7 +355,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.events).toEqual(['placement:server', 'source']);
       const [moved] = view.homeChecks();
       await vi.waitFor(() => expect(routerMock.module.router.replace).toHaveBeenLastCalledWith(
-        buildServiceCheckHref({ automationId: id, triggerId: moved!.triggerId, checkId: moved!.triggerId })));
+        buildServiceCheckHref({ serverId: view.scope.serverId, automationId: id, triggerId: moved!.triggerId, checkId: moved!.triggerId })));
     } finally {
       await view.screen.unmount();
     }
@@ -370,7 +370,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await vi.waitFor(() => expect(view.homeChecks(), view.notice()).toEqual([]));
       expect(view.source()).toMatchObject({ enabled: true, checks: [{ ...check, periodMs: 300_000 }] });
       expect(routerMock.module.router.replace).toHaveBeenLastCalledWith(
-        buildServiceCheckHref({ automationId: id, triggerId, checkId: check.checkId }));
+        buildServiceCheckHref({ serverId: view.scope.serverId, automationId: id, triggerId, checkId: check.checkId }));
     } finally {
       await view.screen.unmount();
     }
@@ -529,6 +529,34 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       }
     } finally {
       await inventory.unmount();
+      await view.screen.unmount();
+    }
+  });
+
+  it('pauses a linked Home check while a different Home is focused', async () => {
+    const view = await mount('pro', cameFromMachine);
+    let page: Awaited<ReturnType<typeof renderAccountScreen>> | undefined;
+    try {
+      const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+      const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+      const other = await account.addHome({ name: 'Focused Home', serverUrl: 'https://other-checks.test',
+        serverIdentityId: 'srv_other_checks', accountId: 'focused-account', currentAccount: true });
+      await setActiveServer({ serverId: other, scope: 'device' });
+      await switchConnectionToActiveServer();
+      expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe('srv_other_checks');
+      routerMock.module.router.setParams({ serverId: HOME_ID, automation: id, trigger: homeTriggerId, check: homeTriggerId });
+      page = await renderAccountScreen(<ServiceCheckPage />);
+      await vi.waitFor(() => expect(page?.findHostByTestId('services.check.settings.paused.switch')).toBeTruthy());
+      await page.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(page?.findByTestId('services.check.menu.pause')).toBeTruthy());
+      await page.pressByTestIdAsync('services.check.menu.pause');
+      await vi.waitFor(() => {
+        expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(false);
+        const writes = account.home.requests.filter(request => request.path === PLACEMENT_PATH);
+        expect(writes.map(request => request.serverId)).toEqual([view.home.serverId]);
+      });
+    } finally {
+      await page?.unmount();
       await view.screen.unmount();
     }
   });

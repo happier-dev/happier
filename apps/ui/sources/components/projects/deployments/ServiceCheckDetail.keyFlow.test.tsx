@@ -91,7 +91,7 @@ function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlo
   }, presentation?: { scope: { serverId: string; accountId: string }; environmentNames: ReadonlyMap<string, string> },
   automationId = `automation-${kind}`) {
   return {
-    kind: 'configuredCheck', key: `check-${kind}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
+    kind: 'configuredCheck', key: `check-${automationId}`, scope: presentation?.scope ?? { serverId: 'server-1', accountId: 'account-1' },
     automationId, triggerId: 'trigger-1',
     native: { name: 'Checkout', templateVersion: 1, enabled: true, triggers: [] },
     definitionFacts: { kind: 'available', observerMachineId: 'observer-a', environmentNames: presentation?.environmentNames,

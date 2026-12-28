@@ -12,7 +12,7 @@ import type {
 import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { removeWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 import { writeHomeMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
@@ -52,6 +52,7 @@ export function sharedCheckWatcherMachineId(row: ManagedConfiguredCheckRow): str
 export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, options: Readonly<{
   checkId?: string | null;
   seeds?: ServiceCheckSeeds;
+  accountLifetime?: ServerAccountScopeLifetime | null;
   /** The check's settings are being saved: neither runs until that is done. */
   blocked?: boolean;
   onDeleted?: () => void;
@@ -59,9 +60,10 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
   const [pendingPaused, setPendingPaused] = React.useState<boolean | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const busy = pendingPaused !== null || deleting || options.blocked === true;
+  const captureLifetime = () => options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;
   const setPaused = async (paused: boolean) => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    const lifetime = captureLifetime();
+    if (busy || !row || !lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setPendingPaused(paused);
     try {
       const { automationId, triggerId } = row;
@@ -75,7 +77,7 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
         const target = { automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id), expectedRevision: trigger.revision };
         const home = homeCheckOf(row);
-        const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId))?.placementSeed : null;
+        const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId, undefined, { accountLifetime: lifetime }))?.placementSeed : null;
         const definition = home?.definition ?? (seed?.placement === 'home' ? seed.definition : undefined);
         if (!lifetime.isCurrent()) return;
         if (!paused && !definition) {
@@ -90,7 +92,7 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
         }
         if (lifetime.isCurrent()) {
           await readSavedCheckAgain(lifetime, automationId);
-          void refreshAccountPlan();
+          void refreshAccountPlan({ serverId: lifetime.scope.serverId });
         }
       } else {
         await writeAccountTriggerEnabled({ automationId, revision }, AutomationTriggerIdSchema.parse(triggerId), !paused, lifetime);
@@ -104,13 +106,13 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
     }
   };
   const remove = async () => {
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
+    const lifetime = captureLifetime();
+    if (busy || !row || !lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setDeleting(true);
     try {
       const home = homeCheckOf(row);
       const checkId = options.checkId ?? null;
-      const read = options.seeds ? null : await sync.getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId);
+      const read = options.seeds ? null : await sync.getHealthCheckEditAndPlacementSeed(row.automationId, row.triggerId, undefined, { accountLifetime: lifetime });
       const seed = options.seeds ? options.seeds.seed : read?.editSeed ?? null;
       const placementSeed = options.seeds ? options.seeds.placementSeed : read?.placementSeed ?? null;
       if (!lifetime.isCurrent()) return;

@@ -427,7 +427,7 @@ describe('Add check while every computer is off', () => {
   });
 
   it('lists a check added from an Environment there, with its page and its result, and in that Environment\'s Health', async () => {
-    const environment = { serverId: account.serverId, projectSourceId: 'source', environmentId: 'staging' };
+    const environment = { serverId: HOME_ID, projectSourceId: 'source', environmentId: 'staging' };
     const seen: { rows?: ReturnType<typeof useDeploymentSavedChecks>['rows']; health?: unknown } = {};
     function EnvironmentPage() {
       const [lifetime] = React.useState(() => captureActiveServerAccountScopeLifetime()!);
@@ -452,7 +452,7 @@ describe('Add check while every computer is off', () => {
       await vi.waitFor(async () => {
         await act(async () => {});
         expect(seen.rows).toEqual([expect.objectContaining({ healthStatus: 'up', observedAt: CHECKED_AT,
-          href: buildServiceCheckHref({ automationId, triggerId, checkId: triggerId }) })]);
+          href: buildServiceCheckHref({ serverId: environment.serverId, automationId, triggerId, checkId: triggerId }) })]);
         expect(seen.health).toEqual([expect.objectContaining({ environmentId: 'staging', automationId, triggerId, status: 'up' })]);
       });
     } finally {
@@ -703,7 +703,7 @@ describe('The page of a check the Home runs', () => {
       eventEdit={{ automationId: 'automation-1', triggerId: 'trigger-1' }} />);
     try {
       await screen.pressByTestIdAsync('row-configure-event');
-      expect(routerMock.spies.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ automationId: 'automation-1', triggerId: 'trigger-1' }));
+      expect(routerMock.spies.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ serverId: HOME_ID, automationId: 'automation-1', triggerId: 'trigger-1' }));
       expect(screen.findByTestId('row-event-read')).toBeNull();
     } finally {
       await screen.unmount();

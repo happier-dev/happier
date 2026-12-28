@@ -11073,6 +11073,7 @@ class Sync {
         automationId: string,
         triggerId: string,
         signal?: AbortSignal,
+        options: Readonly<{ accountLifetime?: ServerAccountScopeLifetime | null }> = {},
     ): Promise<Readonly<{
         editSeed: PluginEventAutomationEditSeed | null;
         placementSeed: HealthCheckMonitorPlacementEditSeed | null;
@@ -11080,7 +11081,7 @@ class Sync {
         const seeds = await this.readAutomationPluginEventSeeds(
             [{ automationId, triggerId }],
             (definition, id, reader) => reader.readEditAndPlacementSeed(definition, id),
-            signal,
+            signal, options,
         );
         return seeds?.[0] ?? null;
     }

@@ -11,7 +11,7 @@ import {
   type ActionExecuteFailure,
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
 import { randomUUID } from '@/platform/randomUUID';
 import { useIssuedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
@@ -44,7 +44,6 @@ export type ServiceCommandState =
   /** `previous` keeps the last output on screen while the next run goes, so the sheet never empties under the person. */
   | Readonly<{
       kind: 'running';
-      approval: ActionApprovalContinuation | null;
       previous: ServiceCommandFinished | null;
       requestId: string;
       issued?: IssuedServiceCommand;
@@ -98,6 +97,11 @@ export function useServiceCommand(
   stateRef.current = state;
   const { serverId, machineId, target } = input;
   const targetKey = JSON.stringify(target);
+  const { approvalPending, openApproval, requestApproval } = useActionApprovalContinuation({
+    serverId,
+    scopeKey: JSON.stringify([serverId, lifetime?.scope.accountId, machineId, targetKey]),
+    onExecuted: () => {},
+  });
 
   // A different service, generation or Account is a different command: nothing from the last one carries over.
   React.useEffect(
@@ -134,7 +138,7 @@ export function useServiceCommand(
       const requestId = randomUUID();
       const startedAt = Date.now();
       const previous = stateRef.current.kind === 'finished' ? stateRef.current : null;
-      setState({ kind: 'running', requestId, approval: null, previous });
+      setState({ kind: 'running', requestId, previous });
       const result = await runScoped(
         serviceExecAction,
         actionInput,
@@ -151,8 +155,7 @@ export function useServiceCommand(
                 ? { ...current, issued: { requestId, startedAt, lifetime: bound } } : current);
             },
           }),
-        approval => setState(current => current.kind === 'running' && current.requestId === requestId
-          ? { ...current, approval } : current),
+        requestApproval,
       );
       if (!result) return;
       const outcome = projectServiceCommandOutcome(result, startedAt);
@@ -161,10 +164,10 @@ export function useServiceCommand(
       // `target` is read through its key: callers pass a fresh object for the same service each render.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
-    [execute, inFlight, machineId, runScoped, serverId, targetKey],
+    [execute, inFlight, machineId, requestApproval, runScoped, serverId, targetKey],
   );
 
-  return { state, run };
+  return { state, run, approvalPending, openApproval };
 }
 
 /** The literal words the Action runs, or null when the text needs a shell (pipes, variables, wildcards). */

@@ -226,6 +226,7 @@ function ServiceCheckListBody(
   React.useEffect(() => {
     onSelectedRow(selected);
   }, [onSelectedRow, selected]);
+  React.useEffect(() => () => onSelectedRow(null), [onSelectedRow]);
   const open = React.useCallback(
     (key: string | number | null) => {
       const row =

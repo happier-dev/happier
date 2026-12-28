@@ -69,7 +69,13 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     const sharedKv: typeof kv = {
         ...kv,
         transaction(operation, options) {
-            const run = () => kv.transaction(operation, options);
+            const run = async () => {
+                const capability = readPluginAccountAvailability(lifetime.scope).readCurrentAccountKvCapability?.({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 });
+                if (capability && capability.kind !== 'available') {
+                    await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, { signal });
+                }
+                return kv.transaction(operation, options);
+            };
             const result = kvTail.then(run, run);
             kvTail = result.then(() => undefined, () => undefined);
             return result;
@@ -247,12 +253,6 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                 if (selected.length === 0) break;
                 let results: Awaited<ReturnType<typeof readHealthResultProjectionsForSources>>;
                 try {
-                    const kvCapability = readPluginAccountAvailability(lifetime.scope)
-                        .readCurrentAccountKvCapability?.({ pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 });
-                    if (kvCapability && kvCapability.kind !== 'available') {
-                        await ensureAddressedPluginAccountAvailability(lifetime, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
-                        if (signal.aborted) break;
-                    }
                     results = await readHealthResultProjectionsForSources(sharedKv, selected.map(([id]) => id), signal);
                     storageUnavailable = false;
                 } catch (failure) {

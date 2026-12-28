@@ -14,6 +14,11 @@ import {
   installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+  params: () => route.params,
+}).module);
+
 const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
@@ -23,6 +28,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 
 afterEach(async () => {
+  route.params = {};
   standardCleanup();
   await account.reset();
   rpc.reset();
@@ -115,8 +121,14 @@ it('lists each saved Environment check with its own status, measurement and rule
       archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: plugin.manifest, collectionContracts: [], uiSlots: [],
       packageAssetArchive: archive.descriptor },
     packageAssets: [], uiArtifacts: [] });
-  await account.restore({ serverIdentityId: 'srv_monitoring_individual_checks', machines: [], httpAnswers: {
-    'POST /v3/automations/query': { body: { automations: [detail], nextCursor: null } },
+  const home = await account.restore({ serverIdentityId: 'srv_monitoring_individual_checks', currentAccount: true, machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: body => ({ body: (body as { savedHealthWatchers?: unknown }).savedHealthWatchers
+      ? { savedHealthWatchers: [], nextCursor: null } : { automations: [detail], nextCursor: null } }) },
+    'GET /v3/automations/1': { body: detail },
+    'POST /v1/plugins/availability/intents/read': { body: availability },
+    'POST /v1/plugins/availability/intents/list': { body: { availabilityCursor: 1, pluginIds: [plugin.manifest.id],
+      intentReads: [{ pluginId: plugin.manifest.id, response: availability }], failedPluginIds: [] } },
+    'POST /v1/plugins/availability/materializations/read': { body: { availabilityCursor: 1, snapshots: [] } },
     [`GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`]:
       { body: { status: 'present', revision: 1, content: { t: 'plain', v: checkpoint } } },
   } });
@@ -139,6 +151,34 @@ it('lists each saved Environment check with its own status, measurement and rule
     expect.stringMatching(/^Dispatch latency, Passing, 9 ms, .*limit 1\.00 (?:s|sec)\b/),
     expect.stringMatching(/^Arrival latency, Failing, 222 ms, .*limit 100 ms/),
   ]));
+  await screen.unmount();
+
+  const { ServiceCheckPage } = await import('@/components/projects/deployments/ServiceCheckPage');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+  const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+  const other = await account.addHome({ name: 'Focused Home', serverUrl: 'https://other-monitoring.test',
+    serverIdentityId: 'srv_other_monitoring', accountId: 'focused-account', currentAccount: true });
+  await setActiveServer({ serverId: other, scope: 'device' });
+  await switchConnectionToActiveServer();
+  expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe('srv_other_monitoring');
+  await act(async () => { storage.setState({ isDataReady: true }); });
+  const start = account.home.requests.length;
+  route.params = { serverId: home.serverId, automation: detail.id, trigger: trigger.id, check: 'arrival', environment: 'shop' };
+  const page = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider><ServiceCheckPage /></AppPaneProvider></InboxArtifactSourceBoundary>);
+  try {
+    await vi.waitFor(() => {
+      expect(page.getTextContent()).toContain('Arrival latency');
+      const requests = account.home.requests.slice(start).map(request => request.path);
+      expect(page.getTextContent(), requests.join('\n')).toContain('222 ms');
+    }, { timeout: 7_000 });
+    expect(page.getTextContent()).not.toContain('Dispatch latency');
+    const exactReads = account.home.requests.slice(start).filter(request => request.path.split('?')[0] === '/v3/automations/1'
+      || request.path.startsWith('/v1/account/plugin-storage/'));
+    expect(exactReads.some(request => request.path === '/v3/automations/1')).toBe(true);
+    expect(exactReads.some(request => request.path.startsWith('/v1/account/plugin-storage/'))).toBe(true);
+    expect(new Set(exactReads.map(request => request.serverId))).toEqual(new Set([home.serverId]));
+  } finally { await page.unmount(); }
 });
 
 // Partly read results (a Check's health history) are facts of listed rows, not missing rows: no "haven't loaded" line.
