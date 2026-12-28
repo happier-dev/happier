@@ -409,6 +409,34 @@ async function openMuseConversation<SessionId extends string | undefined>(
     }
     catalogSessionId = nativeSessionId;
     projection.observeSession(opened.session);
+    async function stopTurnTasks(turnId: string): Promise<void> {
+      const signal = context.signal;
+      const logger = context.services.logger;
+      const method = 'task/list';
+      const result = await msp.client.request(method, { sessionId: nativeSessionId }, { signal })
+        .catch(error => {
+          logger.debug('Muse interrupted-turn task list', {
+            method, refusalCode: readJsonRpcApplicationRejection(error)?.providerErrorCode ?? 'unavailable',
+          });
+          return undefined;
+        });
+      const { tasks } = readMuseRecord(result);
+      if (!Array.isArray(tasks)) return;
+      const stop = 'task/stop';
+      for (const [taskId, task] of projection.readTurnTaskStopTargets(turnId, tasks)) {
+        // Each request proceeds independently of admission or terminal items for other tasks.
+        void msp.command(stop, { sessionId: nativeSessionId, taskId }, { signal }).then(result => {
+          logger.debug('Muse interrupted-turn task stop', { method: stop, ...task,
+            ...(readMuseRecord(result).status === 'accepted' ? { accepted: true } : { refusalCode: 'not_accepted' }),
+          });
+        }, error => {
+          logger.debug('Muse interrupted-turn task stop', { method: stop, ...task,
+            refusalCode: readJsonRpcApplicationRejection(error)?.providerErrorCode ?? 'unavailable',
+          });
+        });
+      }
+    }
+
     async function interruptTurn(hostTurnId?: string, options?: Readonly<{ signal?: AbortSignal }>,
       reason: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'] = 'user'): Promise<AgentSessionCancelResult> {
         const turnId = projection.readOwningTurn(hostTurnId);
@@ -418,7 +446,11 @@ async function openMuseConversation<SessionId extends string | undefined>(
         try {
           const result = readMuseRecord(await msp.command('turn/interrupt', { sessionId: nativeSessionId, turnId },
             { signal: options?.signal }));
-          if (result.status === 'accepted') return { status: 'requested', turnId: hostTurnId ?? turnId };
+          if (result.status === 'accepted') {
+            // Stop and send abandons the same old turn. Only that turn's native item IDs are eligible.
+            void stopTurnTasks(turnId);
+            return { status: 'requested', turnId: hostTurnId ?? turnId };
+          }
           projection.setCancellationCause(turnId, undefined);
           return { status: 'unavailable', diagnostic: { code: 'PLUGIN_EXEC_PROTOCOL_ERROR', severity: 'error' } };
         } catch (error) {

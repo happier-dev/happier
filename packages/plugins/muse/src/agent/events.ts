@@ -13,6 +13,16 @@ type EventContent<T = AgentExecutionRunConversationEventV1> = T extends AgentExe
 type ProjectionEvent<SessionId extends string | undefined> = SessionId extends string
   ? AgentSessionRuntimeEvent : AgentExecutionRunConversationEventV1;
 type NativeRecord = Readonly<Record<string, JsonValue>>;
+type TaskKind = 'tool' | 'tool.bash' | 'tool.monitor';
+type TaskExecutionMode = 'foreground' | 'background';
+
+function readTaskKind(item: NativeRecord): TaskKind {
+  const tool = typeof item.tool === 'string' ? item.tool.toLowerCase() : undefined;
+  if (tool === 'bash') return 'tool.bash';
+  if (tool === 'monitor') return 'tool.monitor';
+  return 'tool';
+}
+
 type Admission = { commandId: string; request: AgentSessionSendRequest; accepted: boolean; startedAtMs?: number; terminal?: boolean;
   cancelCause?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>['cause'];
   mcpCallCounts?: Map<string, number>;
@@ -577,6 +587,31 @@ export function createMuseEventProjection<SessionId extends string | undefined =
         }
       }
       return undefined;
+    },
+    readTurnTaskStopTargets(turnId: string, liveTasks: readonly JsonValue[]) {
+      const liveModes = new Map<string, TaskExecutionMode>();
+      for (const value of liveTasks) {
+        const row = readMuseRecord(value);
+        const mode = row.executionMode;
+        if (typeof row.taskId !== 'string' || row.status !== 'inProgress'
+          || (mode !== undefined && mode !== 'foreground' && mode !== 'background')) continue;
+        const observed = items.get(row.taskId)?.value;
+        // Muse's monitor feed is outside the turn. Its monitorId names the original tool call.
+        const taskId = observed?.kind === 'monitorFeed' && typeof observed.monitorId === 'string'
+          ? observed.monitorId : row.taskId;
+        liveModes.set(taskId, mode ?? 'background');
+      }
+      const targets = new Map<string, { taskKind: TaskKind; executionMode: TaskExecutionMode }>();
+      for (const [taskId, { value: item }] of items) {
+        if (item.kind !== 'toolCall' || item.turnId !== turnId) continue;
+        const taskKind = readTaskKind(item);
+        const mode = liveModes.get(taskId);
+        // Without a list entry, MSP 1.5.5 documents task/stop for named background tasks.
+        const executionMode = mode ?? (taskKind !== 'tool' && item.status === 'inProgress' && item.background === true
+          ? 'background' : undefined);
+        if (executionMode) targets.set(taskId, { taskKind, executionMode });
+      }
+      return targets;
     },
     accept(commandId: string, result: JsonValue) {
       const admission = commands.get(commandId);
