@@ -612,7 +612,9 @@ function WorkflowBlockList(
           />
         </View>
       ) : null}
-      {editable && list.kind === 'groupAlways' && blocks.length === 0 ? (
+      {editable && blocks.length === 0
+        && (list.kind === 'loopBody' || list.kind === 'groupBody' || list.kind === 'groupAlways'
+          || list.kind === 'parallelBranch' || list.kind === 'ifThen') ? (
         <WorkflowAddBlockMenu
           composerScope={composerScope}
           scopeLabel={scopeLabel}

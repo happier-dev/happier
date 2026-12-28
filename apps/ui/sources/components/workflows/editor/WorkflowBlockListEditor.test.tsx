@@ -2023,6 +2023,55 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(screen.root.findAll((node) => (node.type as unknown) === 'Text' && node.children.includes('workflows.editor.add'))).toHaveLength(1);
     });
 
+    it.each(['loopBody', 'groupBody', 'parallelBranch', 'ifThen'] as const)(
+        'replaces a deleted last step in the required %s lane', async (kind) => {
+            const harness = await loadHarness();
+            const only = step('only', 'The only step');
+            const groups = {
+                loopBody: { kind: 'loop', id: 'container', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [only] },
+                groupBody: { kind: 'group', id: 'container', body: [only] },
+                parallelBranch: { kind: 'parallel', id: 'container', failurePolicy: 'fail_stop', branches: [
+                    { id: 'edited', blocks: [only] }, { id: 'other', blocks: [step('other-step', 'Another lane')] },
+                ] },
+                ifThen: { kind: 'if', id: 'container', when: { kind: 'exists', value: { kind: 'literal', value: true } }, then: [only], otherwise: [] },
+            } satisfies Record<typeof kind, NonNullable<Parameters<typeof buildDraft>[1]>[number]>;
+            const lists = {
+                loopBody: { kind: 'loopBody', loopId: 'container' },
+                groupBody: { kind: 'groupBody', groupId: 'container' },
+                parallelBranch: { kind: 'parallelBranch', parallelId: 'container', branchId: 'edited' },
+                ifThen: { kind: 'ifThen', ifId: 'container' },
+            } as const;
+            let draft = buildDraft(harness, [groups[kind]]);
+            const options = () => ({ draft, onChange: (next: typeof draft) => { draft = next; } });
+            const screen = await renderList(harness, options());
+            await chooseBlockAction(screen, 'workflow-editor-step-only-actions', 'workflow-editor-step-only-actions-remove',
+                () => expect(harness.getWorkflowBlockList(draft, lists[kind])).toEqual([]));
+            await screen.update(buildListElement(harness, options()));
+            const add = `workflow-editor-add-${kind}`;
+            const lane = screen.findAllByType(harness.WorkflowBlockListEditor)
+                .find(node => node.props.list.kind === kind && (kind !== 'parallelBranch' || node.props.list.branchId === 'edited'));
+            const trigger = lane?.findAll(node => node.props.testID === add && typeof node.props.onPress === 'function').at(-1);
+            const { pressTestInstanceAsync } = await import('@/dev/testkit');
+            await pressTestInstanceAsync(trigger, add);
+            await screen.pressByTestIdAsync(`selection-list:add-root:option:${add}-wait`);
+            const replacement = harness.getWorkflowBlockList(draft, lists[kind]);
+            expect(replacement).toEqual([expect.objectContaining({ kind: 'wait' })]);
+            const blockId = replacement![0]!.id;
+            await screen.update(buildListElement(harness, options()));
+            await act(async () => findComposer(screen, harness, blockId).props.onChangeText('Ready for the release?'));
+            const validation = harness.validateWorkflowEditorDraft(draft);
+            expect(validation.issues).toEqual([]);
+            const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const definitionId = '00000000-0000-4000-8000-000000000063';
+            await createWorkflowDefinition({ definitionId, definition: validation.normalizedDefinition,
+                metadata: { title: draft.name }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(harness.getWorkflowBlockList(saved.definition, lists[kind])).toEqual([
+                expect.objectContaining({ kind: 'wait', document: expect.objectContaining({ text: 'Ready for the release?' }) }),
+            ]);
+        },
+    );
+
     it('keeps inserters hidden while a block is selected under a precise pointer (P2)', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [step('a', 'A'), step('b', 'B')]);
