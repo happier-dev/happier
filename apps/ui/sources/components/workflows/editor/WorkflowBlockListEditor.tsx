@@ -336,43 +336,7 @@ function WorkflowBlockList(
   const scopeLabel = props.scopeLabel ?? t('workflows.a11y.blockList');
   // Only a top-level list narrows to one block; nested lists (which inherit these props) keep every row.
   const onlyBlockId = isTopLevelList(props.list) ? props.onlyBlockId : undefined;
-  const composerScope = React.useMemo<AuthoringComposerScope>(
-    () =>
-      props.composerScope.kind === 'session'
-        ? {
-            kind: 'session',
-            sessionId: props.composerScope.sessionId,
-            ...(props.composerScope.serverId === undefined
-              ? {}
-              : { serverId: props.composerScope.serverId }),
-          }
-        : {
-            kind: 'machine',
-            machineId: props.composerScope.machineId,
-            ...(props.composerScope.serverId === undefined
-              ? {}
-              : { serverId: props.composerScope.serverId }),
-            ...(props.composerScope.directory === undefined
-              ? {}
-              : { directory: props.composerScope.directory }),
-            ...(props.composerScope.machineHomeDir === undefined
-              ? {}
-              : { machineHomeDir: props.composerScope.machineHomeDir }),
-          },
-    [
-      props.composerScope.kind,
-      props.composerScope.serverId,
-      props.composerScope.kind === 'session'
-        ? props.composerScope.sessionId
-        : props.composerScope.machineId,
-      props.composerScope.kind === 'machine'
-        ? props.composerScope.directory
-        : undefined,
-      props.composerScope.kind === 'machine'
-        ? props.composerScope.machineHomeDir
-        : undefined,
-    ],
-  );
+  const { composerScope } = props;
 
   // One numbering for the whole document (lab E1): leaves 1…n in execution order, containers none.
   // The steps that run after the run are numbered after it, as the map numbers them.

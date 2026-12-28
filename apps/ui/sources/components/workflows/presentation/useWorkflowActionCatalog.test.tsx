@@ -198,20 +198,56 @@ describe('useWorkflowActionCatalog', () => {
                 installedPackagesById: { ...projection.installedPackagesById, [shipped.id]: shipped },
                 actionsById: { ...projection.actionsById, 'first.party/ship': { ...projection.actionsById['acme.deploy/ship'],
                     pluginId: shipped.id, occurrenceId: 'occurrence-b', title: 'Ship everywhere' } } } }));
-        const hook = await renderHook((preset: boolean) => useWorkflowActionCatalog(useWorkflowAuthoringHost({ serverId, projectTarget: {
-            machineId: 'machine-1', directory: '/repo',
-            ...(preset ? { sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud' } } : {}) } }).composerScope), { initialProps: false });
-        const pluginActions = () => hook.getCurrent().specs.filter(spec => spec.plugin).map(spec => spec.title).sort();
-        try {
-            const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-            await waitForHomeGovernance(() => expect(pluginActions()).toEqual(['Ship everywhere', 'Ship it']));
-            await hook.rerender(true);
-            await waitForHomeGovernance(() => {
-                expect(hook.getCurrent().phase).toBe('ready');
-                expect(pluginActions()).toEqual(['Ship everywhere']);
-            });
-            expect(hook.getCurrent().specs.some(spec => !spec.plugin)).toBe(true);
-        } finally { await hook.unmount(); }
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+        const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { createWorkflowAuthoringComposerCustody } = await import('@/components/sessions/authoring/authoringComposerCustody');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const localAction = formatQualifiedPluginActionId({ pluginId: 'acme.deploy', localId: 'ship' });
+        const bundledAction = formatQualifiedPluginActionId({ pluginId: 'first.party', localId: 'ship' });
+        const draft = createWorkflowEditorDraft({ draftId: 'preset-actions', name: 'Release', blocks: [
+            { kind: 'action', id: 'local', actionId: localAction, input: {} },
+            { kind: 'action', id: 'bundled', actionId: bundledAction, input: {} },
+        ] });
+        const custody = createWorkflowAuthoringComposerCustody(draft.draftId);
+        const validation = validateWorkflowEditorDraft(draft);
+        function Steps({ preset }: { preset: boolean }) {
+            const { composerScope } = useWorkflowAuthoringHost({ serverId, projectTarget: {
+                machineId: 'machine-1', directory: '/repo',
+                ...(preset ? { sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'cloud' } } : {}),
+            } });
+            return <WorkflowBlockListEditor draft={draft} list={{ kind: 'root' }} blocks={draft.blocks} depth={0}
+                composerScope={composerScope} composerCustody={custody} selectedBlockId="local" validation={validation}
+                onChange={() => {}} onSelect={() => {}} onCustomize={() => {}} />;
+        }
+        const screen = await renderScreen(<Steps preset={false} />);
+        const rowText = (id: string) => screen.findByTestId(`workflow-editor-action-${id}`)?.findAll(
+            node => typeof node.props.children === 'string').map(node => node.props.children).join(' ');
+        const available = (id: string) => screen.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.endsWith(`:option:${id}`) && typeof node.props.onPress === 'function').at(-1)?.props.testID;
+        await waitForHomeGovernance(() => expect(rowText('local')).toContain('Ship it'));
+        expect(rowText('bundled')).toContain('Ship everywhere');
+        await screen.pressByTestIdAsync('workflow-editor-add-root');
+        const actions = await waitForHomeGovernance(() => {
+            const option = available('workflow-editor-add-root-action');
+            expect(option).toBeDefined();
+            return option!;
+        });
+        await screen.pressByTestIdAsync(actions);
+        await act(async () => screen.changeTextByTestId('selection-list:header:input', 'Ship'));
+        await waitForHomeGovernance(() => {
+            expect(available(`workflow-editor-add-root-action:${localAction}`)).toBeDefined();
+            expect(available(`workflow-editor-add-root-action:${bundledAction}`)).toBeDefined();
+        });
+        await screen.update(<Steps preset />);
+        await waitForHomeGovernance(() => {
+            expect(rowText('local')).not.toContain('Ship it');
+            expect(rowText('bundled')).toContain('Ship everywhere');
+            expect(available(`workflow-editor-add-root-action:${localAction}`)).toBeUndefined();
+            expect(available(`workflow-editor-add-root-action:${bundledAction}`)).toBeDefined();
+        });
+        await screen.unmount();
     });
 
     it('reads resource When choices once on demand, including settled Actions and Event setup declarations', async () => {
