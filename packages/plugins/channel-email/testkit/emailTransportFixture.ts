@@ -28,7 +28,7 @@ export const incoming = Buffer.from(['From: Alice <alice@example.com>', 'Message
   'Subject: Re: Question', 'Content-Type: text/plain; charset=utf-8', '', 'ANSWER',
   'On Monday, Alice wrote:', '> HISTORY'].join('\r\n'));
 
-export async function createEmailTransportFixture(options: { findSent?: boolean; providerConfig?: typeof config; logger?: PluginServices['logger'] } = {}) {
+export async function createEmailTransportFixture(options: { findSent?: boolean; partialAcceptance?: boolean; providerConfig?: typeof config; logger?: PluginServices['logger'] } = {}) {
   const configured = options.providerConfig ?? config;
   const sent = new Map<string, Uint8Array>();
   const submissions: EmailTransportSubmitRawInputV1[] = [];
@@ -74,6 +74,9 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
       submissions.push(request);
       sent.set(request.messageId, Buffer.from(request.mimeBase64, 'base64'));
       if (submitFailure !== undefined) throw submitFailure;
+      if (options.partialAcceptance === true && request.envelope.to.length > 1) {
+        return { kind: 'partial', providerMessageIds: [request.messageId], failedChunk: 0 };
+      }
       return ambiguous ? { kind: 'outcomeUnknown' } : { kind: 'delivered', providerMessageIds: [request.messageId] };
     }),
     test: transportAction('connectionTest', async () => ({ kind: 'ready', mailbox })),

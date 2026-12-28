@@ -69,6 +69,10 @@ result. Saving the Sent copy is best effort: a failed lookup or append is
 logged without changing an accepted delivery or sending the message again.
 Failed Sent copies are not retained for later retry.
 
+In 0.3 development source, when a send to multiple recipients is interrupted
+before Happier records its outcome, a Sent copy leaves the outcome unknown.
+The copy can list recipients whose mail was refused.
+
 If a received message can't be read because of a temporary problem on the
 machine, such as the mail parser failing to load during an update, the poll
 fails as a retryable error and keeps the previous checkpoint. The same message

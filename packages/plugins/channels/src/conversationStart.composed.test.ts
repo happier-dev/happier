@@ -11,6 +11,8 @@ import { mapDiscordMessageToSocketIngress } from '../../channel-discord/src/disc
 import { createDiscordSetupResult } from '../../channel-discord/src/discordSetup.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
+import { emailPlugin } from '../../channel-email/src/plugin.js';
+import { config as emailConfig, createEmailTransportFixture, mailbox } from '../../channel-email/testkit/emailTransportFixture.js';
 import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
@@ -187,4 +189,79 @@ describe('registered native conversation starts', () => {
       } finally { await journey?.dispose(); await provider.dispose(); }
     },
   );
+
+  it.each([
+    { recipients: ['alice@example.com'], expected: 'delivered' },
+    { recipients: ['alice@example.com', 'bob@example.com'], expected: 'outcomeUnknown' },
+  ])('recovers Email custody from Sent without sending again ($expected)', async ({ recipients, expected }) => {
+    const email = await createEmailTransportFixture({ partialAcceptance: true });
+    const connectionId = 'email-start';
+    const routerBindingId = 'email-router';
+    const sessionId = 'email-session';
+    const placement = { serverIdentityId: 'srv_plugin_testkit', materializationRef: email.materializationRef };
+    const connection = createCurrentConversationConnectionFixture({ connectionId, authority: {
+      providerPluginId: emailPlugin.manifest.id, providerContributionSelection: { contributionId: 'email-provider' },
+      providerSetupInput: { ...emailConfig, credentialRef: null }, credentialRef: null, transportOrigin: placement,
+      providerConnectionKey: `email:${mailbox}`, providerConfig: emailConfig, integrationPrincipal: { id: mailbox },
+      routingIdentityKey: 'b'.repeat(43), authorityEpoch: 1,
+    } });
+    const binding = { id: routerBindingId, 'record-kind': 'binding', v: 1, 'connection-id': connectionId,
+      'binding-id': routerBindingId, 'created-at': 1, 'updated-at': 1, payload: {
+        endpoint: { kind: 'direct', audience: 'direct', id: mailbox }, authorityEpoch: 1, enabled: true, deletionState: 'none',
+        target: { kind: 'threadRouter', principalGroups: [{ id: 'group', principalIds: recipients }], routes: [] },
+        allowedPrincipalIds: recipients, allowBotSenders: false, inputMode: 'allAllowedMessages',
+        inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
+      } };
+    const summary = { id: sessionId, machineId: email.materializationRef.machineId, hasAttestedContext: false, state: 'idle',
+      runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 } satisfies SessionSummary;
+    const sessions = { async get(id: string) { return id === sessionId ? { async summary() { return summary; } } : null; }
+    } as unknown as PluginServices['sessions'];
+    const actions = { async execute(action: string) {
+      if (action === 'session.permission.remote.pending.list') return { requests: [], nextCursor: null, truncated: false };
+      if (action === 'session.transcript.get') return { ok: true, projection: 'externalShareableV1', sessionId,
+        scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] };
+      throw new Error(`Unexpected Email journey Action ${action}`);
+    } } as unknown as PluginServices['actions'];
+    const fixture = { provider: email.email, providerManifest: emailPlugin.manifest, connection, binding, sessions, actions,
+      resolveCurrentProviderExecutionOrigin: () => placement };
+    let journey: Awaited<ReturnType<typeof createChannelsJourneyFixture>> | undefined;
+    try {
+      journey = await createChannelsJourneyFixture(fixture);
+      await journey.invoke('conversation/start-v1', { routerBindingId, audienceGroupId: 'group', subject: 'Brief',
+        content: { text: 'Brief' }, sessionId });
+      const { state, deliveries } = journey;
+      const put = deliveries.put.bind(deliveries);
+      let didLoseSettlement = false;
+      deliveries.put = async (value, options) => {
+        if (!didLoseSettlement && isChannelStateJsonRecord(value.payload)
+          && (value.payload.state === 'partial' || value.payload.state === 'delivered')) {
+          expect(value.payload.state).toBe(recipients.length === 1 ? 'delivered' : 'partial');
+          didLoseSettlement = true;
+          throw new Error('Account storage disconnected before settlement');
+        }
+        return await put(value, options);
+      };
+      await journey.outward();
+      expect(didLoseSettlement).toBe(true);
+      expect(email.submissions.map(submission => submission.envelope.to)).toEqual([recipients]);
+      const retained = [...deliveries.rows.values()][0];
+      if (!retained) throw new Error('Expected retained Email custody');
+      expect(retained.value.payload).toMatchObject({ state: 'attempting' });
+      expect(email.sent.has(email.submissions[0]!.messageId)).toBe(true);
+      await journey.dispose();
+      journey = undefined;
+
+      journey = await createChannelsJourneyFixture({ ...fixture, state, deliveries });
+      await journey.outward();
+      await journey.outward();
+      expect(deliveries.rows.get(retained.rowId)?.value.payload).toMatchObject({ state: expected });
+      const children = [...state.rows.values()].filter(row => !row.deleted && isChannelStateJsonRecord(row.value.payload)
+        && row.value.payload.parentBindingId === routerBindingId);
+      expect(children).toHaveLength(expected === 'delivered' ? 1 : 0);
+      if (expected === 'delivered') {
+        expect(children[0]?.value.payload).toMatchObject({ allowedPrincipalIds: recipients, target: { kind: 'session', sessionId } });
+      }
+      expect(email.submissions).toHaveLength(1);
+    } finally { await journey?.dispose(); await email.dispose(); }
+  });
 });

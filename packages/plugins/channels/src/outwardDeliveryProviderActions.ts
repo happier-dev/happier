@@ -103,6 +103,12 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
   });
   if (currentness.kind !== 'current') return normalizeConversationOutwardDeliveryCurrentnessResult(currentness);
   const provider = currentness.connection.providerAction;
+  // A sent copy can list every intended recipient, including refused ones.
+  // A lookup cannot settle a multi-recipient start from a direct endpoint.
+  if (input.operation === 'reconcile' && input.record.obligation.endpoint.kind === 'direct'
+    && (input.record.obligation.newThread?.recipients.length ?? 0) > 1) {
+    return { kind: 'suppressed', reason: 'currentnessUnavailable' };
+  }
   const contribution = await readCurrentProviderContributionForPersistedSelection({
     context: {
       targetedContributions: input.targetedContributions,
