@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { tmpdir } from 'node:os';
@@ -141,6 +141,17 @@ describe('workspace file content search through the registered daemon owner', ()
             files: [{ path: 'readable.txt', matches: [{ line: 1, column16: 1, length16: 6, text: 'needle', before: [], after: [] }] }] });
         vi.spyOn(ripgrep, 'run').mockResolvedValueOnce({ stdout: '', stderr: 'private: Permission denied (os error 13)', exitCode: 2 });
         expect(await handler({ rootPath: root, query: 'needle' })).toEqual({ ok: false, code: 'ripgrep_failed' });
+    });
+
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers no matches as incomplete when one file cannot be read', async () => {
+        await writeFile(join(root, 'readable.txt'), 'hay\n');
+        const unreadable = join(root, 'private.txt');
+        await writeFile(unreadable, 'hay\n');
+        await chmod(unreadable, 0o000);
+        try {
+            expect(await handler({ rootPath: root, query: 'needle' }))
+                .toEqual({ ok: true, files: [], hasMore: false, coverage: 'partial', binaryFilesSkipped: true });
+        } finally { await chmod(unreadable, 0o600); }
     });
 
     it('finds literal metacharacters by default, case insensitively, with UTF-16 positions and CRLF context', async () => {

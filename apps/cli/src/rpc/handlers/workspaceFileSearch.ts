@@ -265,7 +265,8 @@ export function registerWorkspaceFileSearchHandler(
                     if (request.regex && /regex parse error|error parsing regex/iu.test(result.stderr)) {
                         return { ok: false, code: 'invalid_pattern' };
                     }
-                    if (result.exitCode !== 2 || files.length === 0) return { ok: false, code: 'ripgrep_failed' };
+                    // Exit 2 with a summary: the search ran to its end and some files could not be read.
+                    if (result.exitCode !== 2) return { ok: false, code: 'ripgrep_failed' };
                     coverage = 'partial';
                 }
                 // A launcher or native process that produced no JSON summary is

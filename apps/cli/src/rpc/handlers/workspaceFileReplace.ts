@@ -142,7 +142,7 @@ export async function previewWorkspaceFileReplace(
       scanSignal.throwIfAborted();
       if (discovery.exitCode === 127) return { ok: false, code: 'ripgrep_unavailable' };
       if (discovery.exitCode !== 0 && discovery.exitCode !== 1) {
-        if (discovery.exitCode !== 2 || !discovery.stdout) return { ok: false, code: 'ripgrep_failed' };
+        if (discovery.exitCode !== 2 || (!discovery.stdout && !/\(os error \d+\)/u.test(discovery.stderr))) return { ok: false, code: 'ripgrep_failed' };
         coverage = 'partial';
       }
       const paths = [...new Set(discovery.stdout.split('\0').filter(Boolean).map(path => path.replace(/\\/g, '/').replace(/^\.\//u, '')))].sort();

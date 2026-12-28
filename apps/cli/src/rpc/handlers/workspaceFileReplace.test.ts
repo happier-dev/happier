@@ -1115,6 +1115,16 @@ describe('registered workspace replace transport', () => {
     if (page.ok) expect(page.files).toHaveLength(1);
   });
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers an empty preview as incomplete when one file cannot be read', async () => {
+    await writeFile(join(root, 'readable.txt'), 'hay\n');
+    const unreadable = join(root, 'private.txt');
+    await writeFile(unreadable, 'hay\n');
+    await chmod(unreadable, 0o000);
+    try {
+      expect(await preview()).toMatchObject({ ok: true, files: [], hasMore: false, coverage: 'partial' });
+    } finally { await chmod(unreadable, 0o600); }
+  });
+
   it('runs replace preview ripgrep discovery with bounded threads and background scheduling', async () => {
     await writeFile(join(root, 'sample.txt'), 'needle\n');
     const spy = vi.spyOn(ripgrep, 'run');
