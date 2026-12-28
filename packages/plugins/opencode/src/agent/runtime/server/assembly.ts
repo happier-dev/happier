@@ -75,9 +75,11 @@ type ResolvedOpenCodeServer = Readonly<{
 
 async function disposeBestEffort(ctx: OpenCodeRuntimeContext, label: string, disposable: Disposable | null): Promise<void> {
   if (typeof disposable?.dispose !== 'function') return;
-  await Promise.resolve(disposable.dispose()).catch((error: unknown) => {
+  try {
+    await disposable.dispose();
+  } catch (error) {
     ctx.logger.debug(`[OpenCodeServer] failed to dispose ${label}`, { error });
-  });
+  }
 }
 
 async function waitForHealthyManagedService(params: Readonly<{
@@ -248,7 +250,18 @@ export async function createOpenCodeServerRuntimeAssembly(
   const configuredMcpServers = noTools ? undefined : params.mcpServers;
   let managedService: ManagedServiceHandle | null = null;
   let managedServiceObservation: Disposable | null = null;
+  let mcpCleanup: Disposable | null = null;
+  let operationCleanup: Disposable | null = null;
+  let runtimeDisposer: Disposable | null = null;
   let disposed = false;
+  const dispose = async (): Promise<void> => {
+    if (disposed) return;
+    disposed = true;
+    await disposeBestEffort(params.ctx, 'runtime operations', operationCleanup);
+    await disposeBestEffort(params.ctx, 'session MCP registrations', mcpCleanup);
+    await disposeBestEffort(params.ctx, 'managed service observation', managedServiceObservation);
+    await disposeBestEffort(params.ctx, 'managed service', managedService);
+  };
   try {
     const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env);
     const launchValues: Readonly<Record<string, unknown>> = {
@@ -355,6 +368,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       configuration: noTools ? configuration : undefined,
     });
     let mcpRegistration = registerMcp();
+    mcpCleanup = { dispose: () => disconnectOpenCodeMcpServers({ ctx: params.ctx, client, registration: mcpRegistration }) };
     const startManagedProcess = server.startManagedProcess;
     const operations = createOpenCodeServerRuntime({
       ctx: params.ctx,
@@ -393,6 +407,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       mcpProjection,
       mcpToolPolicy: params.request.mcpToolPolicy,
     });
+    operationCleanup = { dispose: () => operations.resetOrDisposeRuntime() };
     const observeService = () => activeService.observe(snapshot => {
       void operations.observeManagedServiceSnapshot({ snapshot });
     });
@@ -418,14 +433,6 @@ export async function createOpenCodeServerRuntimeAssembly(
           : params.request.checkpointId
             ? { kind: 'fork', source: { providerSessionId: params.request.checkpointId } }
             : (() => { throw new Error('OpenCode execution-run fork requires a provider checkpoint'); })());
-    const dispose = async (): Promise<void> => {
-      if (disposed) return;
-      disposed = true;
-      await operations.resetOrDisposeRuntime();
-      await disconnectOpenCodeMcpServers({ ctx: params.ctx, client, registration: mcpRegistration });
-      await disposeBestEffort(params.ctx, 'managed service observation', managedServiceObservation);
-      await disposeBestEffort(params.ctx, 'managed service', managedService);
-    };
     const runtime = params.executionRunId === undefined
       ? withOpenCodeProviderRequestBodySupport(createOpenCodeSessionRuntime({
           operations,
@@ -481,16 +488,12 @@ export async function createOpenCodeServerRuntimeAssembly(
     // Bind the observed catalogs before applying requested configuration. The
     // host needs that evidence to classify a pre-input startup refusal even
     // when configuration prevents this open from returning its Session.
-    try {
-      if (runConfiguration) {
-        const projection = projectOpenCodeSessionConfiguration(runConfiguration);
-        for (const update of projection.updates) {
-          await operations.updateSessionRuntimeConfig(update);
-        }
+    runtimeDisposer = runtime;
+    if (runConfiguration) {
+      const projection = projectOpenCodeSessionConfiguration(runConfiguration);
+      for (const update of projection.updates) {
+        await operations.updateSessionRuntimeConfig(update);
       }
-    } catch (error) {
-      await disposeBestEffort(params.ctx, 'runtime after configuration refusal', runtime);
-      throw error;
     }
 
     return {
@@ -498,8 +501,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       dispose,
     };
   } catch (error) {
-    await disposeBestEffort(params.ctx, 'managed service observation', managedServiceObservation);
-    await disposeBestEffort(params.ctx, 'managed service', managedService);
+    await disposeBestEffort(params.ctx, 'runtime after failed open', runtimeDisposer ?? { dispose });
     throw error;
   }
 }

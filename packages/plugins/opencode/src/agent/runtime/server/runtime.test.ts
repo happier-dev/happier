@@ -18,6 +18,9 @@ import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/pl
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../../auth/services/qualifiedPurposeLaunch.js';
 import { buildOpenCodeRequestAuthMarker } from '../../auth/services/requestAuth/source.js';
 
+import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
+import { createContextFixture as createManagedServiceContext, managedServiceHandle } from './assembly.managedServices.testkit.js';
+import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
@@ -1490,6 +1493,101 @@ describe('createOpenCodeServerRuntime', () => {
 
     expect(client.sessionFork).not.toHaveBeenCalled();
   });
+
+  it.each(['missing conversation', 'refused configuration', 'successful resume'] as const)(
+    'releases only this Session’s connected MCP registration on %s', async (scenario) => {
+      const sessionId = 'ses-saved';
+      const happierSessionId = 'happy-resume';
+      const directory = '/repo';
+      const baseUrl = 'http://127.0.0.1:49196';
+      const mcpServers = {
+        docs: { command: '/fixture/docs-mcp' },
+        unavailable: { command: '/fixture/unavailable-mcp' },
+      };
+      const [docs, unavailable] = buildOpenCodeSessionMcpProjection(happierSessionId, mcpServers).registrations;
+      const connected = new Set(['other-session-mcp']);
+      const disconnected: string[] = [];
+      const releaseHandle = vi.fn();
+      const releaseObserver = vi.fn(() => {
+        if (scenario === 'refused configuration') throw new Error('Observer release failed');
+      });
+      const stopServer = vi.fn(async () => ({ status: 'stopped' as const }));
+      const ctx = createManagedServiceContext({ managedServerBaseUrl: baseUrl });
+      const handle = managedServiceHandle({
+        baseUrl,
+        onDispose: releaseHandle,
+        request: async ({ method, pathAndQuery, body }) => {
+          const path = new URL(pathAndQuery, baseUrl).pathname;
+          let status = 200;
+          let payload: unknown = {};
+          if (path === '/global/health') {
+            payload = { healthy: true };
+          } else if (method === 'POST' && path === '/mcp') {
+            const { name } = JSON.parse(new TextDecoder().decode(body));
+            if (name === unavailable.projectedName) {
+              payload = { [name]: { status: 'failed', error: 'Could not start tool server' } };
+            } else {
+              connected.add(name);
+              payload = { [name]: { status: 'connected' } };
+            }
+          } else if (path.startsWith('/mcp/') && path.endsWith('/disconnect')) {
+            const name = decodeURIComponent(path.split('/')[2]!);
+            disconnected.push(name);
+            connected.delete(name);
+          } else if (path === `/session/${sessionId}` && scenario === 'missing conversation') {
+            status = 404;
+            payload = { name: 'NotFoundError', data: { message: `Session not found: ${sessionId}` } };
+          } else if (path === '/agent') {
+            payload = [{ name: 'build', mode: 'primary' }];
+          } else if (path === '/command') {
+            payload = [];
+          }
+          return { ok: status === 200, status, statusText: '', headers: { 'content-type': 'application/json' },
+            body: new Response(JSON.stringify(payload)).body };
+        },
+      });
+      vi.mocked(ctx.managedServices.supervise).mockResolvedValue({
+        ...handle,
+        stop: stopServer,
+        observe(listener) {
+          listener(handle.snapshot());
+          return { dispose: releaseObserver };
+        },
+      });
+      const opening = createOpenCodeServerRuntimeAssembly({
+        ctx, directory, happierSessionId, mcpServers,
+        endpoint: { mode: 'external-attach', baseUrl, credential: null },
+        request: {
+          kind: 'resume', sessionId: happierSessionId, cwd: directory, providerSessionId: sessionId,
+          ...(scenario === 'refused configuration' ? {
+            configuration: { mode: { value: 'absent-mode', updatedAtMs: 1 },
+              model: { value: null, updatedAtMs: 0 }, options: {} },
+          } : {}),
+        },
+      });
+      if (scenario === 'successful resume') {
+        const assembly = await opening;
+        try {
+          expect(connected).toEqual(new Set(['other-session-mcp', docs.projectedName]));
+          expect(releaseHandle).not.toHaveBeenCalled();
+        } finally {
+          await assembly.runtime.dispose();
+          await assembly.dispose();
+        }
+      } else {
+        const expected = scenario === 'missing conversation'
+          ? { code: 'codex_continuation_unreachable', data: { effectAttempted: false } }
+          : { code: 'native_agent_session_mode_unavailable', data: { retryable: false } };
+        await expect(opening).rejects.toMatchObject(expected);
+      }
+
+      expect(disconnected).toEqual([docs.projectedName]);
+      expect(connected).toEqual(new Set(['other-session-mcp']));
+      expect(releaseObserver).toHaveBeenCalledOnce();
+      expect(releaseHandle).toHaveBeenCalledOnce();
+      expect(stopServer).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { missingId: 'ses-saved', status: 404, code: 'codex_continuation_unreachable' },
