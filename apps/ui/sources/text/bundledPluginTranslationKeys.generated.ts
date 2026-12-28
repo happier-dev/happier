@@ -2533,6 +2533,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.export.selectedAction'
     | 'plugins.database.export.selectedLine'
     | 'plugins.database.export.selectedLineOne'
+    | 'plugins.database.export.selectionLost'
     | 'plugins.database.export.sheetTitle'
     | 'plugins.database.export.title'
     | 'plugins.database.export.titleSelected'
@@ -14338,6 +14339,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.export.selectedAction",
   "plugins.database.export.selectedLine",
   "plugins.database.export.selectedLineOne",
+  "plugins.database.export.selectionLost",
   "plugins.database.export.sheetTitle",
   "plugins.database.export.title",
   "plugins.database.export.titleSelected",

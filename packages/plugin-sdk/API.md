@@ -4047,6 +4047,7 @@
 | `./sessions` | `AgentRequestQuestionSummary` | type | daemon |
 | `./sessions` | `AgentStartupFailureDetails` | type | daemon |
 | `./sessions` | `CHANGE_TITLE_TOOL_NAME_ALIASES` | value | any |
+| `./sessions` | `CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID` | value | daemon |
 | `./sessions` | `CurrentSessionHandle` | type | daemon |
 | `./sessions` | `HappierStructuredInputV1` | type | daemon |
 | `./sessions` | `HappierStructuredInputV1Schema` | value | any |
