@@ -17,6 +17,7 @@ import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
@@ -376,7 +377,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
     // leave a stale credential on screen next to a new endpoint, and requiring
     // live source currentness means an out-of-date event/watcher binding — the
     // shape an Account or target change leaves behind — stops disclosing it.
+    // For an MCP server's event Happier subscribes itself, so there is nothing to add elsewhere.
     const webhookEndpoint = props.model.sourceStatus === 'configured'
+        && props.model.selectedEvent?.event.identity.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
         && selectedEventAvailability === 'available' && selectedWatcherCurrent === true
         ? props.model.webhookEndpoint
         : null;

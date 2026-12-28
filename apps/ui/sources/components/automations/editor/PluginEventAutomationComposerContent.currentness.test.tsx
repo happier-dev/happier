@@ -236,6 +236,19 @@ describe('PluginEventAutomationComposerContent currentness', () => {
         expect(stale.getTextContent()).not.toContain('whsec-account-a-private');
     });
 
+    it('asks for no manual webhook when Happier subscribed on an MCP server itself', async () => {
+        const model = createModel({ eventAvailable: true, webhookEndpoint: {
+            webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAQ', publicUrl: 'https://ingress.example/hooks/abc',
+            readiness: 'providerConfirmationRequired', oneTimeGeneratedSecret: null,
+        } as PluginEventAutomationComposerModel['webhookEndpoint'] });
+        const event = model.selectedEvent!;
+        const mcp = { ...event, event: { ...event.event, identity: { pluginId: 'happier.mcp.events', localId: 'bike-returned' } } };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent
+            model={{ ...model, selectedEvent: mcp, eligibleEvents: [mcp] }} />);
+        expect(screen.findByTestId('automation-event-configure-source')).not.toBeNull();
+        expect(screen.findByTestId('automation-event-webhook-endpoint')).toBeNull();
+    });
+
     it('offers a recheck beside the unconfirmed webhook alert and withdraws both once it reports ready', async () => {
         const refreshWebhookEndpoint = vi.fn();
         const endpoint = (readiness: string) => ({
