@@ -5333,6 +5333,56 @@ describe('createOpenCodeServerRuntime', () => {
     ]));
   });
 
+  it('settles an interrupted turn before the next prompt answers when native idle precedes abort acknowledgement', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    const native = createNativeSessionRuntimeForTest(runtime);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = native.watch(event => events.push(event));
+    const send = (id: string, text: string) => native.send({
+      inputIds: [id], input: { text }, delivery: { kind: 'newTurn', turnId: id },
+    });
+    const idle = () => runtime.handleProviderEvent({
+      type: 'session.idle', properties: { sessionID: 'ses-1' },
+    });
+    try {
+      await expect(send('interrupted', 'Keep working')).resolves.toMatchObject({ status: 'admitted' });
+      vi.setSystemTime(67_000);
+      // The abort endpoint publishes idle before replying to the request.
+      vi.mocked(client.sessionAbort).mockImplementationOnce(idle);
+      await expect(native.cancel!({ turnId: 'interrupted', reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+
+      vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async ({ messageId }) => {
+        client.setMessages([{
+          info: {
+            id: 'next-assistant', role: 'assistant', sessionID: 'ses-1', parentID: messageId,
+            modelID: 'big-pickle', providerID: 'opencode',
+            time: { created: 67_001, completed: 67_002 }, finish: 'stop',
+          },
+          parts: [{ id: 'next-text', type: 'text', text: 'Reply to the next prompt' }],
+        }]);
+      });
+      await expect(send('next', 'Answer this instead')).resolves.toMatchObject({ status: 'admitted' });
+      await idle();
+
+      expect(events.filter(event => event.kind === 'turn-cancelled'
+        || event.kind === 'turn-failed' || event.kind === 'turn-complete')).toEqual([
+        expect.objectContaining({ kind: 'turn-cancelled', turnId: 'interrupted' }),
+        expect.objectContaining({ kind: 'turn-complete', turnId: 'next' }),
+      ]);
+      expect(runtimeEvents).toContainEqual(expect.objectContaining({
+        kind: 'transcript-agent-message-committed',
+        body: { type: 'message', message: 'Reply to the next prompt' },
+      }));
+    } finally {
+      subscription.dispose();
+      await native.dispose();
+    }
+  });
+
   it('fails accepted prompts when idle history never produces assistant evidence', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

@@ -1441,6 +1441,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           if (state.activeTurnId) await settleCancelledTurn(state.activeTurnId, 'user');
           return;
         }
+        // Native abort can publish idle before its reply. The abort still owns settlement of this turn.
+        if (pendingCancellation?.turnId === state.activeTurnId) return;
         const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
         if (!turnId) return;
         const emittedAtMs = Date.now();
