@@ -273,7 +273,7 @@ export function AgentDetail({ slug }: { slug: string }) {
 
     return (
         <PageShell>
-            <nav aria-label={PAGE_PROSE.agentDetail.p11} className="mx-auto max-w-[1400px] px-6 pt-8 md:px-10">
+            <nav aria-label={PAGE_PROSE.agentDetail.p11} className="mx-auto max-w-[1400px] px-6 pt-24 md:px-10">
                 <a href={localeHref('/agents')} className="text-[13px] underline underline-offset-2" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.agentDetail.p12)}</a>
             </nav>
 

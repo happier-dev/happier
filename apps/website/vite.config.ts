@@ -6,6 +6,7 @@ import { resolveBuildAccountServiceUrl } from '../../packages/cli-common/src/hap
 import { communityIndexCatalogUrlV1 } from '../../packages/protocol/src/registries/registrySourcesV1';
 import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { publicViewerTextModule } from '../../scripts/workspaces/publicViewerAppAliases.mjs';
+import { projectRouteHtml } from './scripts/projectRouteHtml.mjs';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
 import { productionSupporterCheckoutProblem } from './src/r11/engines/supporterCheckout';
 
@@ -79,12 +80,12 @@ function assertAnalyticsKey(mode: string) {
  * app offer instead of checkout, and a sandbox link would take test payments, so either fails the build. The rule is
  * the page's own (supporterCheckout.ts).
  */
-export function assertSupporterCheckoutLinks(env: Record<string, string | undefined> = process.env) {
+export function assertSupporterCheckoutLinks(): Plugin {
     return {
         name: 'happier:assert-supporter-checkout-links',
-        apply: 'build' as const,
-        config() {
-            if (env.WEBSITE_TARGET !== 'production') return;
+        apply: 'build',
+        configResolved({ env }) {
+            if (process.env.WEBSITE_TARGET !== 'production') return;
             const problem = productionSupporterCheckoutProblem(env.VITE_POLAR_SUPPORTER_ONCE_CHECKOUT_URL, env.VITE_POLAR_SUPPORTER_MONTHLY_CHECKOUT_URL);
             if (problem) throw new Error(problem);
         },
@@ -130,6 +131,20 @@ function deploymentLinks({ siteOrigin, docsOrigin }: ReturnType<typeof websiteDe
     };
 }
 
+function developmentPages(): Plugin {
+    return {
+        name: 'happier:development-pages',
+        apply: 'serve',
+        async transformIndexHtml(html, { server, originalUrl }) {
+            if (!server || !originalUrl) return;
+            const pathname = new URL(originalUrl, 'http://localhost').pathname;
+            const { renderDevPage } = await server.ssrLoadModule('/src/entry-server.tsx') as typeof import('./src/entry-server');
+            const page = renderDevPage(pathname);
+            if (page) return projectRouteHtml(html, page, page.body);
+        },
+    };
+}
+
 function routeEntryInputs(): Record<string, string> {
     const files = readdirSync(ENTRY_DIR).filter((f) => f.endsWith('.tsx') && !f.startsWith('_'));
     if (files.length === 0) {
@@ -163,7 +178,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), webNativeOnlyModules(), publicViewerWords()],
+    plugins: [react(), assertAnalyticsKey(mode), assertSupporterCheckoutLinks(), deploymentLinks(deployment), developmentPages(), webNativeOnlyModules(), publicViewerWords()],
     optimizeDeps: {
         // Vite prebundles dependencies separately from its application transforms.
         rolldownOptions: { plugins: [webNativeOnlyModules()] },
