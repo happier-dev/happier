@@ -320,11 +320,14 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const wait = props.waitForYou ? projectWorkflowWaitV1({ index: { id: props.invocationId ?? props.progress.invocationPath.blockId,
         lifecycle: props.lifecycle ?? 'waiting_for_review', contentRevision: props.contentRevision }, progress: props.progress }) : null;
     const hasChoices = wait !== null && wait.choices.length > 0;
+    const projection = projectWorkflowResultFields(props.contract);
+    const emptyWaitFields = props.waitForYou && projection.kind === 'fields' && projection.fields.length === 0;
+    const emptyClosedAnswer = emptyWaitFields && projection.closed && !hasChoices;
     const selectedChoice = hasChoices ? wait.choices.find(({ id }) => id === shown) : undefined;
     const note = props.draft?.note ?? '';
     const noValueNeeded = props.waitForYou && props.contract === undefined && !hasChoices;
     const canUse = hasChoices ? selectedChoice !== undefined && (!selectedChoice.requireNote || note.trim().length > 0)
-        && (props.contract === undefined || valid) : valid || noValueNeeded;
+        && (props.contract === undefined || valid) : valid || noValueNeeded || emptyClosedAnswer;
     const blocked = props.pending === true || props.readOnly === true || props.disabled === true || props.generation !== undefined;
     const stopDisabled = props.pending === true || props.readOnly === true || props.disabled === true;
     const waitStop = props.waitForYou && props.waitIdentity?.onStop !== undefined;
@@ -332,11 +335,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const readiness = classifyWorkflowHoldV1({ lifecycle: props.lifecycle ?? 'waiting_for_review',
         isCurrent: props.isCurrent ?? true, progress: props.progress });
     const held = readiness !== 'resolved';
-    const projection = projectWorkflowResultFields(props.contract);
-    const fields = projection.kind === 'fields' && props.contract?.kind === 'json' ? props.contract.schema.properties ?? {} : null;
+    const fields = projection.kind === 'fields' && props.contract?.kind === 'json' && !(emptyWaitFields && !projection.closed)
+        ? props.contract.schema.properties ?? {} : null;
     // A hold that asks for one value speaks of one (DESIGN-17 R10); a decision or plain value is one too.
     const singleField = fields === null || Object.keys(fields).length === 1;
-    const editing = supplied || (props.waitForYou && !noValueNeeded && held && !props.readOnly);
+    const editing = !emptyClosedAnswer && (supplied || (props.waitForYou && !noValueNeeded && held && !props.readOnly));
     const changed = props.contentRevision !== revision;
     // Opening Edit is not an edit: provenance speaks only once the draft differs from what it was seeded with.
     const draftEdited = props.draft !== undefined && (shown === undefined || !sameStrictJsonValue(shown, reading.value));
@@ -361,6 +364,7 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
         if (blocked || !held || !canUse) return;
         await props.onComplete({ mode: 'use_result', expectedContentRevision: revision,
             ...(selectedChoice ? { value: selectedChoice.id, ...(note.trim() ? { note: note.trim() } : {}) }
+                : emptyClosedAnswer ? { value: {} }
                 : supplied && shown !== undefined && !noValueNeeded ? { value: shown } : {}) });
     };
     const withdraw = async () => {

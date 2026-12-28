@@ -458,6 +458,30 @@ describe('WorkflowReviewCard', () => {
         await empty.screen.pressByTestIdAsync('review-use');
         expect(empty.onComplete).toHaveBeenCalledWith({ mode: 'use_result', expectedContentRevision: '7' });
     });
+    it('answers a closed empty Wait with an empty object and lets an open Wait accept JSON', async () => {
+        const wait = progress({ blockKind: 'wait', result: undefined });
+        const closed = await mount({
+            waitForYou: true, progress: wait,
+            contract: { kind: 'json', schema: { type: 'object', properties: {}, additionalProperties: false } },
+        });
+        expect(closed.screen.findByTestId('review-editor')).toBeNull();
+        await closed.screen.pressByTestIdAsync('review-use');
+        expect(closed.onComplete).toHaveBeenCalledExactlyOnceWith({
+            mode: 'use_result', expectedContentRevision: '7', value: {},
+        });
+
+        const open = await mount({
+            waitForYou: true, progress: wait,
+            contract: { kind: 'json', schema: { type: 'object', properties: {} } },
+        });
+        expect(open.screen.findByTestId('review-editor')).not.toBeNull();
+        await changeText(open.screen, 'review-editor', '{"answer":true}');
+        await open.screen.pressByTestIdAsync('review-use');
+        expect(open.onComplete).toHaveBeenCalledExactlyOnceWith({
+            mode: 'use_result', expectedContentRevision: '7', value: { answer: true },
+        });
+    });
+
     it('guides an untouched Wait without an error alert, then states a touched field problem once', async () => {
         const { screen } = await mount({ waitForYou: true, progress: progress({ blockKind: 'wait', result: undefined }) });
         expect(screen.findByTestId('review-use')?.props.disabled).toBe(true);
