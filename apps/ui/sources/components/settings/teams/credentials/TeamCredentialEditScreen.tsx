@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { matchesPrivateLabelContentModeV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
-import type { TeamCredentialSessionUsePolicyV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialResourceMutationResultV1, TeamCredentialSessionUsePolicyV1 } from '@happier-dev/protocol/teams';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -338,7 +338,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     // An unresolved approval already carries this draft. Keep the editor and
     // its unsaved values, disabled, rather than letting a second save race it.
     const busy = saving || view.writesSuspended;
-    const movedUnderEditor = resource.revision !== basis;
+    const atBasisRevision = resource.revision === basis;
+    const movedUnderEditor = !saving && resource.revision > basis;
     const sourceCustodian = resource.custodianAccountId === context.scope.accountId && resource.source !== null;
     const canSetQuotaVisibility = sourceCustodian && resource.quotaVisible !== undefined
         && (source?.kind === 'connected_account' || source?.kind === 'connected_pool');
@@ -412,7 +413,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         || JSON.stringify(deliveryPolicy.preferredAllowedModes) !== JSON.stringify(resourceDraft.baseline.deliveryPolicy.preferredAllowedModes)
     );
 
-    const canSave = draftChanged
+    const canSave = atBasisRevision && draftChanged
         && managerFieldsValid
         && limitsValid
         && (!sourceChanged || teamCredentialPoolIsReviewable(poolAccounts));
@@ -571,7 +572,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     resource={resource}
                     draft={resourceDraft.draft}
                     busy={busy}
-                    automationScopesDisabled={movedUnderEditor || resourceDraft.hasAudienceChanges()}
+                    automationScopesDisabled={!atBasisRevision || resourceDraft.hasAudienceChanges()}
                     nameOfRef={audienceNameOf}
                     onRequestDraftChange={resourceDraft.setDraft}
                 />
@@ -647,14 +648,21 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     testID="team-credential-edit-save"
                     title={t('common.save')}
                     loading={busy}
-                    disabled={!canSave || busy || movedUnderEditor}
+                    disabled={!canSave || busy}
                     onPress={async () => {
                         // The revision fence is a correctness rule, not a
                         // disabled style: a press that arrives from a stale
                         // render must not submit a save that would overwrite
                         // whoever moved the resource.
-                        if (!canSave || busy || movedUnderEditor) return;
+                        if (!canSave || busy) return;
                         const requestedTargetKey = targetKey;
+                        const finishSave = ({ revision }: TeamCredentialResourceMutationResultV1) => {
+                            if (currentTargetKey.current !== requestedTargetKey) return;
+                            setBasis(revision);
+                            resourceDraft.reset(resourceDraft.draft);
+                            allowSavedNavigation();
+                            router.back();
+                        };
                         setSaving(true);
                         setNotice(null);
                         try {
@@ -718,11 +726,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                     // The approved save already committed on the
                                     // Home, so this editor returns exactly as it
                                     // would have without an approval.
-                                    onApprovalSucceeded: () => {
-                                        if (currentTargetKey.current !== requestedTargetKey) return;
-                                        allowSavedNavigation();
-                                        router.back();
-                                    },
+                                    onApprovalSucceeded: finishSave,
                                     onApprovalFailed: (code) => {
                                         if (currentTargetKey.current !== requestedTargetKey) return;
                                         refused(code, credentialApprovalFailureMessage(code));
@@ -731,8 +735,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             });
                             if (currentTargetKey.current !== requestedTargetKey) return;
                             if (outcome.kind === 'succeeded') {
-                                allowSavedNavigation();
-                                router.back();
+                                finishSave(outcome.value);
                                 return;
                             }
                             // The Home named this refusal; the screen shows

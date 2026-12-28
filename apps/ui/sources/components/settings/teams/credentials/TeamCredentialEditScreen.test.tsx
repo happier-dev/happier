@@ -1115,6 +1115,27 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
     });
 
+    it('does not present its own acknowledged Access save as another writer’s change', async () => {
+        const { screen, serverId, resource } = await renderEditor({ section: 'access' });
+        const revision = resource.revision + 1;
+        harness.answer(serverId, CREDENTIAL_UPDATE_PATH, { select: () => {
+            harness.answer(serverId, CREDENTIAL_GET_PATH, { body: { ...resource, revision, allMembersAllowedRoutes: ['brokered'] } });
+            return { body: { resourceId: resource.id, revision } };
+        } });
+
+        await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalled());
+        const { refreshTeamCredentialResource } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        await act(async () => {
+            await refreshTeamCredentialResource({ serverId, accountId: 'account-ada' }, { serverId, teamId: 'team-1' }, resource.id);
+        });
+
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).not.toContain(t('teams.credentials.edit.conflict'));
+    });
+
     it('shows a focused Access save refusal, which the full editor’s name group could never render', async () => {
         const { screen, serverId } = await renderEditor({ section: 'access' });
         harness.answer(serverId, CREDENTIAL_UPDATE_PATH, {
