@@ -72,14 +72,13 @@ export type PublicShareReviewPage = Readonly<{
 }>;
 export type PublicShareCommentDraft = Readonly<{ text: string; name: string; email?: string; pin?: PublicShareReviewPin | null; replyTo?: string }>;
 
-type PostComposer = 'root' | 'reply';
-
 export type PublicShareReviewClient = Readonly<{
     /** Comments can be sealed and opened on this device (an encrypted link needs its review key). */
     readable: boolean;
     list(beforeSeq?: number): Promise<PublicShareReviewResult<PublicShareReviewPage>>;
     post(draft: PublicShareCommentDraft): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
-    discardPostDraft(composer: PostComposer): void;
+    /** Forgets the unconfirmed send of a new comment, or of the reply to the named comment. */
+    discardPostDraft(replyTo?: string): void;
     edit(comment: PublicShareGuestComment, text: string): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     remove(commentId: string): Promise<PublicShareReviewResult<null>>;
     react(commentId: string, change: PublicShareGuestReactionChange): Promise<PublicShareReviewResult<readonly PublicShareGuestCommentReaction[]>>;
@@ -272,9 +271,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         };
     }
 
-    // Each composer keeps the exact ID and envelope until Home confirms the write or the guest abandons it.
+    // A new comment and each reply keep their exact ID and envelope until Home confirms the write or the guest abandons it.
     type PreparedPost = Readonly<{ key: string; body: ReturnType<typeof preparePost> }>;
-    const preparedPosts: Partial<Record<PostComposer, PreparedPost>> = {};
+    const preparedPosts = new Map<string | undefined, PreparedPost>();
 
     return {
         readable,
@@ -292,10 +291,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
             const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, draft.pin, draft.email?.trim()]);
-            const composer = draft.replyTo ? 'reply' : 'root';
-            const previous = preparedPosts[composer];
+            const previous = preparedPosts.get(draft.replyTo);
             const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft) };
-            preparedPosts[composer] = prepared;
+            preparedPosts.set(draft.replyTo, prepared);
             let releasePrepared = true;
             try {
                 const body = await prepared.body;
@@ -309,10 +307,10 @@ export function createPublicShareReviewClient(input: Readonly<{
                 releasePrepared = true;
                 return { ok: true, value: await open(parsed.data.comment) };
             } finally {
-                if (releasePrepared && preparedPosts[composer] === prepared) delete preparedPosts[composer];
+                if (releasePrepared && preparedPosts.get(draft.replyTo) === prepared) preparedPosts.delete(draft.replyTo);
             }
         },
-        discardPostDraft(composer) { delete preparedPosts[composer]; },
+        discardPostDraft(replyTo) { preparedPosts.delete(replyTo); },
         async edit(comment, draftText) {
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
             const text = draftText.normalize('NFC');

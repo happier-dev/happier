@@ -158,7 +158,7 @@ describe('public share guest review client', () => {
         const changed = { ...draft, text: 'One more detail' };
         expect(await reviews.post(draft)).toEqual({ ok: false, failure: 'network_error' });
         expect(await reviews.post(changed)).toEqual({ ok: false, failure: 'network_error' });
-        reviews.discardPostDraft('reply');
+        reviews.discardPostDraft('existing');
         expect(await reviews.post(changed)).toMatchObject({ ok: true });
         expect(await reviews.post(changed)).toMatchObject({ ok: true });
         expect(new Set(sentIds).size).toBe(4);

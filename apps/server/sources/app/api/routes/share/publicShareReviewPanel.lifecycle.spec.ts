@@ -798,6 +798,58 @@ it("keeps each unsent guest reply while moving between threads on the same page"
   }
 });
 
+it("sends the same reply again after a lost confirmation and a visit to another thread", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const sends: string[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    if (init?.method === "POST") {
+      sends.push(String(init.body));
+      throw new TypeError("Response lost");
+    }
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments: [
+      plainComment("first", "First comment", 1), plainComment("second", "Second comment", 2),
+    ] });
+  });
+  const open = (thread: string) => clickButton(threadFor(panel, thread), "Reply");
+  const write = (thread: string, value: string) => {
+    const input = threadFor(panel, thread).querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const send = async (thread: string) => {
+    const count = sends.length;
+    threadFor(panel, thread).querySelector<HTMLButtonElement>("[data-primary]")!.click();
+    await vi.waitFor(() => expect(sends).toHaveLength(count + 1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again");
+  };
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Second comment"));
+    panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    open("First comment");
+    write("First comment", "Reply one");
+    await send("First comment");
+    open("Second comment");
+    write("Second comment", "Reply two");
+    await send("Second comment");
+    open("First comment");
+    await send("First comment");
+    open("Second comment");
+    await send("Second comment");
+    expect(sends[2]).toBe(sends[0]);
+    expect(sends[3]).toBe(sends[1]);
+
+    write("Second comment", "Reply two, changed");
+    await send("Second comment");
+    expect(JSON.parse(sends[4]!).localId).not.toBe(JSON.parse(sends[1]!).localId);
+  } finally {
+    controller.abort();
+  }
+});
+
 it("focuses an open reply and preserves its prepared post when returning to the same comment", async () => {
   const panel = document.createElement("aside");
   document.body.append(panel);

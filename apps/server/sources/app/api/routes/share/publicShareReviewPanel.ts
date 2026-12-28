@@ -118,7 +118,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const context = element('div', { 'data-comments-context': '' });
     context.hidden = true;
     const contextText = element('span');
-    context.append(contextText, button('Remove pin', () => { client.discardPostDraft('root'); picked = null; render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
+    context.append(contextText, button('Remove pin', () => { client.discardPostDraft(); picked = null; render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
     const text = element('textarea', { rows: '2', 'aria-label': 'Comment', placeholder: 'Add a comment…' });
     const who = element('div', { 'data-comments-who': '' });
     const nameField = element('label');
@@ -139,13 +139,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     meta.append(badge, encryption, post);
     composer.append(context, text, who, meta);
     try { nameInput.value = input.storage?.getItem(GUEST_NAME_KEY) ?? ''; } catch { /* Storage may be blocked. */ }
-    on(text, 'input', () => { client.discardPostDraft('root'); updatePost(); });
+    on(text, 'input', () => { client.discardPostDraft(); updatePost(); });
     on(nameInput, 'input', () => {
-        client.discardPostDraft('root');
-        client.discardPostDraft('reply');
+        client.discardPostDraft();
         updatePost();
     });
-    on(emailInput, 'input', () => client.discardPostDraft('root'));
+    on(emailInput, 'input', () => client.discardPostDraft());
     on(composer, 'submit', event => { event.preventDefault(); void submit(); });
     panel.replaceChildren(head, mode, list, footer, status);
 
@@ -421,7 +420,6 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             }
             if (root) row.append(listButton('Reply', () => {
                 if (replying !== comment.id) {
-                    client.discardPostDraft('reply');
                     replying = comment.id;
                     render();
                 }
@@ -436,9 +434,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function discardReply(id: string) {
         replyDrafts.delete(id);
-        if (replying !== id) return;
-        replying = null;
-        client.discardPostDraft('reply');
+        client.discardPostDraft(id);
+        if (replying === id) replying = null;
     }
     function discardMissingDrafts() {
         if (editing && !comments.some(comment => comment.id === editing?.id)) editing = null;
@@ -476,7 +473,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
                     area.value = replyDrafts.get(root.id)?.text ?? '';
                     onList(area, 'input', () => {
-                        client.discardPostDraft('reply');
+                        client.discardPostDraft(root.id);
                         replyDrafts.set(root.id, { text: area.value });
                     });
                     const row = element('div', { 'data-comment-actions': '' });
@@ -626,7 +623,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
 
     const pick = (pin: PublicShareReviewPin, label: string) => {
         if (!canPost()) return;
-        client.discardPostDraft('root');
+        client.discardPostDraft();
         picked = { pin, label };
         setCollapsed(false);
         render();
