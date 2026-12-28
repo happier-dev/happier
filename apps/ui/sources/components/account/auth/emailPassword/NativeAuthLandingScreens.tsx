@@ -437,7 +437,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                                 return endpointUrl && await commitAccountServiceCreation({
                                     endpointUrl,
                                     serverIdentityId: resolved.serverIdentityId,
-                                    token: credentials.token,
+                                    credentials,
                                 })
                                     ? { kind: 'completed' as const }
                                     : { kind: 'recovery_failed' as const };

@@ -4,8 +4,11 @@ import { installLocalStorageMock, installWebLockManagerMock, type LocalStorageMo
 import {
     ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY,
     PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY,
+    captureAccountDirectoryCredentialCustody,
     TokenStorage,
 } from '@/auth/storage/tokenStorage';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import { createExternalOAuthFinalizeContinuationV1, ExternalOAuthFinalizeAuthRequestSchema } from '@happier-dev/protocol/auth/externalOAuth';
@@ -416,7 +419,7 @@ describe('Account Directory OAuth exchange custody', () => {
         expect(result).toEqual({ kind: status === 403 ? 'invalid' : 'retryable' });
     });
 
-    it('transfers keyed OAuth material into the exact session without exposing it in return navigation', async () => {
+    it.each([true, false])('keeps keyed OAuth material only for confirmed creation (%s)', async (accountCreated) => {
         const input = await storedInput();
         const secret = new Uint8Array(32).fill(23);
         const record = { ...input.pending!, mode: 'keyed' as const, proof: undefined, secret: encodeBase64(secret, 'base64url') };
@@ -450,6 +453,8 @@ describe('Account Directory OAuth exchange custody', () => {
                 if (!sodium.crypto_sign_verify_detached(decodeBase64(parsed.data.signature), transcript, locator)) {
                     return new Response(JSON.stringify({ error: 'invalid-signature' }), { status: 400 });
                 }
+                const accepted = await fixture.request(endpoint, path, init);
+                return Response.json({ ...await accepted.json(), ...(accountCreated ? { accountCreated: true } : {}) });
             }
             return fixture.request(endpoint, path, init);
         });
@@ -459,8 +464,11 @@ describe('Account Directory OAuth exchange custody', () => {
         const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');
         const consumed = await consumeAccountServiceOAuthReturn(exchanged.destination.params, { invokingSurface: '/setup/wizard', signal: new AbortController().signal });
         if (consumed.kind !== 'consumed') throw new Error('Return failed');
-        expect(consumed.input.session.takeKeyAuthSecret()).toEqual(secret);
+        expect(consumed.input.session.takeKeyAuthSecret()).toEqual(accountCreated ? secret : null);
         expect(consumed.input.session.takeKeyAuthSecret()).toBeNull();
+        const custody = captureAccountDirectoryCredentialCustody(record);
+        expect(await custody.readXWingPublicKey?.()).toEqual(accountCreated
+            ? await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(secret)) : null);
     });
 
     it('does not resume recorded intent against a subsequently replaced Account credential', async () => {

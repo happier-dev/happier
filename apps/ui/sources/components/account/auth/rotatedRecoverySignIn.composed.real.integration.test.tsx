@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -91,10 +93,14 @@ const { resolveHomeAuthenticationTarget } =
   await import('@/auth/flows/resolveHomeAuthenticationTarget');
 const { withPasswordRecoveryEnvelope } =
   await import('@/auth/password/recoverPasswordEnvelopeSecret');
-const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { captureAccountDirectoryCredentialCustody, TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { commitAccountServiceCreation } = await import('@/auth/accountDirectory/commitAccountServiceCreation');
+const { provisionEmailPasswordAccount } = await import('@/auth/password/provisionEmailPasswordAccount');
+const { requestNativeEmailVerification } = await import('@/sync/api/auth/nativeAuthEmail');
+const { createAccountDirectoryClient } = await import('@/sync/api/accountDirectory/accountDirectoryClient');
 const { prepareAccountRecoveryKeyRotation } =
   await import('@/components/settings/account/prepareAccountRecoveryKeyRotation');
-const { encodeBase64 } = await import('@/encryption/base64');
+const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
 const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll } =
   await import('@/sync/api/auth/accountSecurity');
 const { resetServerFeaturesClientForTests } =
@@ -134,6 +140,7 @@ const oldSessionTitle = 'Session from before the key was replaced';
 // Below the lane's 120 s test timeout, so a stopped sign-in reports what the Home answered.
 const integrationTimeout = 60_000;
 const refusals: string[] = [];
+const mailLinks: string[] = [];
 
 let database: LightSqliteHarness;
 let app: ReturnType<typeof createAuthenticatedTestApp>;
@@ -151,6 +158,7 @@ beforeAll(async () => {
       AUTH_REQUIRED_LOGIN_PROVIDERS: '',
       AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
       HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
       HAPPIER_PUBLIC_SERVER_URL: homeUrl,
@@ -162,6 +170,16 @@ beforeAll(async () => {
   // Every route a Home serves, wired as startServer does, so no reader meets a route only this test lacks.
   registerApiRoutes(app, {
     homeConnectionDescriptorContinuityStore: createHomeConnectionDescriptorContinuityStoreForServer(process.env),
+    authEmailDelivery: {
+      isReady: async () => true,
+      deliver: async message => {
+        if (message.kind === 'native_email_verification') mailLinks.push(message.verifyUrl);
+        return { status: 'sent' };
+      },
+    },
+    resolveAuthEmailApplicationLinkTarget: async () => ({
+      applicationOrigin: 'https://app.example.test', homeTarget: 'directory-mail-home', serverId: homeId,
+    }),
   });
   await app.ready();
   disposeExecutor = await installRealActionExecutorModuleLoader();
@@ -952,6 +970,127 @@ it('publishes the Home label after a generated Account Service sign-up and opens
     auth.recoverySecret.fill(0);
   }
 });
+
+it.each(['e2ee', 'plain'] as const)('opens a named Home from saved Directory custody after %s email sign-up', async (accountMode) => {
+  database.resetEnv({
+    HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'self',
+    HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+  });
+  await openNewDevice();
+  const target = {
+    endpointUrl: homeUrl, canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+  };
+  const request = createServerFetchAtEndpoint({ ...target, credentials: null });
+  const email = `directory-${accountMode}@example.test`;
+  mailLinks.length = 0;
+  await requestNativeEmailVerification(request, { email });
+  expect(mailLinks).toHaveLength(1);
+  const token = new URL(mailLinks[0]!).pathname.split('/').at(-1)!;
+  const created = await provisionEmailPasswordAccount({
+    target, accountMode, email, password, credentialTarget: 'account_directory',
+    admission: { kind: 'native_email_verification', token },
+  });
+  const directoryTarget = { endpoint: homeUrl, serverIdentityId: homeId };
+  // The mail landing commits these credentials while it still has the sign-up outcome.
+  try {
+    expect(await commitAccountServiceCreation({
+      endpointUrl: homeUrl, serverIdentityId: homeId, credentials: created.credentials,
+    })).toBe(true);
+    // Complete the recipient's setup at the real service before testing a later label write.
+    if (created.recoverySecret) {
+      await createAccountDirectoryClient(directoryTarget).ensureRecoveryRecipient({
+        accountId: created.accountId, recoverySecret: created.recoverySecret, isCurrent: () => true,
+      });
+    }
+  } finally {
+    created.recoverySecret?.fill(0);
+  }
+  const custody = captureAccountDirectoryCredentialCustody(directoryTarget);
+  expect(await custody.readXWingPublicKey?.() !== null).toBe(accountMode === 'e2ee');
+  await expectSavedDirectoryHomeLabel(directoryTarget, 'Mail sign-up Home');
+});
+
+it('opens a named Home from saved Directory custody after a fresh keyed OAuth sign-up', async ({ onTestFinished }) => {
+  const provider = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json');
+    if (request.method === 'POST' && request.url === '/token') {
+      response.end(JSON.stringify({ access_token: 'test-provider-token' }));
+    } else if (request.method === 'GET' && request.url === '/user') {
+      response.end(JSON.stringify({ id: 789, login: 'directoryoauthtest' }));
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  const listening = once(provider, 'listening');
+  provider.listen(0, '127.0.0.1');
+  await listening;
+  onTestFinished(() => new Promise<void>((resolve, reject) => {
+    provider.close(error => error ? reject(error) : resolve());
+  }));
+  const address = provider.address();
+  if (!address || typeof address === 'string') throw new Error('Expected the provider fixture to listen on TCP');
+  const providerOrigin = 'http://127.0.0.1:' + address.port;
+  database.resetEnv({
+    HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'self',
+    GITHUB_CLIENT_ID: 'test-client',
+    GITHUB_CLIENT_SECRET: 'test-secret',
+    GITHUB_REDIRECT_URL: homeUrl + '/v1/oauth/github/callback',
+    HAPPIER_WEBAPP_URL: 'https://app.example.test',
+    AUTH_SIGNUP_PROVIDERS: 'github',
+    GITHUB_OAUTH_TOKEN_URL: providerOrigin + '/token',
+    GITHUB_API_USER_URL: providerOrigin + '/user',
+  });
+  await openNewDevice();
+  const { url, pending } = await accountDirectoryAuthClient.startOAuth({
+    endpointUrl: homeUrl, endpointServerIdentityId: homeId, canonicalServerUrl: homeUrl,
+    providerId: 'github', mode: 'keyed', entryIntent: enterOwnHome, returnTo: '/',
+  });
+  const state = new URL(url).searchParams.get('state');
+  if (!state || !pending.secret) throw new Error('Expected a keyed OAuth attempt');
+  const callback = await app.inject({
+    method: 'GET', url: '/v1/oauth/github/callback?code=test-code&state=' + encodeURIComponent(state),
+  });
+  expect(callback.statusCode).toBe(302);
+  const callbackQuery = new URL(callback.headers.location!).searchParams;
+  expect(callbackQuery.get('error')).toBeNull();
+  const pendingKey = callbackQuery.get('pending');
+  if (!pendingKey) throw new Error('Expected an OAuth return from the Account Service');
+  const exchanged = await accountDirectoryAuthClient.exchangeOAuth({
+    endpointUrl: homeUrl, serverIdentityId: homeId, canonicalServerUrl: homeUrl,
+    providerId: 'github', purpose: 'account_directory', credentialTarget: 'account_directory',
+    mode: 'keyed', pending, pendingKey,
+  });
+  expect(exchanged.kind === 'failed' ? exchanged.code : exchanged.kind).toBe('authenticated');
+  const directoryTarget = { endpoint: homeUrl, serverIdentityId: homeId };
+  const directory = createAccountDirectoryClient(directoryTarget);
+  const account = await directory.getMe();
+  expect(account.encryptionMode).toBe('e2ee');
+  const recoverySecret = decodeBase64(pending.secret, 'base64url');
+  try {
+    await directory.ensureRecoveryRecipient({ accountId: account.accountId, recoverySecret, isCurrent: () => true });
+  } finally {
+    recoverySecret.fill(0);
+  }
+  await expectSavedDirectoryHomeLabel(directoryTarget, 'Provider sign-up Home');
+});
+
+async function expectSavedDirectoryHomeLabel(
+  directoryTarget: { endpoint: string; serverIdentityId: string },
+  label: string,
+) {
+  const home = {
+    homeServerIdentityId: homeId,
+    label,
+    connectionDescriptor: {
+      v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: homeUrl, revision: 1,
+      endpoints: [{ kind: 'https' as const, url: homeUrl }],
+    },
+  };
+  // Each client opens a new custody snapshot from device storage, with no one-shot sign-up key.
+  const named = await createAccountDirectoryClient(directoryTarget).putHome(home);
+  expect(named).toMatchObject(home);
+  expect((await createAccountDirectoryClient(directoryTarget).listHomes()).homes).toEqual([named]);
+}
 
 it('retries a failed first recipient enrollment before writing trust to a different Home', async () => {
   database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'disabled' });

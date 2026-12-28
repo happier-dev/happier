@@ -1,3 +1,5 @@
+import { deriveAccountDirectoryCredentialRetention } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import {
@@ -16,11 +18,11 @@ import {
 export async function commitAccountServiceCreation(input: Readonly<{
     endpointUrl: string;
     serverIdentityId: string;
-    token: string;
-}>): Promise<boolean> {
+} & ({ credentials: AuthCredentials } | { token: string })>): Promise<boolean> {
     const serverIdentityId = input.serverIdentityId.trim();
     const endpointUrl = normalizeAccountDirectoryEndpoint(input.endpointUrl);
-    if (!serverIdentityId || !endpointUrl || !input.token.trim()) return false;
+    const token = ('credentials' in input ? input.credentials.token : input.token).trim();
+    if (!serverIdentityId || !endpointUrl || !token) return false;
     const selected = resolveSelectedAccountServiceEndpoint();
     const selectedUrl = normalizeAccountDirectoryEndpoint(selected.url);
     let endpoint = selected.serverIdentityId === serverIdentityId && selectedUrl ? selectedUrl : null;
@@ -30,6 +32,7 @@ export async function commitAccountServiceCreation(input: Readonly<{
     }
     return await TokenStorage.accountDirectoryAuthCredentials.set(
         { endpoint, serverIdentityId },
-        { token: input.token.trim() },
+        { token },
+        'credentials' in input ? deriveAccountDirectoryCredentialRetention(input.credentials) : undefined,
     );
 }

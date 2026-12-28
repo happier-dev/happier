@@ -470,7 +470,7 @@ async function commitAccountDirectoryCredentials(
 }
 
 /** Retain the Account openers with local Directory custody. Transport uses only the bearer. */
-function deriveAccountDirectoryCredentialRetention(
+export function deriveAccountDirectoryCredentialRetention(
     credentials: AuthCredentials,
 ): AccountDirectoryCredentialRetention | undefined {
     if (isDataKeyAuthCredentials(credentials)) {
@@ -860,11 +860,16 @@ export const accountDirectoryAuthClient = {
             if (!body || typeof body !== 'object' || !('token' in body) || typeof body.token !== 'string' || !body.token.trim()) {
                 return failed('invalid-response');
             }
+            const token = body.token.trim();
+            const createdAccountSecret = pending.mode === 'keyed' && 'accountCreated' in body && body.accountCreated === true
+                ? pending.secret
+                : undefined;
             input.signal?.throwIfAborted();
             input.onCredentialCommitStarted?.();
             const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
                 expectedPending: pending,
-                credentials: { token: body.token.trim() },
+                credentials: { token },
+                retention: createdAccountSecret ? deriveAccountDirectoryCredentialRetention({ token, secret: createdAccountSecret }) : undefined,
             });
             if (credentialCommit.kind === 'custody_lost') return failed('invalid-pending');
             if (credentialCommit.kind === 'storage_failed') {
@@ -877,7 +882,7 @@ export const accountDirectoryAuthClient = {
                 );
             }
             committed = true;
-            const keyAuthSecret = pending.mode === 'keyed' && pending.secret ? decodeBase64(pending.secret, 'base64url') : undefined;
+            const keyAuthSecret = createdAccountSecret ? decodeBase64(createdAccountSecret, 'base64url') : undefined;
             try {
                 const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
                     endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl,
@@ -885,7 +890,7 @@ export const accountDirectoryAuthClient = {
                     signInProviderId: pending.provider,
                     ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
                     ...(keyAuthSecret ? { keyAuthSecret } : {}),
-                }, { expectedCredentialToken: body.token.trim() });
+                }, { expectedCredentialToken: token });
                 if (!recorded) return failed('invalid-pending', false, undefined, true);
             } finally {
                 keyAuthSecret?.fill(0);

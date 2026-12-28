@@ -2631,14 +2631,16 @@ export async function readAccountSignInCustody(target: Readonly<{
 async function commitAccountDirectoryOAuthCredentialValue(input: Readonly<{
     expectedPending: PendingAccountDirectoryAuth;
     credentials: TokenOnlyAuthCredentials;
+    retention?: AccountDirectoryCredentialRetention;
 }>): Promise<AccountDirectoryOAuthCredentialCommitResult> {
     const expectedPending = normalizePendingAccountDirectoryAuth(
         input.expectedPending,
         { includeExpired: true },
     );
     const credentials = parseDirectoryTokenCredentials(input.credentials);
+    const retention = parseAccountDirectoryCredentialRetention(input.retention);
     if (!expectedPending) return { kind: 'custody_lost' };
-    if (!credentials) return { kind: 'storage_failed', accountCredentialCommitted: false };
+    if (!credentials || !retention) return { kind: 'storage_failed', accountCredentialCommitted: false };
 
     return await serializeAccountDirectoryStorageMutation(async () => {
         const [credentialRead, pendingRead] = await Promise.all([
@@ -2668,6 +2670,7 @@ async function commitAccountDirectoryOAuthCredentialValue(input: Readonly<{
         nextCredentials.push({
             ...target,
             credentials,
+            ...retention,
             updatedAt: Date.now(),
         });
         nextCredentials.sort((left, right) => right.updatedAt - left.updatedAt);
@@ -4027,6 +4030,7 @@ export const TokenStorage = {
     async commitAccountDirectoryOAuthCredential(input: Readonly<{
         expectedPending: PendingAccountDirectoryAuth;
         credentials: TokenOnlyAuthCredentials;
+        retention?: AccountDirectoryCredentialRetention;
     }>): Promise<AccountDirectoryOAuthCredentialCommitResult> {
         return await commitAccountDirectoryOAuthCredentialValue(input);
     },
