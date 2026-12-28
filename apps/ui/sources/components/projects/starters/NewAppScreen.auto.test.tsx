@@ -1046,12 +1046,15 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
     deliveryMode: 'brokered' as const,
   } };
   let attempt = 0;
+  let successfulAttempts = 2;
+  let catalogTargets = targets;
   suggestionBoundary({
+    deploymentSuggestionTargets: async () => ({ targets: catalogTargets, stores: [] }),
     agentsModelsList: async ({ choice }) => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', title: 'Claude',
       runner: choice && 'modelSelection' in choice ? choice : runner } }),
     executionRunWait: async () => {
       attempt++;
-      if (attempt <= 2) return { ok: true, status: 'succeeded', result: terminal(attempt === 1
+      if (attempt <= successfulAttempts) return { ok: true, status: 'succeeded', result: terminal(attempt === 1
         ? { recommendations: [], questions } : { recommendations: [recommendation] }) };
       return { ok: true, status: 'failed', result: { run: {
         ...run, status: 'failed', error: { code: 'usage_limit', message: 'Usage limit reached.' },
@@ -1062,6 +1065,7 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
   const homes = createHomeGovernanceHarness();
   let fixture: Awaited<ReturnType<typeof openDescribe>>['fixture'] | undefined;
   let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+  let focusedHome: string | undefined;
   try {
     let serverId: string;
     if (entry === 'Session card') {
@@ -1070,7 +1074,7 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
       const { Modal } = await import('@/modal');
       const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
       await homes.reset();
-      const focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://auto-retry-focused.test', accountId: 'focused-owner', currentAccount: true });
+      focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://auto-retry-focused.test', accountId: 'focused-owner', currentAccount: true });
       serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://auto-retry-session.test',
         accountId: 'session-owner', currentAccount: true, active: false });
       expect(getActiveServerId()).toBe(focusedHome);
@@ -1113,6 +1117,45 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
     await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.suggestAgain')?.props.disabled).toBe(false));
     await view.pressByTestIdAsync('newApp.auto.suggestAgain');
     await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+    expect(calls('execution.run.start').at(-1)?.[1]).toMatchObject({
+      intentInput: { input: { description, answers, ...(entry === 'Session card' ? { note: 'Add a contact form' } : {}) } },
+    });
+    if (focusedHome) {
+      const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
+      const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const change = buildConnectedServicesAccountChangeV1({ pluginId: 'happier.deploy.vercel', localId: 'vercel' });
+      await view.pressByTestIdAsync('newApp.auto.useSetup');
+      await waitForHomeGovernance(() => expect(view.findByTestId('newApp.nameField')).toBeTruthy());
+      catalogTargets = [{ ...targets[0]!, title: 'Updated target' }];
+      await act(async () => {
+        publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
+      });
+      const back = view.findAllByType('ModalChromeFacts')[0]?.props.chrome.back;
+      await act(async () => back.onPress());
+      await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+
+      const adjust = async (adjustment: string) => {
+        successfulAttempts++;
+        execute.mockClear();
+        await view.pressByTestIdAsync('newApp.auto.adjust');
+        await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
+        await act(async () => view.changeTextByTestId('newApp.auto.adjust.note', adjustment));
+        await view.pressByTestIdAsync('newApp.auto.suggestAgain');
+        await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust')).toBeTruthy());
+      };
+
+      await adjust('Use the updated target');
+      expect(calls('deployments.suggestions.catalog')).toHaveLength(1);
+      expect(calls('execution.run.start')[0]?.[1]).toMatchObject({
+        intentInput: { input: { catalog: { targets: catalogTargets }, answers } },
+      });
+
+      await act(async () => {
+        publishHomeAccountChangeWake(focusedHome, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
+      });
+      await adjust('Keep the same target');
+      expect(calls('deployments.suggestions.catalog')).toHaveLength(0);
+    }
     await view.pressByTestIdAsync('newApp.auto.adjust');
     await waitForHomeGovernance(() => expect(view.findByTestId('newApp.auto.adjust.note')).toBeTruthy());
     await act(async () => view.changeTextByTestId('newApp.auto.adjust.note', note));
