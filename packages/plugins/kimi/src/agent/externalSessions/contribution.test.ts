@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema, type AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-import { kimiAnswer, kimiMetadata, kimiUser, kimiWire, writeKimiFixture } from './__fixtures__/kimiCode.test-support.js';
+import { kimiAnswer, kimiLoop, kimiMetadata, kimiUser, kimiWire, writeKimiFixture } from './__fixtures__/kimiCode.test-support.js';
 
 // Prepare the public SDK registration graph during collection, outside a
 // transcript workload's test deadline.
@@ -180,6 +180,47 @@ describe('registered Kimi Code history reader', () => {
       expect(new Set([...first.value.candidates, ...(next.ok ? next.value.candidates : [])].map(item => item.remoteSessionId)).size).toBe(2);
       expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'other', cursor: first.value.nextCursor })).toMatchObject({ ok: false, code: 'invalid_request' });
       expect(await reader.listCandidates({ ...request, signal: AbortSignal.abort() })).toMatchObject({ ok: false, code: 'cancelled' });
+    } finally { await runtime.dispose(); }
+  });
+
+  it('restarts candidate paging when the inventory changes for the same query', async () => {
+    const { reader, request, runtime, home } = await setup();
+    try {
+      await writeKimiFixture(home, 'session_second');
+      const search = { ...request, searchTerm: 'session' };
+      const first = await reader.listCandidates({ ...search, maxItems: 1 });
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected continuation');
+
+      await writeKimiFixture(home, 'session_third');
+      const continuation = { ...search, cursor: first.value.nextCursor };
+      expect(await reader.listCandidates({ ...continuation, searchTerm: 'other' }))
+        .toMatchObject({ ok: false, code: 'invalid_request' });
+      expect(await reader.listCandidates(continuation)).toMatchObject({ ok: false, code: 'source_invalid' });
+      const restarted = await reader.listCandidates(search);
+      expect(restarted.ok && restarted.value.candidates.map(item => item.remoteSessionId).sort())
+        .toEqual(['session_fixture', 'session_second', 'session_third']);
+    } finally { await runtime.dispose(); }
+  });
+
+  it.each(['raw miss', 'unavailable'])('finds a phrase split across wire records when ripgrep reports %s', async mode => {
+    const { reader, request, runtime, files } = await setup();
+    try {
+      const [begin, part, end] = kimiAnswer('autumn ');
+      await writeFile(files.wirePath, kimiWire([kimiMetadata, kimiUser('Plan the rollout'), begin, part,
+        kimiLoop({ type: 'content.part', uuid: 'second-part', stepUuid: 'step-1', turnId: 'turn-1', step: 1,
+          part: { type: 'text', text: 'release' } }), end,
+        kimiUser('abandoned rollout'), { type: 'context.undo', count: 1 }]));
+      // The raw search sees separate JSONL records. Replay owns the decoded text.
+      const ripgrep = { run: mode === 'unavailable' ? unavailable
+        : async () => ({ exitCode: 1, stdout: '', stderr: '', stdoutTruncated: false }) };
+      const search = { ...request, ripgrep, searchTarget: 'content' as const };
+      expect(await reader.listCandidates({ ...search, searchTerm: 'autumn release' })).toMatchObject({
+        ok: true, value: { contentCoverage: 'complete', candidates: [
+          { remoteSessionId: 'session_fixture', match: { snippet: 'autumn release', messageIndex: 1 } },
+        ] },
+      });
+      expect(await reader.listCandidates({ ...search, searchTerm: 'abandoned rollout' }))
+        .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
     } finally { await runtime.dispose(); }
   });
 

@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -77,36 +77,21 @@ afterEach(async () => {
 
 const unavailable = async (): Promise<never> => { throw new Error('Read-only history must not start a process'); };
 
-function makeInvocation(matchingPaths?: readonly string[]): AgentExternalSessionsInvocation {
+function makeInvocation(): AgentExternalSessionsInvocation {
   return {
     signal: new AbortController().signal,
     exec: {} as AgentExternalSessionsInvocation['exec'],
     managedEndpointRead: unavailable,
-    ripgrep: {
-      run: async ({ paths }) => {
-        if (!matchingPaths) {
-          return { exitCode: 0, stdout: paths.join('\0') + '\0', stderr: '', stdoutTruncated: true };
-        }
-        const matched = matchingPaths.filter(p => paths.some(arg => p === arg || p.startsWith(arg)));
-        return {
-          exitCode: matched.length > 0 ? 0 : 1,
-          stdout: matched.length > 0 ? matched.join('\0') + '\0' : '',
-          stderr: '',
-          stdoutTruncated: false,
-        };
-      },
-    },
   };
 }
 
 describe('kimi externalSessions performance contracts', () => {
-  it('avoids full-store scan in findKimiSession, prefilters content search, and avoids full-file/O(K*N) work in paging & tailing', async () => {
+  it('avoids full-store scan in findKimiSession, bounds replay reads, and avoids full-file/O(K*N) work in paging & tailing', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-kimi-perf-'));
     dirs.push(home);
     vi.stubEnv('KIMI_CODE_HOME', home);
 
     // Build 60 sessions across 6 workDirs
-    const wirePaths: string[] = [];
     for (let i = 0; i < 60; i++) {
       const wd = `wd_${i % 6}`;
       const id = `session_${String(i).padStart(3, '0')}`;
@@ -122,7 +107,6 @@ describe('kimi externalSessions performance contracts', () => {
       const wirePath = join(agentDir, 'wire.jsonl');
       const text = i === 42 ? 'needle-in-kimi-haystack café 日本語' : `ordinary message ${i} ${'x'.repeat(300)}`;
       await writeFile(wirePath, kimiWire([kimiMetadata, kimiUser(text), ...kimiAnswer(`reply ${i}`, `step-${i}`)]));
-      wirePaths.push(await realpath(wirePath));
     }
 
     // Also build a large 400-record session (~180KB)
@@ -147,11 +131,11 @@ describe('kimi externalSessions performance contracts', () => {
     if (!initialPage.ok) return;
     const findStateReads = counters.readFileBySuffix.get('state.json') ?? 0;
 
-    // 2. Content search with ripgrep prefilter should read ONLY the 1 matching wire.jsonl
+    // 2. Content search replays each native history at most once
     counters.reset();
     const tSearch0 = performance.now();
     const searched = await reader.listCandidates({
-      ...makeInvocation([wirePaths[42]!]),
+      ...baseReq,
       source,
       searchTarget: 'content',
       searchTerm: 'needle-in-kimi-haystack',
@@ -243,7 +227,7 @@ describe('kimi externalSessions performance contracts', () => {
     }));
 
     expect(findStateReads).toBeLessThanOrEqual(2);
-    expect(searchWireReads).toBeLessThanOrEqual(2);
+    expect(searchWireReads).toBe(61);
     expect(idleWireBytes).toBe(0);
     expect(appendWireBytes).toBeLessThan(8_192);
     expect(trimHashes).toBeLessThanOrEqual(25);
