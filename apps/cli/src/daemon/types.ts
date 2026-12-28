@@ -137,7 +137,7 @@ export interface TrackedSession {
   /** The live carrier for this placed Session's Provider loopback. Never marker-persisted. */
   sessionProviderTarget?: import('@/machines/managed/acquire').ManagedSessionTarget;
   /** Reason for this occurrence's planned signal. Never persisted. */
-  plannedRestartReason?: string | Readonly<{ kind: 'connected_service_switch'; reason: string }>;
+  plannedRestartReason?: string | Readonly<{ kind: 'connected_service_switch'; reason: string | undefined }>;
   /** Request-owned planned-restart hold, scoped to the exact receiving runner. Never persisted. */
   plannedRestartAdmission?: import('./plannedRunnerRestart/sessionRunnerRestartAdmission').SessionRunnerRestartAdmissionAttempt;
   /**

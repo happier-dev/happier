@@ -377,7 +377,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 if (error instanceof ManagedMachineControllerError) {
                     const failure = error.toActionFailure(MANAGED_ACQUIRE_ACTION_ID_V1);
                     logRefusal(failure);
-                    throw createActionExecuteFailureError(failure, requestId);
+                    throw createActionExecuteFailureError(failure, requestId ?? undefined);
                 }
                 logRefusal({ ok: false, ...normalizeActionExecutorThrownError(error, MANAGED_ACQUIRE_ACTION_ID_V1) });
                 throw error;
