@@ -425,17 +425,36 @@ it('offers owner resolution and never leaves after an unknown transfer until its
     expect(writes).toEqual([]);
     await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(true); });
     expect(f.hook.getCurrent().ownerLeave.kind).toBe('closed');
-    await act(async () => { await f.hook.getCurrent().requestLeave(); });
-    await act(async () => { await f.hook.getCurrent().transferAndLeave('bob'); });
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'checking', action: 'transfer', errorCode: 'outcome_unknown' });
-    expect(writes).toEqual(['transfer']);
-    await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(false); });
-    expect(f.hook.getCurrent().ownerLeave.kind).toBe('transfer_or_archive');
-    await act(async () => { await f.hook.getCurrent().retry(); });
+    const { DiscussionParticipantsPanel } = await import('./DiscussionParticipantsPopover');
+    const participants = () => {
+        const management = f.hook.getCurrent();
+        return createElement(InjectedAuthProvider, { credentials: null, children: createElement(DiscussionParticipantsPanel, {
+            scope: { serverId: f.serverId, accountId: 'alice' }, discussionId: 'committed-thread', discussionTitle: 'Review',
+            viewerAccountId: 'alice', roster: management.roster, accountActors: new Map(), presentAccountIds: new Set<string>(),
+            resolveAccountLabel: id => id === 'bob' ? 'Bob' : null,
+            onLeave: () => { void management.requestLeave(); }, management,
+        }) });
+    };
+    const screen = await renderScreen(participants());
+    try {
+        await screen.pressByTestIdAsync('discussion-participants-leave');
+        await screen.update(participants());
+        await screen.pressByTestIdAsync('discussion-owner-transfer-bob');
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject({
+            kind: 'checking', action: 'transfer', errorCode: 'outcome_unknown',
+        }));
+        expect(writes).toEqual(['transfer']);
+        await act(async () => { expect(f.hook.getCurrent().cancelLeave()).toBe(false); });
+        expect(f.hook.getCurrent().ownerLeave.kind).toBe('transfer_or_archive');
+        await screen.update(participants());
+        await screen.pressByTestIdAsync('discussion-participants-retry');
+        await vi.waitFor(() => expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' }));
+    } finally {
+        await screen.unmount();
+        await f.hook.unmount();
+    }
     expect(writes).toEqual(['transfer', 'transfer', 'leave']);
-    expect(f.hook.getCurrent().operation).toMatchObject({ kind: 'succeeded', action: 'leave' });
     expect(homes.requestsFor(`${f.path}/owner`).map(row => row.input)).toEqual([{ accountId: 'bob', e2ee: null }, { accountId: 'bob', e2ee: null }]);
-    await f.hook.unmount();
 });
 
 it('confirms the current owner\'s Asked transfer in place, then transfers and leaves', async () => {

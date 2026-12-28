@@ -1111,6 +1111,7 @@ export function DiscussionParticipantsPanel(
           <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />
         )}
       </View>
+      {management ? <DiscussionParticipantOperationLine management={management} serverId={props.scope.serverId} /> : null}
       {props.onLeave && props.roster ? (
         <View style={styles.footer}>
           {resolving ? (
