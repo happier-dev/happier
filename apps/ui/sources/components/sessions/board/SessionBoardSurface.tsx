@@ -666,6 +666,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         setGeometryRevision((revision) => revision + 1);
     }, []);
     const [viewRects] = React.useState(() => ({ current: new Map<string, SessionBoardItemRect>() }));
+    const [viewFrames] = React.useState(() => ({ current: new Map<string, View>() }));
     const viewsRowY = React.useRef(0);
     const viewsHorizontalOffset = React.useRef(0);
     const scrollViewportY = React.useRef(0);
@@ -709,15 +710,26 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     }, [dragRuntime, scrollViewportBounds, scrollViewportTop]);
     useSessionSurfaceGeometryRefresh(measureDragViewport);
     React.useEffect(() => {
+        let viewsMeasured = false;
         const update = () => {
             const current = dragRuntime.getSnapshot();
             const matchesScope = current.phase === 'carrying'
                 && current.item?.scope.serverId === dragScope?.serverId
                 && current.item?.scope.accountId === dragScope?.accountId;
             if (!matchesScope) {
+                viewsMeasured = false;
                 dragAutoscrollActive.value = false;
                 dragPointerContentY.value = null;
                 return;
+            }
+            if (!viewsMeasured) {
+                viewsMeasured = true;
+                // On the web a tab that only moved (a neighbour was removed, renamed or reordered) reports no layout.
+                for (const [viewId, frame] of viewFrames.current) frame.measure((x, y, width, height) => {
+                    if (viewFrames.current.get(viewId) !== frame) return;
+                    viewRects.current.set(viewId, { x, y, width, height });
+                    dragRuntime.refresh();
+                });
             }
             const effect = current.admission?.status === 'allowed' ? current.admission.effect : null;
             const widgetMove = effect?.actionId === 'widgets.item.move'
@@ -732,7 +744,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         };
         update();
         return (dragRuntime.subscribeSnapshot ?? dragRuntime.subscribe)(update);
-    }, [dragRuntime, dragScope, props.sessionId, dragAutoscrollActive, dragPointerContentY, measureDragViewport]);
+    }, [dragRuntime, dragScope, props.sessionId, dragAutoscrollActive, dragPointerContentY, measureDragViewport, viewFrames, viewRects]);
     const widgetMovementSurface = React.useMemo(() => dragScope && dragAddress ? { ...dragScope.scope, owner: { kind: 'sessionBoard' as const, sessionId: dragAddress.sessionId } } : null, [dragScope, dragAddress]);
     const widgetMovement = useWidgetMovementAdmission(props.retained ? null : widgetMovementSurface, controller.snapshot);
     const admitWidgetMovement = widgetMovement.admit;
@@ -1316,6 +1328,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         tabIdPrefix={viewTabIdPrefix}
                         panelId={viewPanelId}
                         onSelectView={(viewId) => { void controller.run({ kind: 'view.select', viewId }); }}
+                        viewFrames={viewFrames}
                         onViewLayout={(viewId, event) => {
                             const { x, y, width, height } = event.nativeEvent.layout;
                             viewRects.current.set(viewId, { x, y, width, height });

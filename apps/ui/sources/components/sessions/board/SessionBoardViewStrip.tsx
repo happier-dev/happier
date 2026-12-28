@@ -84,6 +84,8 @@ export function SessionBoardViewStrip(props: Readonly<{
     panelId: string;
     /** Viewer-local geometry used only while a direct manipulation crosses views. */
     onViewLayout?: (viewId: string, event: LayoutChangeEvent) => void;
+    /** Each tab's mounted frame, measured again when a drag begins. */
+    viewFrames?: Readonly<{ current: Map<string, View> }>;
     onHorizontalOffset?: (offset: number) => void;
     /** Exposes the existing tab host for modal focus return; it owns no selection state. */
     onViewFocusTargetChange?: (viewId: string, target: { focus?: () => void } | null) => void;
@@ -233,7 +235,14 @@ export function SessionBoardViewStrip(props: Readonly<{
                 }
                 return (
                     // The Board measures each view's frame; the pressable owns its own layout callback for its hit area.
-                    <View key={view.id} onLayout={(event) => props.onViewLayout?.(view.id, event)}>
+                    <View
+                        key={view.id}
+                        ref={(node) => {
+                            if (node) props.viewFrames?.current.set(view.id, node);
+                            else props.viewFrames?.current.delete(view.id);
+                        }}
+                        onLayout={(event) => props.onViewLayout?.(view.id, event)}
+                    >
                         <HappierPressable
                             nativeID={sessionBoardViewTabNativeId(props.tabIdPrefix, view.id)}
                             controlRef={(node) => {

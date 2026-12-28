@@ -624,7 +624,7 @@ describe('SessionBoardSurface', () => {
                 && child.type === SessionSurfaceEntityTargetFeedback);
             return { getBoundingClientRect: () => card
                 ? { x: 100, y: 200, width: 400, height: 200 }
-                : { x: 100, y: 100, width: 400, height: 50 } };
+                : { x: 100, y: 100, width: 400, height: 50 }, measure: () => {} };
         } });
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-1-move-handle')).not.toBeNull());
@@ -649,12 +649,20 @@ describe('SessionBoardSurface', () => {
             { id: 'overview', title: 'Overview', items: [{ itemId: 'note-1', width: 'medium' }] },
             { id: 'research', title: 'Research', items: [] },
         ] };
+        /** Where the browser shows each tab now; it reports no layout for one that only moved. */
+        const tabPlaces = new Map<string, number>();
         const tabMock = (element: { props: { children?: React.ReactNode } }) => {
             const card = React.Children.toArray(element.props.children).some(child => React.isValidElement(child)
                 && child.type === SessionSurfaceEntityTargetFeedback);
             return { getBoundingClientRect: () => card
                 ? { x: 100, y: 200, width: 400, height: 200 }
-                : { x: 100, y: 100, width: 400, height: 50 } };
+                : { x: 100, y: 100, width: 400, height: 50 },
+            measure: (callback: (x: number, y: number, width: number, height: number) => void) => {
+                const tab = React.Children.toArray(element.props.children).find(child => React.isValidElement<{ testID?: string }>(child)
+                    && child.props.testID?.startsWith('session-board-views-view-')) as React.ReactElement<{ testID: string }> | undefined;
+                const x = tab && tabPlaces.get(tab.props.testID.slice('session-board-views-view-'.length));
+                if (x !== undefined) callback(x, 0, 100, 40);
+            } };
         };
         async function signIn(name: string) {
             const serverUrl = `https://${name}.example.test`;
@@ -708,6 +716,34 @@ describe('SessionBoardSurface', () => {
                 await vi.waitFor(() => expect(puts).toHaveLength(1));
                 expect(JSON.stringify(puts[0])).toContain('research');
             } finally { await screen.unmount(); }
+        });
+
+        it('drops onto a tab where it stands after the one before it is gone', async () => {
+            const serverId = await signIn('board-view-moved');
+            const render = (layout: SessionBoardLayoutV1) => <Harness serverId={serverId}
+                snapshot={snapshot({ layout, items: [{ itemId: 'note-1', item: note('Plan') }] })} />;
+            const screen = await renderScreen(render({ ...TWO_VIEWS, tabs: [
+                { id: 'empty', title: 'Empty', items: [] }, ...TWO_VIEWS.tabs,
+            ] }), { createNodeMock: tabMock });
+            try {
+                await act(async () => {
+                    layoutViewTab(screen, 'empty', 0);
+                    layoutViewTab(screen, 'overview', 110);
+                    layoutViewTab(screen, 'research', 220);
+                });
+                await screen.update(render(TWO_VIEWS));
+                tabPlaces.set('overview', 0).set('research', 110);
+                await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-1-move-handle')).not.toBeNull());
+                const drag = screen.tree.root.findByType(SessionSurfaceEntityDragHandle).props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
+                const carry = drag.runtime.begin(drag.sourceId, 'pointer')!;
+                await act(async () => { carry.move({ x: 250, y: 120 }); });
+                expect(drag.runtime.getSnapshot().admission).toMatchObject({ status: 'allowed', effect: {
+                    input: { operation: { op: 'item.move', fromTabId: 'overview', toTabId: 'research' } },
+                } });
+                await act(async () => { carry.move({ x: 370, y: 120 }); });
+                expect(drag.runtime.getSnapshot().admission?.status).not.toBe('allowed');
+                carry.cancel();
+            } finally { tabPlaces.clear(); await screen.unmount(); }
         });
 
         it('drops onto the surviving view after an empty tab is removed', async () => {
