@@ -354,10 +354,13 @@ describe('helper installable rows', () => {
 
 describe('an update the runtime found already current', () => {
     it('reads up to date even while the cached latest version still says otherwise', () => {
-        const row = buildAgentCliUpdateItem({
-            machineId: 'm1', online: true,
-            task: { running: false, step: null, errorMessage: null, alreadyCurrent: true },
-            agent: machineAgent({ version: '2.1.281', latestVersion: '2.1.283' }),
+        const row = buildInstallableUpdateItem({
+            machineId: 'm1', installableKey: 'gh', title: 'GitHub CLI', online: true,
+            task: { ...IDLE_TASK, alreadyCurrent: { currentVersion: '2.61.0', latestVersion: '2.62.0' } },
+            data: {
+                installed: true, installedVersion: '2.61.0', sourceKind: 'managed', lastInstallLogPath: null, lastBackgroundUpdateCheckAtMs: null,
+                latestVersionCheck: { ok: true, latestVersion: '2.62.0', label: null },
+            },
         });
         expect(row).toMatchObject({ state: 'upToDate', alreadyCurrent: true, action: { kind: 'none' } });
     });

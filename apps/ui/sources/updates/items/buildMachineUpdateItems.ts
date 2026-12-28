@@ -26,8 +26,8 @@ export type UpdateRunObservation = Readonly<{
     errorMessage: string | null;
     /** The failed run's log file on its machine, when the executor reported one. */
     logPath?: string | null;
-    /** The last run found the tool already current (nothing to install). */
-    alreadyCurrent?: boolean;
+    /** The installed and offered versions of the row the last run found already current. */
+    alreadyCurrent?: Pick<UpdateItem, 'currentVersion' | 'latestVersion'>;
 }>;
 
 /** The command that updates a Happier CLI whose daemon predates K5 facts (0.2 `self update` is POSIX-only). */
@@ -98,8 +98,8 @@ function resolveRow(item: UpdateItem, params: Readonly<{
             logPath: params.task.logPath ?? null,
         };
     }
-    if (params.task.alreadyCurrent) {
-        // The machine itself just said so; a cached latest version cannot override it.
+    const alreadyCurrent = params.task.alreadyCurrent;
+    if (alreadyCurrent && alreadyCurrent.currentVersion === item.currentVersion && alreadyCurrent.latestVersion === item.latestVersion) {
         return { ...item, state: 'upToDate', alreadyCurrent: true };
     }
     if (params.manual) {

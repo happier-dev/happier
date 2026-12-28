@@ -212,7 +212,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                 const invoke = () => machineCapabilitiesInvoke(request.machineId, { id: request.capabilityId, method: request.method },
                     { serverId, accountId: scope.accountId, timeoutMs: 5 * 60_000, signal: context.signal });
                 const result = item?.action.kind === 'run'
-                    ? await observeMachineToolItemUpdate(item.id, scope, request.machineId, invoke)
+                    ? await observeMachineToolItemUpdate(item, scope, request.machineId, invoke)
                     : await invoke();
                 return !result.supported && result.actionFailure ? projectMachineActionRpcFailure(result.actionFailure) : result;
             }

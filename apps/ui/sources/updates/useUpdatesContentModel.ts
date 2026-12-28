@@ -151,13 +151,16 @@ export function useUpdatesContentModel(options: Readonly<{
         [allItems, uncheckedMachineCount],
     );
 
+    const thisComputerItemId = thisComputer.item?.id;
+    const isThisComputerItem = React.useCallback((item: UpdateItem) => item.id === thisComputerItemId, [thisComputerItemId]);
+
     const executeItem = React.useCallback(async (item: UpdateItem) => {
         if (item.subject.kind === 'app') return app.run();
-        if (item.subject.kind === 'happier-cli' && item.machineId === thisComputer.machineId) return thisComputer.run();
+        if (isThisComputerItem(item)) return thisComputer.run();
         const machineId = item.machineId;
         if (!machineId || !updateScope) return;
         await runMachineItemUpdate(item, { scope: updateScope });
-    }, [app, updateScope, thisComputer]);
+    }, [app, updateScope, isThisComputerItem, thisComputer.run]);
 
     // Intent goes through the configurable Action policy; admitted updater progress stays inline.
     const runItem = React.useCallback(async (item: UpdateItem) => {
@@ -168,7 +171,7 @@ export function useUpdatesContentModel(options: Readonly<{
             return;
         }
         if (item.subject.kind === 'happier-cli') {
-            await executeAction('machines.cli.update', { target: item.machineId === thisComputer.machineId
+            await executeAction('machines.cli.update', { target: isThisComputerItem(item)
                 ? { kind: 'local' } : { kind: 'machine', machineId: item.machineId } });
             return;
         }
@@ -183,7 +186,7 @@ export function useUpdatesContentModel(options: Readonly<{
             if (entry) await executeAction('machines.capabilities.install', { machineId: item.machineId,
                 capabilityId: entry.capabilityId, method: 'upgrade' });
         }
-    }, [executeAction, thisComputer.machineId]);
+    }, [executeAction, isThisComputerItem]);
 
     const { batch } = useUpdateBatch(updateScope, allItems, executeItem);
     const updateAll = React.useCallback(async () => {
