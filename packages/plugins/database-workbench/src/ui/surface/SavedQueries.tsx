@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
+import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -19,6 +19,7 @@ import {
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import { NavigationList } from '@happier-dev/plugin-ui/components';
+import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import {
   isPluginActionConfirmationDeclined,
   projectPluginActionControlExecutionV1,
@@ -35,6 +36,7 @@ import {
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
+import { savedDatabaseQueries } from '../../savedQueries.js';
 import {
   type useDatabaseSavedQuery,
   useDatabaseSavedQueryRecord,
@@ -145,7 +147,63 @@ export function TeamField({ teams, value, onChange }: Readonly<{
   </>;
 }
 
-const ONLY_YOU = 'only-you';
+const KEEP_AUDIENCE = 'keep-audience';
+
+function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
+  retainedRowId?: string;
+  teams: ReturnType<typeof useSavedQueryTeams>;
+  value: string;
+  onChange(value: string): void;
+}>) {
+  const t = usePluginTranslation();
+  const data = usePluginUiDataClientOrNull();
+  const { active } = usePluginSurfaceActivity();
+  const resource = React.useMemo(() => active && data && retainedRowId
+    ? createResource(signal => data.collection(savedDatabaseQueries).sharing.listGrants(retainedRowId, { signal }))
+    : null, [active, data, retainedRowId]);
+  const snapshot = useResource(resource);
+  React.useEffect(() => {
+    if (!active || !data || !resource) return;
+    const controller = new AbortController();
+    // Grant changes use the same Account feed as collection row changes.
+    void data.watchAccountData({ kind: 'collection', collectionId: savedDatabaseQueries.id },
+      () => resource.invalidate(), { signal: controller.signal }).catch(() => undefined);
+    return () => controller.abort();
+  }, [active, data, resource]);
+
+  const grants = snapshot.status === 'ready' ? snapshot.data?.grants : undefined;
+  const keptAudience = grants?.length
+    ? t('plugins.database.connect.sharedWith', 'Shared with {teams}', {
+      teams: grants.map(({ display, principal }) => display.name ?? (principal.kind === 'team' ? principal.teamId
+        : principal.kind === 'group' ? principal.groupId : principal.accountId)).join(', '),
+    })
+    : !retainedRowId || grants
+      ? t('plugins.database.savedQuery.onlyYou', 'Only you')
+      : resource && snapshot.status === 'loading'
+        ? t('happier.plugin-ui.state.loading', 'Loading')
+        : t('plugins.database.access.unavailable', 'Access unavailable');
+  const label = t('plugins.database.savedQuery.audience', 'Who can use it');
+  return (
+    <Field label={label}>
+      <Select
+        presentation="field"
+        label={label}
+        value={value}
+        disabled={!Array.isArray(teams)}
+        options={[
+          { value: KEEP_AUDIENCE, label: keptAudience },
+          ...(Array.isArray(teams) ? teams.map(team => ({
+            value: team.id,
+            label: t('plugins.database.savedQuery.teamView', '{team}, view only', { team: team.name }),
+          })) : []),
+        ]}
+        onChange={next => onChange(typeof next === 'string' ? next : KEEP_AUDIENCE)}
+      />
+      {value !== KEEP_AUDIENCE && retainedRowId && grants?.length
+        ? <Text variant="meta" tone="secondary" value={keptAudience} /> : null}
+    </Field>
+  );
+}
 
 /**
  * Save query (lab data-views v2): the Console's one read statement becomes a draft revision. Who can use it is the
@@ -169,7 +227,7 @@ export function SaveQueryFlow(
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<readonly ConsoleParameterInput[]>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
-  const [audience, setAudience] = React.useState(ONLY_YOU);
+  const [audience, setAudience] = React.useState(KEEP_AUDIENCE);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
@@ -297,33 +355,14 @@ export function SaveQueryFlow(
           />
         </Field>
       ) : null}
-      <Field label={t('plugins.database.savedQuery.audience', 'Who can use it')}>
-      <Select
-        presentation="field"
-        label={t('plugins.database.savedQuery.audience', 'Who can use it')}
+      <SaveQueryAudience
+        retainedRowId={saved && own && saved.contentDigest === computeSavedDatabaseQueryContentDigestV1({
+          connectionRef, sql: statement, parameters: slotParameters,
+        }) ? saved.rowId : undefined}
+        teams={teams}
         value={audience}
-        disabled={!Array.isArray(teams)}
-        options={[
-          {
-            value: ONLY_YOU,
-            label: t('plugins.database.savedQuery.onlyYou', 'Only you'),
-          },
-          ...(Array.isArray(teams)
-            ? teams.map((candidate) => ({
-                value: candidate.id,
-                label: t(
-                  'plugins.database.savedQuery.teamView',
-                  '{team}, view only',
-                  { team: candidate.name },
-                ),
-              }))
-            : []),
-        ]}
-        onChange={(value) =>
-          setAudience(typeof value === 'string' ? value : ONLY_YOU)
-        }
+        onChange={setAudience}
       />
-      </Field>
       {team ? (
         <Text
           variant="meta"

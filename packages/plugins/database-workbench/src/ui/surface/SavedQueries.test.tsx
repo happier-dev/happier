@@ -150,13 +150,14 @@ async function daemon(
     { expectedRevision: 'absent' },
   );
   // Home owns grants; this records the view grant the owner's Share asked for.
-  const grants: unknown[] = [];
+  type SetGrant = Parameters<typeof queryRows.sharing.setGrant>[1];
+  const grants: { rowId: string; grant: SetGrant }[] = [];
   let refuseGrant = false;
   const queries = {
     ...queryRows,
     sharing: {
       ...queryRows.sharing,
-      async setGrant(rowId: string, grant: unknown) {
+      async setGrant(rowId: string, grant: SetGrant) {
         if (refuseGrant) {
           refuseGrant = false;
           throw new PluginError({ code: 'collection_unavailable' });
@@ -399,6 +400,29 @@ async function mountConsole(
       }
     },
   );
+  const dataClient = completePresentationPluginUiDataClient({
+    collection(declared) {
+      return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, {
+        ...remote.queryRows,
+        sharing: {
+          ...remote.queryRows.sharing,
+          async listGrants(rowId) {
+            return {
+              pluginId: plugin.manifest.id, collectionId: savedDatabaseQueries.id,
+              ownerAccountId: owner, rowId, access: 'owner',
+              grants: remote.grants.filter(grant => grant.rowId === rowId).map(({ grant: { principal, accessLevel } }) => ({
+                principal, accessLevel,
+                createdByAccountId: owner, createdAt: 0,
+                display: { name: principal.kind === 'team'
+                  ? options.teams?.find(team => team.id === principal.teamId)?.name ?? null : null },
+              })),
+            };
+          },
+        },
+      });
+    },
+    async openCollectionQuery() { throw new Error('Unexpected collection query'); },
+  });
   function MountedConsole(context: RenderContext) {
     const sdkHostApi = context.hostApi;
     const hostApi = useMemo((): RenderContext['hostApi'] => {
@@ -454,9 +478,13 @@ async function mountConsole(
       mountNonce: consoleMountId,
     },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
-    surface: defineUiSurface((context: RenderContext) => options.phone
-      ? <HappierPageChromeProvider chrome={phoneChrome}><MountedConsole {...context} /></HappierPageChromeProvider>
-      : <MountedConsole {...context} />),
+    surface: (context: RenderContext) => {
+      const entry = defineUiSurface((mountedContext: RenderContext) => options.phone
+        ? <HappierPageChromeProvider chrome={phoneChrome}><MountedConsole {...mountedContext} /></HappierPageChromeProvider>
+        : <MountedConsole {...mountedContext} />)(context);
+      if (!isValidElement<{ dataClient?: PluginUiDataClient }>(entry)) throw new Error('Expected the mounted surface provider');
+      return cloneElement(entry, { dataClient });
+    },
     surfaceContext: createSurfaceContextFixture({
       mount: {
         kind: 'destination',
@@ -1509,7 +1537,7 @@ describe('saved queries in the Console', () => {
     for (const input of reads) expect(input).toEqual({ artifactId: 'data-view', range: { from: 1000, to: 2000 } });
   });
 
-  it('saves and shares a new revision view-only with the chosen Team in one press', async () => {
+  it('shows the existing Team audience and retains its grant when renaming a saved query', async () => {
     const { page, control, remote } = await mountConsole({
       sql: 'SELECT 7 AS week',
       teams: [{ id: 'team-analytics', name: 'Analytics' }],
@@ -1539,6 +1567,18 @@ describe('saved queries in the Console', () => {
         }),
       },
     ]);
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    expect(await page.queryByRole('button', { name: 'Who can use it: Shared with Analytics' })).toBeTruthy();
+    await act(async () => typeInto('Name', 'Weekly renamed'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect(remote.grants).toHaveLength(1);
+    const savedRow = await remote.queryRows.get(remote.grants[0]!.rowId);
+    expect(savedRow?.value.body).toMatchObject({ label: 'Weekly renamed', revision: 1 });
   });
 
   it('keeps the saved revision and offers the share again when the Team share fails', async () => {
