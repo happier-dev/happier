@@ -2416,6 +2416,35 @@ describe('Growth → Social → New post', () => {
     }
   });
 
+  it('keeps a missed post\'s conversation with that post while another one is open', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const open = queuedFrom(lumenProject)().items[0]!;
+    const missed = { ...open, id: 'missed', scheduledAt: NOW,
+      parts: [{ text: 'Missed post', media: [{ kind: 'image', path: 'screens/cover.png' }] }],
+      automation: { ...open.automation, automationId: 'a-2', missedSchedules: [{ dueAt: NOW }] } };
+    const requests: unknown[] = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.scheduledList) return { items: [missed, open], nextCursor: null };
+        if (action === 'connectedServices.accounts.list') return { accounts: [{
+          account: { ref: accountFor('x'), displayName: 'x', status: 'connected' },
+        }] };
+        return null;
+      },
+      openSideChat: ({ request }) => { requests.push(request); },
+    });
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.findByRole('button', { name: 'Edit with an agent' });
+    const postNow = byTestId('social.post.missed.postNow');
+    expect(postNow).not.toBeNull();
+    await act(async () => { postNow!.click(); });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests).toEqual([expect.objectContaining({
+      record: { kind: 'happier.social/scheduled-post', id: 'missed' },
+      seed: expect.objectContaining({ prompt: expect.stringContaining('Scheduled post ID: missed.') }),
+    })]);
+  });
+
   it('names the two queued accounts that will move when their shared scheduled time changes', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const initial = queuedFrom(lumenProject)().items[0]!;

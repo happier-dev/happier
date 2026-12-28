@@ -299,7 +299,6 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const openAgent = async (
     task: string,
     source?: Readonly<{ id: string } | { campaign: SocialCampaign }>,
-    record?: Parameters<PluginUiHostApi['openSideChat']>[0]['record'],
   ) => {
     const post = source && 'id' in source ? source : undefined;
     const campaign = source && 'campaign' in source ? source.campaign : undefined;
@@ -315,7 +314,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     return hostApi.openSideChat({
       kind: 'seed',
-      ...(record ? { record } : {}),
+      // The post this is about, which can be another one than the post open beside the list.
+      ...(post ? { record: scheduledPostRecord(post) } : {}),
       seed: {
         prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
         skills: ['social-posting'],
@@ -585,7 +585,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
-      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post, scheduledPostRecord(post)),
+      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post),
       reschedule: post => openDetailAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
         const row = rowsById.get(post.id);
@@ -605,7 +605,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const row = rowsById.get(post.id);
         if (!row) return false;
         if (patch.parts && findUnboundMedia(patch.parts)) {
-          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post, scheduledPostRecord(post));
+          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
           return false;
         }
         const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
