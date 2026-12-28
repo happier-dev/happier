@@ -740,8 +740,8 @@ export function derivePendingRequestFlags(
     if (hasProjectedPendingRequestCounts(facts)) {
         const transcriptStates = getTranscriptRequestStates(facts, messages, statesCache);
         const agentPermissionRequired = hasUnprojectedAgentPermissionRequest(facts, transcriptStates, isQuestionOpen);
+        const projectedFlags = readProjectedPendingRequestFlags(facts, agentStateFlags.hasPendingUserActionRequests);
         if (shouldUseProjectedPendingRequestCounts(facts, transcriptStates)) {
-            const projectedFlags = readProjectedPendingRequestFlags(facts, agentStateFlags.hasPendingUserActionRequests);
             return {
                 hasPendingPermissionRequests:
                     projectedFlags.hasPendingPermissionRequests
@@ -750,22 +750,19 @@ export function derivePendingRequestFlags(
                     || actionFlags.hasPendingPermissionRequests,
                 hasPendingUserActionRequests:
                     projectedFlags.hasPendingUserActionRequests
-                    || agentStateFlags.hasPendingUserActionRequests
                     || actionFlags.hasPendingUserActionRequests,
             };
         }
         const pendingTranscriptRequests = Array.from(transcriptStates.values())
             .flatMap((state) => (isPendingTranscriptState(facts, state) && isPendingRequestCurrent(facts, state.request, state, isQuestionOpen) ? [state.request] : []));
-        if (pendingTranscriptRequests.length === 0) {
-            return agentPermissionRequired ? { ...actionFlags, hasPendingPermissionRequests: true } : actionFlags;
-        }
         return {
             hasPendingPermissionRequests:
                 pendingTranscriptRequests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'permission_required')
                 || agentPermissionRequired
                 || actionFlags.hasPendingPermissionRequests,
             hasPendingUserActionRequests:
-                pendingTranscriptRequests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
+                projectedFlags.hasPendingUserActionRequests
+                || pendingTranscriptRequests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
                 || actionFlags.hasPendingUserActionRequests,
         };
     }

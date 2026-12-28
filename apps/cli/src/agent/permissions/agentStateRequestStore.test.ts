@@ -13,7 +13,7 @@ import { AgentStateRequestStore, isSameAgentStateCompletedGrant, isSameAgentStat
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { PermissionRequestCoordinator } from './permissionRequestCoordinator';
 import { AgentStateSchema } from '@happier-dev/session-core';
-import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { derivePendingRequestFlags, listPendingRequests } from '@happier-dev/session-core/pending';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -24,6 +24,9 @@ import { captureSemanticSessionFollowRuleSourceEvidence } from '@/agent/runtime/
 import { notificationSettingsSnapshotFixture } from '@/notifications/activity/activityNotification.testkit';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
+import { resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 const localPermissionBridgeCoverageOptions = {
     equivalentSources: ['test_local_bridge'],
@@ -149,6 +152,75 @@ describe('AgentStateRequestStore', () => {
             expect(records).toHaveLength(2);
             expect(listPendingRequests(recipientFacts, reducer(liveReducer, records.slice(1)).messages)).toEqual([]);
             expect(listPendingRequests(recipientFacts, reducer(createReducer(), records).messages)).toEqual([]);
+        } finally { store.dispose(); }
+    });
+
+    it.each(['denied', 'approved'] as const)('keeps question attention when an unrelated permission is %s', async status => {
+        const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (agentId: string, body: ACPMessageData, options: CommittedTranscriptMessageOptions) => {
+                const row = normalizeRawMessage(options.localId, options.localId, options.createdAt ?? 0, {
+                    role: 'agent', content: { type: 'acp', agentId, data: body },
+                });
+                if (row) records.push(row);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Question attention]' });
+        const readQuestionAttention = () => {
+            const summary = deriveActivitySummaryFromAgentState(session.agentState);
+            const rendered = reducer(createReducer(), records).messages;
+            const views = [AgentStateSchema.parse(session.agentState), null];
+            return views.map(agentState => {
+                const flags = derivePendingRequestFlags({
+                    sessionId: session.sessionId, active: true, agentState,
+                    actionConfirmations: null, presentationCompletedRequests: null,
+                    projected: { permissionCount: summary.pendingPermissionRequestCount,
+                        userActionCount: summary.pendingUserActionRequestCount, observedAt: summary.pendingRequestNewestCreatedAt },
+                }, rendered);
+                const pendingUserActionRequestCount = Number(flags.hasPendingUserActionRequests);
+                const attention = resolveSessionPersonalAttentionV1({
+                    tracked: true, accessible: true, accountSuspended: false, contentAvailable: true,
+                    visibleSessionSeq: 2, readState: { state: 'tracking', lastViewedSessionSeq: 2, unreadSince: null },
+                    latestReadyEventSeq: null, latestFailureSeq: null, hasPrimarySessionFailure: false, pendingBlockedCount: 0,
+                    pendingPermissionRequestCount: Number(flags.hasPendingPermissionRequests), pendingUserActionRequestCount,
+                    capabilities: { canSubmitAgentInput: true, canApprovePermissions: true }, responsible: false,
+                    discussion: { hasUnread: false, hasMention: false }, attentionStanding: 'none', reminderDue: false,
+                });
+                return { pendingUserActionRequestCount, reasons: attention.reasons };
+            });
+        };
+        try {
+            await store.publishRequestAndWait({
+                requestId: 'question', toolName: 'AskUserQuestion', kind: 'user_action', createdAt: 10, turnId: 'turn',
+                toolInput: { questions: [{ question: 'Continue?' }] },
+                questionV1: { mode: 'continue', assumption: 'Continue with defaults', lasting: false },
+            });
+            expect(records).toHaveLength(0);
+            const waiting = { pendingUserActionRequestCount: 1, reasons: ['user_action_required'] };
+            expect(readQuestionAttention()).toEqual([waiting, waiting]);
+
+            await store.publishRequestAndWait({
+                requestId: 'permission', toolName: 'Bash', kind: 'permission', createdAt: 20, turnId: 'turn',
+                toolInput: { command: 'pwd' },
+                nativeChoices: { requirementId: 'shell', source: 'claude', choices: [
+                    { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true } },
+                    { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+                ] },
+            });
+            expect(await store.completeRequest({ requestId: 'permission', status, decision: status })).toBe(true);
+            expect(records).toHaveLength(2);
+            expect(reducer(createReducer(), records).messages).toEqual([
+                expect.objectContaining({ tool: expect.objectContaining({
+                    permission: expect.objectContaining({ id: 'permission', status }),
+                }) }),
+            ]);
+            expect(readQuestionAttention()).toEqual([waiting, waiting]);
+
+            expect(await store.completeRequest({ requestId: 'question', status: 'approved',
+                structuredAnswersV1: { 'Continue?': ['yes'] } })).toBe(true);
+            const answered = { pendingUserActionRequestCount: 0, reasons: [] };
+            expect(readQuestionAttention()).toEqual([answered, answered]);
         } finally { store.dispose(); }
     });
 
