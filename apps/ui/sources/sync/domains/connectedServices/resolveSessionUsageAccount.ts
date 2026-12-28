@@ -1,3 +1,4 @@
+import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
     parseQualifiedPluginContributionKey,
     type PluginContributionIdentityV1,
@@ -27,6 +28,11 @@ export type SessionUsageAccount =
     }>
     | Readonly<{ status: 'not_connected' }>;
 
+/** The account a connected binding names: the pool member the Session applied, before the one it was saved with. */
+export function readConnectedBindingAccountId(binding: Extract<ConnectedServiceBindingSelectionV2, { source: 'connected' }>): string | null {
+    return (binding.selection === 'group' ? binding.appliedProfileId ?? binding.profileId : binding.profileId) ?? null;
+}
+
 const UNKNOWN: SessionUsageAccount = Object.freeze({ status: 'unknown', pool: null });
 
 export function resolveSessionUsageAccount(params: Readonly<{
@@ -44,9 +50,7 @@ export function resolveSessionUsageAccount(params: Readonly<{
     const service = parseQualifiedPluginContributionKey(serviceKey);
     if (!service || binding.source !== 'connected') return UNKNOWN;
     const groupId = binding.selection === 'group' ? binding.groupId : null;
-    const accountId = binding.selection === 'group'
-        ? binding.appliedProfileId ?? binding.profileId
-        : binding.profileId;
+    const accountId = readConnectedBindingAccountId(binding);
     if (!accountId) return groupId ? { status: 'unknown', pool: { service, groupId } } : UNKNOWN;
     return {
         status: 'known',

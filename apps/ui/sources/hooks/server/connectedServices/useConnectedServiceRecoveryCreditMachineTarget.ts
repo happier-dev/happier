@@ -15,6 +15,7 @@ import {
 import {
     readSessionConnectedServiceBindings,
 } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
+import { readConnectedBindingAccountId } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
@@ -58,8 +59,8 @@ function buildActiveProfileGroupMatcher(params: Readonly<{
     let activeGroupIds: Set<string> | null | undefined;
     return (binding) => {
         if (!binding || binding.source !== 'connected') return false;
-        if (binding.selection !== 'group') return binding.profileId === profileId;
-        if (binding.profileId === profileId) return true;
+        const accountId = readConnectedBindingAccountId(binding);
+        if (accountId !== null || binding.selection !== 'group') return accountId === profileId;
 
         // The V2 account lookup still speaks scalar service ids; the conversion
         // stays local and typed after the canonical qualified binding resolution.
