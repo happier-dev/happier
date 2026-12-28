@@ -64,6 +64,32 @@ describe('Settings → Plugins → Sources keeps the open source in its route', 
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.sources.registries:detail:refresh-now')).not.toBeNull());
         expect(screen.findByTestId('settings.plugins.sources.registries:detail-pane:back')).toBeNull();
     });
+    it('keeps a linked source through a failed Account read and opens it after Retry', async () => {
+        nav.device = 'phone';
+        let unavailable = true;
+        const failedRead = vi.fn();
+        const { sourceId } = await createRegistrySourcesUiHome('route-outage', {
+            handleRequest: async (path, init) => {
+                if (!unavailable || !path.startsWith('/v1/account/entity-rows/prompt-library') || (init?.method ?? 'GET') !== 'GET') return null;
+                failedRead();
+                return new Response(null, { status: 503 });
+            },
+        });
+        nav.params = { source: sourceId };
+        const screen = await renderScreen(page(true));
+        await measure(screen, 390);
+        await waitForHomeGovernance(() => expect(failedRead).toHaveBeenCalled());
+        const retry = 'settings.plugins.sources.registries:unavailable-action';
+        await waitForHomeGovernance(() => expect(
+            [screen.findByTestId(retry) !== null, nav.replace.mock.calls],
+        ).toEqual([true, []]));
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.sources.registries:detail:name')?.props.value)
+            .toBe('Review skills'));
+        expect(nav.replace).not.toHaveBeenCalled();
+    });
+
     it('on a phone leaves a removed source for the list', async () => {
         nav.device = 'phone';
         await createRegistrySourcesUiHome('route-stale', { picks: true });

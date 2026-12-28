@@ -33,12 +33,18 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { CATALOG_SURFACE_LIST_ROLE } from '@/modal/components/card/commandSurfaceCard';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-import { describeRegistrySourceStatus } from './describeRegistrySourceStatus';
+import {
+  describeRegistrySourceInputFailure,
+  describeRegistrySourceStatus,
+  describeRegistrySourceSubmitFailure,
+  registrySourceFailureLine,
+} from './describeRegistrySourceStatus';
 import {
   registryFormatIcon,
   registryFormatLabel,
@@ -49,7 +55,6 @@ import {
   registryTokenHost,
 } from './registrySourcePresentation';
 import { useRegistryTokenPicker } from './useRegistryTokenPicker';
-import { describeRegistrySourceInputFailure, describeRegistrySourceSubmitFailure } from './describeRegistrySourceStatus';
 import { useRegistryItems } from './useRegistryItems';
 import { useRegistrySourceMutations } from './useRegistrySourceMutations';
 import { useRegistrySources } from './useRegistrySources';
@@ -136,7 +141,7 @@ export function RegistrySourcesViewWithSources(
   const routed = props.selection?.value ?? undefined;
   // Retained rows describe the previous list while a mutation's revision is resolving.
   // Only the settled list can say that a newly selected source no longer exists.
-  const settled = !sources.loading && (sources.hasValue || props.enabled !== false);
+  const settled = props.enabled !== false && !sources.loading && sources.status === 'ready';
   const routedIsKnown = routed === NEW_KEY || sources.sources.some((source) => source.id === routed);
   const staleRoute = props.selection !== undefined && routed !== undefined && settled && !routedIsKnown;
   const choice = props.selection ? (staleRoute ? undefined : routed) : localChoice;
@@ -241,6 +246,15 @@ export function RegistrySourcesViewWithSources(
     <CoreCollectionScope {...(pageResting ? { renderPageScroller: passThroughScroller } : {})}>
       <HappierCollectionNavigationBackClosesDetailContext.Provider value={props.selection?.navigationBackClosesDetail === true}>
       <View style={[styles.fill, resting && !pageResting ? styles.restingGutter : null]} testID={props.testID}>
+        {sources.status === 'unavailable' ? (
+          <SurfaceStateCard
+            testID={`${props.testID}:unavailable`}
+            kind="error"
+            size="line"
+            title={registrySourceFailureLine({ status: sources.failureStatus }, null).message}
+            action={{ label: t('common.retry'), onPress: () => { void sources.refresh(); } }}
+          />
+        ) : null}
         <Collection<Row>
           {...(pageResting ? { scroll: 'page' as const } : {})}
           model={model}

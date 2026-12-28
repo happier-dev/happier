@@ -560,6 +560,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
     ] as const)('retains loaded %s pages and their cursor on reopen (curated unavailable: %s)', async (kind, unavailable) => {
         const sourceId = kind === 'mcpServer' ? 'builtin:mcp-registry' : COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1;
         const requests: string[] = [];
+        let curatedUnavailable = unavailable;
         const curated = createRegistryPluginCatalogFixture({ sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [] });
         const packages = ['first', 'second', 'third'].map(name => createRegistryNpmPackageFixture({
             packageName: `@retained/${name}`, pluginId: `retained.${name}`, title: name, version: '1.0.0',
@@ -568,7 +569,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
             key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
         }, 'updated', { handleExternalRequest: async url => {
             requests.push(url);
-            if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return unavailable
+            if (url === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return curatedUnavailable
                 ? new Response(null, { status: 503 }) : Response.json(curated);
             const parsed = new URL(url);
             if (kind === 'mcpServer' && parsed.pathname === '/v0.1/servers') {
@@ -628,6 +629,19 @@ describe('registry item last-known reads through the Account and HTTP owners', (
             (kind === 'mcpServer' ? '/v0.1/servers' : '/-/v1/search'));
         expect(listRequests).toHaveLength(1);
         expect(new URL(listRequests[0]!).searchParams.get(kind === 'mcpServer' ? 'cursor' : 'from')).toBe('2');
+
+        if (unavailable) {
+            curatedUnavailable = false;
+            const beforeRetry = requests.length;
+            await act(async () => { await hook.getCurrent().sourceFailures[0]!.onRetry(); });
+            expect(requests.slice(beforeRetry)).toEqual([DEFAULT_CURATED_MARKETPLACE_SOURCE_URL]);
+            await hook.rerender(false);
+            await hook.rerender(true);
+            await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids);
+            expect(hook.getCurrent().hasNextPage).toBe(false);
+            expect(hook.getCurrent().sourceFailures).toEqual([]);
+        }
     });
     it('selects Bot-template packages before paging and leaves selected package bodies cold', async () => {
         const { fixture, sourceId } = await setupHome('bot-template-selector', [

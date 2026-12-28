@@ -99,6 +99,49 @@ describe('RegistrySourcesView through real registry Actions', () => {
             .toMatchObject({ sources: [expect.objectContaining({ id: source.id, enabled: true })] });
     });
 
+    it('retries an Account read in Add registries while keeping already loaded rows on a later outage', async () => {
+        let unavailable = true;
+        const { Pressable } = await import('react-native');
+        const { useRegistrySources } = await import('./useRegistrySources');
+        const { useRegistrySourcesSlotWithSources } = await import('./useRegistrySourcesSlot');
+        const { buildPromptLibraryPhysicalKeyV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { getPromptLibraryCatalogValue } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { home, source } = await createRegistrySourcesUiHome('add-outage', {
+            handleRequest: async (path, init) => unavailable && path.startsWith('/v1/account/entity-rows/prompt-library')
+                && (init?.method ?? 'GET') === 'GET' ? new Response(null, { status: 503 }) : null,
+        });
+        function AddRegistries() {
+            const registry = useRegistrySources('skill');
+            const slot = useRegistrySourcesSlotWithSources('skill', registry, { testID: 'addRegistries' });
+            return <>
+                {slot.sources.renderRegistriesView({ intent: 'manage', back() {} })}
+                <Pressable testID="refresh-sources" onPress={() => { void registry.refresh(); }} />
+            </>;
+        }
+
+        const screen = await renderScreen(<AddRegistries />);
+        const retry = 'addRegistries.view:unavailable-action';
+        const detailName = () => screen.findByTestId('addRegistries.view:detail:name')?.props.value;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        unavailable = false;
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(detailName()).toBe(source.title));
+        expect(screen.findByTestId(retry)).toBeNull();
+
+        unavailable = true;
+        const key = buildPromptLibraryPhysicalKeyV1('registry-sources');
+        await React.act(async () => publishHomeAccountChange(home.home.id, [key], {
+            source: 'socket', changeKinds: ['account'], entityRevisions: { [key]: home.read().revision + 1 },
+        }));
+        await waitForHomeGovernance(() => expect(getPromptLibraryCatalogValue(storage.getState().settingsScope!, 'registry-sources').status)
+            .toBe('unavailable'));
+        await screen.pressByTestIdAsync('refresh-sources');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(detailName()).toBe(source.title);
+    });
+
     it('withdraws the prior detection when the edited registry link changes', async () => {
         const urlA = 'https://registry.acme.test/catalog-a.json';
         const urlB = 'https://registry.acme.test/catalog-b.json';
