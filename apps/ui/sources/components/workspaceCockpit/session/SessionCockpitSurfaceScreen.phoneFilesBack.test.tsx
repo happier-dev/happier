@@ -73,7 +73,7 @@ vi.mock('@react-navigation/bottom-tabs', () => ({
 await prepareSessionFilesViewTestkit();
 await import('./SessionCockpitShell');
 
-it('returns from phone Files through Chat to the list that opened the Session', async () => {
+it.each(['clean', 'file', 'retained'] as const)('returns from phone Files through Chat to the list that opened the Session (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -86,14 +86,18 @@ it('returns from phone Files through Chat to the list that opened the Session', 
     onTestFinished(() => { setPreferredLanguageFromSettings(previousLanguage); });
 
     const rootPath = '/tmp/repo';
-    const snapshot = fileViewSnapshot({ rootPath });
+    const snapshot = fileViewSnapshot({ rootPath, ...(entry === 'clean' ? {} : { entries: [{
+        path: 'README.md', kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+        hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
+        stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 1, isBinary: false },
+    }] }) });
     const fixture = await createSessionFilesViewFixture({
         serverUrl: 'https://phone-intents.test',
         serverIdentityId: 'srv_phone_intents',
         rootPath,
         rpc: request => {
             if (request.method === RPC_METHODS.LIST_DIRECTORY) {
-                return { success: true, truncated: false, entries: [{ name: 'alpha.txt', type: 'file' }] };
+                return { success: true, truncated: false, entries: [{ name: 'README.md', type: 'file' }] };
             }
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot };
             return { success: true, exists: true, kind: 'file', sizeBytes: 16 };
@@ -108,8 +112,12 @@ it('returns from phone Files through Chat to the list that opened the Session', 
     const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/' });
     onTestFinished(() => browser.restore());
 
-    const { SessionDestinationBody } = await import('@/components/sessions/shell/SessionDestinationBody');
-    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+    const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+    registerWorkspaceRouteContext(key => {
+        if (key === './(app)/index.tsx') return { WorkspaceRouteBody: () => null };
+        throw new Error(`Unexpected workspace route: ${key}`);
+    });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
     const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
@@ -124,15 +132,8 @@ it('returns from phone Files through Chat to the list that opened the Session', 
         <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
             <WorkspaceProvider enabled={false} phone catalog={catalog}>{navigation => {
                 workspace = navigation;
-                const group = workspace.state.groups[workspace.state.focusedGroupId];
-                const selected = workspace.state.tabs[group.activeTabId];
                 return <>
-                    {selected.target.kind === 'session' && (
-                        <DestinationInstanceHost key={selected.id} tabId={selected.id} ref={selected.target}
-                            pathname="/session/s1" focused visible phone navigation={navigation.navigationForTab(selected.id)}>
-                            <SessionDestinationBody />
-                        </DestinationInstanceHost>
-                    )}
+                    <WorkspaceShell catalog={catalog} />
                     <MobileBottomChromeHost />
                 </>;
             }}</WorkspaceProvider>
@@ -148,14 +149,46 @@ it('returns from phone Files through Chat to the list that opened the Session', 
     };
 
     await settle();
-    const params = new URLSearchParams({ id: 's1', serverId: fixture.home.id, mobileSurface: 'chat' });
+    const params = new URLSearchParams({ serverId: fixture.home.id });
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
     expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
 
     await screen.pressByTestIdAsync('session-cockpit-tab-browse');
     await settle();
-    await vi.waitFor(() => expect(screen.findHostByTestId('repository-tree-row-alpha.txt')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findHostByTestId('repository-tree-row-README.md')).not.toBeNull());
+
+    if (entry !== 'clean') {
+        await screen.pressByTestIdAsync('repository-tree-row-README.md');
+        await settle();
+        const fileUrl = new URL(window.location.href);
+        expect(fileUrl.pathname).toBe('/session/s1/details');
+        expect(fileUrl.searchParams.get('path')).toBe('README.md');
+        await vi.waitFor(() => expect(screen.findHostByTestId('file-details-header')).not.toBeNull());
+
+        if (entry === 'retained') {
+            const fileTabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+            expect(workspace.state.tabs[fileTabId]?.target).toMatchObject({
+                kind: 'sessionDetails', params: { path: 'README.md' },
+            });
+            await act(async () => { workspace.openHref('/', { section: true, mode: 'newTab' }); });
+            await settle();
+            expect(window.location.pathname).toBe('/');
+            await act(async () => { workspace.openHref(`/session/s1?${params}`); });
+            await settle();
+            expect(workspace.state.tabs[fileTabId]?.target).toMatchObject({
+                kind: 'sessionDetails', params: { path: 'README.md' },
+            });
+            await screen.pressByTestIdAsync('session-cockpit-tab-browse');
+            await settle();
+        } else {
+            await screen.pressByTestIdAsync('session-header-back');
+            await settle();
+        }
+        expect(window.location.pathname).toBe('/session/s1');
+        expect(new URL(window.location.href).searchParams.get('mobileSurface')).toBe('browse');
+        expect(screen.findHostByTestId('repository-tree-row-README.md')).not.toBeNull();
+    }
 
     await screen.pressByTestIdAsync('session-header-back');
     await settle();

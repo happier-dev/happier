@@ -27,6 +27,7 @@ import { RightSidebarActionsContext, type RightSidebarActions } from '@/componen
 import { buildActiveDetailsRouteParams, buildSessionDetailsTabHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue, type WorkspacePhoneControls } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useDestinationParamsSelector, useDestinationPathname, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useSessionViewerPresentingReader } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
 import { useSessionPaneUrlState } from '@/components/sessions/panes/url/useSessionPaneUrlState';
@@ -360,6 +361,9 @@ export const SessionCockpitTabNavigator = React.memo((props: SessionCockpitTabNa
     );
 });
 
+const selectRetainedSessionDetailsBack = (instance: DestinationInstanceContextValue | null) =>
+    instance?.ref.kind === 'sessionDetails' ? instance.navigation?.returnToRetained : undefined;
+
 export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat', navigation, commitSurface, children }: React.PropsWithChildren<Readonly<{
     cockpit: boolean;
     surface?: SessionMobileSurface;
@@ -368,6 +372,7 @@ export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat
 }>>) {
     // Every tab press re-renders each scene with fresh navigator helpers. They are read when a surface switches, so
     // the switch every scene reader holds keeps its identity and a press does not render those readers.
+    const returnToRetained = useDestinationInstance(selectRetainedSessionDetailsBack);
     const latest = React.useRef({ navigation, commitSurface, surface });
     latest.current = { navigation, commitSurface, surface };
     const value = React.useMemo(() => cockpit ? {
@@ -377,6 +382,7 @@ export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat
         },
         returnToPreviousSurface: () => {
             if (latest.current.surface === 'chat') return false;
+            if (latest.current.surface === 'tabs' && returnToRetained?.()) return true;
             const current = latest.current.navigation;
             if (current.canGoBack()) {
                 current.goBack();
@@ -386,7 +392,7 @@ export function SessionCockpitSceneNavigationBoundary({ cockpit, surface = 'chat
             latest.current.commitSurface('chat');
             return true;
         },
-    } : null, [cockpit]);
+    } : null, [cockpit, returnToRetained]);
     return <SessionCockpitSurfaceNavigationProvider value={value}>{children}</SessionCockpitSurfaceNavigationProvider>;
 }
 

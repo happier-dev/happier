@@ -573,7 +573,10 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
                     ...opened, target: backTarget, sectionPathname: backPath.split(/[?#]/, 1)[0]!,
                 });
             }
-            const retainedFromTabId = options.retainedFromTabId ?? (options.retainOverlaySource ? sourceTab?.id : undefined);
+            const retainsSessionDetailsSource = options.retainSourceTab && !options.replace && target.kind === 'sessionDetails'
+                && sourceTab !== undefined && sameSessionIdentity(sourceTab.target, target);
+            const retainedFromTabId = options.retainedFromTabId
+                ?? (options.retainOverlaySource || retainsSessionDetailsSource ? sourceTab?.id : undefined);
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
                 history.entries[history.index]?.tabId === retainedFromTabId ? retainedFromTabId : undefined,
                 'open');
