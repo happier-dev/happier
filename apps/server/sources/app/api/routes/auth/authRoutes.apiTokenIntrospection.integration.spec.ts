@@ -2,6 +2,7 @@ import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { API_TOKEN_FULL_GRANT_V1, ACCOUNT_API_TOKEN_INTROSPECTION_HTTP_PATH_V1 } from "@happier-dev/protocol";
+import { parseAccountApiTokenBearerV1 } from "@happier-dev/protocol/auth/accountApiTokens";
 
 import { auth } from "@/app/auth/auth";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -97,10 +98,10 @@ describe("authRoutes (API token introspection) (integration)", () => {
                 parentTokenId: null,
                 embedConfig: null,
             });
-            const patSecret = pat.token.split("_")[3];
-            expect(patSecret).toBeTruthy();
-            expect(response.body).not.toContain(pat.token);
-            expect(response.body).not.toContain(patSecret!);
+            const bearer = parseAccountApiTokenBearerV1(pat.token);
+            if (!bearer) throw new Error("Expected an API token bearer");
+            expect(response.body.includes(pat.token)).toBe(false);
+            expect(response.body.includes(bearer.secret)).toBe(false);
         } finally {
             await app.close();
         }
