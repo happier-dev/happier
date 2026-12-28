@@ -29,12 +29,13 @@ const MAX_BUN_COMPILE_ATTEMPTS = 5;
 export async function execOrThrow(
   cmd: string,
   args: string[],
-  { cwd = process.cwd(), env = process.env, stdio = 'inherit', input, timeoutMs }: {
+  { cwd = process.cwd(), env = process.env, stdio = 'inherit', input, timeoutMs, teeStderr = false }: {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     stdio?: StdioOptions;
     input?: string;
     timeoutMs?: number;
+    teeStderr?: boolean;
   } = {},
 ): Promise<void> {
   const invocation = resolveWindowsCommandInvocation({
@@ -43,17 +44,16 @@ export async function execOrThrow(
     env,
   });
   await new Promise<void>((resolvePromise, rejectPromise) => {
-    const childStdio: StdioOptions = input == null
-      ? stdio
-      : Array.isArray(stdio)
-        ? ['pipe', ...stdio.slice(1)]
-        : ['pipe', stdio, stdio];
+    let childStdio = Array.isArray(stdio) ? [...stdio] : [stdio, stdio, stdio];
+    if (input != null) childStdio[0] = 'pipe';
+    const streamStderr = teeStderr && (childStdio[2] === 'inherit' || childStdio[2] === 2);
+    if (streamStderr) childStdio[2] = 'pipe';
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(invocation.command, invocation.args, {
         cwd,
         env,
-        stdio: childStdio,
+        stdio: input != null || streamStderr ? childStdio : stdio,
         ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
     } catch (error) {
@@ -77,6 +77,7 @@ export async function execOrThrow(
       operation();
     };
     child.stderr?.on('data', (chunk) => {
+      if (streamStderr) process.stderr.write(chunk);
       stderr += String(chunk);
     });
     child.stdout?.resume();
@@ -339,7 +340,8 @@ export async function compileBunBinary({
   const attempts = resolveBunCompileMaxAttempts(process.env.HAPPIER_BUN_COMPILE_ATTEMPTS, maxAttempts);
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      await runCommand(resolvedBunCommand, args, { cwd });
+      if (runCommand === execOrThrow) await execOrThrow(resolvedBunCommand, args, { cwd, teeStderr: true });
+      else await runCommand(resolvedBunCommand, args, { cwd });
       break;
     } catch (error) {
       if (attempt >= attempts || !isTransientBunExecutableExtractionFailure(error)) {
