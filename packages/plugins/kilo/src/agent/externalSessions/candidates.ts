@@ -189,10 +189,12 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
             if (!Number.isSafeInteger(end) || end < 0 || end > ids.length) throw new KiloStoreError('source_invalid');
             if (end === 0) return { records: [], partial: false };
             const projection = await readMessage(store, session, ids[end - 1]!, request.signal, dirs);
+            partial ||= projection.partial;
+            scan.incomplete ||= projection.partial;
             return { records: projection.items.map(item => {
               const text = searchText(item); const snippet = text === null ? null : matchText(text);
               return { id: item.id, ...(snippet !== null ? { snippet } : {}) };
-            }), partial: projection.partial, nextCursor: end > 1 ? String(end - 1) : null };
+            }), partial: false, nextCursor: end > 1 ? String(end - 1) : null };
           } });
         if (!store.database && await revision(store, session, ids, dirs, request.signal) !== stamp) throw new KiloStoreError('source_invalid');
         partial ||= result.partial;

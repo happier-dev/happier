@@ -239,6 +239,26 @@ describe('registered Kilo JSON history', () => {
         candidates: [{ remoteSessionId: 'ses_fixture', match: { snippet: expect.stringContaining('body-only') } }] } });
   });
 
+  it.each(['directly', 'after resuming'])('finds an older readable item across a missing message %s', async mode => {
+    const f = await fixture();
+    await rm(join(f.root, 'part', 'msg_02'), { recursive: true });
+    const request = { ...f.request, searchTarget: 'content' as const, searchTerm: 'quartz' };
+    let cursor: string | undefined;
+    if (mode === 'after resuming') {
+      const first = await f.reader.listCandidates({ ...request, scanDeadlineAtMs: Date.now() });
+      expect(first).toMatchObject({ ok: true, value: { contentCoverage: 'partial', candidates: [], nextCursor: expect.any(String) } });
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected a search continuation');
+      cursor = first.value.nextCursor;
+    }
+    expect(await f.reader.listCandidates({ ...request, cursor })).toMatchObject({
+      ok: true, value: { contentCoverage: 'partial', searchIncomplete: true, nextCursor: null,
+        candidates: [{ remoteSessionId: 'ses_fixture', match: {
+          sourceItemId: 'prt_01', messageIndex: 0, snippet: expect.stringContaining('quartz'),
+        } }],
+      },
+    });
+  });
+
   it('reports unknown versions and missing parts as incomplete, and confines ids and symlinks', async () => {
     const f = await fixture();
     await f.put(f.sessionPath, { ...f.data.session, version: '99.0.0' });
@@ -265,6 +285,10 @@ describe('registered Kilo JSON history', () => {
     await f.put(join(f.root, 'part', 'msg_02', 'prt_03.json'), { ...f.data.parts[1], futureVisibility: 'hidden' });
     expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'body-only' }))
       .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
+    expect(await f.reader.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'visible tool result' }))
+      .toMatchObject({ ok: true, value: { contentCoverage: 'partial', candidates: [{
+        remoteSessionId: 'ses_fixture', match: { sourceItemId: 'prt_04', messageIndex: 4 },
+      }] } });
     expect(await f.reader.readAfterTranscript({ ...f.request, remoteSessionId: 'ses_fixture', cursor: initial.value.tailCursor! }))
       .toMatchObject({ ok: true, value: { outcome: 'read_failed', diagnostics: [{ code: 'unsupported_record', severity: 'required' }] } });
   });
