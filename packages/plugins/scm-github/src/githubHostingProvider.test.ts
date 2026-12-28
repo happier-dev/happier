@@ -293,6 +293,14 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
       nameWithOwner: 'happier-dev/happier',
       remoteName: 'upstream',
     });
+    expect(adapter.detectRemote({
+      remoteName: 'origin',
+      remoteUrl: 'github.com:acme/repo.git',
+    })).toMatchObject({
+      id: 'happier.scm.forge.github/github',
+      nameWithOwner: 'acme/repo',
+      remoteName: 'origin',
+    });
     expect(enterpriseAdapter.detectRemote({
       remoteName: 'origin',
       remoteUrl: 'ssh://git@github.company.com/happier-dev/happier.git',

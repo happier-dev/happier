@@ -79,34 +79,23 @@ function readPort(value: string): number | null | 'invalid' {
     return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 'invalid';
 }
 
-type UrlLikeParseOutcome =
-    | { kind: 'success'; parsed: ScmTransportIdentityV1 }
-    | { kind: 'rejected' }
-    | { kind: 'not-url' };
-
-function parseUrlLikeRemote(remoteUrl: string): UrlLikeParseOutcome {
+function parseUrlLikeRemote(remoteUrl: string): ScmTransportIdentityV1 | null {
     let parsed: URL;
     try {
         parsed = new URL(remoteUrl);
     } catch {
-        // A string that announces a scheme but does not parse is a rejected URL, not an scp
-        // remote: falling through would parse `https://host:99999/owner/repo` — which WHATWG
-        // refuses for its out-of-range port — as `scp(host='https')`. That is guard G1.
-        return SCHEME_PREFIX_PATTERN.test(remoteUrl) ? { kind: 'rejected' } : { kind: 'not-url' };
+        return null;
     }
-    // From here on the string was a parseable URL. Any policy failure must reject the
-    // whole input — falling back to scp-style parsing would let an attacker bypass the
-    // policy by appending `://` shenanigans (e.g. https://host:8443 → scp(host='https')).
-    if (!parsed.hostname || !parsed.pathname) return { kind: 'rejected' };
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'ssh:') return { kind: 'rejected' };
+    if (!parsed.hostname || !parsed.pathname) return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'ssh:') return null;
     // Defense-in-depth: search/hash should never appear on a git remote. The port is kept
     // instead of rejected, and travels in its own field so no consumer can drop it.
-    if (parsed.search || parsed.hash) return { kind: 'rejected' };
+    if (parsed.search || parsed.hash) return null;
     const port = readPort(parsed.port);
-    if (port === 'invalid') return { kind: 'rejected' };
+    if (port === 'invalid') return null;
     // Embedded credentials must come from the descriptor materializer, never the URL.
-    if (parsed.password) return { kind: 'rejected' };
-    if (parsed.protocol === 'https:' && parsed.username) return { kind: 'rejected' };
+    if (parsed.password) return null;
+    if (parsed.protocol === 'https:' && parsed.username) return null;
     // A malformed escape (`%zz`) is non-canonical input, not a different remote: `decodeURIComponent`
     // throws on it, and that rejection belongs here rather than at the caller. Rejecting inside the
     // URL branch is what keeps guard G1 intact — falling through would read the same string as
@@ -115,25 +104,15 @@ function parseUrlLikeRemote(remoteUrl: string): UrlLikeParseOutcome {
     try {
         decodedPathname = decodeURIComponent(parsed.pathname);
     } catch {
-        return { kind: 'rejected' };
+        return null;
     }
     const path = normalizeRemotePath(decodedPathname);
-    if (path.includes('?') || path.includes('#')) return { kind: 'rejected' };
-    if (!path) return { kind: 'rejected' };
+    if (path.includes('?') || path.includes('#')) return null;
+    if (!path) return null;
     const host = parsed.hostname.toLowerCase();
-    return {
-        kind: 'success',
-        parsed: parsed.protocol === 'https:'
-            ? { syntax: 'url', protocol: 'https:', host, port, path }
-            : {
-                syntax: 'url',
-                protocol: 'ssh:',
-                host,
-                port,
-                username: parsed.username || null,
-                path,
-            },
-    };
+    return parsed.protocol === 'https:'
+        ? { syntax: 'url', protocol: 'https:', host, port, path }
+        : { syntax: 'url', protocol: 'ssh:', host, port, username: parsed.username || null, path };
 }
 
 function parseScpLikeRemote(remoteUrl: string): ScmTransportIdentityV1 | null {
@@ -152,10 +131,11 @@ function parseScpLikeRemote(remoteUrl: string): ScmTransportIdentityV1 | null {
 export function parseScmRemoteUrl(remoteUrl: string): ScmTransportIdentityV1 | null {
     const trimmed = remoteUrl.trim();
     if (!trimmed) return null;
-    const urlOutcome = parseUrlLikeRemote(trimmed);
-    if (urlOutcome.kind === 'success') return urlOutcome.parsed;
-    if (urlOutcome.kind === 'rejected') return null;
-    return parseScpLikeRemote(trimmed);
+    // A userless SCP host can be a valid WHATWG scheme name. Reserve explicit
+    // URLs and recognized URI prefixes before parsing Git's host:path syntax.
+    return SCHEME_PREFIX_PATTERN.test(trimmed) || /^(?:https?|ssh|ftp|file):/i.test(trimmed)
+        ? parseUrlLikeRemote(trimmed)
+        : parseScpLikeRemote(trimmed);
 }
 
 export function encodeCompareRef(ref: string): string {
