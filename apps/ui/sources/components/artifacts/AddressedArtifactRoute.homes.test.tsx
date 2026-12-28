@@ -429,6 +429,95 @@ describe('A link to a kind with its own page', () => {
     await page.unmount();
   });
 
+  it.each([390, 1440])('returns from a missing approval linked in a Session at %i px', async width => {
+    const { current, serverId } = await createHomes(approval);
+    const { Dimensions, ScrollView } = await import('react-native');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    const { t } = await import('@/text');
+    const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { hrefForDestinationRef, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { MarkdownSpansView } = await import('@/components/markdown/MarkdownSpansView');
+    const phone = width === 390;
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: phone ? 844 : 900, scale: 1, fontScale: 1 });
+    const sessionPath = `/session/${current.fixture.session.id}`;
+    const initialHref = `${sessionPath}?serverId=${current.fixture.scope.serverId}`;
+    navigation.pathname = sessionPath;
+    navigation.params = { id: current.fixture.session.id, serverId: current.fixture.scope.serverId };
+    const browser = new EventTarget();
+    const location = new URL(initialHref, 'https://app.test');
+    const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: initialHref }];
+    let index = 0;
+    Object.assign(browser, {
+      location,
+      sessionStorage: { getItem: () => 'main' },
+      history: {
+        get state() { return entries[index]!.state; },
+        replaceState(state: unknown, _unused: string, href = entries[index]!.href) {
+          entries[index] = { state, href };
+          location.href = new URL(href, location).href;
+        },
+        pushState(state: unknown, _unused: string, href: string) {
+          entries.splice(++index, entries.length, { state, href });
+          location.href = new URL(href, location).href;
+        },
+        go(delta: number) {
+          index += delta;
+          const entry = entries[index]!;
+          location.href = new URL(entry.href, location).href;
+          browser.dispatchEvent(Object.assign(new Event('popstate'), { state: entry.state }));
+        },
+      },
+    });
+    vi.stubGlobal('window', browser);
+
+    const missing = '10000000-0000-4000-8000-000000000002';
+    const linkTitle = 'Open linked approval';
+    function Transcript() {
+      const [offset, setOffset] = React.useState(0);
+      return <ScrollView testID="transcript"
+        onScroll={event => setOffset(event.nativeEvent.contentOffset.y)}
+        contentOffset={{ x: 0, y: offset }}>
+        <MarkdownSpansView spans={[{ text: linkTitle, styles: [], url: `happier://inbox/approvals/${missing}?serverId=${serverId}` }]} />
+      </ScrollView>;
+    }
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const page = await current.fixture.render(<WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>
+      {workspace => {
+        const { state } = workspace;
+        const selected = state.groups[state.focusedGroupId].activeTabId;
+        return Object.values(state.tabs).map(tab => {
+          const href = hrefForDestinationRef(catalog, tab.target);
+          if (!href || (tab.target.kind !== 'session' && tab.id !== selected)) return null;
+          return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target} pathname={href.split('?')[0]!}
+            focused={tab.id === selected} visible={tab.id === selected} navigation={workspace.navigationForTab(tab.id)}>
+            {tab.target.kind === 'session' ? <Transcript /> : <ApprovalDetailPage />}
+          </DestinationInstanceHost>;
+        });
+      }}
+    </WorkspaceProvider>);
+    await vi.waitFor(() => expect(page.findByTestId('transcript')).not.toBeNull(), WAIT);
+    if (phone) {
+      await act(async () => page.findByTestId('transcript')!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 430 } } }));
+      expect(page.findByTestId('transcript')?.props.contentOffset.y).toBe(430);
+    }
+    const link = page.root.findAll(node => node.props.accessibilityRole === 'link' && node.props.children === linkTitle)[0];
+    expect(link).toBeDefined();
+    await act(async () => link!.props.onPress());
+    await vi.waitFor(() => expect(page.findByTestId('approvals.loadError')).not.toBeNull(), WAIT);
+    expect(location.pathname).toBe(`/inbox/approvals/${missing}`);
+    const back = page.findAllByType(RoundButton).find(button => button.props.title === t('common.back'));
+    expect(back).toBeDefined();
+    await act(async () => back!.props.onPress());
+    expect(location.pathname).toBe(sessionPath);
+    expect(page.findByTestId('approvals.loadError')).toBeNull();
+    expect(page.findByTestId('transcript')).not.toBeNull();
+    // The phone opens a separate tab and keeps this Scroller mounted. Desktop reuses its pane.
+    if (phone) expect(page.findByTestId('transcript')?.props.contentOffset.y).toBe(430);
+    await page.unmount();
+  });
+
   it('hands the page only the header of an approval its Home opened for this person', async () => {
     const { serverId } = await createHomes(approval);
     const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');

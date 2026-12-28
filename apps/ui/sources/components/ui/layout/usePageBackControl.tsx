@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { Href } from 'expo-router';
 
-import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { BACK_GLYPH_INK_INSET_PX, DefaultBackButton } from '@/components/navigation/Header';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -54,6 +54,7 @@ export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'
 export function usePhoneDestinationBackActions(testID: string, fallbackHref: Href = '/') {
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
+    const hosted = useDestinationInstanceKey() !== null;
     const pathname = usePathname();
     const catalog = useCompactAppDestinations();
     const mainScreen = phone && pathname ? resolveAppDestinationRoot(catalog, pathname) : null;
@@ -65,7 +66,9 @@ export function usePhoneDestinationBackActions(testID: string, fallbackHref: Hre
         else safeRouterBack({ router, fallbackHref });
     }, [canReturnToRetained, router, fallbackHref]);
     const control = usePageBackControl(testID, onBack);
-    return phone && (!pinned || canReturnToRetained) ? { control, onBack } : null;
+    // Wider hosted pages inherit their header, but their body actions still use the tab's router.
+    if (!phone) return hosted ? { control: null, onBack } : null;
+    return !pinned || canReturnToRetained ? { control, onBack } : null;
 }
 
 /**
