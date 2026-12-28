@@ -133,3 +133,32 @@ it('projects the Machine preview and preserves the Machine refusal', async () =>
     network.setRpcAckResponder(async () => ({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Access denied' }));
     expect(await execute()).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
+
+it.each([
+    { reply: { ok: true, builtIn: [], managed: [], detected: [] },
+      direct: { ok: true, result: { ok: true, items: [] } }, options: { ok: true, result: { options: [] } } },
+    { reply: { ok: false, errorCode: 'preparation_pending', reason: 'project_association_unavailable', error: 'Project association unavailable' },
+      direct: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } },
+      options: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } } },
+    { reply: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      direct: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      options: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' } },
+])('preserves the addressed Home’s MCP preview result through both Actions ($reply)', async ({ reply, direct, options }) => {
+    await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused.test',
+        accountId: 'different-reader', currentAccount: true, accountEncryptionMode: 'plain' });
+    const serverId = await homes.addHome({ name: 'Preview Home', serverUrl: 'https://preview-result.test',
+        accountId: 'reader', currentAccount: false, accountEncryptionMode: 'plain' });
+    const machineId = 'preview-machine';
+    homes.answer(serverId, `/v1/machines/${machineId}`, {
+        body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'reader' }) },
+    });
+    network.respond(RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, reply);
+    const executor = createDefaultActionExecutor();
+    const context = { surface: 'ui', serverId, expectedAccountId: 'reader' } as const;
+    const input = { machineId, agentId: 'codex', directory: '/workspace' };
+    const results = await Promise.all([
+        executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+        executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ]);
+    expect(results).toMatchObject([direct, options]);
+});

@@ -64,6 +64,30 @@ describe('native Action configuration discovery', () => {
       '/hosted/second', '/explicit/project', '/metadata/project', process.cwd()].sort());
   });
 
+  it.each([
+    { reply: { ok: true, builtIn: [], managed: [], detected: [] },
+      direct: { ok: true, result: { ok: true, items: [] } }, options: { ok: true, result: { options: [] } } },
+    { reply: { ok: false, errorCode: 'preparation_pending', reason: 'project_association_unavailable', error: 'Project association unavailable' },
+      direct: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } },
+      options: { ok: false, errorCode: 'project_association_unavailable', details: { status: 'preparation_pending' } } },
+    { reply: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      direct: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' },
+      options: { ok: false, errorCode: 'internal_error', error: 'Preview service unavailable' } },
+  ])('preserves the MCP preview result through both Actions ($reply)', async ({ reply, direct, options }) => {
+    const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,
+      // The selected Machine RPC supplies its actual response shape.
+      callMachineAction: async () => reply,
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+    const context = { surface: 'cli', authority: 'present_user' } as const;
+    const input = { agentId: 'codex', machineId: 'worker', directory: '/repo' };
+    const results = await Promise.all([
+      executor.execute('sessions.spawn.mcp_servers.preview', input, context),
+      executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.mcp_servers.preview', draftInput: input }, context),
+    ]);
+    expect(results).toMatchObject([direct, options]);
+  });
+
   it('keeps complete Machine model discovery and honors a deliberate 201-row projection', async () => {
     const agentId = 'acme.discovery/assistant';
     const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null,

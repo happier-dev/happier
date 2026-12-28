@@ -5,9 +5,9 @@ export function projectSpawnMcpServersPreviewInventory(raw: unknown, limit?: num
   const preview = DaemonMcpServersPreviewResponseSchema.parse(raw);
   if (!preview.ok) {
     const pending = readPendingProjectMcpPreviewFailureV1(preview);
-    if (pending) return { ...pending, items: [], preview };
+    return { ...(pending ?? { ok: preview.ok, errorCode: preview.errorCode, error: preview.error }), items: [], preview };
   }
-  const entries = preview.ok ? [...preview.builtIn, ...preview.managed, ...preview.detected] : [];
+  const entries = [...preview.builtIn, ...preview.managed, ...preview.detected];
   const items = entries.map(entry => ({ value: entry.key, label: entry.title ?? entry.name,
     selected: entry.selected, selectable: entry.selectable, sourceKind: entry.sourceKind,
     authMode: entry.authMode, availability: entry.availability }));
