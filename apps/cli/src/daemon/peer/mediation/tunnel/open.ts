@@ -81,7 +81,6 @@ export type OpenPeerTcpTunnelInput = Readonly<{
     }>;
     trustRoots: readonly DirectRouteGrantTrustRoot[];
     grantConsumption: AtomicRouteGrantConsumption;
-    voicePort?: number;
     initialWindowBytes?: number;
     maxFrameBytes?: number;
     connectTcp?: (target: Readonly<{ host: string; port: number }>) => Promise<PeerTcpTunnelTcpConnection>;
@@ -180,16 +179,16 @@ export function peerTcpTunnelSocketConnection(socket: Socket): PeerTcpTunnelTcpC
 export function validatePeerTcpTunnelDestination(
     destination: PeerTcpTunnelDestinationV1,
     flowKind: 'tcp_tunnel' | 'voice_media',
-    authority: Pick<TcpTunnelGrantScopeV1, 'preview' | 'serviceExport'> & Readonly<{ voicePort?: number }>,
+    authority: Pick<TcpTunnelGrantScopeV1, 'preview' | 'serviceExport'>,
 ): 'destination_host_not_allowed' | 'destination_port_not_allowed' | null {
     if (!isPeerTcpTunnelLoopbackDestinationHost(destination.host)) return 'destination_host_not_allowed';
 
     // Preview and service exports additionally resolve their exact binding
     // through the local application owner before any TCP connection.
-    const allowed = flowKind === 'voice_media'
-        ? destination.port === authority.voicePort
-        : Boolean(authority.preview || authority.serviceExport);
-    return allowed ? null : 'destination_port_not_allowed';
+    if (flowKind === 'tcp_tunnel' && !authority.preview && !authority.serviceExport) {
+        return 'destination_port_not_allowed';
+    }
+    return null;
 }
 
 function validateGrantDestination(
@@ -292,7 +291,7 @@ export async function openPeerTcpTunnel(input: OpenPeerTcpTunnelInput): Promise<
     const destinationInvalid = validatePeerTcpTunnelDestination(
         requestedDestination,
         requestedFlowKind,
-        scope.kind === 'tcp_tunnel' ? scope : { voicePort: input.voicePort },
+        scope.kind === 'tcp_tunnel' ? scope : {},
     ) ?? validateGrantDestination(open, requestedDestination);
     if (destinationInvalid) return fallback(destinationInvalid);
     let destination: PeerTcpTunnelDestinationV1 = {

@@ -328,10 +328,11 @@ describe('openPeerTcpTunnel', () => {
         expect(connectTcp).not.toHaveBeenCalled();
     });
 
-    it('admits binary Voice only for the daemon control port without dialing TCP', async () => {
+    it('admits binary Voice with a previous control port without dialing TCP', async () => {
         const mod = await loadOpenModule();
         if (!mod) throw new Error('open owner unavailable');
         const open = createOpen({
+            destination: { host: '127.0.0.1', port: 3001 },
             selectedEncoding: PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
             supportedEncodings: [PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2],
         }, {
@@ -345,18 +346,12 @@ describe('openPeerTcpTunnel', () => {
         });
         const connectTcp = vi.fn(async () => ({ close: vi.fn() }));
         const input = {
-            open, nowMs: 2_000, voicePort: 3000,
+            open, nowMs: 2_000,
             expected: { accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1' },
             trustRoots: [{ keyId: 'key_1', publicKey: toBase64Url(signingKeyPair.publicKey) }],
             grantConsumption: createAtomicRouteGrantConsumption({ activationFailurePolicy: 'release' }),
             connectTcp,
         };
-        await expect(mod.openPeerTcpTunnel({ ...input, voicePort: undefined })).resolves.toMatchObject({
-            ok: false, reasonCode: 'destination_port_not_allowed',
-        });
-        await expect(mod.openPeerTcpTunnel({ ...input, voicePort: 3001 })).resolves.toMatchObject({
-            ok: false, reasonCode: 'destination_port_not_allowed',
-        });
         await expect(mod.openPeerTcpTunnel(input)).resolves.toMatchObject({
             ok: true, flowKind: 'voice_media', receipt: 'peer.tunnel.opened',
             response: {

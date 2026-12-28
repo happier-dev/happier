@@ -38,7 +38,6 @@ async function loadRelayModule(): Promise<RelayModule | null> {
     return {
         ...mod,
         registerPeerTcpTunnelRelayTerminator: (options) => mod.registerPeerTcpTunnelRelayTerminator({
-            voicePort: 3000,
             resolvePreviewApplication: (binding) => resolveLocalServicePreviewApplication(previewRegistry, binding),
             ...options,
         }),
@@ -331,7 +330,7 @@ function deferred<T>() {
 }
 
 describe('registerPeerTcpTunnelRelayTerminator', () => {
-    it.each(['tcp_tunnel', 'voice_media'] as const)('refuses a %s port without a matching local application', async (flowKind) => {
+    it('refuses a TCP port without a matching local application', async () => {
         const mod = await loadRelayModule();
         if (!mod) throw new Error('Relay module unavailable');
         const socket = createSocket();
@@ -345,7 +344,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             const destination = { host: '127.0.0.1', port: 3001 };
             await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope('unbound_port', {
                 destination,
-                relayAuthorization: createRelayAuthorization('unbound_port', { flowKind, destination, unbound: true }),
+                relayAuthorization: createRelayAuthorization('unbound_port', { destination, unbound: true }),
             }));
             expect(socket.emit).toHaveBeenCalledWith(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, expect.objectContaining({
                 frame: expect.objectContaining({ kind: 'abort', reasonCode: 'destination_port_not_allowed' }),
@@ -2024,7 +2023,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         }));
     });
 
-    it('returns voice binary append events on the same relay substream', async () => {
+    it('returns voice binary append events on the same relay substream with a previous control port', async () => {
         const mod = await loadRelayModule();
         expect(mod?.registerPeerTcpTunnelRelayTerminator).toBeTypeOf('function');
         if (!mod?.registerPeerTcpTunnelRelayTerminator) return;
@@ -2055,8 +2054,10 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
         });
 
         const tunnelId = 'voice-media:machine_1:relay_voice_response';
+        const destination = { host: '127.0.0.1', port: 3001 };
         const openEnvelope = createOpenEnvelope(tunnelId, {
-            relayAuthorization: createRelayAuthorization(tunnelId, { flowKind: 'voice_media' }),
+            destination,
+            relayAuthorization: createRelayAuthorization(tunnelId, { flowKind: 'voice_media', destination }),
         });
         expect(openEnvelope.frame.kind).toBe('open');
         if (openEnvelope.frame.kind !== 'open') throw new Error('expected open frame fixture');

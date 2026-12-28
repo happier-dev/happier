@@ -1074,8 +1074,8 @@ Both gates are enforced when the relay authorization is minted
 
 The Home's relay port decision is `isPeerTcpTunnelRelayPortAllowed`. The daemon applies
 its own destination policy on both direct and relayed routes. TCP tunnels use local preview
-registrations or service-export bindings. Voice uses the port bound by the daemon's own
-control server and dispatches to the speech application in process.
+registrations or service-export bindings. Voice dispatches to the speech application
+in process without dialing the destination port.
 The preview registration
 and access routes obtain the exact managed occurrence and endpoint through
 `readLocalServicePreviewAdmission` (`app/local/services/preview/admission.ts`), which asks
@@ -1524,7 +1524,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 In 0.3 development, binary speech relay instead consumes the canonical voice relay feature
 and application caps plus socket-bound grant signing. It does not require a non-empty TCP
-port allowlist. The daemon requires its own bound control port.
+port allowlist. Voice is dispatched inside the daemon.
 Its payload privacy follows Account mode through a daemon-issued stream key; see
 [Encryption: daemon speech stream payloads](encryption-wire.md#daemon-speech-stream-payloads-03-development).
 

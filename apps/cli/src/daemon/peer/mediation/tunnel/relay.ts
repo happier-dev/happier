@@ -59,7 +59,6 @@ export type RegisterPeerTcpTunnelRelayTerminatorOptions = Readonly<{
     nowMs: () => number;
     resolveRelayAuthorizationTrustRoots: () => readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
     connectTcp: (target: Readonly<{ host: string; port: number }>) => Promise<PeerTcpTunnelTcpConnection>;
-    voicePort?: number;
     resolvePreviewApplication?: (binding: LocalServicePreviewDirectBindingV1) => Promise<LocalServicePreviewResourceV1>;
     resolveProviderBrokerApplicationTarget?: (input: Readonly<{
         binding: ProviderBrokerRelayApplicationBindingV1;
@@ -485,7 +484,7 @@ export function registerPeerTcpTunnelRelayTerminator(
             const reasonCode = validatePeerTcpTunnelDestination(
                 open.destination,
                 verification.payload.flowKind,
-                { preview: verification.payload.preview, voicePort: options.voicePort },
+                { preview: verification.payload.preview },
             );
             if (reasonCode) {
                 emitObservability({

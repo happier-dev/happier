@@ -293,7 +293,6 @@ describe('registerMachineVoiceInferenceStreamingRpcHandlers', () => {
     const relay = registerMachinePeerTcpTunnelRelayRuntime({
       accountId: payload.accountId, machineId: payload.targetMachineId, serverFeatures: features, nowMs: () => 2000,
       resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'voice-key', publicKey: activePublicKey, expiresAt: 301000 }],
-      voicePort: 3000,
       voiceBinaryAppendConsumer: registration.appendSttStreamBinaryFrame,
       voiceBinaryTerminalConsumer: registration.cancelSttStreamForTransportLoss,
       eventPort: {

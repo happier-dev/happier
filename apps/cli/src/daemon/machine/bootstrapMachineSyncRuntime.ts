@@ -369,7 +369,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   credentials: StoredCredentials | undefined;
   machine: Machine;
   machineId: string;
-  voicePort?: number;
   voiceBinaryAppendConsumer?: PeerTcpTunnelVoiceBinaryAppendConsumer;
   voiceBinaryTerminalConsumer?: PeerTcpTunnelVoiceBinaryTerminalConsumer;
   /** PMS-9 / P1-9: shared emitter so the DIRECT loopback routes publish flow facts too. */
@@ -399,7 +398,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
       : {}),
     rpcHandlerManager: params.connectedApiMachine.getPeerMediationMachineRpcHandlerManager(),
     tunnel: {
-      voicePort: params.voicePort,
       ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
       ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
       ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
@@ -596,7 +594,6 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   savedSecretOperationContext?: MachineRpcHandlerDeps['savedSecretOperationContext'];
   mcpServers?: MachineRpcHandlerDeps['mcpServers'];
   cliVersion: string;
-  voicePort?: number;
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
@@ -1673,7 +1670,6 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.resolveCurrentMachineExecutionOriginContext
           ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
           : {}),
-        voicePort: params.voicePort,
         ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
         ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
       })).catch((error) => {
@@ -1766,7 +1762,6 @@ export async function bootstrapMachineSyncRuntime(
         },
         observability: peerMediationObservabilityEmitter,
         // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
-        voicePort: params.voicePort,
         voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
         ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
           ? {
