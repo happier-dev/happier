@@ -14,6 +14,10 @@ import type { restoreTranscriptJumpEnvironment } from './transcriptJumpHostTestH
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { buildTranscriptTurnsCached } = await import('../../../turnGrouping/buildTranscriptTurns');
+const { buildTranscriptTurnUnits } = await import('../../../turnGrouping/buildTranscriptTurnUnits');
+const { expandTranscriptToolCallGroupsForMessage } = await import('../../../rowHost/useTranscriptToolCallsExpansionState');
+const { projectTranscriptPlanSteps } = await import('../../../planSteps/transcriptPlanSteps');
 const { createTranscriptFindModel } = await import('../../../find/useTranscriptFind');
 const { revealTranscriptFindMatch } = await import('../../../find/revealTranscriptFindMatch');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -580,6 +584,103 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
             const landing = harness.native.indexWrites.at(-1);
             expect(landing && harness.renderedRows.current[landing.index]?.id).toBe('parent');
             expect(initialReads).toHaveLength(loaded ? 0 : 1);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { loaded: true, hidden: false, folded: false },
+        { loaded: false, hidden: true, folded: false },
+        { loaded: true, hidden: false, folded: true },
+    ])('reveals a pinned message and releases the renderer ($loaded loaded, $hidden hidden, $folded folded)', async ({ loaded, hidden, folded }) => {
+        const ids = folded ? ['answer', 'other-answer'] : ['tool-500', 'tool-501'];
+        const history = ids.map((id, index) => {
+            const seq = 500 + index;
+            const content = folded
+                ? { type: 'text', text: id }
+                : { type: 'tool_use', id: 'call-' + seq, name: 'Bash', input: { command: 'echo ready' } };
+            return {
+                id, seq, localId: null, sidechainId: null, createdAt: seq, updatedAt: seq,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+                    type: 'assistant', message: { content: [content] },
+                } } } },
+            };
+        });
+        const steps = folded ? projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: ids.map((id, index) => ({ id, kind: 'todo', origin: 'vendor', status: 'complete',
+                title: id, updatedAt: 1, startedSeq: 499 + index, completedSeq: 500 + index })),
+        }) : null;
+        read = () => Response.json(SessionMessagesPageV1Schema.parse({
+            messages: history, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        }));
+        if (loaded) {
+            await sync.loadOlderMessagesFromCursor('s1', 502);
+            initialReads.length = 0;
+        }
+        const harness = createTranscriptJumpHostTestHarness({ rows: [row(100)] });
+        const getTranscriptDisclosureItems = () => {
+            const stored = getStorage().getState().sessionMessages.s1!;
+            const { turns } = buildTranscriptTurnsCached({
+                cache: null, messageIdsOldestFirst: stored.messageIdsOldestFirst, messagesById: stored.messagesById,
+                groupToolCalls: true, toolCallsGroupStrategy: steps ? 'by_plan_step' : 'consecutive_tools', planSteps: steps,
+            });
+            return turns.map(turn => ({ kind: 'turn' as const, id: turn.id, turn }));
+        };
+        const expandedTools = new Set<string>();
+        const shownTurns = new Set<string>();
+        const openedSteps = new Set<string>();
+        const mutations: string[] = [];
+        const commitRows = (items: ReturnType<typeof getTranscriptDisclosureItems>) => {
+            const stored = getStorage().getState().sessionMessages.s1!;
+            harness.messages.current = stored.messagesById;
+            harness.rows.current = buildTranscriptTurnUnits({
+                items, getMessageById: id => stored.messagesById[id] ?? null, collapsedPreviewCount: 1,
+                isGroupExpanded: ids => ids.some(id => expandedTools.has(id)),
+                toolCalls: hidden ? 'hidden' : undefined, shownToolStepsTurnIds: shownTurns,
+                planSteps: steps ? { steps, runningTurnId: null, resolveDisclosure: ({ step }) => ({
+                    foldable: true, expanded: openedSteps.has(step.id),
+                }) } : null,
+            });
+        };
+        if (loaded) commitRows(getTranscriptDisclosureItems());
+        if (folded) {
+            expect(harness.rows.current.filter(item => item.kind === 'transcript-plan-step'))
+                .toEqual(ids.map(() => expect.objectContaining({ expanded: false })));
+        }
+        const disclosure = {
+            getTranscriptDisclosureItems,
+            revealTranscriptMessage(id: string) {
+                const items = getTranscriptDisclosureItems();
+                const showSteps = [hidden ? (turnId: string) => { shownTurns.add(turnId); } : undefined] as const;
+                expandTranscriptToolCallGroupsForMessage(id, items, request => {
+                    mutations.push(request.toolCallsGroupId);
+                    request.toolMessageIds.forEach(toolId => expandedTools.add(toolId));
+                }, (stepId, expanded) => { if (expanded) openedSteps.add(stepId); }, ...showSteps);
+                commitRows(items);
+            },
+        };
+        const hook = await harness.render({ ...disclosure });
+        try {
+            const result = hook.getCurrent().handleTranscriptNavigationPaneEntryPress({
+                id: 'pin', sessionId: 's1', seq: 500, routeMessageId: 'server:' + ids[0],
+                transcriptBlockIndex: null, kind: folded ? 'pinned-assistant' : 'pinned-tool',
+                role: folded ? 'assistant' : 'tool', label: ids[0]!,
+                promptPreview: null, responsePreview: null, createdAtMs: 500,
+                pinned: true, pinnedAtMs: 1, loaded,
+            });
+            await vi.waitFor(() => {
+                if (folded) expect([...openedSteps]).toEqual([ids[0]]);
+                else expect(mutations).toHaveLength(1);
+            });
+            await hook.rerender(harness.props({ ...disclosure }));
+            await expect(result).resolves.toMatchObject({ status: 'window-rendered' });
+            const landing = harness.native.indexWrites.at(-1);
+            const landedRow = landing ? harness.renderedRows.current[landing.index] : null;
+            expect(landedRow).toMatchObject({ kind: folded ? 'message' : 'tool-group-tool', seq: 500 });
+            expect(harness.scheduler.current.explicitJumpActive).toBe(false);
+            expect(initialReads).toHaveLength(1);
         } finally {
             await hook.unmount();
         }

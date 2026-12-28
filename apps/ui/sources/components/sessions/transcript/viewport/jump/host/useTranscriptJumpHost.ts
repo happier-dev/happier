@@ -64,6 +64,7 @@ import type {
     TranscriptJumpTargetRole,
 } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
 import {
+    resolveTranscriptJumpRouteMessageId,
     resolveTranscriptJumpSeqIndex,
     resolveTranscriptJumpTargetIndex,
 } from '@/components/sessions/transcript/viewport/jump/resolveTranscriptJumpTargetIndex';
@@ -124,6 +125,7 @@ type PendingJumpLandingNotification = Readonly<{
 type PendingTargetRenderWait = Readonly<{
     operation: ActiveExplicitJumpOperation;
     target: TranscriptJumpTarget;
+    revealTarget(): void;
     resolve(rendered: boolean): void;
 }>;
 
@@ -309,6 +311,8 @@ export type TranscriptJumpHostDeps = Readonly<{
     listLayoutHeight: number;
     listRef: MutableRef<ScrollableChatListRef | null>;
     itemsRef: MutableRef<readonly ChatTranscriptListItem[]>;
+    getTranscriptDisclosureItems?(): readonly ChatTranscriptListItem[];
+    revealTranscriptMessage?(messageId: string): void;
     messagesById: Readonly<Record<string, Message>>;
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
     onRouteJumpSettled(sessionId: string): void;
@@ -479,6 +483,10 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const transcriptNavigationEntriesRef = React.useRef(transcriptNavigationEntries);
     useCommittedTranscriptRef(transcriptNavigationEntriesRef, transcriptNavigationEntries);
     const pendingTargetRenderRef = React.useRef<PendingTargetRenderWait | null>(null);
+    const revealTranscriptMessageRef = React.useRef(deps.revealTranscriptMessage);
+    useCommittedTranscriptRef(revealTranscriptMessageRef, deps.revealTranscriptMessage);
+    const getTranscriptDisclosureItemsRef = React.useRef(deps.getTranscriptDisclosureItems);
+    useCommittedTranscriptRef(getTranscriptDisclosureItemsRef, deps.getTranscriptDisclosureItems);
     const resolveSeqForMessageIdRef = React.useRef(resolveSeqForMessageId);
     useCommittedTranscriptRef(
         resolveSeqForMessageIdRef,
@@ -614,7 +622,11 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     // committed item ref has advanced, rather than guessing how many frames that takes.
     React.useLayoutEffect(() => {
         const pending = pendingTargetRenderRef.current;
-        if (!pending || !isTranscriptJumpTargetInRenderedWindow(pending.target)) return;
+        if (!pending) return;
+        if (!isTranscriptJumpTargetInRenderedWindow(pending.target)) {
+            pending.revealTarget();
+            return;
+        }
         pendingTargetRenderRef.current = null;
         pending.resolve(true);
     });
@@ -1156,6 +1168,23 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                 itemId: targetItem.id,
             }) === true;
         };
+        let revealedTarget = false;
+        const revealTarget = (): void => {
+            if (revealedTarget || target.kind !== 'route-message-id') return;
+            const reveal = revealTranscriptMessageRef.current;
+            const items = getTranscriptDisclosureItemsRef.current?.();
+            if (!reveal || !items?.length) return;
+            const messageId = resolveTranscriptJumpRouteMessageId(target, {
+                items,
+                resolveSeqForMessageId: resolveSeqForMessageIdRef.current,
+                resolveRouteMessageIdForMessageId,
+                resolveTranscriptBlockIndexForMessageId,
+                resolveRoleForMessageId,
+            });
+            if (messageId === null) return;
+            revealedTarget = true;
+            reveal(messageId);
+        };
         try {
             // Native History locators have no session seq. Resolve them through the
             // source's older frontier before asking the seq/window strategy to land.
@@ -1247,7 +1276,8 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                     if (!isCurrentOperation()) return Promise.resolve(false);
                     if (isTranscriptJumpTargetInRenderedWindow(target)) return Promise.resolve(true);
                     return new Promise<boolean>((resolve) => {
-                        pendingTargetRenderRef.current = { operation, target, resolve };
+                        pendingTargetRenderRef.current = { operation, target, revealTarget, resolve };
+                        revealTarget();
                     });
                 },
                 hasGenuineUserMovementSince: (sinceMs) =>
@@ -1339,6 +1369,9 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         promotePendingJumpSeqViewportSnapshot,
         readCurrentNativeDistanceFromBottom,
         resolveJumpTargetIndexFromRenderedWindow,
+        resolveRoleForMessageId,
+        resolveRouteMessageIdForMessageId,
+        resolveTranscriptBlockIndexForMessageId,
         resolveSyncLoadOlderOptions,
         resolveViewportCommand,
         resolveWebScrollMetrics,

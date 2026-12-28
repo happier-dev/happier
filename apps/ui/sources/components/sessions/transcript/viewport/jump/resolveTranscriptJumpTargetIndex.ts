@@ -116,6 +116,7 @@ function collectAnchors(params: Readonly<{
     resolveRouteMessageIdForMessageId?: (messageId: string) => string | null | undefined;
     resolveTranscriptBlockIndexForMessageId?: (messageId: string) => number | null | undefined;
     resolveRoleForMessageId?: (messageId: string) => TranscriptJumpTargetRole | null | undefined;
+    includeFoldedToolGroups?: boolean;
 }>): ResolvedAnchor[] {
     const anchors: ResolvedAnchor[] = [];
 
@@ -172,6 +173,15 @@ function collectAnchors(params: Readonly<{
                 resolveRoleForMessageId: params.resolveRoleForMessageId,
             });
             continue;
+        }
+
+        if (kind === 'tool-calls-group' && params.includeFoldedToolGroups && Array.isArray(item.toolMessageIds)) {
+            for (const messageId of item.toolMessageIds) {
+                pushAnchor({
+                    ...params, anchors, index, messageId, seq: null,
+                    routeMessageId: null, transcriptBlockIndex: null, role: null,
+                });
+            }
         }
 
         if (kind !== 'turn' || !isRecord(item.turn)) continue;
@@ -328,6 +338,20 @@ function routeTargetMatchesAnchor(
     return true;
 }
 
+function findRouteAnchor(
+    target: Extract<TranscriptJumpTarget, { kind: 'route-message-id' }>,
+    anchors: readonly ResolvedAnchor[],
+): ResolvedAnchor | undefined {
+    return anchors.find(anchor => routeTargetMatchesAnchor(target, anchor));
+}
+
+export function resolveTranscriptJumpRouteMessageId(
+    target: Extract<TranscriptJumpTarget, { kind: 'route-message-id' }>,
+    params: Parameters<typeof collectAnchors>[0],
+): string | null {
+    return findRouteAnchor(target, collectAnchors({ ...params, includeFoldedToolGroups: true }))?.messageId ?? null;
+}
+
 export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     target: TranscriptJumpTarget;
     items: readonly TranscriptJumpTargetResolvableItem[];
@@ -352,15 +376,14 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     const anchors = collectAnchors(params);
 
     if (params.target.kind === 'route-message-id') {
-        for (const anchor of anchors) {
-            if (routeTargetMatchesAnchor(params.target, anchor)) {
-                return {
-                    status: 'found',
-                    index: anchor.index,
-                    seq: anchor.seq,
-                    routeMessageId: anchor.routeMessageId,
-                };
-            }
+        const anchor = findRouteAnchor(params.target, anchors);
+        if (anchor) {
+            return {
+                status: 'found',
+                index: anchor.index,
+                seq: anchor.seq,
+                routeMessageId: anchor.routeMessageId,
+            };
         }
         if (targetSeq == null) return { status: 'not-found', reason: 'unavailable' };
         const seqResult = resolveBySeq({

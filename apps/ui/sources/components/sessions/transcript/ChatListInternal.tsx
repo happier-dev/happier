@@ -212,6 +212,7 @@ import {
     resolveCommittedUtteranceIdentityForEstimate,
 } from '@/components/sessions/transcript/measurement/estimateTranscriptRowHeightFromCache';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { expandTranscriptToolCallGroupsForMessage } from './rowHost/useTranscriptToolCallsExpansionState';
 import { resolveToolCallsGroupChromeVariant } from '@/components/sessions/transcript/toolCalls/units/toolCallsGroupChrome';
 import { buildTranscriptItemHeightSignatureKey } from '@/components/sessions/transcript/measurement/transcriptItemHeightCache';
 import { useTranscriptMeasurementHostWiring } from '@/components/sessions/transcript/measurement/useTranscriptMeasurementHostWiring';
@@ -1847,6 +1848,19 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         if (!sessionOpenLatch.onJumpEntrySettled({ sessionId: settledSessionId })) return;
         observeCommittedProjectionLayoutRef.current();
     }, [sessionOpenLatch]);
+    const getTranscriptDisclosureItems = React.useCallback(() => preDecompositionItemsRef.current, []);
+    const revealTranscriptMessage = React.useCallback((messageId: string) => {
+        expandTranscriptToolCallGroupsForMessage(
+            messageId,
+            getTranscriptDisclosureItems(),
+            setToolCallsGroupExpanded,
+            setPlanStepExpanded,
+            props.toolChromeCommon.toolCalls === 'hidden'
+                ? turnId => { if (!shownToolStepsTurnIds.has(turnId)) showToolSteps(turnId); }
+                : undefined,
+        );
+    }, [getTranscriptDisclosureItems, props.toolChromeCommon.toolCalls, setPlanStepExpanded,
+        setToolCallsGroupExpanded, shownToolStepsTurnIds, showToolSteps]);
     const jumpHost = useTranscriptJumpHost({
         activeTargetWindowTargetRef,
         applyExplicitJumpTakeoverApplyEffects,
@@ -1863,6 +1877,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         executeViewportCommandWithAnimation,
         forkMessageMetadataById: props.forkMessageMetadataById,
         forkedTranscriptEnabled: props.forkedTranscriptEnabled,
+        getTranscriptDisclosureItems,
         hasMoreOlderRef,
         observeOlderLoadResult: olderPagination.observeLoadResult,
         invalidateViewportAnchorCapture,
@@ -1899,6 +1914,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resolveTargetWindowItemSeq,
         resolveViewportCommand,
         resolveWebScrollMetrics,
+        revealTranscriptMessage,
         scrollPin,
         scrollPinRef,
         sessionId: props.sessionId,
