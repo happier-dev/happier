@@ -9561,10 +9561,12 @@ captured duplication retain their stored placements through the row owner.
 The 0.3 addressed Profile read accepts optional `includeTransferControl: true`.
 Requests containing only `id` keep the existing row response. The opt-in response
 contains `row` and `transferControl` captured together for the authenticated
-Account, so clients can open an active Profile using one request. When an older
+Account. Clients can open a present Profile in one request after an active
+transfer or in a native row catalog with no transfer control. When an older
 server rejects the opt-in shape or lacks the route (HTTP 400 or 404), clients
-use the existing catalog reader. Inactive, absent and legacy rows still use
-that reader. Authentication and typed content failures remain visible.
+use the existing catalog reader. Prepared transfers, missing rows, and rows
+requiring legacy attachment migration also use that reader. Authentication
+and typed content failures remain visible.
 
 In unreleased 0.3, `launch_profiles.delete` accepts a Team-owned Preset's
 `id`, `artifactId`, and reviewed `expectedArtifactRevision` (header and body

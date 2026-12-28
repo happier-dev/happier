@@ -289,11 +289,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     if (capture === null) return null;
     const opened = await openActiveProfileCatalogRecordV1({ ...context, id, capture: ProfileRowReadWithTransferV1Schema.parse(capture) });
     await verifyCurrent();
-    if (opened.status === 'catalog-required') return null;
-    if (opened.status === 'unavailable') return opened;
-    // The catalog's predecessor skill migration still owns unconsumed stack entries.
-    if (opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
-    return opened;
+    return opened.status === 'catalog-required' ? null : opened;
   };
   const readProfile = async (id: string) => {
     const opened = await readProfileRecord(id);

@@ -247,14 +247,16 @@ afterEach(async () => {
     resetRuntimeFetch();
 });
 describe('Profile catalog captured Account transport', () => {
-    it('reads the addressed active Profile through selection without opening the whole catalog', async () => {
+    it.each(['active', 'native'] as const)('reads an addressed %s Profile through selection without opening the whole catalog', async kind => {
         const { readSelectedProfileCatalogProfileInContext } = await import('./apiProfileCatalog');
         const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Selected Profile', createdAt: 1, updatedAt: 1 });
         const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
         const content = { t: 'plain', v: saved };
-        transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
-            v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
-        } } };
+        if (kind === 'active') {
+            transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: {
+                v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [],
+            } } };
+        }
         http.mockImplementation(async (url, init) => {
             if (new URL(String(url)).pathname === PROFILE_RECORD_READ_ROUTE_V1) {
                 expect(init?.method).toBe('POST');
@@ -383,6 +385,30 @@ describe('Profile catalog captured Account transport', () => {
             expect(profileRequests).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
             expect(artifactRequests).toEqual([]);
         } finally { release(); }
+    });
+
+    it('saves a native Profile from its own row without opening the inventory first', async () => {
+        const { createUiProfileActionExecuteV1 } = await import('@/sync/ops/actions/profileActionDeps');
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'p', name: 'Native Profile', createdAt: 1, updatedAt: 1 });
+        const saved = ProfileRecordV1Schema.parse({ ...page.rows[0].content.v, definition: { kind: 'inline', profile } });
+        const writes: unknown[] = [];
+        http.mockImplementation(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                return Response.json({ row: { status: 'present', revision: 2, content: { t: 'plain', v: saved } }, transferControl });
+            }
+            if (path === PROFILE_RECORDS_ROUTE_V1) {
+                writes.push(JSON.parse(String(init?.body)));
+                return Response.json({ status: 'updated', revision: 3, cursor: 4, referenceGuardRevision: 4 });
+            }
+            return Response.json({ ...page, transferControl, rows: [{ id: saved.id, revision: 2, content: { t: 'plain', v: saved } }] });
+        });
+        const result = await withProfileAccount(scope, undefined, context => createUiProfileActionExecuteV1(context)({
+            actionId: 'launch_profiles.save', input: { id: profile.id, profile: { ...profile, updatedAt: 2 }, expectedRevision: 2 },
+        }, {}));
+        expect(result).toMatchObject({ ok: true, result: { status: 'updated', id: profile.id, revision: 3 } });
+        expect(writes).toEqual([expect.objectContaining({ id: profile.id, operation: 'update', expectedRevision: 2 })]);
+        expect(profileRequests.slice(0, 2)).toEqual([PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1]);
     });
 
     it('admits 300 Profile storage rows once at final projection disclosure', async () => {

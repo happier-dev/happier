@@ -27,7 +27,7 @@ import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/creat
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
 
-it('opens one addressed Profile after a real source cutover without reading siblings', async () => {
+it.each(['active', 'native'] as const)('opens one addressed %s Profile without reading siblings', async kind => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
@@ -52,11 +52,13 @@ it('opens one addressed Profile after a real source cutover without reading sibl
       expect(response.statusCode, response.body).toBe(200);
       return response.json();
     };
-    const prepared = await write(PROFILE_TRANSFER_ROUTE_V1, prepare);
-    expect(prepared).toMatchObject({ status: 'updated' });
-    const activate = ProfileTransferMutationV1Schema.parse({ operation: 'activate', expectedRevision: prepared.revision,
-      sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase: 'active' } } });
-    expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
+    if (kind === 'active') {
+      const prepared = await write(PROFILE_TRANSFER_ROUTE_V1, prepare);
+      expect(prepared).toMatchObject({ status: 'updated' });
+      const activate = ProfileTransferMutationV1Schema.parse({ operation: 'activate', expectedRevision: prepared.revision,
+        sourceSettingsVersion: 7, inventory: [], content: { t: 'plain', v: { ...transfer, phase: 'active' } } });
+      expect(await write(PROFILE_TRANSFER_ROUTE_V1, activate)).toMatchObject({ status: 'updated' });
+    }
     for (const id of ['wanted', 'other']) {
       const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, secretBindings: {}, promptStack: [],
         definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,

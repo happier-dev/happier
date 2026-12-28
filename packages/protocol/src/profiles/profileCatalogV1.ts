@@ -62,18 +62,22 @@ export async function openActiveProfileCatalogRecordV1(input: Readonly<{
     return { status: 'unavailable', reason: row.status };
   }
   if (transferControl.status !== 'present') {
-    return transferControl.status === 'absent' || transferControl.status === 'deleted'
-      ? { status: 'catalog-required' } : { status: 'unavailable', reason: transferControl.status };
+    if (transferControl.status === 'deleted') return { status: 'catalog-required' };
+    if (transferControl.status !== 'absent') return { status: 'unavailable', reason: transferControl.status };
   }
   const history = createAccountScopedStoredContentHistoryReader(input.readPredecessorHistory);
   try {
-    const control = await history.open({ ...input, kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, content: transferControl.content },
-      predecessorHistory => openProfileTransferContentV1({ ...input, content: transferControl.content, predecessorHistory }));
-    if (control.status !== 'opened') return control;
-    if (control.record.phase !== 'active' || row.status !== 'present') return { status: 'catalog-required' };
+    if (transferControl.status === 'present') {
+      const control = await history.open({ ...input, kind: PROFILE_TRANSFER_ACCOUNT_SCOPED_BLOB_KIND_V1, content: transferControl.content },
+        predecessorHistory => openProfileTransferContentV1({ ...input, content: transferControl.content, predecessorHistory }));
+      if (control.status !== 'opened') return control;
+      if (control.record.phase !== 'active') return { status: 'catalog-required' };
+    }
+    if (row.status !== 'present') return { status: 'catalog-required' };
     const opened = await history.open({ ...input, kind: PROFILE_RECORD_ACCOUNT_SCOPED_BLOB_KIND_V1, content: row.content },
       predecessorHistory => openProfileRecordContentV1({ ...input, expectedId: input.id, content: row.content, predecessorHistory }));
     if (opened.status !== 'opened') return opened;
+    if (hasRetainedProfileAttachmentsV1(opened.record)) return { status: 'catalog-required' };
     return { status: 'opened', row: { revision: row.revision, record: opened.record } };
   } finally {
     history.dispose();

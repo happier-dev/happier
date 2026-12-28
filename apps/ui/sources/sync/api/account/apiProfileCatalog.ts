@@ -366,9 +366,7 @@ export async function captureAddressedActiveProfileRecordInContext(context: Prof
         const opened = await openActiveProfileCatalogRecordV1({ id, mode, material, readPredecessorHistory,
             capture: ProfileRowReadWithTransferV1Schema.parse(await response.json()) });
         captured.assertCurrent();
-        if (opened.status === 'catalog-required') return null;
-        if (opened.status === 'opened' && opened.row.record.promptStack.some(entry => entry.enabled && entry.skillMigrationV1 !== true)) return null;
-        return opened;
+        return opened.status === 'catalog-required' ? null : opened;
     }, 'identity');
 }
 
