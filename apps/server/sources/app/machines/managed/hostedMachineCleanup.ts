@@ -178,12 +178,11 @@ export async function scheduleHostedHomeComputeChangeInTx(tx: Tx, row: Pick<Host
     })));
 }
 
-/** Lifecycle effects use the Home's target. Keep the saved snapshot for the report. */
-async function readHomeLifecycleSnapshot(row: StoredManagedMachine): Promise<OpenedHostedPresetSnapshot | null> {
+/** Lifecycle effects use the Home's target. Keep the saved snapshot for the report. A provider the operator took away has no key to work with. */
+async function readHomeLifecycleSnapshot(row: StoredManagedMachine): Promise<OpenedHostedPresetSnapshot> {
     const target = await inReadSnapshot(tx => readHomeComputerLeaseTargetInTx(tx, row.id));
-    if (!target) return null;
-    const launch = await readHomeComputerLeaseLaunch(target);
-    if (!launch) return null;
+    const launch = target && await readHomeComputerLeaseLaunch(target);
+    if (!launch) throw new ManagedMachineNativeRefusal('credential_unavailable');
     const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
     const parsed = ManagedMachinePresetStoredContentV1Schema.parse(content);
     const fields = parsed.t === 'plain' ? parsed.v : { v: 1 as const, name: 'Cloud computer' };
