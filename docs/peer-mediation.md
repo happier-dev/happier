@@ -115,7 +115,8 @@ authentication fetches that exact projection before persisting the profile, and 
 same authenticated snapshot for refresh. The existing profile owner reconciles newer observations
 and rejects an identity mismatch or equal-revision conflict instead of creating a second descriptor
 authority. Links the Home writes (invitation, sign-in, password) carry the public shape too; they keep direct
-hints only when neither a relay nor a non-loopback HTTPS address reaches the Home. The server
+hints only when neither a relay nor a non-loopback HTTPS address reaches the Home, and then without
+those of container and virtual machine networks, which no other device reaches. The server
 persists one outer `{ revision, contentKey }` continuity fact so an
 Iroh-to-HTTPS-only transition cannot regress across restart. If retiring Iroh
 from Home settings leaves its key cleanup pending, the eligible holder retries

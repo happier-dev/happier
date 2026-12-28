@@ -1,3 +1,5 @@
+import { networkInterfaces } from "node:os";
+
 import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeConnectionDescriptorV1Schema, HomeConnectionEndpointV1Schema, type HomeConnectionDescriptorV1, type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -305,17 +307,34 @@ function withoutDirectAddresses(composed: HomeConnectionDescriptorV1): HomeConne
     };
 }
 
+/** Networks a container engine or a virtual machine host makes inside this computer; no other device reaches them. */
+const INTERNAL_NETWORK_NAME = /^(?:docker|podman|cni|veth|virbr|br-[0-9a-f]{12}$)/;
+
+function withoutInternalNetworkAddresses(descriptor: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 {
+    const internal = Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
+        INTERNAL_NETWORK_NAME.test(name) ? (addresses ?? []).map(({ address }) => address) : []);
+    return {
+        ...descriptor,
+        endpoints: descriptor.endpoints.map((endpoint) => {
+            if (endpoint.kind !== "iroh" || !endpoint.directAddresses) return endpoint;
+            const directAddresses = endpoint.directAddresses.filter((direct) =>
+                !internal.some((address) => direct.startsWith(`${address}:`) || direct.startsWith(`[${address}]:`)));
+            return directAddresses.length > 0 ? { ...endpoint, directAddresses } : endpoint;
+        }),
+    };
+}
+
 /**
  * What a link may carry (invitation, sign-in, password). The person who opens it is usually on another network, and
  * the Home's own network addresses (every local and container interface) only make the link long and its QR code
- * unreadable. They stay when nothing else in the descriptor reaches the Home from another device. After sign-in the
- * App replaces the link's descriptor with the authenticated one.
+ * unreadable. When nothing else in the descriptor reaches the Home from another device, those of its real networks
+ * stay. After sign-in the App replaces the link's descriptor with the authenticated one.
  */
 export function projectHomeConnectionDescriptorForLink(descriptor: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 {
     const reduced = withoutDirectAddresses(descriptor);
     return reduced?.endpoints.some((endpoint) => endpoint.kind === "iroh" || !isLoopbackHostname(new URL(endpoint.url).hostname))
         ? reduced
-        : descriptor;
+        : withoutInternalNetworkAddresses(descriptor);
 }
 
 export type HomeConnectionDescriptorVisibility = "public" | "authenticated";
