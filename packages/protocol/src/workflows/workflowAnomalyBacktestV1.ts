@@ -4,6 +4,14 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowMetricEvaluationKindV1Schema, workflowMetricAnomalyPolicyShape,
   workflowPercentChangePolicyShape, workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
+import type { WorkflowSeriesCondition } from './workflowReferenceV1.js';
+
+export function workflowSeriesConditionBacktestPolicy(condition: WorkflowSeriesCondition) {
+  const { series: _series, cooldownMs: _cooldown, ...policy } = condition;
+  if (policy.kind !== 'anomaly') return policy;
+  const { kind: _kind, ...anomalyPolicy } = policy;
+  return anomalyPolicy;
+}
 
 const extent = z.strictObject({ from: z.number().check(z.int(), z.nonnegative()), to: z.number().check(z.int(), z.nonnegative()) });
 const backtest = {

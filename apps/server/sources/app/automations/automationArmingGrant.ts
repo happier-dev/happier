@@ -3,7 +3,7 @@ import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissio
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
-import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
@@ -258,7 +258,7 @@ function readHostedDeliveryMaterial(plaintext: Uint8Array, pin: HostedDeliveryPi
         if (!material.success || material.data.connection.connectionId !== pin.connectionId
             || !matchesHostedDeliveryDestination(material.data.destination, pin)) return null;
         if ('intent' in material.data) return material.data;
-        const condition = WorkflowHostedSeriesConditionV1Schema.safeParse(material.data.condition);
+        const condition = WorkflowSeriesConditionV1Schema.safeParse(material.data.condition);
         if (!condition.success) return null;
         return { ...material.data, intent: 'alert' as const, condition: condition.data };
     } catch {

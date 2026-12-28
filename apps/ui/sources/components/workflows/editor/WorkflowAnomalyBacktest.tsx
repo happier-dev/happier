@@ -3,7 +3,7 @@ import * as React from 'react';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
-import { WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
+import { workflowSeriesConditionBacktestPolicy, WorkflowAnomalyBacktestResultV1Schema, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -31,7 +31,7 @@ const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUG
 
 export function WorkflowBacktestPreview(props: Readonly<{
     testID: string;
-    conditionKind: 'anomaly' | 'percent_change' | 'threshold';
+    conditionKind: WorkflowSeriesCondition['kind'];
 }> & (Readonly<{ input: WorkflowBacktestInput }> | Readonly<{
     accountLifetime: ReturnType<typeof useWorkflowAccountLifetime>;
     resolveInput: (lifetime: NonNullable<ReturnType<typeof useWorkflowAccountLifetime>>, signal: AbortSignal) => Promise<WorkflowBacktestInput>;
@@ -120,12 +120,7 @@ export function WorkflowAnomalyBacktest({ condition, draft, testID }: Readonly<{
         viewRef: viewRef.value,
         ...(machineId === undefined ? {} : { machineId }),
         granularity: range.granularity,
-        seasonality: condition.seasonality,
-        ...(condition.kind === 'percent_change'
-            ? { kind: condition.kind, direction: condition.direction, percentThreshold: condition.percentThreshold }
-            : { robustScoreThreshold: condition.robustScoreThreshold }),
-        minAbsoluteChange: condition.minAbsoluteChange,
-        minPercentChange: condition.minPercentChange,
+        ...workflowSeriesConditionBacktestPolicy(condition),
     };
     return <WorkflowBacktestPreview key={JSON.stringify(input)} input={input} testID={testID} conditionKind={condition.kind} />;
 }

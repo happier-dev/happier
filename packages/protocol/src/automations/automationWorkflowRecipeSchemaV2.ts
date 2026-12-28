@@ -20,7 +20,7 @@ import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
-import { WorkflowHostedSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
+import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
   AutomationStoredContentEnvelopeV1Schema,
@@ -53,7 +53,7 @@ const observationFields = () => ({
   kind: z.literal('observationOnly'),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   hostedDataViewAlert: z.optional(z.strictObject({
-    condition: WorkflowHostedSeriesConditionV1Schema,
+    condition: WorkflowSeriesConditionV1Schema,
     // The Channels owner parses its registered destination on receipt at Home.
     destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
   })),

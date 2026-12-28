@@ -1,7 +1,7 @@
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { WorkflowAuthoredResultReferenceSchema, WorkflowBlockIdSchema, type WorkflowAuthoredResultReference } from './workflowReferenceV1.js';
+import { isWorkflowSeriesCondition, WorkflowAuthoredResultReferenceSchema, WorkflowBlockIdSchema, type WorkflowAuthoredResultReference } from './workflowReferenceV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from './workflowDefinitionV1.js';
 import { WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
 import { RoleOverrideV1Schema, WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
@@ -484,11 +484,10 @@ const READ_ONLY_REWRITE = { producer: keep, inputName: keep, child: keep } as co
 export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: WorkflowBlockReferenceRewrite): WorkflowBlock {
   const { reference, producer } = rewrite;
   const condition = (value: WorkflowCondition): WorkflowCondition => {
+    if (isWorkflowSeriesCondition(value)) return { ...value, series: reference(value.series) as typeof value.series };
     switch (value.kind) {
       case 'exists': return { ...value, value: reference(value.value) };
       case 'compare': return { ...value, left: reference(value.left), right: reference(value.right) };
-      case 'anomaly':
-      case 'percent_change': return { ...value, series: reference(value.series) as typeof value.series };
       case 'all':
       case 'any': return { ...value, conditions: value.conditions.map(condition) };
       case 'not': return { ...value, condition: condition(value.condition) };

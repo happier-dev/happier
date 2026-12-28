@@ -1235,7 +1235,23 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
 
 it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'failed recovery', 'never alarmed',
   'partial delivery', 'partial delivery with removed recipient', 'partial delivery with added recipient', 'partial delivery after cooldown', 'recovery after quiet hours',
+  'threshold above', 'threshold below',
 ] as const)('carries alert observations through a later interruption (%s)', async scenario => {
+  const thresholdDirection = scenario === 'threshold above' ? 'above' : scenario === 'threshold below' ? 'below' : undefined;
+  const seriesAction = thresholdDirection === undefined ? undefined : await (async () => {
+    const { plugin } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+    const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1: ref } = await import('@happier-dev/protocol/actions/actionIds');
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+    const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+      await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+    const declared = manifest.contributes.actions.find(action => action.id === ref.localId);
+    if (!declared) throw new Error('Expected the Data View series Action');
+    const action = projectDaemonContributedActionDefinition(manifest, declared);
+    const list = () => [action];
+    return { ref, action, list, schemas: createCommittedContributedActionSchemaReader(list) };
+  })();
+  const viewRef = { artifactId: 'view-a', revision: { headerVersion: 1, bodyVersion: 1 } };
   const { randomUUID } = await import('node:crypto');
   const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
   const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
@@ -1286,36 +1302,44 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     activateChannel: async () => {},
     readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send }),
   });
-  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
-    ...createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
-      resolvePluginNotifications: () => pluginNotifications }, async ({ actionId }) => {
-      if (actionId !== 'workflow.run.get') throw new Error(`Unexpected Home Action: ${actionId}`);
-      return {};
-    }),
+  const notificationDeps = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl,
+    resolvePluginNotifications: () => pluginNotifications }, async ({ actionId }) => {
+    if (actionId !== 'workflow.run.get') throw new Error(`Unexpected Home Action: ${actionId}`);
+    return {};
   });
   const definition = (): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
     conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
   }, blocks: [
-    { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
+    seriesAction ? { kind: 'action', id: 'metric', actionId: seriesAction.action.id,
+      input: { viewRef: { kind: 'literal', value: viewRef },
+        range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } } }
+      : { ...onlyStep, id: 'metric', result: { kind: 'json', schema: { type: 'object' } } },
     { ...onlyStep, id: 'alarm-text' },
     { kind: 'action', id: 'alert', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
       input: { title: { kind: 'literal', value: 'Metric changed' },
-        ...(scenario.startsWith('partial delivery')
+        ...(thresholdDirection
+          ? { channelDestinations: { kind: 'literal', value: [routedDestinations[0]!] } }
+          : scenario.startsWith('partial delivery')
           ? { channelDestinations: { kind: 'literal', value: selectedDestinations } }
           : { channels: { kind: 'literal', value: ['fixture.alerts/mail'] } }),
         message: { kind: 'result', producer: { blockId: 'alarm-text', scope: { kind: 'current' } }, path: [] } },
-      onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
-        robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none',
-        cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
+      onlyWhen: {
+        ...(thresholdDirection
+          ? { kind: 'threshold' as const, direction: thresholdDirection, threshold: 50 }
+          : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 }),
+        series: { kind: 'result', producer: { blockId: 'metric', scope: { kind: 'current' } }, path: [] },
+        seasonality: 'none', cooldownMs: repeatAfterCooldown ? 0 : 7 * day } },
     { ...onlyStep, id: 'follow-up' },
   ] });
   const history: ReturnType<typeof createWorkflowRunStorageTestkit>[] = [];
   const runAt = async (period: number, metric: number, interrupt: boolean, viewId = 'view-a', scheduleOffset = 0,
-    expectDeliveryFailure = false) => {
+    expectDeliveryFailure = false, manual = false) => {
     const runId = randomUUID();
-    const scheduledFor = (period + 1) * day + scheduleOffset;
-    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId,
+    const epoch = thresholdDirection === undefined ? 0 : Date.UTC(2026, 11, 1);
+    const scheduledFor = epoch + (period + 1) * day + scheduleOffset;
+    const automationCause = AutomationRunCauseSchema.parse(manual ? { kind: 'manual', invokedAt: scheduledFor }
+      : { kind: 'trigger', triggerKind: 'schedule', triggerId,
       triggerRevision: 1, occurredAt: scheduledFor, evidence: { scheduledFor },
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
     const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
@@ -1338,18 +1362,31 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       return { ok: true as const, result: { invocations: [index], parentRevision: prior.run().revision,
         invocationDetails: [{ index, progress: opened.content, parentRevision: prior.run().revision }] } };
     };
+    const series = {
+      periods: Array.from({ length: 7 }, (_, index) => {
+        const start = index === 6 ? period : index;
+        return { period: { from: epoch + start * day, to: epoch + (start + 1) * day }, value: index === 6 ? metric : 10 };
+      }),
+      provenance: { viewId, queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+    };
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...notificationDeps,
+      ...(seriesAction === undefined ? {} : {
+        listContributedActionDefinitions: seriesAction.list,
+        readContributedActionSchemas: seriesAction.schemas,
+        invokeContributedAction: async request => {
+          expect(request.action).toEqual(seriesAction.ref);
+          expect(request.input).toMatchObject(manual ? { viewRef } : { viewRef, range: { to: scheduledFor } });
+          return { ok: true, result: series };
+        },
+      }),
+    });
     let observations = 0;
     const execution = productionExecution({
       enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
       observe: async ({ sessionId, localId }) => ({
         ok: true, sessionId, localId,
-        result: observations++ === 0 ? { kind: 'final_text', text: JSON.stringify({
-          periods: Array.from({ length: 7 }, (_, index) => {
-            const start = index === 6 ? period : index;
-            return { period: { from: start * day, to: (start + 1) * day }, value: index === 6 ? metric : 10 };
-          }),
-          provenance: { viewId, queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
-        }) } : observations === 2 ? { kind: 'final_text', text: metric === 10 ? 'stale alarm text' : 'Metric changed' }
+        result: ++observations === 1 && seriesAction === undefined ? { kind: 'final_text', text: JSON.stringify(series) }
+          : observations === (seriesAction === undefined ? 2 : 1) ? { kind: 'final_text', text: metric === 10 ? 'stale alarm text' : 'Metric changed' }
           : interrupt ? { kind: 'terminal_no_result', reason: 'missing_final_assistant_text' } : { kind: 'final_text', text: 'done' },
       }),
     });
@@ -1363,10 +1400,11 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
       resolveMaterializationHost: async input => {
         const host = await productionMaterializationHost(input);
         return { ...host, effects: { ...host.effects, readActionContract: async id =>
-          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+          freezeWorkflowActionContractV1(seriesAction && id === seriesAction.action.id
+            ? seriesAction.action : actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
       },
       execution: { ...execution, credentials,
-        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), serverId: 'server-1' }),
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId: 'server-1' }),
           observeRun: async () => { throw new Error('No detached Run expected'); } },
         detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } } },
     });
@@ -1375,11 +1413,37 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         inlineDefinition: definition(), workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }) });
     const expectedState = interrupt || expectDeliveryFailure ? 'interrupted' : 'succeeded';
-    expect(result).toMatchObject({ state: expectedState });
+    expect(result, 'reason' in result ? result.reason : undefined).toMatchObject({ state: expectedState });
     expect(storage.run().state).toBe(expectedState);
     history.unshift(storage);
     return { storage, observations };
   };
+
+  if (thresholdDirection === 'below') {
+    await runAt(6, 40, false);
+    expect(send.mock.calls.map(([{ title, destination }]) => ({ title, destination })))
+      .toEqual([{ title: 'Metric changed', destination: routedDestinations[0]!.destination }]);
+    return;
+  }
+  if (thresholdDirection === 'above') {
+    for (const [index, value] of [10, 60, 60, 10, 10].entries()) {
+      await runAt(6 + index, value, false);
+      expect(send).toHaveBeenCalledTimes([0, 1, 1, 2, 2][index]!);
+    }
+    const destination = routedDestinations[0]!.destination;
+    expect(send.mock.calls.map(([{ title, destination }]) => ({ title, destination }))).toEqual([
+      { title: 'Metric changed', destination }, { title: 'Back to normal: Metric changed', destination },
+    ]);
+    const { storage } = await runAt(11, 60, false, 'view-a', 0, false, true);
+    expect(send).toHaveBeenCalledTimes(3);
+    const { index, contentEnvelope } = storage.rows().find(row => row.index.parentRecordId === null)!;
+    const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId: storage.run().id, recordId: index.id,
+        sequence: index.sequence, parentRecordId: null, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+    expect(opened).toMatchObject({ kind: 'available' });
+    if (opened.kind === 'available') expect(opened.content.alertConditionStates).toBeUndefined();
+    return;
+  }
 
   if (scenario.startsWith('partial delivery')) {
     unavailableRoutes = repeatAfterCooldown ? ['room-b', 'room-c'] : ['room-b'];

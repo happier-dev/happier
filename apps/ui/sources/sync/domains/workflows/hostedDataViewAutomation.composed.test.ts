@@ -8,7 +8,7 @@ import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artif
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { WorkflowAnomalyBacktestResultV1Schema } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
-import { WorkflowHostedSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { runViewStatement } from '../../../../../../packages/plugins/analytics-views/src/viewAccountActions';
 import { manifest as authoredManifest } from '../../../../../../packages/plugins/analytics-views/src/manifest';
 import { activateAccount } from '../../../../../../packages/plugins/analytics-views/src/viewAuthoringRuntime';
@@ -148,7 +148,7 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
             }
         },
     });
-    const condition = WorkflowHostedSeriesConditionV1Schema.parse({
+    const condition = WorkflowSeriesConditionV1Schema.parse({
         kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 10, cooldownMs: 0,
         series: { kind: 'result', producer: { blockId: 'read-series' } },
     });
@@ -171,7 +171,6 @@ it.each([false, true])('backtests a saved hourly database View with cold Machine
         kind: 'available', source: { periods: [{ period: { from: period, to: previewTo }, value: 12 }] },
     });
     expect(invokes).toEqual([
-        expect.objectContaining({ action: SAVED_DATABASE_QUERY_READ_ACTION_V1, input: queryRef }),
         expect.objectContaining({ action: runViewStatement, input: expect.objectContaining({ savedQuery: queryRef }) }),
     ]);
 });

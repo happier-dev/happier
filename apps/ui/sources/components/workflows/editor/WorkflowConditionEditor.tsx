@@ -1,4 +1,4 @@
-import { formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS, workflowPercentChangeDirectionLabels } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS, workflowPercentChangeDirectionLabels, workflowSeriesConditionKinds, workflowSeriesConditionLabels, workflowThresholdDirectionLabels } from '../presentation/workflowConditionPresentation';
 import * as React from 'react';
 import { View } from 'react-native';
 
@@ -6,6 +6,7 @@ import {
     collectWorkflowConditionValueReferences,
     isWorkflowSeriesCondition,
     type WorkflowCondition,
+    type WorkflowSeriesCondition,
     type WorkflowValueReference,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
@@ -58,6 +59,10 @@ type RuleContext = Readonly<{
 }>;
 
 type Anomaly = Extract<WorkflowCondition, { kind: 'anomaly' }>;
+type ThresholdDirection = Extract<WorkflowSeriesCondition, { kind: 'threshold' }>['direction'];
+type PercentDirection = Extract<WorkflowSeriesCondition, { kind: 'percent_change' }>['direction'];
+const seriesConditionChoices = [...workflowSeriesConditionKinds].reverse();
+const seriesConditionTestSuffix = { anomaly: 'anomaly', percent_change: 'percent-change', threshold: 'threshold' } as const;
 const seasonality = {
     none: 'workflows.condition.anomalyNoSeasonality',
     weekday: 'workflows.condition.anomalyWeekday',
@@ -68,7 +73,7 @@ const MINUTE_MS = 60_000;
 /** Where a new condition starts: the common cut for a robust score. */
 const USUAL_ANOMALY_SCORE = 3;
 
-function AnomalyNumber(props: Readonly<{ label: string; value: number | null; testID: string; onChange(value: number | null): void }>) {
+function AnomalyNumber(props: Readonly<{ label: string; value: number | null; testID: string; allowNegative?: boolean; onChange(value: number | null): void }>) {
     return <View style={workflowEditorStyles.conditionRule}>
         <Text style={workflowEditorStyles.conditionLead}>{props.label}</Text>
         <TextInput testID={props.testID}
@@ -77,7 +82,7 @@ function AnomalyNumber(props: Readonly<{ label: string; value: number | null; te
             defaultValue={props.value === null ? '' : String(props.value)}
             onChangeText={(text) => {
                 const value = Number(text);
-                props.onChange(text.trim() && Number.isFinite(value) && value >= 0 ? value : null);
+                props.onChange(text.trim() && Number.isFinite(value) && (props.allowNegative || value >= 0) ? value : null);
             }} />
     </View>;
 }
@@ -94,22 +99,77 @@ function AnomalySeries(props: RuleContext & Readonly<{
         }} testID={props.testID} pathTestID={`${props.testID}-path`} />;
 }
 
-function NewAnomalyCondition(props: RuleContext & Readonly<{
-    testIDPrefix: string; onChange(condition: Anomaly): void; onCancel(): void;
+function ThresholdFields(props: Readonly<{
+    testIDPrefix: string;
+    direction: ThresholdDirection;
+    threshold: number | null;
+    onDirectionChange(direction: ThresholdDirection): void;
+    onThresholdChange(value: number | null): void;
 }>) {
-    const [series, setSeries] = React.useState<Anomaly['series'] | null>(null);
-    const [score, setScore] = React.useState<number | null>(USUAL_ANOMALY_SCORE);
+    return <>
+        <SegmentedTabBar tabs={Object.entries(workflowThresholdDirectionLabels).map(([id, label]) => ({ id, label: t(label) }))}
+            activeTabId={props.direction} onSelectTab={(id) => {
+                if (id === 'above' || id === 'below') props.onDirectionChange(id);
+            }} segmentSizing="content" role="radiogroup" accessibilityLabel={t('workflows.bi.scheduledThreshold')}
+            testIDPrefix={`${props.testIDPrefix}-threshold-direction`} />
+        <AnomalyNumber label={t('workflows.bi.scheduledValue')} value={props.threshold} allowNegative
+            testID={`${props.testIDPrefix}-threshold-value`} onChange={props.onThresholdChange} />
+    </>;
+}
+
+function PercentChangeFields(props: Readonly<{
+    testIDPrefix: string;
+    direction: PercentDirection;
+    threshold: number | null;
+    onDirectionChange(direction: PercentDirection): void;
+    onThresholdChange(value: number | null): void;
+}>) {
+    return <>
+        <WorkflowFieldSelect testID={`${props.testIDPrefix}-percent-direction`}
+            label={t('workflows.condition.percentChangeDirection')}
+            items={Object.entries(workflowPercentChangeDirectionLabels).map(([id, key]) => ({ id, title: t(key) }))}
+            selectedId={props.direction}
+            onSelect={(id) => {
+                if (Object.hasOwn(workflowPercentChangeDirectionLabels, id)) props.onDirectionChange(id as PercentDirection);
+            }} />
+        <AnomalyNumber label={t('workflows.condition.percentChangeThreshold')} value={props.threshold}
+            testID={`${props.testIDPrefix}-percent-threshold`} onChange={props.onThresholdChange} />
+    </>;
+}
+
+function NewSeriesCondition(props: RuleContext & Readonly<{
+    kind: WorkflowSeriesCondition['kind'];
+    testIDPrefix: string;
+    onChange(condition: WorkflowSeriesCondition): void;
+    onCancel(): void;
+}>) {
+    const { kind, testIDPrefix } = props;
+    const [series, setSeries] = React.useState<WorkflowSeriesCondition['series'] | null>(null);
+    const [value, setValue] = React.useState<number | null>(kind === 'anomaly' ? USUAL_ANOMALY_SCORE : null);
+    const [thresholdDirection, setThresholdDirection] = React.useState<ThresholdDirection>('above');
+    const [percentDirection, setPercentDirection] = React.useState<PercentDirection>('increase');
+    const common = { series, seasonality: 'none', cooldownMs: 0 } as const;
+    const minimums = { minAbsoluteChange: 0, minPercentChange: 0 };
+    const condition: WorkflowSeriesCondition | null = series === null || value === null ? null
+        : kind === 'threshold' ? { ...common, series, kind, direction: thresholdDirection, threshold: value }
+        : kind === 'percent_change' ? { ...common, series, ...minimums, kind, direction: percentDirection, percentThreshold: value }
+        : { ...common, series, ...minimums, kind, robustScoreThreshold: value };
     return <View style={workflowEditorStyles.conditionGroup}>
-        <AnomalySeries {...props} series={series} onChange={setSeries} testID={`${props.testIDPrefix}-anomaly-series`} />
-        <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={USUAL_ANOMALY_SCORE} onChange={setScore}
-            testID={`${props.testIDPrefix}-anomaly-score`} />
-        <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyScoreHint')}</Text>
+        <AnomalySeries {...props} series={series} onChange={setSeries} testID={`${testIDPrefix}-anomaly-series`} />
+        {kind === 'threshold' ? <ThresholdFields testIDPrefix={testIDPrefix} direction={thresholdDirection} threshold={value}
+            onDirectionChange={setThresholdDirection} onThresholdChange={setValue} />
+            : kind === 'percent_change' ? <PercentChangeFields testIDPrefix={testIDPrefix} direction={percentDirection} threshold={value}
+                onDirectionChange={setPercentDirection} onThresholdChange={setValue} />
+            : <>
+                <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={USUAL_ANOMALY_SCORE} onChange={setValue}
+                    testID={`${testIDPrefix}-anomaly-score`} />
+                <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyScoreHint')}</Text>
+            </>}
         <View style={workflowEditorStyles.conditionRule}>
-            {series !== null && score !== null ? (
-                <WorkflowQuietAction label={t('workflows.condition.anomalyApply')} testID={`${props.testIDPrefix}-apply-anomaly`}
-                    onPress={() => props.onChange({ kind: 'anomaly', series, robustScoreThreshold: score,
-                        minAbsoluteChange: 0, minPercentChange: 0, seasonality: 'none', cooldownMs: 0 })} />
-            ) : null}
+            {condition === null ? null : (
+                <WorkflowQuietAction label={t(kind === 'anomaly' ? 'workflows.condition.anomalyApply' : 'common.add')}
+                    testID={`${testIDPrefix}-apply-${seriesConditionTestSuffix[kind]}`} onPress={() => props.onChange(condition)} />
+            )}
             <WorkflowQuietAction label={t('common.cancel')} onPress={props.onCancel} />
         </View>
     </View>;
@@ -207,40 +267,36 @@ function ConditionRule(props: RuleContext & Readonly<{
         const condition = props.condition;
         return <View testID={props.testIDPrefix} style={workflowEditorStyles.conditionGroup}>
             <View style={workflowEditorStyles.conditionRule}>
-                <Text style={workflowEditorStyles.conditionLead}>{t(condition.kind === 'anomaly' ? 'workflows.condition.anomalyAdd' : 'workflows.condition.percentChangeAdd')}</Text>
+                <Text style={workflowEditorStyles.conditionLead}>{t(workflowSeriesConditionLabels[condition.kind])}</Text>
                 <AnomalySeries {...props} series={condition.series} testID={`${props.testIDPrefix}-anomaly-series`}
                     onChange={(series) => props.onChange({ ...condition, series })} />
                 {remove === null ? null : <View style={workflowEditorStyles.conditionRemove}>{remove}</View>}
             </View>
-            {condition.kind === 'anomaly' ? (
-                <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
-                    testID={`${props.testIDPrefix}-anomaly-score`}
-                    onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
-            ) : <>
-                <WorkflowFieldSelect testID={`${props.testIDPrefix}-percent-direction`}
-                    label={t('workflows.condition.percentChangeDirection')}
-                    items={Object.entries(workflowPercentChangeDirectionLabels).map(([id, key]) => ({ id, title: t(key) }))}
-                    selectedId={condition.direction}
+            {condition.kind === 'threshold' ? <ThresholdFields testIDPrefix={props.testIDPrefix}
+                direction={condition.direction} threshold={condition.threshold}
+                onDirectionChange={(direction) => props.onChange({ ...condition, direction })}
+                onThresholdChange={(threshold) => { if (threshold !== null) props.onChange({ ...condition, threshold }); }} /> : <>
+                {condition.kind === 'anomaly' ? (
+                    <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
+                        testID={`${props.testIDPrefix}-anomaly-score`}
+                        onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
+                ) : <PercentChangeFields testIDPrefix={props.testIDPrefix} direction={condition.direction} threshold={condition.percentThreshold}
+                    onDirectionChange={(direction) => props.onChange({ ...condition, direction })}
+                    onThresholdChange={(percentThreshold) => { if (percentThreshold !== null) props.onChange({ ...condition, percentThreshold }); }} />}
+                <AnomalyNumber label={t('workflows.condition.anomalyMinAbsolute')} value={condition.minAbsoluteChange}
+                    testID={`${props.testIDPrefix}-anomaly-min-absolute`}
+                    onChange={(minAbsoluteChange) => { if (minAbsoluteChange !== null) props.onChange({ ...condition, minAbsoluteChange }); }} />
+                <AnomalyNumber label={t('workflows.condition.anomalyMinPercent')} value={condition.minPercentChange}
+                    testID={`${props.testIDPrefix}-anomaly-min-percent`}
+                    onChange={(minPercentChange) => { if (minPercentChange !== null) props.onChange({ ...condition, minPercentChange }); }} />
+                <WorkflowFieldSelect testID={`${props.testIDPrefix}-anomaly-seasonality`}
+                    label={t('workflows.condition.anomalySeasonality')}
+                    items={Object.entries(seasonality).map(([id, key]) => ({ id, title: t(key) }))}
+                    selectedId={condition.seasonality}
                     onSelect={(id) => {
-                        if (Object.hasOwn(workflowPercentChangeDirectionLabels, id)) props.onChange({ ...condition, direction: id as typeof condition.direction });
+                        if (Object.hasOwn(seasonality, id)) props.onChange({ ...condition, seasonality: id as Anomaly['seasonality'] });
                     }} />
-                <AnomalyNumber label={t('workflows.condition.percentChangeThreshold')} value={condition.percentThreshold}
-                    testID={`${props.testIDPrefix}-percent-threshold`}
-                    onChange={(percentThreshold) => { if (percentThreshold !== null) props.onChange({ ...condition, percentThreshold }); }} />
             </>}
-            <AnomalyNumber label={t('workflows.condition.anomalyMinAbsolute')} value={condition.minAbsoluteChange}
-                testID={`${props.testIDPrefix}-anomaly-min-absolute`}
-                onChange={(minAbsoluteChange) => { if (minAbsoluteChange !== null) props.onChange({ ...condition, minAbsoluteChange }); }} />
-            <AnomalyNumber label={t('workflows.condition.anomalyMinPercent')} value={condition.minPercentChange}
-                testID={`${props.testIDPrefix}-anomaly-min-percent`}
-                onChange={(minPercentChange) => { if (minPercentChange !== null) props.onChange({ ...condition, minPercentChange }); }} />
-            <WorkflowFieldSelect testID={`${props.testIDPrefix}-anomaly-seasonality`}
-                label={t('workflows.condition.anomalySeasonality')}
-                items={Object.entries(seasonality).map(([id, key]) => ({ id, title: t(key) }))}
-                selectedId={condition.seasonality}
-                onSelect={(id) => {
-                    if (Object.hasOwn(seasonality, id)) props.onChange({ ...condition, seasonality: id as Anomaly['seasonality'] });
-                }} />
             <AnomalyNumber label={t('workflows.condition.anomalyCooldownMinutes')} value={condition.cooldownMs / MINUTE_MS}
                 testID={`${props.testIDPrefix}-anomaly-cooldown`} onChange={(minutes) => {
                     if (minutes === null) return;
@@ -372,7 +428,7 @@ export function WorkflowConditionEditor(props: Readonly<{
     onChange: (condition: WorkflowCondition | undefined) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const [addingAnomaly, setAddingAnomaly] = React.useState(false);
+    const [newSeriesKind, setNewSeriesKind] = React.useState<WorkflowSeriesCondition['kind'] | null>(null);
     if (props.editable === false) return <View testID={props.testIDPrefix}>
         <Text style={workflowEditorStyles.metaText}>{props.label}</Text>
         <Text style={workflowEditorStyles.metaText}>{props.condition === undefined ? t('workflows.condition.always')
@@ -380,9 +436,9 @@ export function WorkflowConditionEditor(props: Readonly<{
                 references={collectWorkflowConditionValueReferences(props.condition)} />}</Text>
     </View>;
     if (props.condition === undefined) {
-        if (props.allowAnomaly && addingAnomaly) return <NewAnomalyCondition {...props}
-            continuation={props.continuation === true} onCancel={() => setAddingAnomaly(false)}
-            onChange={(next) => { setAddingAnomaly(false); props.onChange(next); }} />;
+        if (props.allowAnomaly && newSeriesKind !== null) return <NewSeriesCondition {...props} kind={newSeriesKind}
+            continuation={props.continuation === true} onCancel={() => setNewSeriesKind(null)}
+            onChange={(next) => { setNewSeriesKind(null); props.onChange(next); }} />;
         return (
             <View testID={props.testIDPrefix} style={workflowEditorStyles.metaRow}>
                 <Text style={workflowEditorStyles.metaText}>{`${props.label} · ${t('workflows.condition.always')}`}</Text>
@@ -391,8 +447,9 @@ export function WorkflowConditionEditor(props: Readonly<{
                     onPress={() => props.onChange(WORKFLOW_CONDITION_UNSET)}
                     testID={`${props.testIDPrefix}-add-condition`}
                 />
-                {props.allowAnomaly ? <WorkflowQuietAction label={t('workflows.condition.anomalyAdd')}
-                    testID={`${props.testIDPrefix}-add-anomaly`} onPress={() => setAddingAnomaly(true)} /> : null}
+                {props.allowAnomaly ? seriesConditionChoices.map(kind => <WorkflowQuietAction key={kind}
+                    label={t(workflowSeriesConditionLabels[kind])} testID={`${props.testIDPrefix}-add-${seriesConditionTestSuffix[kind]}`}
+                    onPress={() => setNewSeriesKind(kind)} />) : null}
             </View>
         );
     }

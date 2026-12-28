@@ -2,8 +2,8 @@ import * as React from 'react';
 import { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import {
-    WorkflowHostedSeriesConditionV1Schema,
-    type WorkflowHostedSeriesCondition,
+    WorkflowSeriesConditionV1Schema,
+    type WorkflowSeriesCondition,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { HappierField, HappierFieldRow, HappierRadioChoiceList, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
@@ -26,7 +26,7 @@ import { resolveUiAccountActionFallbackMachineId } from '@/sync/ops/actions/acco
 import { t } from '@/text';
 
 import { WorkflowBacktestPreview } from '../editor/WorkflowAnomalyBacktest';
-import { workflowPercentChangeDirectionLabels } from '../presentation/workflowConditionPresentation';
+import { workflowPercentChangeDirectionLabels, workflowSeriesConditionKinds, workflowSeriesConditionLabels, workflowThresholdDirectionLabels } from '../presentation/workflowConditionPresentation';
 import { metricSeriesSeasonalityLabels } from '../presentation/workflowValuePresentation';
 import { FieldSelect } from './TriggerPopover';
 
@@ -36,20 +36,13 @@ const resultLabels = {
     alert: 'workflows.bi.scheduledAlert',
     digest: 'workflows.bi.scheduledDigest',
 } as const;
-const conditionLabels = {
-    threshold: 'workflows.bi.scheduledThreshold',
-    percent_change: 'workflows.condition.percentChangeAdd',
-    anomaly: 'workflows.condition.anomalyAdd',
-} as const;
-const conditionKinds = ['threshold', 'percent_change', 'anomaly'] as const satisfies readonly WorkflowHostedSeriesCondition['kind'][];
-const thresholdLabels = { above: 'workflows.bi.scheduledAbove', below: 'workflows.bi.scheduledBelow' } as const;
 const TELEGRAM_DELIVERY_CONSENT = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
 
 export type HostedScheduleDeliveryDraft = Readonly<{
     outcome: keyof typeof resultLabels;
     destination: ConversationNotificationDestinationV1 | null;
     credential: HostedWorkerSecretPinV1 | null;
-    condition: WorkflowHostedSeriesCondition | null;
+    condition: WorkflowSeriesCondition | null;
 }>;
 
 export const initialHostedScheduleDelivery = { outcome: 'read', destination: null, credential: null, condition: null } as const;
@@ -117,10 +110,10 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
 }
 
 /** The three rules as choice rows, the chosen one opening its own numbers in place (lab data-views v6). */
-function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: WorkflowHostedSeriesCondition | null) => void }>) {
+function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: WorkflowSeriesCondition | null) => void }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
-    const [kind, setKind] = React.useState<WorkflowHostedSeriesCondition['kind']>('threshold');
+    const [kind, setKind] = React.useState<WorkflowSeriesCondition['kind']>('threshold');
     const [parameters, setParameters] = React.useState<Record<string, string>>({});
     const [direction, setDirection] = React.useState<string>('above');
     const [seasonality, setSeasonality] = React.useState<string>('none');
@@ -130,13 +123,13 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
         const policy = kind === 'threshold' ? { direction: nextDirection, threshold: score, seasonality: 'none' }
             : kind === 'percent_change' ? { ...baseline, direction: nextDirection, percentThreshold: score }
             : { ...baseline, robustScoreThreshold: score };
-        const parsed = WorkflowHostedSeriesConditionV1Schema.safeParse({
+        const parsed = WorkflowSeriesConditionV1Schema.safeParse({
             ...policy, kind, cooldownMs: Number(next.cooldown ?? 0) * 60_000,
             series: { kind: 'result', producer: { blockId: 'data-view' }, path: [] },
         });
         onChange(parsed.success ? parsed.data : null);
     };
-    const choose = (id: WorkflowHostedSeriesCondition['kind']) => {
+    const choose = (id: WorkflowSeriesCondition['kind']) => {
         setKind(id);
         setDirection(id === 'threshold' ? 'above' : 'increase');
         setParameters({});
@@ -156,7 +149,7 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
     const setNextDirection = (id: string) => { setDirection(id); change(parameters, id); };
     const detail = kind === 'threshold' ? <>
         <View style={styles.direction}>
-            <SegmentedTabBar tabs={labelled(thresholdLabels)} activeTabId={direction} onSelectTab={setNextDirection}
+            <SegmentedTabBar tabs={labelled(workflowThresholdDirectionLabels)} activeTabId={direction} onSelectTab={setNextDirection}
                 role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.bi.scheduledThreshold')}
                 testIDPrefix={`${fieldId}-condition-direction`} />
         </View>
@@ -180,7 +173,7 @@ function HostedConditionFields({ onChange }: Readonly<{ onChange: (condition: Wo
             <Text style={styles.conditionTitle}>{t('workflows.bi.scheduledCondition')}</Text>
             <HappierRadioChoiceList presentation="rows" theme={pluginTheme} value={kind} onChange={choose}
                 accessibilityLabel={t('workflows.bi.scheduledCondition')} testIDPrefix={`${fieldId}-condition`}
-                options={conditionKinds.map(id => ({ id, title: t(conditionLabels[id]), detail: id === kind ? detail : undefined }))} />
+                options={workflowSeriesConditionKinds.map(id => ({ id, title: t(workflowSeriesConditionLabels[id]), detail: id === kind ? detail : undefined }))} />
             {field('cooldown', t('workflows.condition.anomalyCooldownMinutes'), t('workflows.condition.anomalyCooldownNote'))}
         </View>
     </CorePluginUiPresentationScope>;

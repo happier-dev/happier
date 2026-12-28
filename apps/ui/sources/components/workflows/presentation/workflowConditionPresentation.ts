@@ -1,4 +1,4 @@
-import { collectWorkflowConditionValueReferences, type WorkflowCondition, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { collectWorkflowConditionValueReferences, type WorkflowCondition, type WorkflowSeriesCondition, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -14,6 +14,19 @@ export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
     gt: 'workflows.condition.operatorGt',
     gte: 'workflows.condition.operatorGte',
 } as const;
+
+export const workflowSeriesConditionLabels = {
+    threshold: 'workflows.bi.scheduledThreshold',
+    percent_change: 'workflows.condition.percentChangeAdd',
+    anomaly: 'workflows.condition.anomalyAdd',
+} as const satisfies Record<WorkflowSeriesCondition['kind'], Parameters<typeof t>[0]>;
+
+export const workflowSeriesConditionKinds = Object.keys(workflowSeriesConditionLabels) as WorkflowSeriesCondition['kind'][];
+
+export const workflowThresholdDirectionLabels = {
+    above: 'workflows.bi.scheduledAbove',
+    below: 'workflows.bi.scheduledBelow',
+} as const satisfies Record<Extract<WorkflowSeriesCondition, { kind: 'threshold' }>['direction'], Parameters<typeof t>[0]>;
 
 export const workflowPercentChangeDirectionLabels = {
     increase: 'workflows.condition.percentChangeIncrease',
@@ -32,6 +45,8 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
     // Nothing chosen yet reads as a choice to make, never "Yes has a value".
     if (isWorkflowConditionUnset(condition)) return t('workflows.condition.unsetSentence');
     switch (condition.kind) {
+        case 'threshold':
+            return `${formatConditionValue(draft, condition.series)} · ${t(workflowThresholdDirectionLabels[condition.direction])} ${condition.threshold}`;
         case 'anomaly':
             return t('workflows.condition.anomalySentence', {
                 source: formatConditionValue(draft, condition.series),

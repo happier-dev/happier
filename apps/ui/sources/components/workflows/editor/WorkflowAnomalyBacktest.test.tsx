@@ -45,6 +45,7 @@ it('says it is checking while a check the person pressed runs', async () => {
 it.each([
     { kind: 'anomaly', robustScoreThreshold: 3 },
     { kind: 'percent_change', direction: 'increase', percentThreshold: 45 },
+    { kind: 'threshold', direction: 'above', threshold: 50 },
 ] as const)('backtests $kind from the Workflow editor through its Machine series Action', async (policy) => {
     const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
     const machineId = 'editor-series-machine';
@@ -95,7 +96,8 @@ it.each([
 
     const condition = {
         ...policy, series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
-        minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
+        ...(policy.kind === 'threshold' ? {} : { minAbsoluteChange: 5, minPercentChange: 10 }),
+        seasonality: 'none', cooldownMs: 0,
     } satisfies WorkflowCondition;
     const draft = buildWorkflowEditorDraftFromDefinition({
         draftId: 'backtest', name: 'Metric alert', definition: createWorkflowDefinitionFixture({ blocks: [{
@@ -115,8 +117,8 @@ it.each([
     await vi.waitFor(() => {
         const outcome = screen.root.findAll(node => typeof node.props.children === 'string'
             && /anomalies across|matching changes across|Backtest unavailable|Couldn’t run the backtest/.test(node.props.children)).map(node => node.props.children);
-        expect(outcome).toContainEqual(expect.stringMatching(policy.kind === 'percent_change'
-            ? /1 matching changes across \d+ evaluated periods/ : /1 anomalies across \d+ evaluated periods/));
+        expect(outcome).toContainEqual(expect.stringMatching(policy.kind === 'anomaly'
+            ? /1 anomalies across \d+ evaluated periods/ : /1 matching changes across \d+ evaluated periods/));
     });
     expect(executeSeries).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action,
         input: { viewRef, range: { from: expect.any(Number), to: expect.any(Number) } },
@@ -124,8 +126,9 @@ it.each([
 
     const checkScreen = await renderScreen(<WorkflowBacktestPreview testID="hosted-alert" conditionKind={policy.kind} accountLifetime={lifetime}
         resolveInput={async () => {
-            const changePolicy = { minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' } as const;
-            return { viewRef, machineId, granularity: 'day', ...changePolicy, ...(policy.kind === 'percent_change'
+            const target = { viewRef, machineId, granularity: 'day', seasonality: 'none' } as const;
+            if (policy.kind === 'threshold') return { ...target, ...policy };
+            return { ...target, minAbsoluteChange: 5, minPercentChange: 10, ...(policy.kind === 'percent_change'
                 ? policy : { robustScoreThreshold: policy.robustScoreThreshold }) };
         }} />);
     const scenarios = [

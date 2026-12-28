@@ -267,17 +267,16 @@ export const WorkflowPercentChangeConditionV1Schema = z.strictObject({
   ...workflowPercentChangePolicyShape,
 });
 
-export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', [
-  WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
-]);
-export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
-export const WorkflowHostedSeriesConditionV1Schema = z.discriminatedUnion('kind', [
+const workflowSeriesConditionSchemas = [
   WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema,
   z.strictObject({ ...workflowMetricConditionShape, ...workflowThresholdPolicyShape }),
-]);
-export type WorkflowHostedSeriesCondition = Readonly<z.infer<typeof WorkflowHostedSeriesConditionV1Schema>>;
+] as const;
+export const WorkflowSeriesConditionV1Schema = z.discriminatedUnion('kind', workflowSeriesConditionSchemas);
+export type WorkflowSeriesCondition = Readonly<z.infer<typeof WorkflowSeriesConditionV1Schema>>;
+
+const workflowSeriesConditionKinds = new Set<string>(workflowSeriesConditionSchemas.map(schema => schema.shape.kind._zod.def.values[0]));
 export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefined): condition is WorkflowSeriesCondition {
-  return condition?.kind === 'anomaly' || condition?.kind === 'percent_change';
+  return condition !== undefined && workflowSeriesConditionKinds.has(condition.kind);
 }
 
 export type WorkflowCondition =
@@ -304,7 +303,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const leaves = [exists, compare, WorkflowMetricAnomalyConditionV1Schema, WorkflowPercentChangeConditionV1Schema] as const;
+  const leaves = [exists, compare, ...workflowSeriesConditionSchemas] as const;
   const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
@@ -404,16 +403,16 @@ export function collectWorkflowConditionValueReferences(
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
+    if (isWorkflowSeriesCondition(current)) {
+      collected.push(current.series);
+      continue;
+    }
     switch (current.kind) {
       case 'exists':
         collected.push(current.value);
         break;
       case 'compare':
         collected.push(current.left, current.right);
-        break;
-      case 'anomaly':
-      case 'percent_change':
-        collected.push(current.series);
         break;
       case 'all':
       case 'any':

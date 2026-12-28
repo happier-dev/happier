@@ -335,20 +335,22 @@ describe('workflow definition normalization', () => {
     expect(WorkflowConditionSchema.safeParse({ ...condition, series: { kind: 'literal', value: 7 } }).success).toBe(false);
   });
 
-  it('requires an anomaly to directly guard its notification Action', () => {
-    const anomaly = { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metricSeries' } },
-      robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
-      seasonality: 'weekday', cooldownMs: 86_400_000 };
+  it.each([
+    { kind: 'anomaly', robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday' },
+    { kind: 'percent_change', direction: 'increase', percentThreshold: 20, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' },
+    { kind: 'threshold', direction: 'above', threshold: 50, seasonality: 'none' },
+  ])('requires $kind to directly guard Notify me', policy => {
+    const condition = { ...policy, series: { kind: 'result', producer: { blockId: 'metricSeries' } }, cooldownMs: 86_400_000 };
     const source = textStep('metricSeries', 'Read series');
     const notify = { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly };
+      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: condition };
     const validate = (guarded: unknown) => validateWorkflowDefinition({
       defaults: { agentTarget: CLAUDE_AGENT_TARGET }, blocks: [source, guarded],
     });
-    expect(codesOf(validate(notify))).not.toContain('invalid_condition');
-    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [anomaly] } }))).toContain('invalid_condition');
+    expect(validate(notify)).toMatchObject({ valid: true });
+    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [condition] } }))).toContain('invalid_condition');
     expect(codesOf(validate({ ...notify, actionId: 'workflow.trigger.list' }))).toContain('invalid_condition');
-    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: anomaly })))).toContain('invalid_condition');
+    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: condition })))).toContain('invalid_condition');
   });
 
   it('admits a recurring metric-series range as an Action input binding', () => {

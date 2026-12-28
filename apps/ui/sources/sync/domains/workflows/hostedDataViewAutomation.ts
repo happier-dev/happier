@@ -27,8 +27,8 @@ import { PrivateBrokerDataViewEnrollmentPackageV1Schema, type PrivateBrokerDataV
     type SignedPrivateBrokerDataViewArmV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import type { WorkflowHostedSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
+import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { workflowSeriesConditionBacktestPolicy, type WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { acquireCurrentContributedAction, resolveCurrentContributedAction } from '@/components/appShell/currentUiContext/contributedActionInvocation';
@@ -64,7 +64,7 @@ type HostedScheduleResume = Readonly<{ startsAt: number; confirmAbandoned: (trig
 export type HostedDataViewAutomationDelivery = Readonly<{
     destination: ConversationNotificationDestinationV1;
     selection: HostedDataViewDeliverySelectionV1;
-} & ({ kind: 'alert'; condition: WorkflowHostedSeriesCondition } | { kind: 'digest' })>;
+} & ({ kind: 'alert'; condition: WorkflowSeriesCondition } | { kind: 'digest' })>;
 
 export async function prepareHostedDataViewDelivery(destination: ConversationNotificationDestinationV1,
     credential: HostedWorkerSecretPinV1, accountLifetime: ServerAccountScopeLifetime) {
@@ -115,7 +115,7 @@ export async function readDataViewSeriesSource(artifactId: string, operation: Vi
     return { viewRef: { artifactId, revision }, granularity, sourceKind: source.kind };
 }
 
-export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowHostedSeriesCondition,
+export async function readHostedDataViewBacktestInput(artifactId: string, condition: WorkflowSeriesCondition,
     operation: ViewOperation) {
     const { viewRef, granularity, sourceKind } = await readDataViewSeriesSource(artifactId, operation);
     const { accountLifetime, signal } = operation;
@@ -137,12 +137,7 @@ export async function readHostedDataViewBacktestInput(artifactId: string, condit
     } else {
         machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1).externalActionTarget?.machineId;
     }
-    const { series: _series, cooldownMs: _cooldown, ...policy } = condition;
-    const rule = policy.kind === 'anomaly' ? {
-        seasonality: policy.seasonality, robustScoreThreshold: policy.robustScoreThreshold,
-        minAbsoluteChange: policy.minAbsoluteChange, minPercentChange: policy.minPercentChange,
-    } : policy;
-    return { ...rule, granularity, viewRef, ...(machineId ? { machineId } : {}) };
+    return { ...workflowSeriesConditionBacktestPolicy(condition), granularity, viewRef, ...(machineId ? { machineId } : {}) };
 }
 
 async function requestViewConsent(

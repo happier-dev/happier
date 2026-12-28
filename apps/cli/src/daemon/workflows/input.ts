@@ -1,6 +1,6 @@
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -401,13 +401,12 @@ async function evaluateWorkflowConditionLeaf(
   condition: Exclude<WorkflowCondition, { kind: 'all' | 'any' | 'not' }>,
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<boolean> {
+  if (isWorkflowSeriesCondition(condition)) {
+    return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
+  }
   switch (condition.kind) {
     case 'exists':
       return await referenceExists(condition.value, runtime);
-    case 'anomaly':
-    case 'percent_change': {
-      return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
-    }
     case 'compare': {
       const [leftResult, rightResult] = await Promise.allSettled([
         resolveConditionValue(condition.left, runtime),

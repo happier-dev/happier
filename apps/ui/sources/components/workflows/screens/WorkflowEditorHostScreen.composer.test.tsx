@@ -1715,6 +1715,64 @@ describe('editor workflow composer', () => {
         expectNoWorkflowWrites();
     });
 
+    it('saves an above-50 Data View alert and reopens its fixed limit', async () => {
+        const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+        const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/invocation');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000075';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1),
+                input: { viewRef: { kind: 'literal', value: { artifactId: 'query-time-view', revision: { headerVersion: 1, bodyVersion: 1 } } },
+                    range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } } },
+            { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+                input: { message: { kind: 'literal', value: 'Average query time is high' } } },
+        ] }));
+        const prefix = 'workflow-editor-inspector-condition';
+        const open = async () => {
+            const screen = await renderScreen(<AppPaneProvider>
+                <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+            </AppPaneProvider>);
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowBlockListEditor).length).toBeGreaterThan(0));
+            await act(async () => screen.findAllByType(WorkflowBlockListEditor)[0]!.props.onCustomize('notice', React.createRef()));
+            await screen.pressByTestIdAsync('workflow-editor-inspector-only-when');
+            return screen;
+        };
+        const screen = await open();
+        try {
+            await screen.pressByTestIdAsync(`${prefix}-add-threshold`);
+            const series = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${prefix}-anomaly-series`)!;
+            const item = series.props.items.find((candidate: { id: string }) => candidate.id.includes('"blockId":"series"'));
+            if (!item) throw new Error('Expected the saved View series in the picker');
+            await act(async () => series.props.onSelect(item.id));
+            expect(screen.findByTestId(`${prefix}-apply-threshold`)).toBeNull();
+            await screen.pressByTestIdAsync(`${prefix}-threshold-direction:above`);
+            await act(async () => screen.changeTextByTestId(`${prefix}-threshold-value`, '50'));
+            await screen.pressByTestIdAsync(`${prefix}-apply-threshold`);
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await waitForHomeGovernance(() => expect(definitionWrites()).toHaveLength(1));
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(saved.definition.blocks[1]).toMatchObject({ onlyWhen: { kind: 'threshold', direction: 'above', threshold: 50,
+                series: { producer: { blockId: 'series' } } } });
+        } finally {
+            await screen.unmount();
+        }
+        const reopened = await open();
+        try {
+            expect(reopened.findByTestId(`${prefix}-threshold-value`)?.props.defaultValue).toBe('50');
+            expect(reopened.getTextContent()).toContain('workflows.bi.scheduledAbove');
+            expect(reopened.findByTestId(`${prefix}-anomaly-score`)).toBeNull();
+            expect(reopened.findByTestId(`${prefix}-anomaly-min-absolute`)).toBeNull();
+            expect(reopened.findByTestId(`${prefix}-anomaly-seasonality`)).toBeNull();
+            expect(reopened.findByTestId(`${prefix}-anomaly-cooldown`)).not.toBeNull();
+            expect(reopened.findByTestId(`${prefix}-preview-anomaly`)).not.toBeNull();
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('recovers a trigger-only example insertion after reopening the saved Workflow', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000009';
         await seedSavedDefinition(definitionId);

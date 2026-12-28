@@ -14257,6 +14257,11 @@ An omitted window or grant keeps its current stored value. A null window
 removes the schedule. Older Apps can continue to send the full policy.
 Apps that send field edits require a Home with the updated Action schema.
 
+In unreleased 0.3, a Workflow **Notify me** step can use the existing hosted
+Data View `threshold` condition as its direct `onlyWhen`. Authoring and running
+such a Workflow requires matching 0.3 readers that recognize this condition
+kind. Existing Workflow conditions and hosted schedule requests keep their shape.
+
 In unreleased 0.3, the Review inventory can carry optional plugin text in
 `costConsent.text`. Current Apps display the existing consent strings with
 daemons that omit it. Earlier strict development readers require a matching
