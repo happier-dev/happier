@@ -1430,7 +1430,7 @@ describe("plugin webhook durable delivery admission", () => {
             accountId: account.id, consumer,
             async forward({ operation }) {
                 expect(operation).toMatchObject({ kind: "remove", hookId: "123", repositoryId: "42" });
-                expect(await db.pluginWebhookRoute.findUnique({ where: { id: route.id } })).toMatchObject({ enabled: true });
+                expect(await db.pluginWebhookRoute.findUnique({ where: { id: route.id } })).toMatchObject({ enabled: false });
                 deleted++;
                 return outcome === "removed" ? { kind: "removed" }
                     : { kind: "unavailable", code: "github_webhook_removal_refused" };

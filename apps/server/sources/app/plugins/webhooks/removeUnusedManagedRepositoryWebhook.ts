@@ -7,7 +7,7 @@ import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefini
 import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
 
-import { isManagedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { isManagedGithubEndpointKey, livePluginWebhookConsumerWhereV1, revokePluginWebhookEndpointV1 } from './endpointStore';
 import { hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
@@ -39,10 +39,7 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         if (!endpoint) return { kind: 'retained' };
         const managedSep3415 = isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId);
         if (!managedSep3415 && !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
-        const remaining = { webhookEndpointId: endpoint.id, deletedAt: null,
-            automation: { accountId, deletedAt: null, OR: [
-                { deploymentEnvironmentId: null }, { deploymentEnvironment: { deletedAt: null } },
-            ] } };
+        const remaining = livePluginWebhookConsumerWhereV1(accountId, endpoint.id);
         const otherConsumer = await db.automationTrigger.findFirst({ where: remaining, select: { id: true } });
         const readBoundRemoval = () => {
             const binding = readAutomationTriggerDefinitionBinding({
@@ -111,15 +108,16 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                     && result.hookId === endpoint.providerRepositoryHookId) return undefined;
             return result.kind === 'unavailable' ? result.code : 'github_webhook_result_invalid';
         };
+        // Retire the route before the slow provider call. A trigger saved meanwhile then sets up
+        // its own webhook, and one attached just before keeps this one.
+        if (!otherConsumer && (await revokePluginWebhookEndpointV1({
+            accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
+            idempotencyKey: operationId, onlyIfUnused: true,
+        })).kind === 'inUse') return { kind: 'retained' };
         const removalError = await removeRemoteSubscription().catch(() => GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED);
         // The webhook still serves another trigger. Nobody has to delete it because of events nothing uses.
         if (otherConsumer) return { kind: 'retained' };
-        // A failed provider write can leave a visible hook in GitHub. Home still
-        // retires the route once its last consumer is gone.
-        await revokePluginWebhookEndpointV1({
-            accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
-            idempotencyKey: operationId,
-        });
+        // A failed provider write can leave a visible hook in GitHub. Its route is already retired.
         return removalError ? unavailable(removalError) : { kind: 'removed' };
     } catch {
         return unavailable(consumer.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1

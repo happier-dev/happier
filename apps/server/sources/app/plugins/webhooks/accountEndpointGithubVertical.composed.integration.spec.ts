@@ -1468,6 +1468,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         } });
 
         const hookId = "123";
+        let createdHookId = hookId;
         let providerAllowsWrite = false;
         let registration: { url: string; secret: string } | undefined;
         const writes: string[] = [];
@@ -1480,7 +1481,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 const body = JSON.parse(new TextDecoder().decode(request.body));
                 expect(body).toMatchObject({ active: true, events: ["push"], config: { content_type: "json", insecure_ssl: "0" } });
                 registration = { url: body.config.url, secret: body.config.secret };
-                return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(hookId) })) };
+                return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: Number(createdHookId) })) };
             }
             if (request.method === "PATCH") {
                 expect(path).toBe(`/repos/fixture/example/hooks/${hookId}`);
@@ -1599,8 +1600,27 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             .resolves.toEqual({ kind: 'retained' });
         expect(writes).toEqual(['POST', 'POST', 'PATCH add', 'PATCH remove']);
         await db.automationTrigger.delete({ where: { id: triggerId } });
-        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: promoted, forward })).resolves.toEqual({ kind: "removed" });
-        expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "DELETE"]);
+        // While GitHub still deletes the hook, another Workflow is saved for the same repository.
+        const lateId = 'late-push-workflow';
+        const lateTriggerId = AutomationTriggerIdSchema.parse('late-push-trigger');
+        await seedPollingConsumer(lateId, lateTriggerId, eventRef.localId);
+        createdHookId = "124";
+        await expect(removeUnusedManagedRepositoryWebhook({ accountId, consumer: promoted, forward: async (request) => {
+            await registerManagedPluginWebhookForEndpoint({ ...setup, automationId: lateId, triggerId: lateTriggerId });
+            return await forward(request);
+        } })).resolves.toEqual({ kind: "removed" });
+        const lateTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: lateTriggerId } });
+        expect(lateTrigger).toMatchObject({ observationTransport: "checkpointedPull", watcherMachineId: MACHINE_ID });
+        expect(await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: lateTrigger.webhookEndpointId! } }))
+            .toMatchObject({ enabled: true, revokedAt: null, providerRepositoryHookId: "124" });
+        expect(writes).toEqual(["POST", "POST", "PATCH add", "PATCH remove", "POST", "DELETE"]);
+        await expect(ingestPluginWebhookV1({
+            opaqueRouteId: readOpaqueRouteId(registration.url), rawBody,
+            headers: { "x-github-event": "push", "x-github-delivery": "late-push-proof", "x-github-hook-id": "124",
+                "x-hub-signature-256": `sha256=${createHmac("sha256", registration.secret).update(rawBody).digest("hex")}` },
+        })).resolves.toMatchObject({ kind: "accepted" });
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: lateTriggerId } }))
+            .toMatchObject({ observationTransport: "durablePush" });
     });
 
     it("refuses to report webhook for un-registered manual durablePush endpoints and reports pendingVerification for unconfirmed managed endpoints", async () => {

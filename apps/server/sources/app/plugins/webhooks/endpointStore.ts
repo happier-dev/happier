@@ -904,6 +904,13 @@ async function readOperationV1(tx: Tx, params: Readonly<{
     return operation;
 }
 
+/** The triggers that still receive through an endpoint. */
+export function livePluginWebhookConsumerWhereV1(accountId: string, webhookEndpointId: string) {
+    return { webhookEndpointId, deletedAt: null, automation: { accountId, deletedAt: null, OR: [
+        { deploymentEnvironmentId: null }, { deploymentEnvironment: { deletedAt: null } },
+    ] } };
+}
+
 type RevokePluginWebhookEndpointParams = Readonly<{
     tx?: Tx;
     accountId: string;
@@ -943,7 +950,7 @@ export async function revokePluginWebhookEndpointV1(params: RevokePluginWebhookE
         if (!endpoint) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
         if (endpoint.revision !== params.expectedRevision) throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         if (params.onlyIfUnused && await tx.automationTrigger.findFirst({
-            where: { webhookEndpointId: params.webhookEndpointId, deletedAt: null, automation: { accountId: params.accountId } },
+            where: livePluginWebhookConsumerWhereV1(params.accountId, params.webhookEndpointId),
             select: { id: true },
         })) {
             return { kind: "inUse", webhookEndpointId: params.webhookEndpointId, revision: endpoint.revision };
@@ -988,7 +995,8 @@ export async function revokePluginWebhookEndpointV1(params: RevokePluginWebhookE
         }
         return result;
     };
-    return params.tx ? persist(params.tx) : inTx(persist, { isolationLevel: "ReadCommitted" });
+    // "Unused" must still hold at commit: a trigger is attached in a Serializable transaction that reads this endpoint.
+    return params.tx ? persist(params.tx) : inTx(persist, { isolationLevel: params.onlyIfUnused ? "Serializable" : "ReadCommitted" });
 }
 
 /** Shared retirement for endpoint revocation and capability-address replacement. */
