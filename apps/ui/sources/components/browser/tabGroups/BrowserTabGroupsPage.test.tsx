@@ -2,7 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { t } from '@/text';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
@@ -12,10 +14,30 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock({ spies: { alert: modal.alert } }).module;
 });
 
+type AppState = 'active' | 'background';
+const host = vi.hoisted(() => ({
+    state: 'active' as AppState,
+    listeners: new Set<(state: AppState) => void>(),
+}));
+
 // Measuring a group's picture is an OS image boundary absent from the host renderer.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock, createMeasuredImageMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 1280, height: 800 }) });
+    return createReactNativeWebMock({
+        Image: createMeasuredImageMock({ width: 1280, height: 800 }),
+        AppState: {
+            get currentState() { return host.state; },
+            addEventListener: (event: string, listener: (state: AppState) => void) => {
+                if (event === 'change') host.listeners.add(listener);
+                return { remove: () => { host.listeners.delete(listener); } };
+            },
+        },
+    });
+});
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ params: () => route.params }).module;
 });
 const navigation = vi.hoisted(() => ({ navigateToSession: vi.fn(async () => undefined) }));
 vi.mock('@/hooks/session/useNavigateToSession', () => ({ useNavigateToSession: () => navigation.navigateToSession }));
@@ -40,7 +62,9 @@ beforeEach(() => {
     }));
 });
 
-const { BrowserTabGroupsPage } = await import('./BrowserTabGroupsPage');
+await loadSyncSingletonForTests();
+const { BrowserTabGroupsBody, BrowserTabGroupsPage } = await import('./BrowserTabGroupsPage');
+const { SessionTabGroupsRoute } = await import('@/app/(app)/session/[id]/tab-groups');
 
 const auth = { browserSessionId: 'session_auth', groupId: 1, sessionId: 'session_auth', title: 'happier · Auth refactor', tabCount: 3, color: 'blue' };
 const billing = { browserSessionId: 'session_billing', groupId: 2, sessionId: 'session_billing', title: 'happier · Billing QA', tabCount: 2 };
@@ -57,6 +81,71 @@ async function renderPage(answers: unknown[], installResult: unknown = { ok: tru
 const connected = (groups: readonly unknown[]) => ({ status: 'connected', supportsCdpAutomation: true, attachedTabCount: groups.length, groups });
 
 describe('BrowserTabGroupsPage', () => {
+    it('releases the stream while the app is hidden and resumes the retained card on return', async () => {
+        const screen = await renderScreen(<BrowserTabGroupsBody sessionId="session_auth" serverId="home_1" machineId="machine_1"
+            machineName="MacBook Pro" executeAction={async () => ({ ok: true, result: connected([auth]) })} />);
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        const setAppState = async (state: AppState) => {
+            await act(async () => {
+                host.state = state;
+                for (const listener of host.listeners) listener(state);
+            });
+        };
+        try {
+            expect(stream.byGroup.get(auth.browserSessionId)?.enabled).toBe(true);
+            await setAppState('background');
+            expect(screen.findByTestId('browser-tab-group:session_auth')).not.toBeNull();
+            expect(stream.byGroup.get(auth.browserSessionId)?.enabled).toBe(false);
+            await setAppState('active');
+            expect(stream.byGroup.get(auth.browserSessionId)?.enabled).toBe(true);
+        } finally {
+            await setAppState('active');
+            await screen.unmount();
+        }
+    });
+
+    it('keeps the Session route on its Machine while offline and follows a real handoff', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+        const previous = storage.getState();
+        const serverId = 'home-tab-groups';
+        const now = Date.now();
+        await seedPersistedHomeProfilesForTests({ profiles: [{
+            id: serverId, name: 'Tab Groups Home', serverUrl: 'https://tab-groups.test',
+            createdAt: now, updatedAt: now, lastUsedAt: now,
+        }], activeServerId: serverId });
+        const first = createMachineFixture({ id: 'tab-groups-machine-a', presenceProtocolVersion: 1, activeAt: now, updatedAt: now });
+        const second = createMachineFixture({ ...first, id: 'tab-groups-machine-b' });
+        const session = createSessionFixture({ id: auth.sessionId, serverId, metadataLayoutVersion: 0, metadata: {
+            machineId: first.id, path: '/home/ada/project', homeDir: '/home/ada', host: 'computer-a',
+        } });
+        const publishMachines = (machine: typeof first) => {
+            storage.getState().applyMachines([machine, second], true, { sourceServerId: serverId });
+            storage.getState().markMachineListSettled(serverId);
+        };
+        route.params = { id: session.id, serverId };
+        storage.setState({ profileScope: { serverId, accountId: 'tab-groups-account' }, sessions: { [session.id]: session } });
+        publishMachines(first);
+        const screen = await renderScreen(<SessionTabGroupsRoute />);
+        const readMachine = () => screen.root.findByType(BrowserTabGroupsPage).props.machineId;
+        try {
+            expect(readMachine()).toBe(first.id);
+            await act(async () => { publishMachines({ ...first, active: false, seq: 2, updatedAt: now + 1 }); });
+            expect(readMachine()).toBe(first.id);
+            await act(async () => { publishMachines({ ...first, seq: 3, updatedAt: now + 2 }); });
+            expect(readMachine()).toBe(first.id);
+            await act(async () => { storage.setState({ sessions: { [session.id]: {
+                ...session, metadata: { ...session.metadata!, machineId: second.id },
+            } } }); });
+            expect(readMachine()).toBe(second.id);
+        } finally {
+            await screen.unmount();
+            route.params = {};
+            storage.setState(previous, true);
+            resetServerProfilesRuntimeForTests();
+        }
+    });
+
     it.each([
         { browserName: 'Firefox', supportsCdpAutomation: false },
         { browserName: 'Chromium', supportsCdpAutomation: false },

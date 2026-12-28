@@ -423,6 +423,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 {deviceType !== 'phone' ? (
                     <BrowserSurfaceOpenButton
                         onPress={openBrowserLaunchpadTab}
+                        serverId={props.workspaceRef.serverId}
                         size={34}
                         testID="workspace-details-open-browser"
                     />

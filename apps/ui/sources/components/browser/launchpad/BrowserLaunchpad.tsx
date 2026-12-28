@@ -33,6 +33,7 @@ import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { ServiceRowView } from '@/components/sessions/localServices/ServiceRowView';
+import { useLocalServiceActionRunner } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { useLocalServiceEntryActions } from '@/components/sessions/localServices/useLocalServiceEntryActions';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useLocalServicePreviewState } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
@@ -45,6 +46,8 @@ import { BrowserUrlField } from '../BrowserUrlField';
 import { useBrowserSessionAgentIdentity, type BrowserShellAgentPresence } from '../copresence/BrowserShellPresence';
 import type { BrowserStreamedSurfaceRuntime } from '../adapters/BrowserStreamedTarget';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
+import { BrowserFirstUseFailurePresentationContext } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { bindServicesOpenInBrowser, type OpenBrowserViewTarget } from '../surfaces/openBrowserTargetInWorkspace';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeBrowserSandboxAllowance, useBrowserSandboxAllowance } from '../streamed/useBrowserSandboxAllowance';
@@ -332,6 +335,7 @@ export function BrowserLaunchpad(props: Readonly<{
     );
     const grouped = React.useMemo(() => rowsBySection(resolvedRows), [resolvedRows]);
     const firstSection = SECTION_ORDER.find((section) => (grouped.get(section)?.length ?? 0) > 0);
+    const { run: runPreviewOpen } = useLocalServiceActionRunner();
     const handleOpenTarget = React.useCallback(async (row: ResolvedBrowserLaunchpadRow) => {
         if (!row.target || row.disabledReason) {
             return;
@@ -341,11 +345,17 @@ export function BrowserLaunchpad(props: Readonly<{
             : props.onOpenTarget;
         if (row.target.kind === 'localServicePreview') {
             if (!open) return;
-            await openLaunchpadServicePreview({ title: row.title, target: row.target }, {
-                onOpenTarget: open,
-                platform: props.platform,
-                serverId: props.localServicePreviewServerId,
-                accountLifetime: props.previewAccountLifetime, credentialKey: props.previewCredentialKey,
+            const target = row.target;
+            await runPreviewOpen({
+                id: row.id,
+                failureTitle: row.title,
+                serviceName: row.title,
+                action: () => openLaunchpadServicePreview({ title: row.title, target }, {
+                    onOpenTarget: open,
+                    platform: props.platform,
+                    serverId: props.localServicePreviewServerId,
+                    accountLifetime: props.previewAccountLifetime, credentialKey: props.previewCredentialKey,
+                }),
             });
             return;
         }
@@ -357,7 +367,7 @@ export function BrowserLaunchpad(props: Readonly<{
             ...(row.desktopWebViewAvailability ? { desktopWebViewAvailability: row.desktopWebViewAvailability } : {}),
         });
     }, [props.onNavigateInPlace, props.onOpenTarget, props.platform, props.localServicePreviewServerId,
-        props.previewAccountLifetime, props.previewCredentialKey]);
+        props.previewAccountLifetime, props.previewCredentialKey, runPreviewOpen]);
 
     // Running previews are the Local services rows: they open through the same one-tap Open, which
     // reaches this launchpad's own open seam (a new tab beside this one) with a typed outcome.
@@ -578,6 +588,13 @@ export function BrowserLaunchpad(props: Readonly<{
  */
 function AgentBrowserPrerequisite(props: BrowserLaunchpadAgentBrowser & Readonly<{ testID: string }>): React.ReactElement {
     const identity = useBrowserSessionAgentIdentity(props.agent);
+    const acknowledgeFailure = React.useContext(BrowserFirstUseFailurePresentationContext);
+    const presented = useLayoutPresentationActive();
+    React.useEffect(() => {
+        if (!presented) return;
+        if (props.reasonCode === 'browser_runtime_provisioning_failed') acknowledgeFailure?.('installFailed');
+        if (props.reasonCode === 'sandbox_unavailable') acknowledgeFailure?.('sandboxUnavailable');
+    }, [acknowledgeFailure, presented, props.reasonCode]);
     const reason = resolveReasonCopy({ reasonCode: props.reasonCode, kind: 'browserLaunchpad' });
     if (props.reasonCode === 'daemon_restarted') {
         return <SurfaceStateCard testID={props.testID} kind="empty" iconName="browsers"

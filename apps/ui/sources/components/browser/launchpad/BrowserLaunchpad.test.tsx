@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
 import type { DaemonLocalServicePreviewOpenOrCreateResponseV1, LocalServicePreviewResourceV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,12 +22,21 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
-import { BrowserLaunchpad, type BrowserLaunchpadOpenTargetOptions } from './BrowserLaunchpad';
+import { BrowserLaunchpad, resolveAgentBrowserPrerequisite, type BrowserLaunchpadOpenTargetOptions } from './BrowserLaunchpad';
+import { BrowserFirstUseFailurePresentationContext, useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import type { BrowserSandboxInstallOutcome } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
 const machineRpcMock = vi.hoisted(() => vi.fn());
+const alertMock = vi.hoisted(() => vi.fn());
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ spies: { alert: alertMock } }).module;
+});
 // Substitute Metro's module loader; Action admission and preview transport stay real.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
@@ -46,7 +56,7 @@ await loadSyncSingletonForTests();
 // leave it loading across Account teardown (as in the preview recovery suite).
 await import('@/sync/ops/actions/defaultActionExecutor');
 let serverId: string;
-const previewReceiver = vi.fn<(input: unknown) => DaemonLocalServicePreviewOpenOrCreateResponseV1>();
+const previewReceiver = vi.fn<(input: unknown) => DaemonLocalServicePreviewOpenOrCreateResponseV1 | ActionExecuteFailure>();
 beforeEach(async () => {
     await homes.reset();
     serverId = await homes.addHome({ name: 'Launchpad Home', serverUrl: 'https://launchpad.example.test',
@@ -57,7 +67,8 @@ beforeEach(async () => {
     machineRpcMock.mockReset();
     previewReceiver.mockReset().mockReturnValue(previewRegistrationResponse());
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'machine_1',
-        actionId: 'localServices.preview.openOrCreate', tokenEpoch: 0, requesterInvocation: 'credentials', execute: previewReceiver });
+        actionId: 'localServices.preview.openOrCreate', tokenEpoch: 0, requesterInvocation: 'credentials', execute: previewReceiver,
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null });
 });
 afterEach(async () => { await homes.reset(); });
 
@@ -292,7 +303,7 @@ describe('BrowserLaunchpad', () => {
 
         await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledTimes(1));
         expect(onOpenTarget.mock.calls[0]?.[0]).toEqual(localPreviewTarget);
-        expect(onOpenTarget.mock.calls[0]?.[1]).toMatchObject({ currentUrl: response.preview.accessUrl });
+        expect(onOpenTarget.mock.calls[0]?.[1]).toMatchObject({ platform: 'desktop' });
     });
 
     it('renews a private-preview admission when opening a recent target', async () => {
@@ -309,8 +320,32 @@ describe('BrowserLaunchpad', () => {
             );
             await screen.pressByTestIdAsync('browser-launchpad-card:recent:preview_vite');
             await vi.waitFor(() => expect(previewReceiver).toHaveBeenCalledWith({ machineId: 'machine_1', sessionId: 'session_1', launchTargetId: 'preview_vite' }, expect.anything()));
-            await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(localPreviewTarget, { platform: 'web', currentUrl: response.preview.accessUrl }));
+            await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(localPreviewTarget, expect.objectContaining({ platform: 'web' })));
         }
+    });
+
+    it('offers Services recovery when a recent preview has stopped', async () => {
+        previewReceiver.mockReturnValue({ ok: false, errorCode: 'service_not_listening',
+            error: 'local_service_preview_lifecycle_refused:service_not_listening' });
+        alertMock.mockClear();
+        const onOpenTarget = vi.fn();
+        const screen = await renderScreen(
+            <BrowserLaunchpad platform="web" rows={[{
+                id: 'recent:preview_vite', section: 'recent', sourceKind: 'recent', title: 'Vite app',
+                detail: 'localServicePreview', target: localPreviewTarget, disabledReason: null, lastSeenAt: 1_000,
+            }]} refreshStatus="idle" onOpenTarget={onOpenTarget} localServicePreviewServerId={serverId} />,
+        );
+
+        await screen.pressByTestIdAsync('browser-launchpad-card:recent:preview_vite');
+        await vi.waitFor(() => {
+            expect(previewReceiver).toHaveBeenCalled();
+            expect(alertMock).toHaveBeenCalledWith(
+                expect.stringContaining('Vite app'),
+                'localServices.actions.failure.namedServiceNotRunning:{"service":"Vite app","servicesActionOffered":false}',
+                expect.any(Array),
+            );
+        });
+        expect(onOpenTarget).not.toHaveBeenCalled();
     });
 
     it('disables target rows when the platform adapter is unavailable', async () => {
@@ -578,6 +613,42 @@ describe('BrowserLaunchpad', () => {
         expect(screen.findByTestId('browser-launchpad-agent-browser-diagnostic-browser_runtime_provisioning_failed')).toBeTruthy();
         expect(screen.findByTestId('browser-launchpad-agent-browser-action')).toBeNull();
         expect(screen.findByTestId('browser-launchpad-guidance')).toBeNull();
+    });
+
+    it('acknowledges only the exact first-use failure when its card mounts', async () => {
+        const scope = { serverId, accountId: 'launchpad_account', machineId: 'machine_1', sessionId: 'session_1' };
+        const failed = ActionOperationSnapshotV1Schema.parse({
+            version: 1, revision: 1, operationId: 'same-operation', actionId: 'browser.view.open',
+            state: 'failed', scope: { accountId: scope.accountId, machineId: scope.machineId, sessionId: scope.sessionId },
+            title: 'Open Browser', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported',
+            error: { errorCode: 'sandbox_unavailable', error: 'Managed Chromium sandbox is unavailable.' },
+        });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [failed, {
+            ...failed, operationId: 'other-operation', scope: { ...failed.scope, sessionId: 'other-session' },
+        }] });
+        actionOperationStore.mergeSnapshots({ serverId: 'other-home', snapshots: [failed] });
+
+        function Launchpad({ showCard }: Readonly<{ showCard: boolean }>) {
+            const firstUse = useBrowserOpenFirstUse(scope);
+            return <BrowserFirstUseFailurePresentationContext.Provider value={firstUse?.acknowledgeFailure ?? null}>
+                <BrowserLaunchpad platform="desktop" rows={[]} refreshStatus="idle" onOpenTarget={vi.fn()}
+                    agentBrowser={showCard && firstUse?.kind === 'sandboxUnavailable'
+                        ? resolveAgentBrowserPrerequisite({ firstUse: 'sandboxUnavailable' }, null, undefined)
+                        : undefined} />
+            </BrowserFirstUseFailurePresentationContext.Provider>;
+        }
+        const screen = await renderScreen(<Launchpad showCard={false} />);
+        const seenKeys = () => [...actionOperationStore.getSnapshot().seenAtByOperationKey.keys()];
+        try {
+            expect(screen.findByTestId('browser-launchpad-agent-browser')).toBeNull();
+            expect(seenKeys()).toEqual([]);
+            await screen.update(<Launchpad showCard />);
+            expect(screen.findByTestId('browser-launchpad-agent-browser')).not.toBeNull();
+            expect(seenKeys()).toEqual([actionOperationAddressKey({ serverId, operationId: failed.operationId })]);
+        } finally {
+            await screen.unmount();
+            actionOperationStore.reset();
+        }
     });
 
     describe('sandbox unavailable', () => {

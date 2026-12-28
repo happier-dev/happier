@@ -96,6 +96,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
                 workspaceExperienceToggleA11yLabel: params.workspaceExperienceToggleA11yLabel,
                 onToggleWorkspaceExperience: params.onToggleWorkspaceExperience,
                 onOpenWorktrees: params.onToggleWorktrees,
+                serverId: params.workspaceRef?.serverId,
                 onOpenBrowser: barHoldsTools ? undefined : params.onOpenBrowser,
                 onOpenTerminal: barHoldsTools ? undefined : params.onOpenTerminal,
             };

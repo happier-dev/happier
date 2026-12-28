@@ -12,6 +12,12 @@ import {
 } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 
+import {
+    resolvePluginSurfaceDestinationIcon,
+    resolvePluginSurfaceDestinationLabel,
+} from '@/components/plugins/surfaces/pluginSurfaceDestinations';
+
+import type { BrowserPluginPanelToggle } from '../surfaces/BrowserPluginSurfacePlacements';
 import type { BrowserPluginActions } from '../useBrowserPluginActions';
 import type { BrowserToolbarOverflowItem } from './BrowserToolbarOverflowMenu';
 
@@ -63,6 +69,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
     onOpenDesktopDevtools: () => void;
     plugins: BrowserPluginActions;
     pluginActionsEnabled: boolean;
+    pluginPanelToggles?: readonly BrowserPluginPanelToggle[];
     localizePluginText?: PluginLocalizedTextResolver;
 }>): readonly BrowserToolbarOverflowItem[] {
     const {
@@ -82,6 +89,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         desktopNativeDevtoolsAvailable,
         onOpenDesktopDevtools,
         pluginActionsEnabled,
+        pluginPanelToggles,
         localizePluginText,
         plugins,
     } = input;
@@ -191,6 +199,15 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
                 });
             }
         }
+        for (const { placement, isOpen, toggle } of pluginPanelToggles ?? []) {
+            items.push({
+                id: placement.id,
+                iconName: resolvePluginSurfaceDestinationIcon(placement),
+                label: resolvePluginSurfaceDestinationLabel(placement, localizePluginText),
+                onPress: toggle,
+                selected: isOpen,
+            });
+        }
         if (onOpenNewTab && onCloseTab) {
             items.push({ id: 'close-tab', iconName: 'x', label: t('browserShell.unavailable.closeTab'), onPress: onCloseTab });
         }
@@ -212,6 +229,7 @@ export function useBrowserToolbarOverflowItems(input: Readonly<{
         desktopNativeDevtoolsAvailable,
         onOpenDesktopDevtools,
         pluginActionsEnabled,
+        pluginPanelToggles,
         localizePluginText,
         plugins,
     ]);

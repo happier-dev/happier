@@ -131,6 +131,7 @@ export type ResolvedBrowserViewTargetOpen = ResolvedBrowserViewTargetOpenTab & R
 
 export type BrowserViewTargetReplacementInput = Readonly<{
     target: BrowserViewTargetV1;
+    machineId?: string;
     browserSessionId: string;
     viewId: string;
     currentUrl?: string | null;
@@ -411,7 +412,7 @@ export function createOpenBrowserTargetInWorkspace(
                 const daemonView = discovery.views.find(view => view.viewId === resolved.viewId);
                 const streamTarget = daemonView ? resolveBrowserDaemonStreamTarget(daemonView) : null;
                 if (!streamTarget) return unavailable();
-                const streamTab = createBrowserViewDetailsTab({ target: streamTarget, engineOverride: request.engineOverride });
+                const streamTab = createBrowserViewDetailsTab({ target: streamTarget, machineId: route.machineId, engineOverride: request.engineOverride });
                 // The pane still owns the same logical page; daemon discovery owns its content identity.
                 openTab({ ...streamTab, key: resolved.tab.key }, { intent: 'default',
                     ...(presentation.openerRegion ? { origin: presentation.openerRegion } : {}) });

@@ -28,7 +28,7 @@ import { BrowserStreamedSurfaceRuntimeHost } from '@/components/browser/streamed
 import { useBrowserDiagnosticsRuntime } from '@/components/browser/diagnostics/useBrowserDiagnosticsRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { BrowserLaunchpadOpenTargetOptions } from '@/components/browser/launchpad/BrowserLaunchpad';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
@@ -52,7 +52,7 @@ import { useSessionSelector } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { allowBrowserSandbox } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
+import { BrowserFirstUseFailurePresentationContext, useBrowserOpenFirstUse } from '@/components/browser/streamed/useBrowserOpenFirstUse';
 import { recoverBrowserSandbox } from '@/components/browser/streamed/useBrowserSandboxAllowance';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import type { BrowserOpenEngineOverride } from '@/sync/domains/browser/adapters/selection';
@@ -86,8 +86,9 @@ import type {
 import {
     reconcileBrowserPresentationSlots,
 } from './browserSurfaceLifecycle';
-import { BrowserPluginSurfacePlacements } from './BrowserPluginSurfacePlacements';
-import { BrowserSurfaceFallback, type BrowserSurfaceUnavailableReason } from './BrowserSurfaceFallback';
+import { BrowserPluginSurfacePlacements, type BrowserPluginPanelToggle } from './BrowserPluginSurfacePlacements';
+import { BrowserSurfaceFallback } from './BrowserSurfaceFallback';
+import { browserSurfaceFeatureScope, resolveBrowserSurfaceUnavailableReason } from './browserSurfaceAvailability';
 import { BrowserTargetSwitcher, type BrowserTargetChoice, type BrowserTargetSwitcherProps } from './BrowserTargetSwitcher';
 import { RetainedPresentationSlotBinder, useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
 import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components/navigation/stackHeaderActions';
@@ -204,15 +205,10 @@ function resolveUrlOrigin(value: string | null | undefined): string | null {
     }
 }
 
-function decisionEnabled(decision: ReturnType<typeof useFeatureDecision>): boolean {
-    return decision?.state === 'enabled';
-}
-
-function resolveUnavailableReason(policy: BrowserSurfacePolicyDecisionV1): BrowserSurfaceUnavailableReason | null {
-    if (!policy.browserEnabled) return 'disabled';
-    if (!policy.viewTargetsEnabled) return 'view_targets_disabled';
-    return null;
-}
+const SURFACE_FEATURES = [
+    'browser.viewTargets', 'browser.diagnostics', 'browser.context', 'browser.automation', 'browser.recording',
+] as const;
+const SURFACE_FEATURES_WITH_BROWSER = ['browser', ...SURFACE_FEATURES] as const;
 
 function createPresentationSlot(props: Readonly<{
     presentationSlotId?: string;
@@ -369,26 +365,28 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
     const measuredRect = props.measuredRect === undefined ? retainedRect : props.measuredRect;
     const visible = props.visible !== false && presentationVisible;
     const currentUiContextReader = useOptionalCurrentUiContextReader();
-    const browserDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
-    const viewTargetsDecision = useFeatureDecision('browser.viewTargets', { scopeKind: 'runtime' });
-    const diagnosticsDecision = useFeatureDecision('browser.diagnostics', { scopeKind: 'runtime' });
-    const contextDecision = useFeatureDecision('browser.context', { scopeKind: 'runtime' });
-    const automationDecision = useFeatureDecision('browser.automation', { scopeKind: 'runtime' });
-    const recordingDecision = useFeatureDecision('browser.recording', { scopeKind: 'runtime' });
+    const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
+    const featureScope = browserSurfaceFeatureScope(props.pluginBrowserActionContext?.serverId
+        ?? props.pluginAccountLifetime?.scope.serverId ?? borrowedAccountLifetime?.scope.serverId
+        ?? props.localServicePreviewServerId);
+    const decisions = useFeatureDecisions(
+        props.browserFeatureDecision ? SURFACE_FEATURES : SURFACE_FEATURES_WITH_BROWSER,
+        featureScope,
+    );
+    const browserFeatureDecision = props.browserFeatureDecision ?? decisions.browser ?? null;
     const policy = props.policy ?? {
-        browserEnabled: decisionEnabled(browserDecision),
-        viewTargetsEnabled: decisionEnabled(viewTargetsDecision),
-        diagnosticsEnabled: decisionEnabled(diagnosticsDecision),
-        contextEnabled: decisionEnabled(contextDecision),
-        automationEnabled: decisionEnabled(automationDecision),
-        recordingEnabled: decisionEnabled(recordingDecision),
+        browserEnabled: browserFeatureDecision?.state === 'enabled',
+        viewTargetsEnabled: decisions['browser.viewTargets']?.state === 'enabled',
+        diagnosticsEnabled: decisions['browser.diagnostics']?.state === 'enabled',
+        contextEnabled: decisions['browser.context']?.state === 'enabled',
+        automationEnabled: decisions['browser.automation']?.state === 'enabled',
+        recordingEnabled: decisions['browser.recording']?.state === 'enabled',
     };
-    const browserFeatureDecision = props.browserFeatureDecision ?? browserDecision;
     const desktopWebViewAvailability = useDesktopWebViewNativeAvailability({
         platform: props.platform,
         availability: props.desktopWebViewAvailability,
     });
-    const unavailableReason = resolveUnavailableReason(policy);
+    const unavailableReason = resolveBrowserSurfaceUnavailableReason(policy);
     const nativeViewCaptureHandlerRegistered = useDesktopBrowserRecordingReverseCaptureHandler(props.pluginBrowserActionContext?.machineId);
     const [surfaceState, setSurfaceState] = React.useState<BrowserSurfaceState>(() => ({
         browserState: props.initialBrowserState,
@@ -414,7 +412,6 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         return () => { mountedRef.current = false; };
     }, []);
     const previousLifecycleSnapshotRef = React.useRef<BrowserSurfaceLifecycleSnapshot | null>(null);
-    const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
     const browserActionAccountLifetime = React.useMemo(() => props.pluginAccountLifetime
         ?? borrowedAccountLifetime ?? captureActiveServerAccountScopeLifetime(),
     [borrowedAccountLifetime, props.pluginAccountLifetime, resetKey]);
@@ -1107,23 +1104,8 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         );
     }
 
-    return (
-        // Discovery's delivered snapshot belongs to this surface projection. A reset must
-        // rehydrate from the daemon rather than keep a baseline for the discarded state.
-        <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
-            view: focusedView ?? null,
-            browserSessionId: presenceSessionId ?? props.browserSessionId,
-            enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
-            machineId: props.pluginBrowserActionContext?.machineId,
-            serverId: props.pluginBrowserActionContext?.serverId,
-            sessionRpcSessionId,
-            sessionMachineId: sessionFacts.sharedMachineId,
-            interactionEnabled,
-            machineName: browserMachineName,
-            firstUse,
-            onBrowserEvent: receiveBrowserEvent,
-            onDownloadOwnerChange,
-        }}>
+    function renderShell(panels: React.ReactNode, pluginPanelToggles: readonly BrowserPluginPanelToggle[]) {
+        return (
             <BrowserShell
                 agent={browserAgent}
                 browserSessionId={focusedView?.browserSessionId ?? props.browserSessionId}
@@ -1175,24 +1157,47 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 supplementalDiagnostics={policy.diagnosticsEnabled ? productModels?.supplementalDiagnostics : null}
                 onOpenPageInBrowser={selectBrowserTarget}
                 headerAccessory={targetSwitcher ? <BrowserTargetSwitcher {...targetSwitcher} /> : null}
-                panels={(
-                    <BrowserPluginSurfacePlacements
-                        browserSessionId={props.browserSessionId}
-                        focusedTarget={focusedView?.target}
-                        platform={props.platform}
-                        pluginUiProjection={props.pluginUiProjection}
-                        projectionInteractionEnabled={props.pluginUiInteractionEnabled}
-                        localServicePreviewState={localServicePreviewState}
-                        executionMachineId={props.pluginBrowserActionContext?.machineId}
-                        executionServerId={props.pluginBrowserActionContext?.serverId}
-                        executionSessionId={props.pluginBrowserActionContext?.sessionId}
-                        nowMs={props.nowMs}
-                        testID={props.testID}
-                    />
-                )}
+                panels={panels}
+                pluginPanelToggles={pluginPanelToggles}
                 nowMs={props.nowMs}
                 testID={props.testID}
             />
+        );
+    }
+
+    return (
+        // Discovery's delivered snapshot belongs to this surface projection. A reset must
+        // rehydrate from the daemon rather than keep a baseline for the discarded state.
+        <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
+            view: focusedView ?? null,
+            browserSessionId: presenceSessionId ?? props.browserSessionId,
+            enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
+            machineId: props.pluginBrowserActionContext?.machineId,
+            serverId: props.pluginBrowserActionContext?.serverId,
+            sessionRpcSessionId,
+            sessionMachineId: sessionFacts.sharedMachineId,
+            interactionEnabled,
+            machineName: browserMachineName,
+            firstUse,
+            onBrowserEvent: receiveBrowserEvent,
+            onDownloadOwnerChange,
+        }}>
+            <BrowserFirstUseFailurePresentationContext.Provider value={firstUse?.acknowledgeFailure ?? null}>
+                <BrowserPluginSurfacePlacements
+                    browserSessionId={props.browserSessionId}
+                    focusedTarget={focusedView?.target}
+                    platform={props.platform}
+                    pluginUiProjection={props.pluginUiProjection}
+                    projectionInteractionEnabled={props.pluginUiInteractionEnabled}
+                    localServicePreviewState={localServicePreviewState}
+                    executionMachineId={props.pluginBrowserActionContext?.machineId}
+                    executionServerId={props.pluginBrowserActionContext?.serverId}
+                    executionSessionId={props.pluginBrowserActionContext?.sessionId}
+                    nowMs={props.nowMs}
+                    testID={props.testID}
+                    render={renderShell}
+                />
+            </BrowserFirstUseFailurePresentationContext.Provider>
         </BrowserStreamedSurfaceRuntimeHost>
     );
 }

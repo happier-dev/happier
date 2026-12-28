@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -48,8 +47,15 @@ function useRecoveredBrowserOpen(snapshot: ActionOperationSnapshotV1 | null, add
     return recovered && recovered.operationId === operationId ? recovered : null;
 }
 
+type FirstUseFailureKind = Extract<BrowserOpenFirstUse['kind'], 'installFailed' | 'sandboxUnavailable'>;
+type AcknowledgeBrowserFirstUseFailure = (kind: FirstUseFailureKind) => void;
+
+export const BrowserFirstUseFailurePresentationContext = React.createContext<AcknowledgeBrowserFirstUseFailure | null>(null);
+
 /** The Session's first-use state of the agent's browser, from the incumbent Action operation owner. */
-export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): BrowserOpenFirstUse | null {
+export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): (BrowserOpenFirstUse & Readonly<{
+    acknowledgeFailure?: AcknowledgeBrowserFirstUseFailure;
+}>) | null {
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const machineId = scope?.machineId;
@@ -73,13 +79,18 @@ export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): 
         () => (bound ? readBrowserOpenFirstUse(actionOperationStore.getSnapshot(), bound, recovered) : null),
         [latest, recovered, serverId, accountId, machineId, sessionId],
     );
-    // The Browser on screen names the failure and offers its fix, so the same open doesn't also wait under "Needs you".
-    const onScreen = useLayoutPresentationActive();
-    const shownFailure = onScreen && (firstUse?.kind === 'installFailed' || firstUse?.kind === 'sandboxUnavailable') ? latest : null;
-    React.useEffect(() => {
-        if (shownFailure && serverId) acknowledgeActionOperationPresented(shownFailure, serverId);
-    }, [shownFailure, serverId]);
-    return React.useMemo(() => (firstUse && targetUrl ? { ...firstUse, targetUrl } : firstUse), [firstUse, targetUrl]);
+    return React.useMemo(() => {
+        if (!firstUse) return null;
+        const failure = firstUse.kind === 'installFailed' || firstUse.kind === 'sandboxUnavailable' ? firstUse.kind : null;
+        const acknowledgeFailure: AcknowledgeBrowserFirstUseFailure | undefined = failure && latest && serverId
+            ? kind => { if (kind === failure) acknowledgeActionOperationPresented(latest, serverId); }
+            : undefined;
+        return targetUrl || acknowledgeFailure ? {
+            ...firstUse,
+            ...(targetUrl ? { targetUrl } : {}),
+            ...(acknowledgeFailure ? { acknowledgeFailure } : {}),
+        } : firstUse;
+    }, [firstUse, latest, serverId, targetUrl]);
 }
 
 /**

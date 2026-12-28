@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 
 import { BrowserTabGroupsPage } from '@/components/browser/tabGroups/BrowserTabGroupsPage';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineControlTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
@@ -28,7 +28,7 @@ export function SessionTabGroupsRoute() {
     const hydration = useHydrateSessionForRoute(sessionId, 'SessionTabGroupsRoute.ensureSessionVisible', routeScope.hydrationOptions);
     const session = useSession(sessionId, routeScope.serverId ?? undefined);
     const serverId = routeScope.serverId ?? session?.serverId ?? null;
-    const machineId = useSessionMachineTarget(sessionId, serverId)?.machineId ?? null;
+    const machineId = useSessionMachineControlTarget(sessionId, serverId)?.machineId ?? null;
     const machineIds = React.useMemo(() => machineId ? [machineId] : [], [machineId]);
     const machineName = useMachineDisplayNamesById(machineIds, serverId ? { serverId } : undefined)[machineId ?? ''] ?? t('common.machine');
 

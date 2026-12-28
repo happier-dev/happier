@@ -61,7 +61,7 @@ export function BrowserTabGroupsBody(props: BrowserTabGroupsSource & Readonly<{
     return <BrowserTabGroupsView bridge={bridge} automationAvailable={automationAvailable} presentation={presentation} machineName={props.machineName} groups={groups}
         underPageHead={props.underPageHead}
         renderGroup={group => <TabGroupCard group={group} serverId={props.serverId} machineId={props.machineId}
-            seenAtMs={seenAtMs} />} />;
+            seenAtMs={seenAtMs} viewed={viewed} />} />;
 }
 
 type TabGroupPageInput = Readonly<{
@@ -86,6 +86,7 @@ const TabGroupCard = React.memo(function TabGroupCard(props: Readonly<{
     serverId: string | null;
     machineId: string | null;
     seenAtMs: number | null;
+    viewed: boolean;
 }>) {
     const { browserSessionId, sessionId } = props.group;
     const { serverId } = props;
@@ -94,7 +95,7 @@ const TabGroupCard = React.memo(function TabGroupCard(props: Readonly<{
     const presented = useLayoutPresentationActive();
     const node = React.useRef<View>(null);
     const { near, measure } = useMeasuredNearViewport(tracker, node, presented, browserSessionId);
-    const page = useTabGroupPage({ browserSessionId, serverId, machineId: props.machineId, enabled: near && presented });
+    const page = useTabGroupPage({ browserSessionId, serverId, machineId: props.machineId, enabled: near && presented && props.viewed });
     const open = React.useCallback(() => { if (sessionId) void navigateToSession(sessionId, { serverId }); }, [navigateToSession, serverId, sessionId]);
     return <TabGroupCardView group={props.group} seenAtMs={props.seenAtMs} pictureUrl={page?.lastFrameUrl ?? null}
         cardRef={node} onLayout={measure} onOpen={sessionId ? open : undefined} />;

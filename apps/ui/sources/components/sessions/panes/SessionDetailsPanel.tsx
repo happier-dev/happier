@@ -538,6 +538,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         const browserOpenButton = (
             <BrowserSurfaceOpenButton
                 onPress={openBrowserLaunchpadTab}
+                serverId={pluginRuntime.serverId}
                 size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
                 testID={resolveOptionalSessionScreenTestId(sessionScreenTestIdsEnabled, 'session-details-open-browser') ?? 'session-details-open-browser'}
             />
@@ -555,6 +556,7 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
         showDedicatedBoardAction,
         hasBrowserTab,
         openBrowserLaunchpadTab,
+        pluginRuntime.serverId,
         sessionScreenTestIdsEnabled,
         theme.colors.text.secondary,
     ]);

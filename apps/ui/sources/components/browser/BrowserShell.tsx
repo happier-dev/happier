@@ -95,6 +95,7 @@ import {
     SecurityOriginIndicator,
 } from './toolbar';
 import { useBrowserToolbarOverflowItems } from './toolbar/useBrowserToolbarOverflowItems';
+import type { BrowserPluginPanelToggle } from './surfaces/BrowserPluginSurfacePlacements';
 import { useBrowserPluginActions } from './useBrowserPluginActions';
 import { BROWSER_CHROME_WIDTH, BROWSER_PAGE_BASIS, resolveBrowserChromeControlMetrics, useBrowserChromeDensity } from './browserChromeDensity';
 import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -421,6 +422,7 @@ export function BrowserShell(props: Readonly<{
      * short-pane yielding with the page and the drawer body.
      */
     panels?: React.ReactNode;
+    pluginPanelToggles?: readonly BrowserPluginPanelToggle[];
     nowMs?: () => number;
     testID?: string;
 }>): React.ReactElement {
@@ -684,6 +686,7 @@ export function BrowserShell(props: Readonly<{
         onOpenDesktopDevtools: openDesktopDevtools,
         plugins,
         pluginActionsEnabled: Boolean(props.onPluginBrowserAction),
+        pluginPanelToggles: props.pluginPanelToggles,
         // The header's menu lists its rows whenever it is drawn; the toolbar's only while it is open.
         localizePluginText: toolbarOverflowOpen || paneHeaderOwnsMenu ? localizePluginText : undefined,
     });

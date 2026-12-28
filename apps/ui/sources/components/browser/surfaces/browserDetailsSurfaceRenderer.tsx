@@ -38,6 +38,8 @@ import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browse
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 
+import { browserSurfaceFeatureScope } from './browserSurfaceAvailability';
+
 import {
     BrowserSurfaceHost,
     mergeBrowserSurfaceProductModels,
@@ -273,8 +275,10 @@ export function BrowserDetailsSurface(props: Readonly<{
         () => (target ? JSON.stringify(target) : 'launchpad'),
         [target],
     );
-    const runtimeBrowserFeatureDecision = useFeatureDecision('browser', { scopeKind: 'runtime' });
-    const browserFeatureDecision = props.browserFeatureDecision ?? runtimeBrowserFeatureDecision;
+    const addressedBrowserFeatureDecision = useFeatureDecision(props.browserFeatureDecision ? null : 'browser',
+        browserSurfaceFeatureScope(props.serverId ?? props.pluginAccountLifetime?.scope.serverId
+            ?? borrowedAccountLifetime?.scope.serverId ?? props.localServicePreviewServerId ?? liveFeed.localServicePreviewServerId));
+    const browserFeatureDecision = props.browserFeatureDecision ?? addressedBrowserFeatureDecision;
     const desktopWebViewAvailability = useDesktopWebViewNativeAvailability({
         platform,
         availability: props.desktopWebViewAvailability,
@@ -445,6 +449,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                             target: change.target,
                             browserSessionId: change.browserSessionId,
                             viewId: change.viewId,
+                            machineId: viewResource?.machineId,
                         }),
                         {
                             intent: input.tab.isPinned
@@ -490,7 +495,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     sessionId={options.sessionId}
                     workspaceRefId={workspace?.workspaceRefId}
                     workspaceRoot={workspace?.kind === 'project' ? workspace.activeRootPath ?? workspace.rootPath : workspace?.rootPath}
-                    machineId={options.machineId}
+                    machineId={viewResource?.machineId ?? options.machineId}
                     serverId={options.serverId}
                     pluginUiProjection={options.pluginUiProjection}
                     pluginAccountLifetime={options.pluginAccountLifetime}
