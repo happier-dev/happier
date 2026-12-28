@@ -1167,7 +1167,6 @@
   "plugins.design.ui.compare": "比較",
   "plugins.design.ui.after": "後",
   "plugins.design.ui.sending": "送信中…",
-  "plugins.design.ui.sentToSideChat": "Side Chat に送信しました",
   "plugins.design.ui.proposal": "提案",
   "plugins.design.ui.1ChangeProposed": "1 件の変更を提案",
   "plugins.design.ui.changesProposed": "{count} 件の変更を提案",

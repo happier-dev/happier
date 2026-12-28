@@ -97,13 +97,18 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list', 'discussion.read']);
     });
 
-    it.each(['first page', 'older root', 'older reply'] as const)('sends a transcript Review change request to its producing Session from the %s', async location => {
+    it.each([
+        ['first page', { status: 'accepted', localId: 'pending' }, 'Delivered to this session'],
+        ['older root', { status: 'held', localId: 'pending', code: 'session_input_target_unavailable' }, 'Waiting in your Session.'],
+        ['older reply', { status: 'failed', localId: 'pending', code: 'resume_failed',
+            admissionResult: { status: 'accepted', localId: 'pending' } }, 'Waiting in your Session; it could not resume.'],
+    ] as const)('reports a transcript Review change request to its producing Session from the %s', async (location, sessionSendReceipt, status) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');
         document.body.append(element);
         const lifetime = new AbortController();
         const targetSession = { serverId: 'home', sessionId: 'producing-side-chat' };
-        const fixture = await createDesignMixFixture({ team: true, targetSession, proposalSessionId: targetSession.sessionId });
+        const fixture = await createDesignMixFixture({ team: true, targetSession, proposalSessionId: targetSession.sessionId, sessionSendReceipt });
         const openSideChat = vi.fn(async () => {});
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
@@ -165,6 +170,12 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => button('Send')!.click());
         expect(fixture.sends).toHaveLength(1);
         expect(fixture.sends[0]).toMatchObject({ session: targetSession, input: { text } });
+        expect(review()?.querySelector('[role="status"]')?.textContent).toBe(status);
+        expect(review()?.querySelector('textarea')).toBeNull();
+        await act(async () => button('Ask for another change')!.click());
+        expect(review()?.querySelector('textarea')?.value).toBe('');
+        expect(button('Send')?.disabled).toBe(true);
+        expect(fixture.sends).toHaveLength(1);
         expect(openSideChat).toHaveBeenCalledExactlyOnceWith(
             {
                 kind: 'existing', ...targetSession,

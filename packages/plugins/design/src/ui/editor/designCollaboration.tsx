@@ -1123,9 +1123,10 @@ export function DesignProposalReview(props: DesignPanelPreview & {
         if (!onAskForAnotherChange || !ask.trim() || asked?.tone === 'busy') return;
         setAsked({ tone: 'busy', text: say('plugins.design.ui.sending', 'Sending…') });
         const result = await onAskForAnotherChange(ask).catch(() => undefined);
-        if (!result?.accepted) return setAsked(designTellStatus(result, true, true));
+        const status = designTellStatus(result, true, true);
+        if (!result?.accepted) return setAsked(status);
         setAsk('');
-        closeAsk({ tone: 'done', text: say('plugins.design.ui.sentToSideChat', 'Sent to Side Chat') });
+        closeAsk(status);
     };
     const pageRef = useRef<HTMLElement>(null);
     const bodyRef = useRef<HTMLDivElement>(null);
@@ -1296,7 +1297,7 @@ export function DesignProposalReview(props: DesignPanelPreview & {
                 </footer>
             ) : (
                 <footer className="dce-propfoot">
-                    {asked ? <span className="st" role="status"><DesignIcon name="check" size={14} />{asked.text}</span> : stale
+                    {asked ? <span className="st" role="status"><DesignIcon name={asked.tone === 'waiting' ? 'history' : 'check'} size={14} />{asked.text}</span> : stale
                         ? <span className="st warn"><DesignIcon name="history" size={14} />{say('plugins.design.ui.basedOnRevisionTheWork', 'Based on version {bodyVersion} · the design is now at {bodyVersion2}', { bodyVersion: proposal.target.baseRevision.bodyVersion, bodyVersion2: proposal.currentRevision.bodyVersion })}</span>
                         : props.canDecide && after ? <span className="st"><DesignIcon name="checkCircle" size={14} />{say('plugins.design.ui.acceptingSavesRevision', 'Accepting saves version {value}', { value: proposal.currentRevision.bodyVersion + 1 })}</span> : null}
                     <span className="sp" />

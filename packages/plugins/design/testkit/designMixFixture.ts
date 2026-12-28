@@ -59,7 +59,7 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], beforeAction, sessionSendRefusal }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], beforeAction, sessionSendRefusal, sessionSendReceipt }: {
     team?: boolean;
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
@@ -67,6 +67,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     pictures?: readonly DesignPackageAssetV1[];
     beforeAction?: (id: string) => Promise<void> | void;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
+    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
     firstVariant?: ReturnType<typeof pinned>;
 } = {}) {
     const accountScope = { serverId, accountId: 'requester' };
@@ -162,7 +163,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             const refusal = sessionSendRefusal?.();
             if (refusal) return refusal;
             messageWrites.push(write);
-            return { status: 'accepted', localId: 'pending' };
+            return sessionSendReceipt ?? { status: 'accepted', localId: 'pending' };
         },
     });
     const handoffActions = createPluginInvocationActionsService({

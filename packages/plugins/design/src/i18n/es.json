@@ -1167,7 +1167,6 @@
   "plugins.design.ui.compare": "Comparar",
   "plugins.design.ui.after": "Después",
   "plugins.design.ui.sending": "Enviando…",
-  "plugins.design.ui.sentToSideChat": "Enviado a Side Chat",
   "plugins.design.ui.proposal": "propuesta",
   "plugins.design.ui.1ChangeProposed": "1 cambio propuesto",
   "plugins.design.ui.changesProposed": "{count} cambios propuestos",

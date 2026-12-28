@@ -1167,7 +1167,6 @@
   "plugins.design.ui.compare": "比较",
   "plugins.design.ui.after": "之后",
   "plugins.design.ui.sending": "正在发送…",
-  "plugins.design.ui.sentToSideChat": "已发送到 Side Chat",
   "plugins.design.ui.proposal": "提案",
   "plugins.design.ui.1ChangeProposed": "提议了 1 项更改",
   "plugins.design.ui.changesProposed": "提议了 {count} 项更改",
