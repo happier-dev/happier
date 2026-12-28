@@ -10,7 +10,7 @@ for (const name of readdirSync(root)) {
   for (const e of listDarwinPayloadMachOCode(dir)) {
     const t = Date.now();
     execFileSync(tool, ['sign', '--p12-file', cert, '--p12-password', 'trial', '--code-signature-flags', 'runtime',
-      ...(e.requiresJitEntitlement ? ['--entitlements-xml-path', 'scripts/pipeline/release/bun-standalone.entitlements.plist'] : []), e.path], { stdio: 'inherit' });
+      ...(e.requiresJitEntitlement ? ['--entitlements-xml-file', 'scripts/pipeline/release/bun-standalone.entitlements.plist'] : []), e.path], { stdio: 'inherit' });
     report.push({ payload: name, file: e.relativePath, jit: e.requiresJitEntitlement, ms: Date.now() - t });
   }
 }
