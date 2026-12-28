@@ -693,10 +693,6 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
       await pane.pressByTestIdAsync('services.check.menu.pause');
       await expectSelectedEnabled(true);
-      const expectHomeOn = async () => vi.waitFor(() => {
-        expect(view.automations.rows.get(id)?.enabled).toBe(true);
-        expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(true);
-      });
       const machineRow = view.row(triggerId);
       await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(machineRow)} checkId={otherCheck.checkId}
         nowMs={NOW} metaInHeader /></ModalProvider>);
@@ -709,15 +705,27 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
         expect(view.source()?.enabled).toBe(false);
         expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(true);
       });
-      // Turned off as a whole in Automations: Resume on the check brings it back.
-      view.automations.rows.set(id, { ...view.automations.rows.get(id)!, enabled: false });
-      await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
-        nowMs={NOW} metaInHeader /></ModalProvider>);
-      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu')).not.toBeNull());
-      await pane.pressByTestIdAsync('services.check.menu');
-      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
-      await pane.pressByTestIdAsync('services.check.menu.pause');
-      await expectHomeOn();
+      const expectHomeOnly = async () => vi.waitFor(() => {
+        expect(view.automations.rows.get(id)?.enabled).toBe(true);
+        expect(Object.fromEntries(view.automations.rows.get(id)!.triggers.map(trigger => [trigger.id, trigger.enabled])))
+          .toEqual({ [homeTriggerId]: true, [triggerId]: false });
+      });
+      const turnOffWithComputerOn = (homeEnabled: boolean) => {
+        const saved = view.automations.rows.get(id)!;
+        view.automations.rows.set(id, { ...saved, enabled: false,
+          triggers: saved.triggers.map(trigger => ({ ...trigger, enabled: trigger.id === homeTriggerId ? homeEnabled : true })) });
+      };
+      // Turned off as a whole in Automations: Resume on the check brings back that check alone, also when it was paused itself.
+      for (const homeEnabled of [true, false]) {
+        turnOffWithComputerOn(homeEnabled);
+        await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
+          nowMs={NOW} metaInHeader /></ModalProvider>);
+        await vi.waitFor(() => expect(pane.findByTestId('services.check.menu')).not.toBeNull());
+        await pane.pressByTestIdAsync('services.check.menu');
+        await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+        await pane.pressByTestIdAsync('services.check.menu.pause');
+        await expectHomeOnly();
+      }
     } finally {
       confirm.mockReset();
       await pane.unmount();

@@ -70,9 +70,12 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       const trigger = row.native.triggers.find(candidate => candidate.id === triggerId);
       const revision = row.native.templateVersion;
       if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
-        if (!paused && !row.native.enabled) {
-          await writeAccountTriggerEnabled({ automationId, revision }, null, true, lifetime);
-          if (!lifetime.isCurrent() || trigger.enabled) return;
+        // Turned off as a whole: turning it on through this trigger leaves its other triggers off.
+        const resumeWhole = (savedRevision: number) =>
+          writeAccountTriggerEnabled({ automationId, revision: savedRevision }, AutomationTriggerIdSchema.parse(trigger.id), true, lifetime);
+        if (!paused && !row.native.enabled && trigger.enabled) {
+          await resumeWhole(revision);
+          return;
         }
         const target = { automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id), expectedRevision: trigger.revision };
         const home = homeCheckOf(row);
@@ -92,6 +95,8 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
         if (lifetime.isCurrent()) {
           await readSavedCheckAgain(lifetime, automationId);
           void refreshAccountPlan({ serverId: lifetime.scope.serverId });
+          // Saving the placement advanced the set by one and dropped its arming, so the whole is turned on after it.
+          if (!paused && !row.native.enabled && lifetime.isCurrent()) await resumeWhole(revision + 1);
         }
       } else {
         await writeAccountTriggerEnabled({ automationId, revision }, AutomationTriggerIdSchema.parse(triggerId), !paused, lifetime);
