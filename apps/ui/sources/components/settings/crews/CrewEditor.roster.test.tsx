@@ -5,6 +5,8 @@ import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -77,6 +79,24 @@ it('shows what a row’s Role is told when the row opens', async () => {
             saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
     await view.pressByTestIdAsync('crew.row.reviewer');
     expect(view.getTextContent()).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.reviewer.instructions));
+});
+
+it('marks a Role with its own glyph in the Role field, and the row with its Agent once one is known', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const render = (agentId: string | null) => renderScreen(<CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        agentIdForRow={() => agentId}
+        initial={{ crew: { ...crew, members: [{ rowId: 'member', as: 'session', roleId: 'builder', job: '' }] },
+            saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    const glyphs = async (icon: React.ReactNode) => (await renderScreen(<>{icon}</>)).findAllByType(Icon).map(node => node.props.name);
+    const rowIcon = (view: Awaited<ReturnType<typeof render>>) => view.findAllByType(Item).find(item => item.props.testID === 'crew.row.member')!.props.icon;
+
+    const unknown = await render(null);
+    expect(await glyphs(rowIcon(unknown))).toEqual(['hammer']);
+    await unknown.pressByTestIdAsync('crew.row.member');
+    const choices: { id: string; icon?: React.ReactNode }[] = unknown.findAllByType(ValueFieldSelect).find(field => field.props.testID === 'crew.row.member.role')!.props.items;
+    expect(await glyphs(choices.find(choice => choice.id === 'role:builder')!.icon)).toEqual(['hammer']);
+
+    expect(rowIcon(await render('codex'))).toMatchObject({ type: AgentGlyphSlotMark, props: { agentId: 'codex' } });
 });
 
 it.each([['session', false], ['subagent', true]] as const)('offers a %s row the run-only Reviewer: %s', async (as, offered) => {

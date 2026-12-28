@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, HappierRoleMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -8,7 +8,7 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -59,10 +59,17 @@ export function crewSetupProblemText(problem: CrewRowSetupProblem, row: Pick<Cre
         : t(row.setup?.kind === 'crew' ? 'crews.memberCrewGone' : lead ? 'crews.leadPresetGone' : 'crews.memberPresetGone', { name: problem.name });
 }
 const roleChoiceId = (id: string) => `role:${id}`;
-/** The Roles a row's menu offers, under where they come from. */
+/** The Role's own glyph: beside its name in a field or a menu, and as a row's mark while no Agent is known for it. */
+function CrewRoleGlyph({ entry, size }: Readonly<{ entry: RoleCatalogEntry; size: number }>) {
+    const { theme } = useUnistyles();
+    return <HappierRoleMark roleId={entry.roleId} runsAs={entry.role.runsAs.kind}
+        renderGlyph={glyph => <Icon name={glyph} size={size} color={theme.colors.text.secondary} />} />;
+}
+/** The Roles a row's menu offers, each with its glyph, under where they come from. */
 export function crewRoleChoices(entries: readonly RoleCatalogEntry[], as: CrewRowV1['as']) {
     return listRolesByOrigin(entries.filter(entry => acceptsCrewRole(entry, as)))
-        .map(({ entry, category }) => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), category, entry }));
+        .map(({ entry, category }) => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), category, entry,
+            icon: <CrewRoleGlyph entry={entry} size={ICON_SIZE.xs} /> }));
 }
 export type CrewRowSetupControl = React.ComponentType<Readonly<{
     row: CrewRowV1; role?: RoleCatalogEntry; scope: ServerAccountScope | null; lead: boolean; hasChildren: boolean;
@@ -189,7 +196,9 @@ export function CrewRosterRow(props: Readonly<{
             titleMeta={joinHappierFacts(props.engineLabel,
                 row.setup && !(row.setup.kind === 'custom' && props.engineLabel) ? setup : null) || undefined}
             treeGuide={props.treeGuide} treeHasChildren={props.treeHasChildren && !open}
-            icon={<AgentGlyphSlotMark agentId={props.agentId ?? null} slotPx={20} />}
+            // The Agent it starts on; a Role that starts on whichever Agent uses the list stands for itself.
+            icon={role && !props.agentId ? <CrewRoleGlyph entry={role} size={ICON_SIZE.md} />
+                : <AgentGlyphSlotMark agentId={props.agentId ?? null} slotPx={20} />}
             accessibilityState={{ expanded: open }}
             onPress={props.onOpen}
             bottomElement={problem ? <CrewRowProblem testID={problem.testID} text={problem.text} action={editable && !open ? { label: problem.fix, onPress: props.onOpen } : undefined} /> : undefined}
