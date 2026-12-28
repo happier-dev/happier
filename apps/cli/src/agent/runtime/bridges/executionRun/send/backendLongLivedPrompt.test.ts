@@ -1114,9 +1114,10 @@ describe('sendBackendLongLivedRun (resume)', () => {
     } };
     const run = createLongLivedResumableRun();
     const controllers = new Map<string, ExecutionRunBackendController>();
+    const finishRun = vi.fn(async () => {});
     const send = { runId: run.runId, params: { message: 'Submit this input once', localInputId, actionRequestId, resume: true },
       runs: new Map([[run.runId, run]]), controllers, budgetRegistry: null, createRuntime: () => runtime,
-      maxTurns: null, getNowMs: () => 1, finishRun: async () => {}, sendAcp: async () => {}, parentProvider: 'codex' as const,
+      maxTurns: null, getNowMs: () => 1, finishRun, sendAcp: async () => {}, parentProvider: 'codex' as const,
       streamedTranscriptSession: null, writeActivityMarker: async () => {}, };
     const result = await sendBackendLongLivedRun(send);
     expect(result).toMatchObject({ ok: false, errorCode: scenario.outcome, failureCause: { phase: 'agent.turn_start',
@@ -1125,8 +1126,14 @@ describe('sendBackendLongLivedRun (resume)', () => {
     if (scenario.event === 'input-rejected') {
       expect(result).toMatchObject({ error: 'This message was not accepted: PRIVATE_NATIVE_DIAGNOSTIC_BODY. Change it, then send again.' });
     } else expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC_BODY');
-    expect(controllers.get(run.runId)?.turnInFlight).toBe(scenario.event === 'input-custody-unknown');
-    if (scenario.event === 'input-custody-unknown') {
+    if (scenario.event === 'input-rejected') {
+      expect(finishRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({
+        status: 'failed', error: expect.objectContaining({ code: result.errorCode, message: result.error }),
+      }), expect.anything());
+      expect(controllers.has(run.runId)).toBe(false);
+    } else {
+      expect(finishRun).not.toHaveBeenCalled();
+      expect(controllers.get(run.runId)?.turnInFlight).toBe(true);
       await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     }
     expect(deliverInput).toHaveBeenCalledOnce();

@@ -104,8 +104,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not supported' };
   }
 
+  const reopeningForInput = admittedRun.status !== 'running';
   let liveController = args.controllers.get(args.runId);
-  if (admittedRun.status !== 'running' || liveController?.kind !== 'backend' || !liveController.runtimeId) {
+  if (reopeningForInput || liveController?.kind !== 'backend' || !liveController.runtimeId) {
     if (!args.ensureForInput) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
     const ensured = await args.ensureForInput();
     if (!ensured.ok) return ensured;
@@ -361,7 +362,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   if (!localInputId) args.onPublicStateUpdated?.(args.runId);
   // One effectful provider send only. A thrown error after invocation does not prove the
   // provider rejected the prompt, so replaying it here could execute the same input twice.
-  const observedInputFailure: { current?: Readonly<{ kind: 'input-rejected' | 'input-custody-unknown'; cause: Error }> } = {};
+  const observedInputFailure: { current?: Readonly<{ kind: 'input-rejected'; cause: Error; retryable: boolean } | { kind: 'input-custody-unknown'; cause: Error }> } = {};
   const unsubscribeInputObservation = nativeInputId
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
       if (event.kind === 'input-accepted') {
@@ -370,9 +371,12 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         projectExecutionRunWorkflowTurnStart(ctrl2, args.runId, event);
       } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
         && event.inputIds.includes(nativeInputId)) {
-        observedInputFailure.current = { kind: event.kind, cause: createExecutionRunDiagnosticError(
+        const cause = createExecutionRunDiagnosticError(
           event.kind === 'input-rejected' ? event.diagnostic : event.issue, event.emittedAtMs, run.backendId,
-        ) };
+        );
+        observedInputFailure.current = event.kind === 'input-rejected'
+          ? { kind: event.kind, cause, retryable: event.retryable }
+          : { kind: event.kind, cause };
       }
     }) : undefined;
   const runtimeLifetime = ctrl2.backend.getRuntimeLifetimeSignal();
@@ -411,6 +415,33 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   });
 
   const answerStored = Promise.withResolvers<void>();
+  const finishFailedRun = async (error: ReturnType<typeof projectExecutionRunError>) => {
+    const message = error.message;
+    const finishedAtMs = args.getNowMs();
+    await args.finishRun(
+      args.runId,
+      { status: 'failed', summary: message, finishedAtMs, error },
+      {
+        output: {
+          status: 'failed',
+          summary: message,
+          runId: run.runId,
+          callId: run.callId,
+          sidechainId: run.sidechainId,
+          finishedAtMs,
+          startedAtMs: run.startedAtMs,
+          error,
+        },
+        isError: true,
+      },
+    );
+  };
+
+  const retireController = async () => {
+    await settleExecutionRunController({ runId: args.runId, controller: ctrl2, controllers: args.controllers });
+    args.onPublicStateUpdated?.(args.runId);
+  };
+
   const runCompletionLoop = async (): Promise<void> => {
     /** The Run stays working until the ended turn's answer is stored. */
     const endTurnOnceAnswerIsStored = () => {
@@ -584,26 +615,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         publishInputTurns(error);
       }
       await ctrl2.streamWriter?.flushAll({ reason: 'abort', interruptedReason: message });
-      const finishedAtMs = args.getNowMs();
       let shouldSettleController = true;
       try {
-        await args.finishRun(
-          args.runId,
-          { status: 'failed', summary: message, finishedAtMs, error },
-          {
-            output: {
-              status: 'failed',
-              summary: message,
-              runId: run.runId,
-              callId: run.callId,
-              sidechainId: run.sidechainId,
-              finishedAtMs,
-              startedAtMs: run.startedAtMs,
-              error,
-            },
-            isError: true,
-          },
-        );
+        await finishFailedRun(error);
       } catch (finishError) {
         // Completion is detached after the send ACK. finishRun has already made this typed
         // failure observable in run state, so there is no waiting caller to reject. An error
@@ -615,12 +629,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         }
       } finally {
         if (shouldSettleController) {
-          await settleExecutionRunController({
-            runId: args.runId,
-            controller: ctrl2,
-            controllers: args.controllers,
-          });
-          args.onPublicStateUpdated?.(args.runId);
+          await retireController();
         }
       }
     } finally {
@@ -635,8 +644,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     }
   };
 
-  const rejectInput = (cause: Error) => {
+  const rejectInput = async (cause: Error, retryable: boolean) => {
     releaseInputObservation();
+    const error = projectExecutionRunError(cause, { ...failureContext, inputRejected: true });
     if (ctrl2.turnEpoch === thisEpoch) {
       ctrl2.turnInFlight = false;
       ctrl2.turnCount -= 1;
@@ -648,9 +658,19 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       }
       const currentRun = args.runs.get(args.runId);
       if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
-      if (!localInputId) args.onPublicStateUpdated?.(args.runId);
+      if (reopeningForInput && !retryable
+        && isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
+        try {
+          await finishFailedRun(error);
+        } catch (finishError) {
+          logger.warn('[Execution RUN] Could not publish reopened input refusal', {
+            runId: args.runId, errorCode: projectExecutionRunError(finishError, failureContext).code,
+          });
+        } finally {
+          await retireController();
+        }
+      } else if (!localInputId) args.onPublicStateUpdated?.(args.runId);
     }
-    const error = projectExecutionRunError(cause, { ...failureContext, inputRejected: true });
     return { ok: false as const, errorCode: error.code, error: error.message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}),
       ...(error.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}) };
@@ -696,10 +716,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   try {
     const admission = await raceExecutionRunControllerFailure(ctrl2, sendPromise);
     const observedFailure = observedInputFailure.current;
-    if (observedFailure?.kind === 'input-rejected') return rejectInput(observedFailure.cause);
+    if (observedFailure?.kind === 'input-rejected') return await rejectInput(observedFailure.cause, observedFailure.retryable);
     if (observedFailure?.kind === 'input-custody-unknown') return await reportUnknownSend(observedFailure.cause);
     if (admission.status !== 'admitted') {
-      return rejectInput(createExecutionRunDiagnosticError(admission.diagnostic, args.getNowMs(), run.backendId));
+      return await rejectInput(createExecutionRunDiagnosticError(admission.diagnostic, args.getNowMs(), run.backendId), admission.retryable);
     }
     // Direct detached delivery owns native admission instead of the Session Pending subscriber.
     if (localInputId && ctrl2.pendingHostInput === localInputId) ctrl2.pendingHostInput = undefined;
@@ -717,42 +737,19 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
   } catch (e) {
     const observedFailure = observedInputFailure.current;
-    if (observedFailure?.kind === 'input-rejected') return rejectInput(observedFailure.cause);
+    if (observedFailure?.kind === 'input-rejected') return await rejectInput(observedFailure.cause, observedFailure.retryable);
     if (providerSendInvoked || observedFailure || isAbortLikeError(e)) {
       return await reportUnknownSend(observedFailure?.cause ?? e);
     }
 
     await args.writeActivityMarker(args.runId, args.getNowMs(), { force: true }).catch(() => {});
     const error = projectExecutionRunError(e, failureContext);
-    const message = error.message;
-    const finishedAtMs = args.getNowMs();
     try {
-      await args.finishRun(
-        args.runId,
-        { status: 'failed', summary: message, finishedAtMs, error },
-        {
-          output: {
-            status: 'failed',
-            summary: message,
-            runId: run.runId,
-            callId: run.callId,
-            sidechainId: run.sidechainId,
-            finishedAtMs,
-            startedAtMs: run.startedAtMs,
-            error,
-          },
-          isError: true,
-        },
-      );
+      await finishFailedRun(error);
     } finally {
-      await settleExecutionRunController({
-        runId: args.runId,
-        controller: ctrl2,
-        controllers: args.controllers,
-      });
-      args.onPublicStateUpdated?.(args.runId);
+      await retireController();
     }
-    return { ok: false, errorCode: error.code, error: message,
+    return { ok: false, errorCode: error.code, error: error.message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
   } finally {
     settleInputAdmission();
