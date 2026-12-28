@@ -14844,8 +14844,8 @@ class Sync {
                   markMessagesLoaded: () => {},
                   onMessagesPage: (page) => {
                       this.updateSessionMessagesPaginationFromPage(
-                          normalizedSessionId,
-                          { scope: 'sidechain', sidechainId: normalizedSidechainId },
+                          sessionId,
+                          { scope: 'sidechain', sidechainId },
                           page,
                           { allowHasMoreInference: true, direction: fetchedThroughSeq === undefined ? 'older' : 'newer' },
                       );
