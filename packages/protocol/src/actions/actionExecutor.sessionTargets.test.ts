@@ -1204,6 +1204,28 @@ describe('SessionTarget at the Actions front door', () => {
     expect(h.effects.map(effect => effect.sessionId)).toEqual(['a', 'b']);
   });
 
+  it('excludes the asking Session from matching preview and dispatch by its qualified address', async () => {
+    const h = harness();
+    const executor = createActionExecutor({ ...h.deps,
+      sessionFollowPreview: async () => ({ coverage: 'complete', matchCount: 3,
+        matches: [
+          { serverId: 'home', source: { kind: 'session', sessionId: 'parent' } },
+          { serverId: 'home', source: { kind: 'session', sessionId: 'a' } },
+          { serverId: 'other-home', source: { kind: 'session', sessionId: 'parent' } },
+        ], unavailable: [], overlaps: [] }),
+    } as unknown as ActionExecutorDeps);
+    const target = { selector: 'matching', of: 'parent', filter: normalizeSessionListFilterV1({
+      homeServerIds: ['home', 'other-home'], show: ['sessions'],
+    }) };
+    const addresses = [{ serverId: 'home', sessionId: 'a' }, { serverId: 'other-home', sessionId: 'parent' }];
+    await expect(executor.execute('session.targets.resolve', { actionId: 'session.message.send', target }, context))
+      .resolves.toEqual({ ok: true, result: { coverage: 'complete', addresses, error: null } });
+    await expect(executor.execute('session.message.send', { sessionId: target, message: 'hello' }, context))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'fanout',
+        results: addresses.map(address => ({ target: address, result: { ok: true } })) } });
+    expect(h.effects.map(({ serverId, sessionId }) => ({ serverId, sessionId }))).toEqual(addresses);
+  });
+
   it('freezes complete matching results in the existing approval origin and retains qualified identities', async () => {
     const h = harness();
     let selected = ['a', 'b'];

@@ -46,6 +46,11 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('gives the reason of a refused Ask to one Session', () => {
+        alertComposerActionResultFailure({ ok: true, result: { status: 'rejected', localId: 'ask', code: 'session_input_target_unavailable' } });
+        expect(openedAlert().message).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+    });
+
     it('lets the person retry a replacement Send that ended before dispatch', () => {
         const retry = vi.fn();
         const result = { type: 'send_failed', errorCode: 'session_input_target_unavailable', details: { retryable: true } };

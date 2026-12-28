@@ -3,7 +3,7 @@ import { FollowRulePreviewResultV1Schema } from '../../sessions/follow/sessionFo
 import { parseSessionFollowActionResponse } from '../../sessions/follow/actionTransport.js';
 import { OpenedSessionFollowRuleV1Schema, type OpenedSessionFollowRuleV1 } from '../../sessions/follow/actions.js';
 import { DiscussionParticipantsListResponseV1Schema } from '../../discussions/participants.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionSessionAddress, ActionSessionReferenceResolution } from './types.js';
 import { readActionCallerLedSubtreeSessions } from './sessionLedSubtree.js';
@@ -244,7 +244,7 @@ async function discussion(
   return selected;
 }
 
-type SessionTargetsRequest = Readonly<{ actionId: ActionId; declaration: Readonly<{ field: string; cardinality: 'one' | 'many' }>; input: Readonly<Record<string, unknown>>; context: ActionExecutorContext }>;
+type SessionTargetsRequest = Readonly<{ actionId: ActionId; operandActionId?: string; declaration: Readonly<{ field: string; cardinality: 'one' | 'many' }>; input: Readonly<Record<string, unknown>>; context: ActionExecutorContext }>;
 
 /** The inspection Action and picker share this projection over the sole resolver. */
 export async function previewActionSessionTargets(deps: ActionExecutorDeps, args: SessionTargetsRequest): Promise<SessionTargetPreviewV1> {
@@ -483,7 +483,9 @@ async function readActionSessionTargets(
   } else if (target.selector === 'matching') {
     const selected = await matching(deps, target, context, base?.address ?? null);
     if ('ok' in selected) return selected;
-    targets = selected;
+    const asking = (args.operandActionId ?? actionId) === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? base?.address : undefined;
+    targets = asking ? selected.filter(address =>
+      address.serverId !== asking.serverId || address.sessionId !== asking.sessionId) : selected;
   } else if (target.selector === 'discussion') {
     const serverId = base?.address.serverId ?? id(context.serverId);
     if (!serverId) return unavailable('session_context_unavailable');

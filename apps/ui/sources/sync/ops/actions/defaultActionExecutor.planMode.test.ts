@@ -3424,6 +3424,125 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(dismissal?.params).toMatchObject({ id: 'q2', approved: false, answeringClientCategory: 'web' });
     expect(dismissal?.params).not.toHaveProperty('answers');
   });
+  it('admits Matching and single Asks for the same requester when their own computer is offline', async () => {
+    const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const { submitSessionComposerMessagingAction } = await import('@/components/sessions/composer/sessionComposerMessaging');
+    const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+    const scope = await runWithServerRequestAuthorityForServerAccountScope({ serverId,
+      activeRequest: async () => { throw new Error('Expected the captured Home'); },
+    }, async authority => authority.scope);
+    expect(scope.accountId).toBe('alice');
+
+    const access = createSessionAccessFixture('edit');
+    const shared = (id: string) => {
+      const metadata = { path: '/repo', host: 'Bob’s computer', machineId: 'bob-online' };
+      const { ownerMetadata: _private, ...base } = createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata });
+      const row = SessionCurrentProjectionRecordV1Schema.parse({ ...base, ownerAccountId: 'bob', origin: { kind: 'none' },
+        effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share' }], capabilities: access.capabilities },
+        share: { accessLevel: 'edit', canApprovePermissions: false },
+      });
+      for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `/v2/sessions/${id}${suffix}`, { body: { session: row } });
+      storage.getState().applySessions([createSessionFixture({ id, serverId, active: true, access,
+        accessLevel: 'edit', metadataLayoutVersion: 1, metadata, ownerMetadataView: null })]);
+      return row;
+    };
+    installSession('shared-ask-origin', { path: '/repo', host: 'Bob’s computer', machineId: 'bob-online' });
+    const recipients = [shared('shared-ask-ready'), shared('shared-ask-refused')];
+    const owned = { ...createPlainMachineRowFixture({ id: 'alice-offline', accountId: 'alice' }), active: false, activeAt: 0 };
+    const host = { ...createPlainMachineRowFixture({ id: 'bob-online', accountId: 'bob' }), active: true };
+    homes.answer(serverId, '/v1/machines', { body: [owned] });
+    homes.answer(serverId, '/v1/machines/alice-offline', { body: { machine: owned } });
+    homes.answer(serverId, '/v1/machines/bob-online', { body: { machine: host } });
+    await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: 'alice-offline', accountId: 'alice',
+      machine: { activeAt: 0 } })]);
+    const baseline = createRootLayoutFeaturesResponse();
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+      capabilities: { ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } } },
+    }) } });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({
+      sessions: recipients.map(row => ({ ...row, viewer: createSessionViewerFixture() })),
+      nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }) });
+    homes.answer(serverId, 'POST /v2/sessions/shared-ask-origin/messages', { select: body => {
+      if (!body || typeof body !== 'object' || !('localId' in body)) throw new Error('Expected the source invocation');
+      return { body: { didWrite: true, message: { id: 'source-entry', localId: body.localId, seq: 1, createdAt: 10 } } };
+    } });
+    const admitted: string[] = [];
+    for (const row of recipients) homes.answer(serverId, `POST /v2/sessions/${row.id}/pending`, { select: body => {
+      const reply = { mode: 'return', humanOrigin: { sessionId: 'shared-ask-origin' } };
+      expect(body).toMatchObject({ reply, content: { t: 'plain', v: {
+        content: { type: 'text', text: 'What did you find?' },
+        meta: { happierInputRequestV1: { replyIntent: reply } },
+      } } });
+      admitted.push(row.id);
+      if (row.id === 'shared-ask-refused') return { status: 403, body: { error: 'Forbidden' } };
+      if (!body || typeof body !== 'object' || !('localId' in body) || !('requestedAction' in body)) throw new Error('Expected Pending input');
+      return { body: { requestedAction: body.requestedAction, pending: { localId: body.localId } } };
+    } });
+    const ask = (target: string | { selector: 'matching'; filter: ReturnType<typeof normalizeSessionListFilterV1> }, localId: string) =>
+      submitSessionComposerMessagingAction({
+        execute: createFrontDoorActionExecute(createDefaultActionExecutor()), preserveDraft: true,
+        scope, sessionId: 'shared-ask-origin', localId, text: 'What did you find?', intent: { kind: 'ask', target, reply: 'return' },
+        actionInput: { sessionId: target, message: 'What did you find?', localId, reply: 'return', returnToSessionId: 'shared-ask-origin',
+          requestedAction: { v: 1, kind: 'send_now' } },
+        context: { ...context(), defaultSessionId: 'shared-ask-origin', expectedAccountId: 'alice' },
+        isCurrent: () => true, isAccountCurrent: () => true,
+      });
+    const result = await ask({ selector: 'matching', filter: normalizeSessionListFilterV1({ homeServerIds: ['srv_mode_home'],
+      show: ['sessions'], scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] }) }, 'matching-operation');
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
+      { target: { serverId: 'srv_mode_home', sessionId: 'shared-ask-ready' }, result: { ok: true, result: { status: 'accepted' } } },
+      { target: { serverId: 'srv_mode_home', sessionId: 'shared-ask-refused' }, result: { ok: false, errorCode: 'Forbidden' } },
+    ] } });
+    expect(admitted.sort()).toEqual(['shared-ask-ready', 'shared-ask-refused']);
+    admitted.length = 0;
+    const ready = await ask('shared-ask-ready', 'single-ready');
+    const refused = await ask('shared-ask-refused', 'single-refused');
+    expect(ready, JSON.stringify(ready)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'Forbidden' });
+    expect(admitted.sort()).toEqual(['shared-ask-ready', 'shared-ask-refused']);
+    expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+    expect(outgoing).toEqual([]);
+  });
+  it('names the asked Session’s exact offline computer in Matching failure copy', async () => {
+    const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
+    const { alertComposerActionResultFailure } = await import('@/components/sessions/composer/alertComposerFailure');
+    const { t } = await import('@/text');
+    const metadata = { path: '/repo', host: 'Bob’s computer', machineId: 'machine-a' };
+    installSession('offline-ask-destination', metadata);
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'action.spec.get', tokenEpoch: 0,
+      execute: () => { throw new Error('The offline Machine cannot execute the schema read'); },
+    });
+    const machine = { ...boundary.machine,
+      operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 };
+    homes.answer(serverId, 'GET /v1/machines', { body: [machine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine } });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: machine.id, status: 'found', machine }] } });
+    const mountedMachine = createMachineFixture({ id: 'machine-a', metadata: { ...createMachineFixture().metadata!, host: metadata.host, displayName: metadata.host } });
+    storage.setState({ machines: { [mountedMachine.id]: mountedMachine }, machineListByServerId: { [serverId]: [mountedMachine] } });
+    homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
+    homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({ sessions: [{
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: 'offline-ask-destination', metadata }), viewer: createSessionViewerFixture(),
+    }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }) });
+    homes.answer(serverId, 'POST /v1/actions/action.spec.get', { status: 409, body: { error: 'invalid_request',
+      code: 'target_unavailable', diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } } });
+    const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+    const result = await createFrontDoorActionExecute()('session.message.send', {
+      sessionId: { selector: 'matching', filter: normalizeSessionListFilterV1({ homeServerIds: ['srv_mode_home'],
+        show: ['sessions'], scope: 'all_accessible', startedBy: ['you', 'other_account', 'triggers', 'agents'] }) },
+      reply: 'return', returnToSessionId: 'source-on-another-computer', message: 'What did you find?',
+      localId: 'matching-away', requestedAction: { v: 1, kind: 'send_now' },
+    }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout',
+      results: [{ result: { ok: false, errorCode: 'target_unavailable' } }] } });
+    const show = vi.fn();
+    alertComposerActionResultFailure(result, undefined, show);
+    expect(show.mock.lastCall?.[1]).toBe(t('errors.machineNotAnsweringNamed', { machine: metadata.host }));
+  });
   it('answers a shared Session question without reading the owner Machine', async () => {
     const sessionId = 'shared-question';
     const access = createSessionAccessFixture('edit');

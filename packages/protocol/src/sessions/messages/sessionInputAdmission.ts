@@ -735,10 +735,13 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
     && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
   const recipient = input.recipient === undefined ? undefined : ParticipantRecipientV1Schema.safeParse(input.recipient).data;
   // Team recipients travel as Session message metadata. Only exact Run input changes the Pending target.
+  const returnsToPerson = !input.cliSession && input.reply === 'return' && input.request?.v === 1
+    && input.request.replyIntent?.mode === 'return' && input.request.replyIntent.humanOrigin !== undefined
+    && recipient?.kind !== 'execution_run';
   const supportsRecipient = input.recipient === undefined || (recipient !== undefined
     && (recipient.kind !== 'execution_run' || !input.cliSession || input.cliSession.role === 'owner'));
   return (!input.cliSession || usesCliAccountPending)
-    && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait')
+    && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait' || returnsToPerson)
     && input.wait !== true
     && supportsRecipient
     && input.attachments === undefined
@@ -750,7 +753,7 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
       && input.structuredInput.sessionAttachments === undefined
       && input.structuredInput.reviewComments === undefined))
     && (!input.request || (
-      (!input.request.replyIntent || observesReply && input.request.replyIntent.mode === 'wait')
+      (!input.request.replyIntent || observesReply && input.request.replyIntent.mode === 'wait' || returnsToPerson)
       && !requiresAuthenticatedMachineAdmissionForSessionInput(input.request)
     ));
 }

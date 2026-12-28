@@ -10,6 +10,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { projectSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import { SessionMessageReplyReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { SessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -28,10 +29,10 @@ beforeEach(async () => { await homes.reset(); });
 afterEach(standardCleanup);
 
 /** The composer's one non-executing entry, round-tripped through the real transcript reducer. */
-function composerInput(serverId: string, target: SessionTargetV1, results: ReadonlyArray<readonly [string, ActionExecuteResult]>, reply: 'none' | 'return' = 'return') {
+function composerInput(serverId: string, target: SessionTargetV1, results: ReadonlyArray<readonly [string, ActionExecuteResult]>, reply: 'none' | 'return' = 'return', actionResult?: ActionExecuteResult) {
     const invocation = projectSessionMessageInvocationV1({ serverId, localId: 'attempt', requestLocalId: 'attempt', target, reply,
-        result: typeof target === 'string' ? results[0]![1] : { ok: true, result: { kind: 'fanout',
-            results: results.map(([sessionId, result]) => ({ target: { serverId, sessionId }, result })) } } });
+        result: actionResult ?? (typeof target === 'string' ? results[0]![1] : { ok: true, result: { kind: 'fanout',
+            results: results.map(([sessionId, result]) => ({ target: { serverId, sessionId }, result })) } }) });
     const raw = normalizeRawMessage('source-entry', 'attempt', 10, { role: 'agent', content: { type: 'event', id: 'attempt', data: {
         type: 'message', message: 'Does a replayed charge need a different banner?', sessionMessageInvocationV1: invocation,
     } } }, { messageRole: 'event', seq: 1 });
@@ -171,6 +172,20 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
+    it('shows an unresolved matching Ask as not sent without a recipient count', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const message = composerEntry(serverId, { selector: 'matching', filter: normalizeSessionListFilterV1({ show: ['sessions'] }) }, [],
+            'return', { ok: false, errorCode: 'session_target_unavailable', error: 'incomplete_session_corpus' });
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        expect(label(screen, `session-ask-record-state:${message.id}`)).toBe('Not sent');
+        expect(screen.getTextContent()).toContain('Matching sessions');
+        expect(screen.getTextContent()).not.toContain('Matching sessions · 0');
+        await screen.unmount();
+    });
+
     it('counts only a target that can still answer as waiting', async () => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
@@ -206,6 +221,18 @@ describe('Ask record row', () => {
         // It may have arrived: the person checks before sending again, so no retry prompt invites a duplicate.
         expect(screen.findHostByTestId(`session-ask-record-retry:${message.id}`)).toBeNull();
         expect(screen.findHostByTestId(`session-ask-record-unsure:${message.id}`)).not.toBeNull();
+        const { storage } = await import('@/sync/domains/state/storage');
+        await act(async () => { storage.getState().applyMessages('source', [{
+            id: 'wake-answer-b', localId: 'wake-answer-b', seq: 2, createdAt: 20,
+            role: 'user', isSidechain: false, content: { type: 'text', text: 'It arrived after wake.' },
+            meta: { happierInputAuthorityV1: { v: 1, producer: 'sessionAction', permission: { admittedPermissionCeiling: 'read-only' },
+                caller: { kind: 'host' }, returnedAnswer: { requestSessionId: 'b', requestLocalId: 'attempt', outcome: 'answer',
+                    delivery: 'wake', senderSessionId: 'b' } } },
+        }]); });
+        await flushHookEffects({ cycles: 10 });
+        expect(label(screen, 'session-ask-record-target-state:b')).toBe('Answered');
+        expect(screen.getTextContent()).toContain('It arrived after wake.');
+        expect(screen.findHostByTestId(`session-ask-record-unsure:${message.id}`)).toBeNull();
         await screen.unmount();
     });
 

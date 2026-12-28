@@ -7264,7 +7264,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!declaration) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
-        const result = await previewActionSessionTargets(deps, { actionId,
+        const result = await previewActionSessionTargets(deps, { actionId, operandActionId: input.actionId,
           declaration: { field: 'target', cardinality: declaration.cardinality },
           input: { target: input.target }, context: ctx });
         return { ok: true, result };

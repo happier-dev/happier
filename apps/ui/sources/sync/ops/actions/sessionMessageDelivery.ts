@@ -31,6 +31,7 @@ import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccount
 import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { executeAccountHomeCloudAction, isActionMachineMissingAtHome, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
@@ -305,6 +306,14 @@ export function createSessionMessageDelivery(params: Readonly<{
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
         : isRecipient && !pendingForHiddenMachine;
+      const humanOrigin = isRecipient && args.reply === 'return' && args.returnToSessionId
+        && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && !args.inputAdmission
+        ? { sessionId: args.returnToSessionId } : undefined;
+      const hostInputAdmission = humanOrigin && buildTrustedHostSessionInputAdmissionV1('ui');
+      const homeAdmission = approvalResultAdmission ?? (hostInputAdmission ? {
+        ...hostInputAdmission,
+        request: { ...hostInputAdmission.request, replyIntent: { mode: 'return' as const, humanOrigin } },
+      } : args.inputAdmission);
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait
@@ -319,7 +328,7 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
           ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
-          request: (approvalResultAdmission ?? args.inputAdmission)?.request });
+          request: homeAdmission?.request });
       const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
         // Home's exact Session read supplies the shared computer even when the guest has no owner metadata.
         const targetsGuestRun = isRecipient && args.recipient?.kind === 'execution_run';
@@ -329,7 +338,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
-            ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) },
+            inputAdmission: homeAdmission },
           resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), targetsGuestRun ? machineId ?? undefined : undefined));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
@@ -430,6 +439,16 @@ export function createSessionMessageDelivery(params: Readonly<{
         serverId: account.serverId, runtimeAccountId: account.accountId,
         externalActionTarget: { kind: 'machine', machineId } };
       const execute = createUiAccountAction({ account });
+      const nameUnavailableAskMachine = (failure: ActionExecuteFailure): ActionExecuteFailure => {
+        if (args.reply !== 'return' || actionContext.surface !== 'ui' || failure.errorCode !== 'target_unavailable') return failure;
+        const details = failure.details;
+        const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(
+          typeof details === 'object' && details !== null && 'diagnostic' in details ? details.diagnostic : details,
+        ).data;
+        if (!diagnostic) return failure;
+        const namedMachine = machine ?? resolveServerScopedMachine(storage.getState(), account.serverId, machineId);
+        return { ...failure, details: { diagnostic, machineDisplayName: getMachineDisplayName(namedMachine) } };
+      };
       let advertisedInputSchema: object | undefined;
       if (requiresReplyCustody) {
         // Overlap independent machine capability HTTP read and target input-schema RPC while keeping capability refusal precedence first.
@@ -450,6 +469,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (schemaOutcome.status === 'rejected') {
           throwIfAborted(signal);
           account.assertCurrent();
+          const refusal = normalizeActionExecutorThrownError(schemaOutcome.reason, 'session.message.input_schema');
+          if (args.reply === 'return' && actionContext.surface === 'ui' && refusal.errorCode === 'target_unavailable') {
+            return nameUnavailableAskMachine({ ok: false, ...refusal });
+          }
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
             failureCause: projectActionFailureCauseV1(schemaOutcome.reason, 'session.message.input_schema') };
         }
@@ -550,7 +573,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
         await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
       }
-      return result;
+      return failure.success ? nameUnavailableAskMachine(failure.data) : result;
     } finally {
       ownedAccount?.dispose();
     }

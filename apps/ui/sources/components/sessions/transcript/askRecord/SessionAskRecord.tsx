@@ -483,7 +483,7 @@ export function SessionAskRecordContent(
   const reply = invocation.reply;
   const selector =
     typeof invocation.target === 'string' ? null : invocation.target.selector;
-  const group = selector !== null && targets.length !== 1;
+  const group = selector !== null && targets.length > 1;
   const selectorTitle =
     selector && (TALK_SELECTORS as readonly string[]).includes(selector)
       ? t(
@@ -514,7 +514,7 @@ export function SessionAskRecordContent(
           failed: true,
           label: t('session.askRecord.notSent'),
         };
-  const verb = group
+  const verb = group || !first
     ? t(
         reply === 'none'
           ? 'session.askRecord.groupSentTo'

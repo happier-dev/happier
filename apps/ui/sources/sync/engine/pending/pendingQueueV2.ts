@@ -765,6 +765,7 @@ export function serializePendingEnqueueBodyForServerWire(
     if (isPlainObject(parsed.requestedAction) && parsed.requestedAction.kind === 'reset_start'
         && mode !== 'pending_input_v4' && mode !== 'pending_input_v5') throw createPendingServerUpgradeRequiredError();
     if (mode === 'indeterminate') return null;
+    if (parsed.reply !== undefined && mode === 'released_server_v0_2_1') throw createPendingServerUpgradeRequiredError();
     // Homes before V5 take only `true` here and would refuse the whole message for `false`.
     if (mode === 'pending_input_v5'
         || (mode === 'pending_input_v3' || mode === 'pending_input_v4') && parsed.resumeWhenAvailable !== false) return canonicalBody;
@@ -1939,8 +1940,10 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
     nextTurnNote?: 'file_review_note.v1';
 }): Promise<Record<string, unknown>> {
     const body = await buildPendingUserMessageWriteBody(params);
+    const reply = readSessionInputRequest(params.rawRecord.meta)?.replyIntent;
     if (!params.recipient) return {
         ...body,
+        ...(reply?.mode === 'return' && reply.humanOrigin ? { reply } : {}),
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
         ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
         requestedAction: params.requestedAction,

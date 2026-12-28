@@ -8642,13 +8642,14 @@ export function useSessionComposerController({
                                                         intentSignature: JSON.stringify(sessionMessaging),
                                                         message: (outcome?.kind === 'unaccepted' ? outcome.error : !result.ok ? result.error : null) ?? t('errors.failedToSendMessage') });
                                                 } else if (outcome?.kind === 'partial') {
-                                                    Modal.alert(t('session.participants.talk.partialTitle'), t('session.participants.talk.partialBody', {
-                                                        accepted: outcome.accepted, total: outcome.total }));
+                                                    alertComposerActionResultFailure(result, undefined, (_title, reason, buttons) => {
+                                                        const counts = t('session.participants.talk.partialBody', { accepted: outcome.accepted, total: outcome.total });
+                                                        Modal.alert(t('session.participants.talk.partialTitle'), reason ? `${counts}\n${reason}` : counts, buttons);
+                                                    });
                                                 } else if (outcome?.kind === 'approval_pending') {
                                                     Modal.alert(t('session.participants.talk.approvalTitle'), t('session.participants.talk.approvalBody'));
                                                 } else {
-                                                    if (result.ok) Modal.alert(t('common.error'), t('common.unavailable'));
-                                                    else alertComposerActionResultFailure(result);
+                                                    alertComposerActionResultFailure(result);
                                                 }
                                                 return { status: 'rejected' };
                                             }

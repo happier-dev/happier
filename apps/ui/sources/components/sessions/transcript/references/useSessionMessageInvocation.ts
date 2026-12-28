@@ -116,10 +116,16 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
     const replies = input.replies;
     const targets = invocation.targets.map((row): SessionMessageInvocationTarget => {
         const sameHome = areServerProfileIdentifiersEquivalent(row.target.serverId, homeServerId);
-        const requestBound = hasAdmittedRequest(row);
-        const key = requestBound && row.localId ? sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId }) : null;
-        const reply = sameHome && key ? replies?.get(key) : undefined;
-        const answer = sameHome && key ? returned.get(key) : undefined;
+        const admitted = hasAdmittedRequest(row);
+        const key = sameHome && row.localId ? sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId }) : null;
+        const reply = admitted && key ? replies?.get(key) : undefined;
+        // A return in this transcript can settle a lost acknowledgement. An identity
+        // conflict can point at an older question with the same operation key.
+        const mayHaveArrived = row.immediate.status === 'outcomeUnknown'
+            && row.immediate.code !== 'session_input_admission_identity_mismatch'
+            && row.immediate.code !== 'session_input_idempotency_conflict';
+        const answer = key && (admitted || mayHaveArrived) ? returned.get(key) : undefined;
+        const requestBound = admitted || answer !== undefined;
         const outcome = reply?.status === 'available' ? reply.progress.outcome : undefined;
         const status = outcome ? outcomeStatus(outcome.kind) : answer ? outcomeStatus(answer.outcome)
             : row.immediate.outcome ? outcomeStatus(row.immediate.outcome)
@@ -135,7 +141,7 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
             ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome ? { code: row.immediate.code } : {}), resultRef,
-            replyStatus: row.immediate.status === 'outcomeUnknown' ? 'unavailable'
+            replyStatus: row.immediate.status === 'outcomeUnknown' ? answer ? 'not_requested' : 'unavailable'
                 : invocation.reply === 'none' || row.immediate.outcome || row.immediate.status === 'rejected' ? 'not_requested'
                 : reply?.status ?? (sameHome && row.localId ? 'loading' : 'unavailable') };
     });
