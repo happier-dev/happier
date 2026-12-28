@@ -374,7 +374,8 @@ function StepOptionPushValue(props: Readonly<{ label: string; value: string; onP
             testID={props.testID}
             accessibilityRole="button"
             accessibilityLabel={`${props.label}: ${props.value}`}
-            onPress={props.onPress}
+            disabled={!props.onPress}
+            onPress={() => props.onPress?.()}
             style={(state) => [styles.pushValue, workflowEditorStyles.actionTarget,
                 state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
