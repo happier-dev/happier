@@ -273,6 +273,37 @@ export function ReviewOverview({ pinnedArea }: Readonly<{ pinnedArea: boolean }>
     );
 }
 
+function ReviewStatusWithoutText({
+    resource,
+    action,
+    scene,
+}: Readonly<{
+    resource: ReturnType<typeof useLivePluginResource>['resource'];
+    action: React.ReactNode;
+    scene?: typeof NO_REVIEW_STATUS_SCENE;
+}>) {
+    if (resource.pending !== 'idle') {
+        return <LoadingState title={resource.pending === 'refresh' ? 'Refreshing review status' : 'Loading review status'} />;
+    }
+    if (resource.error || resource.freshness === 'stale') {
+        return (
+            <ErrorState
+                title="Review status is unavailable"
+                description="The current Session status could not be loaded."
+                action={action}
+            />
+        );
+    }
+    return (
+        <EmptyState
+            scene={scene}
+            title="No review status"
+            description="This Session does not have a declared review status yet."
+            action={action}
+        />
+    );
+}
+
 function ReviewSessionStatusPanel({
     context,
     activity = false,
@@ -298,38 +329,7 @@ function ReviewSessionStatusPanel({
         </Stack>
     ) : refreshAction;
 
-    if (resource.value === undefined) {
-        if (resource.error) {
-            return (
-                <ReviewFrame accessibilityLabel={title}>
-                    <ErrorState
-                        title="Review status is unavailable"
-                        description="The current Session status could not be loaded."
-                        action={recoveryActions}
-                    />
-                </ReviewFrame>
-            );
-        }
-        if (resource.pending !== 'idle') {
-            return (
-                <ReviewFrame accessibilityLabel={title}>
-                    <LoadingState title="Loading review status" />
-                </ReviewFrame>
-            );
-        }
-        return (
-            <ReviewFrame accessibilityLabel={title}>
-                <EmptyState
-                    scene={NO_REVIEW_STATUS_SCENE}
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={recoveryActions}
-                />
-            </ReviewFrame>
-        );
-    }
-
-    if (resource.value.contentType !== 'text/plain') {
+    if (resource.value && resource.value.contentType !== 'text/plain') {
         return (
             <ReviewFrame accessibilityLabel={title}>
                 <ErrorState
@@ -341,16 +341,11 @@ function ReviewSessionStatusPanel({
         );
     }
 
-    const summary = new TextDecoder().decode(resource.value.bytes).trim();
-    if (summary.length === 0) {
+    const summary = resource.value ? new TextDecoder().decode(resource.value.bytes).trim() : '';
+    if (!summary) {
         return (
             <ReviewFrame accessibilityLabel={title}>
-                <EmptyState
-                    scene={NO_REVIEW_STATUS_SCENE}
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={recoveryActions}
-                />
+                <ReviewStatusWithoutText resource={resource} action={recoveryActions} scene={NO_REVIEW_STATUS_SCENE} />
             </ReviewFrame>
         );
     }
@@ -540,38 +535,11 @@ function ReviewStatusWidget({
     }
 
     const refreshAction = <Action.Refresh title="Refresh status" onRefresh={refresh} />;
-    if (resource.value === undefined) {
-        if (resource.error) {
-            return (
-                <ErrorState
-                    title="Review status is unavailable"
-                    description="The current Session status could not be loaded."
-                    action={refreshAction}
-                />
-            );
-        }
-        return resource.pending !== 'idle'
-            ? <LoadingState title="Loading review status" />
-            : (
-                <EmptyState
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={refreshAction}
-                />
-            );
-    }
-
-    const summary = resource.value.contentType === 'text/plain'
+    const summary = resource.value?.contentType === 'text/plain'
         ? new TextDecoder().decode(resource.value.bytes).trim()
         : '';
-    if (summary.length === 0) {
-        return (
-            <EmptyState
-                title="No review status"
-                description="This Session does not have a declared review status yet."
-                action={refreshAction}
-            />
-        );
+    if (!summary) {
+        return <ReviewStatusWithoutText resource={resource} action={refreshAction} />;
     }
 
     const refreshing = resource.pending === 'refresh';

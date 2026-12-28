@@ -71,6 +71,44 @@ it.each(['overview', 'widget'] as const)('shows the returned summary and bullets
   } finally { await fixture.dispose(); }
 });
 
+it.each(['details', 'widget'] as const)('reports a failed refresh after an empty read in the portable %s', async (view) => {
+  let summary = '';
+  let unavailable = false;
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: view, mountNonce: `${view}-refresh` },
+    authorPlugin: reviewPlugin,
+    surface: renderSurface,
+    surfaceContext: createSurfaceContextFixture({
+      mount: view === 'widget' ? reviewWidgetMount : {
+        kind: 'destination', container: 'detailsTab',
+        destination: { pluginId: reviewPlugin.id, localId: 'review-session-status-details' },
+      },
+      target: { kind: 'session', sessionId: 'session-1' },
+    }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readResource: async () => {
+        if (unavailable) throw new Error('Temporary Resource failure');
+        return {
+          contentType: 'text/plain',
+          digest: summary ? `sha256:${'b'.repeat(64)}` : REVIEW_STATUS_DIGEST,
+          bytes: new TextEncoder().encode(summary),
+        };
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => fixture.getByText('No review status'));
+    unavailable = true;
+    await fixture.press(await fixture.getByRole('button', { name: 'Refresh status' }));
+    await vi.waitFor(() => fixture.getByText('Review status is unavailable'));
+    unavailable = false;
+    summary = 'Review status recovered.';
+    await fixture.press(await fixture.getByRole('button', { name: 'Refresh status' }));
+    await vi.waitFor(() => fixture.getByText(summary));
+  } finally { await fixture.dispose(); }
+});
+
 describe('public authoring Project Companion activity surface', () => {
   let externalAuthoringSemanticSurface: RenderSurface;
 

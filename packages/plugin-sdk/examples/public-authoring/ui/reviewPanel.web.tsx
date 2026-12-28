@@ -208,18 +208,16 @@ export function mountSessionStatus(
             return;
         }
         const summary = new TextDecoder().decode(value.bytes).trim();
-        if (summary.length === 0) {
-            setGuide(root, 'No review status has been declared for this Session.');
-            setStatus(root, 'No review status', 'ready');
-            return;
-        }
         setGuide(root, summary);
         if (snapshot.pending !== 'idle') {
             setStatus(root, 'Refreshing review status…', 'loading');
         } else if (snapshot.error || snapshot.freshness === 'stale') {
-            setStatus(root, 'Showing last known review status', 'error');
-        } else {
+            setStatus(root, summary ? 'Showing last known review status' : 'Review status is unavailable', 'error');
+        } else if (summary) {
             setStatus(root, 'Current review status', 'ready');
+        } else {
+            setGuide(root, 'No review status has been declared for this Session.');
+            setStatus(root, 'No review status', 'ready');
         }
     };
 

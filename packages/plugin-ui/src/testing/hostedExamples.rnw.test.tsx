@@ -56,6 +56,51 @@ it('submits the saved repository through the hosted picker without typing', asyn
   } finally { await fixture.dispose(); await plugin.dispose(); }
 });
 
+const reviewHtml = 'public-authoring/.happier-plugin/ui/hosted-web/review-web/index.html';
+const reviewPlugin = { id: 'examples.public-sdk-review-assistant', version: '0.1.0' };
+const reviewMounts = [{
+  kind: 'destination', container: 'detailsTab',
+  destination: { pluginId: reviewPlugin.id, localId: 'review-session-status-details' },
+}, {
+  kind: 'embedded', role: 'widget', presentation: 'content',
+}] as const;
+
+it.each(reviewMounts)('reports a failed empty-status refresh in the hosted $kind mount', async (mount) => {
+  await useHostedPage(reviewHtml);
+  let summary = '';
+  let unavailable = false;
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: mount.kind, mountNonce: `${mount.kind}-hosted-refresh` },
+    authorPlugin: reviewPlugin,
+    surface: () => null,
+    surfaceContext: createSurfaceContextFixture({ mount, target: { kind: 'session', sessionId: 'session-1' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { readResource: async () => {
+      if (unavailable) throw new Error('Temporary Resource failure');
+      return {
+        contentType: 'text/plain',
+        digest: `sha256:${(summary ? 'b' : 'a').repeat(64)}`,
+        bytes: new TextEncoder().encode(summary),
+      };
+    } },
+  });
+  installHostedContext(fixture.context);
+  const status = () => document.querySelector('[data-role="status"]')?.textContent;
+  const refresh = () => document.querySelector<HTMLButtonElement>('[data-role="summarize"]')!.click();
+  try {
+    await import('../../../plugin-sdk/examples/public-authoring/ui/reviewPanel.web.js');
+    await vi.waitFor(() => expect(status()).toBe('No review status'));
+    unavailable = true;
+    refresh();
+    await vi.waitFor(() => expect(status()).toBe('Review status is unavailable'));
+    unavailable = false;
+    summary = 'Review status recovered.';
+    refresh();
+    await vi.waitFor(() => expect(status()).toBe('Current review status'));
+    expect(document.querySelector('[data-role="guide"]')?.textContent).toBe(summary);
+  } finally { await fixture.dispose(); }
+});
+
 it.each([
   'hosted-web/index.html',
   'hosted-web/.happier-plugin/ui/hosted-web/panel-web/index.html',
