@@ -1413,23 +1413,43 @@ export function createOpenCodeServerClient(input: Readonly<{
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
       }
-      const children = sessions.filter((raw) => (
-        readNonBlankOpaqueIdentifier(asRecord(raw)?.parentID) === input.parentSessionId
-        && (!input.childSessionId || readNonBlankOpaqueIdentifier(asRecord(raw)?.id) === input.childSessionId)
-      ));
+      const childrenByParent = new Map<string, Array<{ id: string; info: unknown }>>();
+      for (const info of sessions) {
+        const session = asRecord(info);
+        const id = readNonBlankOpaqueIdentifier(session?.id);
+        const parentId = readNonBlankOpaqueIdentifier(session?.parentID);
+        if (!id || !parentId || (input.childSessionId && id !== input.childSessionId)) continue;
+        const siblings = childrenByParent.get(parentId);
+        if (siblings) siblings.push({ id, info });
+        else childrenByParent.set(parentId, [{ id, info }]);
+      }
+      const children: Array<{ id: string; info: unknown }> = [];
+      const ownedSessionIds = new Set([input.parentSessionId]);
+      for (const parentId of ownedSessionIds) {
+        for (const child of childrenByParent.get(parentId) ?? []) {
+          if (ownedSessionIds.has(child.id)) continue;
+          ownedSessionIds.add(child.id);
+          children.push(child);
+        }
+      }
       if (children.length === 0) return [];
       const active = readOpenCodeV2ActiveSessionStatusMap(await requestJson({
         fetch: params.fetch,
         method: 'GET',
         path: '/api/session/active',
       }));
-      return Promise.all(children.map(async (info) => {
-        const childSessionId = readNonBlankOpaqueIdentifier(asRecord(info)?.id);
-        const status = childSessionId && active[childSessionId]
-          ? 'running' as const
-          : childSessionId ? readOpenCodeNativeChildOutcome(await this.sessionMessages({ sessionId: childSessionId }), 'v2') : null;
-        return { info, status };
+      const inventory = await Promise.all(children.map(async ({ id, info }) => {
+        if (active[id]) return [{ info, status: 'running' as const }];
+        try {
+          const status = readOpenCodeNativeChildOutcome(await this.sessionMessages({ sessionId: id }), 'v2');
+          return [{ info, status }];
+        } catch (error) {
+          if (input.childSessionId) throw error;
+          // A disappearing descendant's history cannot invalidate its active siblings.
+          return [];
+        }
       }));
+      return inventory.flat();
     },
     async sessionMessage(input) {
       const path = `/session/${encodeURIComponent(input.sessionId)}/message/${encodeURIComponent(input.messageId)}`;

@@ -4,7 +4,10 @@ import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+import { resolveToolTranscriptSidechainId } from '../../../../ui/sources/components/tools/shell/views/resolveToolTranscriptSidechainId';
 import { describe, expect, it, vi } from 'vitest';
 
 import { describeEngine, describeEngineEffort } from './engineContract';
@@ -12,7 +15,7 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun } from './host';
+import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withOpenCodeEngine } from './opencode';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
@@ -647,6 +650,98 @@ it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the Ope
     expect(rows).not.toContain('half 1 of an answer');
     expect(rows).not.toContain('half 2 of an answer');
   } finally { await conversation.dispose(); }
+}));
+
+it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V2 helpers in a %s and accepts the next message', surface => withOpenCodeV2Engine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const observed = withRuntimeObserver(engine, event => { events.push(event); });
+  const conversation = surface === 'Session' ? await openSession(observed, 'First message')
+    : await startRun(observed, 'First message', surface === 'attached kept Run' ? { attached: createRunParentSession(observed) } : {});
+  const { vendor } = engine;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    // OpenCode 2.6.7 reports the child Session separately from the parent's subagent tool.
+    const child = vendor.openV2ChildModelRequest('ses_child');
+    const nested = vendor.openV2ChildModelRequest('ses_nested', 'ses_child');
+    const unrelated = vendor.openV2ChildModelRequest('ses_other', 'ses_other_parent');
+    const launch = async (target: { sessionID: string; assistantMessageID: string; id: string }, childSessionId: string) => {
+      await vendor.replay!([
+        { type: 'session.tool.input.started', data: { ...target, name: 'subagent' } },
+        { type: 'session.tool.called', data: { ...target, input: { description: 'Look it up', prompt: 'Check the fixtures', agent: 'general' }, executed: false } },
+        { type: 'session.tool.success', data: { ...target, content: [{ type: 'text', text: 'The subagent is working in the background.' }],
+          metadata: { sessionID: childSessionId, status: 'running', truncated: false } } },
+      ]);
+    };
+    await launch({ sessionID: 'ses_child', assistantMessageID: 'helper-reply', id: 'toolu_nested' }, 'ses_nested');
+    await launch({ sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_helper' }, 'ses_child');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result',
+      toolCallId: 'toolu_helper',
+      output: expect.objectContaining({ status: 'async_launched', metadata: expect.objectContaining({ sessionID: 'ses_child' }) }),
+    })));
+    await vendor.say('The helper is still working.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(child.signal.aborted).toBe(false);
+
+    await conversation.send('Message to stop');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    const refused = vendor.openV2ChildModelRequest('ses_refused', undefined, false);
+    await launch({ sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_refused' }, 'ses_refused');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'toolu_refused', output: expect.objectContaining({ status: 'async_launched' }),
+    })));
+    await conversation.stop();
+    expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
+    await vi.waitFor(() => {
+      expect(refused.receivedInterrupt()).toBe(true);
+      expect(refused.signal.aborted).toBe(false);
+      expect(child.signal.aborted).toBe(true);
+      expect(nested.signal.aborted).toBe(true);
+      expect(unrelated.receivedInterrupt()).toBe(false);
+      expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId === 'toolu_refused'))
+        .toEqual([expect.objectContaining({ output: expect.objectContaining({ status: 'async_launched' }) })]);
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-result', toolCallId: 'toolu_helper', output: expect.objectContaining({ status: 'aborted' }),
+      }));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-result', toolCallId: 'toolu_nested', output: expect.objectContaining({ status: 'aborted' }),
+        sidechainId: 'ses_child',
+      }));
+    });
+    await vi.waitFor(() => expect(conversation.working).toBe(false));
+    if (surface !== 'kept Run') await vi.waitFor(() => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const parentCards = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+      const readCard = (cards: typeof parentCards, toolCallId: string, scope?: string) => {
+        const id = scope ? namespaceSidechainCallId({ sidechainId: scope, toolCallId }) : toolCallId;
+        const card = cards.find(row => row.kind === 'tool-call' && row.tool.id === id);
+        if (card?.kind !== 'tool-call') throw new Error(`Missing helper card ${id}`);
+        return card.tool;
+      };
+      const helper = readCard(parentCards, 'toolu_helper', sidechainId);
+      const childSidechainId = resolveToolTranscriptSidechainId({ tool: helper, normalizedToolName: helper.name });
+      expect(childSidechainId).toBe('ses_child');
+      if (surface === 'Session') {
+        const nested = readCard(projectSidechainMessages(state, childSidechainId!), 'toolu_nested');
+        expect(resolveToolTranscriptSidechainId({ tool: nested, normalizedToolName: nested.name })).toBe('ses_nested');
+        expect(resolveToolStatusIndicatorKind(nested)).toBe('stopped');
+      }
+      expect(resolveToolStatusIndicatorKind(helper)).toBe('stopped');
+      expect(resolveToolStatusIndicatorKind(readCard(parentCards, 'toolu_refused', sidechainId))).toBe('running');
+    });
+    await conversation.send('Message after Stop');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+    expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);
+    await vendor.say('Answer after Stop');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(conversation.shown()).toContain('Answer after Stop');
+  } finally {
+    await conversation.dispose();
+  }
 }));
 
 it.each([

@@ -65,6 +65,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
   abortV1Answer(): void;
+  openV2ChildModelRequest(sessionId: string, parentId?: string, interruptible?: boolean): { signal: AbortSignal; receivedInterrupt(): boolean };
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
@@ -111,6 +112,7 @@ export const withOpenCodeEngine = (
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
+  const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean }>();
   const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
   const answers = new Map<string, PermissionAnswer>();
   const formReplies = new Map<string, (answer: Record<string, unknown>) => void>();
@@ -396,8 +398,13 @@ export const withOpenCodeEngine = (
         if (path === '/api/info' && startup?.shape !== 'preview') {
           return answer({ version, pid: process.pid, urls: [baseUrl], paths: { config: cwd } });
         }
-        if (path === '/api/session/active') return answer({ data: turn ? { [turn.sessionID]: { type: 'running' } } : {} });
-        if (path === '/api/session') return answer({ data: Array.from(conversations.keys(), id => ({ id, location })) });
+        if (path === '/api/session/active') return answer({ data: Object.fromEntries([
+          ...(turn ? [turn.sessionID] : []),
+          ...[...childModelRequests].filter(([, child]) => !child.abort.signal.aborted).map(([id]) => id),
+        ].map(id => [id, { type: 'running' }])) });
+        if (path === '/api/session') return answer({ data: Array.from(conversations.keys(), id => ({
+          id, location, parentID: childModelRequests.get(id)?.parentId,
+        })) });
         if (path === '/api/plugin') return answer({ location, data: [{ id: 'models-dev' }] });
         if (path === '/api/provider') return answer({ location, data: CATALOG.all.map(({ id }) => ({ id })) });
         if (path === '/api/model/default') return answer({ location, data: v2Model(V2_DEFAULT_MODEL) });
@@ -438,7 +445,16 @@ export const withOpenCodeEngine = (
           const message = messages.find(({ info }) => info.id === requestID);
           return message ? answer({ data: v2History(message) }) : answer({ error: 'Not Found' }, 404);
         }
-        if (operation === 'interrupt' && method === 'POST') return abort(sessionID);
+        if (operation === 'interrupt' && method === 'POST') {
+          const child = childModelRequests.get(sessionID);
+          if (!child) return abort(sessionID);
+          child.receivedInterrupt = true;
+          if (!child.interruptible) return answer({ interrupted: false }, 409);
+          child.abort.abort();
+          store(server, sessionID, { role: 'idle', outcome: 'interrupted' }, []);
+          server.emit('session.execution.interrupted', { sessionID, reason: 'user' });
+          return answer({ interrupted: true });
+        }
         if (operation === 'form' && suboperation === 'reply' && method === 'POST' && requestID) {
           const settle = formReplies.get(requestID);
           if (!settle) return answer({ error: 'Not Found' }, 404);
@@ -835,6 +851,16 @@ export const withOpenCodeEngine = (
         await drainEvents(stopped.turn);
       },
       abortV1Answer() { endTurn({ error: V1_ABORT_ERROR }); },
+      openV2ChildModelRequest(sessionId, parentId = readTurn().sessionID, interruptible = true) {
+        const { server } = readTurn();
+        const abort = new AbortController();
+        const child = { parentId, abort, interruptible, receivedInterrupt: false };
+        childModelRequests.set(sessionId, child);
+        conversations.set(sessionId, []);
+        server.emit('session.created', { sessionID: sessionId, parentID: parentId, agent: 'general', title: 'Helper' });
+        server.emit('session.execution.started', { sessionID: sessionId });
+        return { signal: abort.signal, receivedInterrupt: () => child.receivedInterrupt };
+      },
       refuseFiles(by) { filesRefusedBy = by; }, get refusedFiles() { return refusedFiles; },
     } });
 });

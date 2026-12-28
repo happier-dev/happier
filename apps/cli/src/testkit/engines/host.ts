@@ -804,8 +804,18 @@ export async function startRun(
     return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
   })(makeCredentials(accountId)) : {};
   const drafts = new Map<string, unknown>();
+  const toolMaps: TranscriptDispatchToolMaps = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
   const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
-    sendAcp: async (...row) => { written.push(row); },
+    sendAcp: async (provider, body, options) => {
+      const { normalizedBody } = prepareAcpTranscriptDispatch({
+        ...toolMaps, provider, body, source: options?.toolNormalizationSource, meta: options?.meta, localId: options?.localId,
+      });
+      written.push([provider, normalizedBody, options]);
+    },
     ...(runOptions?.exposeDrafts ? { streamedTranscriptSession: {
       sendAgentMessageEphemeral: async (provider, body, opts) => {
         drafts.set(opts.localId, [provider, body, opts]);

@@ -433,11 +433,20 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   };
 
   const publishRuntimeEvent = (event: OpenCodeRuntimeEvent): void => {
-    if (event.kind === 'tool-call') lastLiveReasoningPartId = null;
+    if (event.kind === 'tool-call' && !event.sidechainId) lastLiveReasoningPartId = null;
     retryProgress.observePublishedEvent(event);
     publishMessage(event);
   };
   const retryProgress = createOpenCodeRetryProgress({ state, scope: params.scope, publish: publishRuntimeEvent });
+  const publishToolPart = (part: OpenCodeToolPart): void | Promise<void> => {
+    return publishOpenCodeToolPartRuntimeEvents({
+      part, state, scope: params.scope,
+      publishRuntimeEvent,
+      mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
+      ...(part.nativeChildLaunch && part.sessionID !== state.providerSessionId ? { sidechainId: part.sessionID } : {}),
+    });
+  };
+
   const providerNativeChildSessions = new Map<string, Readonly<{ info: Record<string, unknown>; status: OpenCodeNativeChildStatus; attentionAbortController: AbortController }>>();
   const ownsNativeSession = (nativeSessionId: string): boolean =>
     nativeSessionId === state.providerSessionId || providerNativeChildSessions.has(nativeSessionId);
@@ -992,14 +1001,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (toolPart.state.status === 'completed') completedTool = true;
         foregroundToolTracker.observeToolPart({ part: toolPart });
         observeCurrentTurnToolPart(toolPart);
-        await publishOpenCodeToolPartRuntimeEvents({
-          part: toolPart,
-          state,
-          scope: params.scope,
-          publishRuntimeEvent,
-          mcpProjection: params.mcpProjection,
-          mcpToolPolicy: params.mcpToolPolicy,
-        });
+        await publishToolPart(toolPart);
       }
       if (!isCurrent()) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
@@ -1360,10 +1362,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
                 const knownChild = readOpenCodeNativeChildSessionId(known);
                 const recoveredChild = readOpenCodeNativeChildSessionId(part);
                 if (knownChild && recoveredChild && knownChild !== recoveredChild) continue;
-                await publishOpenCodeToolPartRuntimeEvents({
-                  part, state, scope: params.scope, publishRuntimeEvent,
-                  mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
-                });
+                await publishToolPart(part);
               }
             }
           }
@@ -2123,6 +2122,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (tool) {
         // Pending tool parts precede the input and title of the permanent transcript call.
         if (tool.state.status === 'pending') return;
+        if (dialect === 'v2' && tool.nativeChildLaunch) {
+          if (!state.currentTurnPublishedToolCallKeys.has(readOpenCodeToolCallKey(tool))) {
+            childTranscriptText.flush(childSessionId, { kind: 'tool' });
+          }
+          await recordNativeChildLaunch(tool);
+          await publishToolPart(tool);
+          return;
+        }
         const input = asRecord(tool.state.input);
         const toolInput = tool.state.title && !normalizeString(input?.description)
           ? { ...input, description: tool.state.title }
@@ -2180,7 +2187,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const observeProviderNativeChildSession = async (
     rawInfo: unknown,
     status: OpenCodeNativeChildStatus,
-    options?: Readonly<{ resume?: boolean; outcomeMissing?: boolean }>,
+    options?: Readonly<{ resume?: boolean; outcomeMissing?: boolean; inventory?: boolean }>,
   ): Promise<void> => {
     const info = asRecord(rawInfo);
     const childSessionId = readNonBlankOpaqueIdentifier(info?.id);
@@ -2189,7 +2196,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       !info
       || !childSessionId
       || !parentSessionId
-      || parentSessionId !== state.providerSessionId
+      || childSessionId === state.providerSessionId
+      || childSessionId === parentSessionId
+      || (parentSessionId !== state.providerSessionId
+        && (dialect !== 'v2' || (!options?.inventory && !providerNativeChildSessions.has(parentSessionId))))
     ) return;
     const previous = providerNativeChildSessions.get(childSessionId);
     if (previous && previous.status !== 'running' && !options?.resume) {
@@ -2248,10 +2258,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         title: launch.state.title,
       } };
       nativeToolParts.set(readOpenCodeToolCallKey(launch), part);
-      await publishOpenCodeToolPartRuntimeEvents({
-        part, state, scope: params.scope, publishRuntimeEvent,
-        mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
-      });
+      await publishToolPart(part);
     }
   };
 
@@ -2280,10 +2287,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         state.currentTurnPublishedToolCallKeys.add(key);
         if (!isAcknowledgement && isTerminalOpenCodeToolPartStatus(part.state.status)) {
           nativeToolParts.set(key, part);
-          await publishOpenCodeToolPartRuntimeEvents({
-            part, state, scope: params.scope, publishRuntimeEvent,
-            mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
-          });
+          await publishToolPart(part);
           continue;
         }
         // The turn that waited for a foreground call is gone, so only the child can answer it, as for a background one.
@@ -2318,6 +2322,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const refreshProviderNativeChildSessions = async (
     expectedChildSessionId?: string,
     expectedStatus?: 'running' | 'completed' | 'failed' | 'aborted',
+    launchParentSessionId?: string,
   ): Promise<void> => {
     const parentSessionId = state.providerSessionId;
     if (!parentSessionId) return;
@@ -2325,7 +2330,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const requestedChild = expectedChildSessionId ? providerNativeChildSessions.get(expectedChildSessionId) : undefined;
     const reconnectChildren = expectedChildSessionId ? undefined : new Map(providerNativeChildSessions);
     const inventory = await client.sessionChildInventory({
-      parentSessionId,
+      parentSessionId: launchParentSessionId ?? parentSessionId,
       ...(expectedChildSessionId ? { childSessionId: expectedChildSessionId } : {}),
     }) ?? (reconnectChildren ? await readRunningNativeChildren(reconnectChildren) : null);
     if (!inventory) return;
@@ -2338,10 +2343,32 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const status = child.status ?? expectedStatus;
       if (status) {
         if (status !== 'running') childTranscriptText.flush(childSessionId, { kind: 'child-end' });
-        await observeProviderNativeChildSession(child.info, status);
+        // The inventory has already followed provider parent IDs to this conversation.
+        await observeProviderNativeChildSession(child.info, status, {
+          inventory: true,
+          resume: dialect === 'v2' && reconnectChildren !== undefined && child.status === 'running',
+        });
       } else if (reconnectChildren && previousChild?.status === 'running') await endNativeChildWithoutOutcome(childSessionId, child.info);
       else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
     }
+  };
+
+  const recordNativeChildLaunch = async (part: OpenCodeToolPart): Promise<void> => {
+    const key = readOpenCodeToolCallKey(part);
+    const previous = nativeToolParts.get(key);
+    nativeToolParts.set(key, part);
+    const childSessionId = readOpenCodeNativeChildSessionId(part);
+    if (!childSessionId) return;
+    const child = providerNativeChildSessions.get(childSessionId);
+    if (child && (!previous || readOpenCodeNativeChildSessionId(previous) !== childSessionId
+      || previous.state.status !== part.state.status)) {
+      // A new launch invalidates older history reads without ending the child's approvals.
+      providerNativeChildSessions.set(childSessionId, { ...child });
+    }
+    await refreshProviderNativeChildSessions(childSessionId, projectOpenCodeNativeChildStatus(part), part.sessionID)
+      .catch((error: unknown) => {
+        params.ctx.logger.debug('[OpenCodeServer] failed to refresh provider-native child session after tool update (non-fatal)', { error });
+      });
   };
 
   const handleProviderEvent = async (event: unknown): Promise<void> => {
@@ -2380,7 +2407,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
       if (!part) return;
       const inputFrame = type.endsWith('.input.started') || type.endsWith('.input.delta') || type.endsWith('.input.ended');
-      if (inputFrame || !part.nativeChildLaunch || eventSessionId !== state.providerSessionId) nativeToolParts.set(key, part);
+      if (inputFrame || !part.nativeChildLaunch) nativeToolParts.set(key, part);
       if (inputFrame) return;
       await handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: { type: 'tool', ...part } } } });
       return;
@@ -2621,45 +2648,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         && typeof completedAtMs === 'number' && Number.isFinite(completedAtMs) && completedAtMs >= 0) {
         lastNonModelItemCompletedAtMs = completedAtMs;
       }
-      const providerNativeChildSessionId = part.nativeChildLaunch ? readOpenCodeNativeChildSessionId(part) : undefined;
-      if (part.nativeChildLaunch) {
-        const key = readOpenCodeToolCallKey(part);
-        const previous = nativeToolParts.get(key);
-        nativeToolParts.set(key, part);
-        const child = providerNativeChildSessionId ? providerNativeChildSessions.get(providerNativeChildSessionId) : undefined;
-        if (providerNativeChildSessionId && child && (!previous || readOpenCodeNativeChildSessionId(previous) !== providerNativeChildSessionId
-          || previous.state.status !== part.state.status)) {
-          // A new launch invalidates older history reads without ending the child's approvals.
-          providerNativeChildSessions.set(providerNativeChildSessionId, { ...child });
-        }
-      } else if (!isTerminalOpenCodeToolPartStatus(part.state.status)) {
+      if (part.nativeChildLaunch) await recordNativeChildLaunch(part);
+      else if (!isTerminalOpenCodeToolPartStatus(part.state.status)) {
         // A permission request names this call; its input is what the person approves.
         nativeToolParts.set(readOpenCodeToolCallKey(part), part);
-      }
-      if (providerNativeChildSessionId) {
-        await refreshProviderNativeChildSessions(
-          providerNativeChildSessionId,
-          projectOpenCodeNativeChildStatus(part),
-        ).catch((error: unknown) => {
-          params.ctx.logger.debug(
-            '[OpenCodeServer] failed to refresh provider-native child session after tool update (non-fatal)',
-            { error },
-          );
-        });
       }
       if (!state.turnInFlight && !part.nativeChildLaunch) return;
       if (state.turnInFlight) {
         foregroundToolTracker.observeToolPart({ part });
         observeCurrentTurnToolPart(part);
       }
-      await publishOpenCodeToolPartRuntimeEvents({
-        part,
-        state,
-        scope: params.scope,
-        publishRuntimeEvent,
-        mcpProjection: params.mcpProjection,
-        mcpToolPolicy: params.mcpToolPolicy,
-      });
+      await publishToolPart(part);
       return;
     }
 
@@ -3655,6 +3654,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       pendingCancellation = cancellation;
       try {
         if (state.providerSessionId) {
+          if (dialect === 'v2') {
+            // Each helper has its own execution, including helpers launched in earlier turns.
+            for (const [sessionId, child] of providerNativeChildSessions) {
+              if (child.status !== 'running') continue;
+              void client.sessionAbort({ sessionId }).catch(() => {
+                params.ctx.logger.warn('[OpenCodeServer] Could not interrupt a native child Session', { sessionId });
+              });
+            }
+          }
           try {
             await client.sessionAbort({ sessionId: state.providerSessionId });
           } catch (error) {

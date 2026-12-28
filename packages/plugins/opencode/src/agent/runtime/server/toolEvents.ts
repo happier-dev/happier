@@ -85,6 +85,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   part: OpenCodeToolPart;
   state: OpenCodeServerRuntimeState;
   scope: OpenCodeRuntimeScope;
+  sidechainId?: string;
   publishRuntimeEvent: (event: OpenCodeRuntimeEvent) => void;
   mcpProjection: OpenCodeSessionMcpProjection;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
@@ -123,6 +124,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
       params.state.currentTurnPublishedToolCallKeys.add(callKey);
       params.publishRuntimeEvent({
         kind: 'tool-call',
+        ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
         ...projectOpenCodeRuntimeScope(params.scope),
         ...outputScope,
         toolCallId: params.part.callID,
@@ -142,6 +144,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     const output = buildOpenCodeToolResultOutput({ ...params.part, tool: toolName });
     params.publishRuntimeEvent({
       kind: 'tool-result',
+      ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...projectOpenCodeRuntimeScope(params.scope),
       ...outputScope,
       toolCallId: params.part.callID,

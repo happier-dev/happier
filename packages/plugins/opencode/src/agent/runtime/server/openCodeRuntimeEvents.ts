@@ -280,6 +280,7 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'tool-call') {
     return {
       kind: 'tool-call',
+      ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}),
       toolCallId: event.toolCallId,
       toolName: event.toolName,
@@ -289,6 +290,7 @@ export function mapOpenCodeRuntimeEvent(
   if (event.kind === 'tool-result') {
     return {
       kind: 'tool-result',
+      ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}),
       toolCallId: event.toolCallId,
       output: toRuntimeJson(event.output),

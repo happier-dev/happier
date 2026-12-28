@@ -60,6 +60,7 @@ export type OpenCodeRuntimeEvent =
   | (EventBase & Readonly<{
       turnId?: string;
       kind: 'tool-call';
+      sidechainId?: string;
       toolCallId: string;
       toolName: string;
       toolInput: unknown;
@@ -67,6 +68,7 @@ export type OpenCodeRuntimeEvent =
   | (EventBase & Readonly<{
       turnId?: string;
       kind: 'tool-result';
+      sidechainId?: string;
       toolCallId: string;
       output: unknown;
       isError?: boolean;
