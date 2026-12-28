@@ -8,7 +8,7 @@ import { expect, it, vi } from 'vitest';
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 
 // Keep the real settings hook/store; vitestSetup owns the in-memory persistence boundaries.
-const { TextInput } = await import('./Text');
+const { Text, TextInput } = await import('./Text');
 
 it('marks real single-line and multiline inputs for the shared forced-colors focus rule', async () => {
     const container = document.createElement('div');
@@ -63,6 +63,30 @@ it('names the direction of long text in a multiline field, so the browser does n
         expect(await direction('הערה ארוכה. '.repeat(20_000))).toBe('rtl');
         expect(await direction('ملاحظة طويلة. '.repeat(20_000))).toBe('rtl');
         expect(await direction('A long note.\nהערה ארוכה.\n'.repeat(20_000))).toBe('auto');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('keeps scaling opt-outs and caller markers on real web text and inputs', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<>
+            <Text testID="pre-scaled-label" disableUiFontScaling dataSet={{ surface: 'preview' }}>Preview</Text>
+            <TextInput testID="pre-scaled-field" disableUiFontScaling dataSet={{ surface: 'editor' }} />
+            <Text testID="ordinary-label">Name</Text>
+        </>));
+        const label = container.querySelector('[data-testid="pre-scaled-label"]');
+        const field = container.querySelector('[data-testid="pre-scaled-field"]');
+        expect(label?.getAttribute('data-happier-ui-font-scaling')).toBe('disabled');
+        expect(label?.getAttribute('data-surface')).toBe('preview');
+        expect(field?.getAttribute('data-happier-ui-font-scaling')).toBe('disabled');
+        expect(field?.getAttribute('data-surface')).toBe('editor');
+        expect(field?.getAttribute('data-happier-text-input')).toBe('true');
+        expect(container.querySelector('[data-testid="ordinary-label"]')?.hasAttribute('data-happier-ui-font-scaling')).toBe(false);
     } finally {
         await act(async () => root.unmount());
         container.remove();
