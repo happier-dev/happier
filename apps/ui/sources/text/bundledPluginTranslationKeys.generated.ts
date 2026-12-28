@@ -93,6 +93,13 @@ export type BundledPluginTranslationKey =
     | 'connectedServices.accountStatusConsent.devinNoticeBody'
     | 'connectedServices.accountStatusConsent.githubCopilotNotice'
     | 'connectedServices.accountStatusConsent.googleAccountServiceNotice'
+    | 'deepSec.options.concurrency.description'
+    | 'deepSec.options.concurrency.unset'
+    | 'deepSec.options.limit.description'
+    | 'deepSec.options.limit.title'
+    | 'deepSec.options.limit.unset'
+    | 'deepSec.options.thinkingLevel.description'
+    | 'deepSec.options.thinkingLevel.unset'
     | 'discord.automation.messageSource.setup.channel'
     | 'discord.automation.messageSource.setup.channel.description'
     | 'discord.automation.messageSource.setup.credential'
@@ -11920,6 +11927,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "connectedServices.accountStatusConsent.devinNoticeBody",
   "connectedServices.accountStatusConsent.githubCopilotNotice",
   "connectedServices.accountStatusConsent.googleAccountServiceNotice",
+  "deepSec.options.concurrency.description",
+  "deepSec.options.concurrency.unset",
+  "deepSec.options.limit.description",
+  "deepSec.options.limit.title",
+  "deepSec.options.limit.unset",
+  "deepSec.options.thinkingLevel.description",
+  "deepSec.options.thinkingLevel.unset",
   "discord.automation.messageSource.setup.channel",
   "discord.automation.messageSource.setup.channel.description",
   "discord.automation.messageSource.setup.credential",

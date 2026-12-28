@@ -452,12 +452,12 @@ export const WORKFLOW_STARTERS = [
  {
   "key": "check-first-dependency-advisory",
   "title": "Check-first dependency advisory",
-  "text": "Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.",
+  "text": "Review a supplied list of dependency advisories. Start an agent when the list contains findings.",
   "session": false,
   "trigger": {
-   "g": "clock",
-   "label": "Mondays at 09:00",
-   "note": "turn it on"
+   "g": "pointer",
+   "label": "Run now",
+   "note": "or add a trigger"
   },
   "agentSteps": 1,
   "actions": 0,
@@ -466,12 +466,12 @@ export const WORKFLOW_STARTERS = [
  {
   "key": "check-first-flaky-test-evidence",
   "title": "Check-first flaky test evidence",
-  "text": "Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.",
+  "text": "Review a supplied list of flaky test evidence. Start an agent when the list contains findings.",
   "session": false,
   "trigger": {
-   "g": "clock",
-   "label": "On a schedule",
-   "note": "turn it on"
+   "g": "pointer",
+   "label": "Run now",
+   "note": "or add a trigger"
   },
   "agentSteps": 1,
   "actions": 0,
