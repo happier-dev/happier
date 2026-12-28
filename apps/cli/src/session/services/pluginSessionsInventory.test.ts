@@ -35,7 +35,7 @@ import type { HostExternalSessionsAuthorService } from '@/session/external/priva
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { SessionWatchEvent } from '@happier-dev/plugin-sdk/sessions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import type { Disposable, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { Disposable, PluginInvocationContext, TargetedContributionSnapshot, TargetedContributionsService } from '@happier-dev/plugin-sdk';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import * as sessionSockets from '@/api/session/sockets';
@@ -43,7 +43,13 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
 import { composeSeoProjectContext } from '../../../../../packages/plugins/seo/src/projectContext';
-import { createOutwardBindingObservation } from '../../../../../packages/plugins/channels/src/outwardBindingObservation';
+import {
+  CHANNEL_DELIVERIES_COLLECTION,
+  CHANNEL_STATE_COLLECTION,
+} from '../../../../../packages/plugins/channels/src/collections';
+import { createConversationOutwardDeliverySupervisor } from '../../../../../packages/plugins/channels/src/outwardDeliverySupervisor';
+import { createConversationSessionProjectionFrontierRow } from '../../../../../packages/plugins/channels/src/sessionProjection';
+import { createCurrentConversationConnectionFixture } from '../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture';
 import { MemoryCollection } from '../../../../../packages/plugins/channels/src/testkit/memoryCollection';
 
 const socketBoundary = vi.hoisted(() => ({ create: vi.fn() }));
@@ -1760,12 +1766,12 @@ describe('plugin sessions inventory public service boundary', () => {
     expect(agentSocket.eventNames()).toEqual([]);
   });
 
-  it.each([2, 20])('wakes %i Channels bindings without reading transcript pages in the shared watch', async (bindingCount) => {
+  it.each([2, 20])('runs no outward delivery Actions for Run-only events with %i Channels bindings', async (bindingCount) => {
     vi.useFakeTimers();
     const socket = createWatchSocket();
     socketBoundary.create.mockClear().mockReturnValue(socket);
     const sessionId = 'c' + 'b'.repeat(24);
-    let row = rawSession({ id: sessionId, active: true, latestTurnStatus: 'in_progress' });
+    let row = rawSession({ id: sessionId, active: true, latestTurnStatus: 'completed' });
     const output = (seq: number) => ({
       id: `message-${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq, messageRole: 'agent',
       content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: `Output ${seq}` } } },
@@ -1792,45 +1798,165 @@ describe('plugin sessions inventory public service boundary', () => {
       credentials, currentSessionId: sessionId, isCurrent: () => true,
       fetchById: async () => row, readStoragePolicy: async () => 'optional',
     });
-    // The test supplies only the host context services this observer uses.
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    deliveries.bindSiblingCollection(CHANNEL_STATE_COLLECTION.id, state);
+    const provider = {
+      pluginId: 'example.channel.provider', contributionId: 'provider', immutableGenerationId: 'fixture-generation',
+    };
+    const placement = { serverIdentityId: 'srv_watch_fixture', machineId: 'machine-1' };
+    const connection = createCurrentConversationConnectionFixture({
+      connectionId: 'connection-1',
+      authority: {
+        providerPluginId: provider.pluginId,
+        providerContributionSelection: { contributionId: provider.contributionId },
+        providerSetupInput: {},
+        credentialRef: null,
+        transportOrigin: placement,
+        providerConnectionKey: 'fixture-connection',
+        providerConfig: {},
+        routingIdentityKey: 'a'.repeat(43),
+        integrationPrincipal: { id: 'fixture-integration' },
+        authorityEpoch: 1,
+      },
+    });
+    const protocol = { id: 'happier.channels/providers', version: 1 };
+    const sessionStatus = { identity: { role: 'sessionStatus', contributor: provider } };
+    const targetedContributions: TargetedContributionsService = {
+      observeForSelf<TContribution>() {
+        return {
+          dispose() {},
+          async readCurrent(): Promise<TargetedContributionSnapshot<TContribution>> {
+            return {
+              occurrenceId: 'watch-fixture',
+              sourceCustody: { kind: 'development', registeredRootId: 'watch-fixture' },
+              contributions: [{ contributor: provider, protocol, operations: { sessionStatus } }] as unknown as readonly TContribution[],
+            };
+          },
+        };
+      },
+    };
+    await state.put(connection, { expectedRevision: 'absent' });
+    for (let index = 0; index < bindingCount; index += 1) {
+      const bindingId = `binding-${index}`;
+      await state.put({
+        id: bindingId, v: 1, 'record-kind': 'binding', 'binding-id': bindingId,
+        'connection-id': connection.id, 'session-id': sessionId, 'created-at': 1, 'updated-at': 1,
+        payload: {
+          authorityEpoch: 1, enabled: true, deletionState: 'none',
+          endpoint: { kind: 'direct', audience: 'direct', id: `chat-${index}` },
+          target: { kind: 'session', sessionId, policy: {
+            deliveryMode: 'mirrorSession', permissionCeiling: 'read-only', approvals: { kind: 'off' },
+            newSession: { kind: 'off' },
+          } },
+          allowedPrincipalIds: ['fixture-person'], allowBotSenders: false, inputMode: 'allAllowedMessages',
+          inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
+        },
+      }, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId, targetSessionId: sessionId, transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: 1,
+      }), { expectedRevision: 'absent' });
+    }
+
+    const execute = vi.fn(async (action: string, input: { sessionId: string }) => {
+      expect(input.sessionId).toBe(sessionId);
+      switch (action) {
+        case 'session.permission.remote.pending.list':
+          return { requests: [], truncated: false, nextCursor: null };
+        case 'session.transcript.get':
+          return { ok: true, projection: 'externalShareableV1', sessionId,
+            scannedThroughSeq: row.seq, nextCursor: String(row.seq), hasMore: false, items: [] };
+        default:
+          throw new Error(`Unexpected outward Action: ${action}`);
+      }
+    });
+    const publishStatus = vi.fn(async (operation: unknown, _input: { status: string }) => {
+      expect(operation).toEqual(sessionStatus);
+      return {
+        result: { kind: 'delivered', providerMessageIds: ['fixture-receipt'] },
+        executionOrigin: { serverIdentityId: placement.serverIdentityId, materializationRef: {
+          pluginId: provider.pluginId, machineId: placement.machineId, materializationId: 'fixture-provider',
+        } },
+      };
+    });
+    // The in-memory host boundaries serve the real Channels supervisor and CLI watch.
     const context = {
       signal: new AbortController().signal,
-      services: { sessions, storage: { account: { collection: () => new MemoryCollection() } } },
+      services: {
+        sessions, targetedContributions,
+        logger: { warn: vi.fn(), info: vi.fn() },
+        storage: { account: { collection: ({ id }: { id: string }) => {
+          if (id === CHANNEL_STATE_COLLECTION.id) return state;
+          if (id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
+          throw new Error(`Unexpected Channels collection: ${id}`);
+        } } },
+        actions: {
+          execute,
+          executeAdmittedTargetedOperationWithExecutionOrigin: publishStatus,
+          getCurrentExecutionRouting: async () => ({ ...placement, pluginId: 'happier.channels' }),
+        },
+      },
     } as unknown as BackgroundServiceContext;
-    const changed = vi.fn<(ids: readonly string[]) => void>();
-    const observation = createOutwardBindingObservation(context, changed);
-    const bindingIds = Array.from({ length: bindingCount }, (_, index) => `binding-${index}`);
-    try {
-      await Promise.all(bindingIds.map((id) => observation.observe(sessionId, id, true)));
+    const counts = () => ({
+      permissions: execute.mock.calls.filter(([id]) => id === 'session.permission.remote.pending.list').length,
+      transcripts: execute.mock.calls.filter(([id]) => id === 'session.transcript.get').length,
+    });
+    const expectedWake = { permissions: bindingCount, transcripts: bindingCount };
+    const settle = async () => {
       await settleLazyImports();
-      expect(observation.activity(sessionId)).toBe('active');
-      const watchCount = socketBoundary.create.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const supervisor = createConversationOutwardDeliverySupervisor();
+    const running = supervisor.run(context);
+    try {
+      await settle();
       expect(socket.listenerCount('update')).toBe(1);
+      expect(socketBoundary.create).toHaveBeenCalledOnce();
+      expect(counts().permissions).toBeGreaterThanOrEqual(bindingCount);
+      expect(counts().transcripts).toBeGreaterThanOrEqual(bindingCount);
 
-      changed.mockClear();
+      execute.mockClear();
+      socket.emit('ephemeral', { type: 'execution-run-updated', sessionId, run: {
+        runId: 'run-a', callId: 'call-a', sidechainId: 'sidechain-a', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+      } });
+      await settle();
+      expect.soft(counts()).toEqual({ permissions: 0, transcripts: 0 });
+
+      execute.mockClear();
       row = { ...row, seq: 2 };
       socket.emit('update', { id: 'output', seq: 2, createdAt: 12,
         body: { t: 'new-message', delivery: 'full', sid: sessionId, message: output(2) } });
-      await settleLazyImports();
-      expect(changed).toHaveBeenCalledWith(bindingIds);
+      await settle();
+      expect(counts()).toEqual(expectedWake);
 
-      changed.mockClear();
+      execute.mockClear();
       row = { ...row, agentStateVersion: 2 };
       socket.emit('update', { id: 'permission', seq: 3, createdAt: 13,
         body: { t: 'update-session', id: sessionId, agentState: { value: 'permission-request', version: 2 } } });
-      await settleLazyImports();
-      expect(changed).toHaveBeenCalledWith(bindingIds);
+      await settle();
+      expect(counts()).toEqual(expectedWake);
 
-      changed.mockClear();
+      execute.mockClear();
+      row = { ...row, latestTurnStatus: 'in_progress' };
+      socket.emit('ephemeral', { type: 'activity', id: sessionId, active: true, activeAt: 14 });
+      await settle();
+      expect(counts()).toEqual(expectedWake);
+      expect(publishStatus.mock.calls.map(([, request]) => request.status)).toEqual(Array(bindingCount).fill('working'));
+
+      execute.mockClear();
       socket.emit('disconnect', 'transport close');
       row = { ...row, seq: 3 };
       await vi.advanceTimersByTimeAsync(500);
-      await settleLazyImports();
+      await settle();
       expect(socket.connect.mock.calls.length).toBeGreaterThanOrEqual(2);
-      expect(changed).toHaveBeenCalledWith(bindingIds);
-      expect({ watchCount, transcriptReads }).toEqual({ watchCount: 1, transcriptReads: 0 });
+      expect(counts()).toEqual(expectedWake);
+      expect(socket.listenerCount('update')).toBe(1);
+      expect(transcriptReads).toBe(0);
     } finally {
-      observation.dispose();
+      await supervisor.dispose();
+      await running;
       await vi.advanceTimersByTimeAsync(0);
     }
     expect(socket.eventNames()).toEqual([]);

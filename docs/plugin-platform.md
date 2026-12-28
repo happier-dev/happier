@@ -14636,8 +14636,9 @@ Exact `SessionHandle.watch` observations also wake on AgentState revision change
 and retries at the Session observation owner's recovery cadence; successful
 reads return to event-only waiting. Channels' outward binding observation
 shares one watch per bound Session and sets `includeMessages: false`. It
-receives activity and a `changed` event at attachment and on source wakes,
-including output and reconnect, while the outward projection owns transcript
+receives activity and a `changed` event at attachment and on wakes such as
+committed output, permission changes, Session activity and reconnects. Session
+activity supplies the ephemeral wakes. The outward projection owns transcript
 reads from its durable frontier.
 
 In 0.3 development source, plugin `sessions.watch` inventory subscriptions share

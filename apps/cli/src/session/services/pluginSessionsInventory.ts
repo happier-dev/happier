@@ -810,7 +810,13 @@ export function createPluginSessionsInventory(
             // Authorize before subscribing, then subscribe before the baseline read.
             const credentials = await assertSessionAccess(sessionId, 'read', signal);
             if (!isWatching()) return;
-            source = openSessionEventSource({ token: credentials.token, sessionId });
+            source = openSessionEventSource({
+              token: credentials.token,
+              sessionId,
+              watch: includeMessages ? undefined : {
+                ephemerals: (event) => event.type === 'activity' && event.id === sessionId,
+              },
+            });
             while (isWatching()) {
               const revision = source.currentRevision();
               let retryAt: number | null = null;

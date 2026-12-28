@@ -4592,7 +4592,8 @@ Updated Source daemons also accept earlier bare refusal replies.
 In 0.3 development, a Session watch with `includeMessages: false` uses that
 same source and authorization. It emits activity and a `changed` event after
 the baseline and each successful wake read, even when the sequence is
-unchanged. Its consumer owns any transcript reads.
+unchanged. Session activity supplies the ephemeral wakes. Its consumer owns
+any transcript reads.
 
 In 0.3 development, bounded server transcript pages, exact-message/action-reference
 lookups and reply projections use the existing `captureReadSnapshot` owner: admit

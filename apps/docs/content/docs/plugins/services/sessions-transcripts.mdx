@@ -42,9 +42,10 @@ event shapes are not additional `send(...)` variants.
 
 In 0.3 development, consumers that read the transcript with their own cursor
 can pass `{ includeMessages: false }` as the second argument. The watch emits
-activity and a `changed` event on attachment and source wakes, including
-reconnects, without reading transcript pages. A wake can keep the same Session
-sequence.
+activity and a `changed` event on attachment and on updates such as committed
+output, permission changes, Session activity and reconnects. Session activity
+supplies the ephemeral wakes. The consumer reads transcript pages with its own
+cursor. A wake can keep the same Session sequence.
 
 The published handle also exposes `listSystemRecords`, `upsertSystemRecord`,
 `readSystemRecord`, and `deleteSystemRecord`. Publication does not make plugin
