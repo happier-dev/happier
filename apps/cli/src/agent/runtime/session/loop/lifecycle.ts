@@ -2055,6 +2055,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         preparedTurnFacts = stampTurnFacts({
           sessionWorkDepth: params.session.getWorkDepth?.() ?? 0,
           provenance: input.inputProvenance,
+          returnedAnswer: input.returnedAnswer,
           hostContextOnly: contextOnly !== undefined,
           ...(contextOnly?.kind === 'workflow_step' ? {
             workflowInvocation: contextOnly.workflowInvocation,

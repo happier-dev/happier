@@ -1,6 +1,8 @@
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import type { SessionMessageProvenanceV2 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { readWorkflowActionInvocationV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
  * Base Permission Handler
@@ -2139,8 +2141,16 @@ export abstract class BasePermissionHandler {
                     : !nonPerson && permissionDecisionActorV1
                         ? { kind: 'person' as const, accountId: permissionDecisionActorV1.accountId }
                         : undefined;
+            const workflowRunId = workflowQuestionEligible ? verifiedAutomation?.workflowRunId : undefined;
+            const localAction = rpcContext?.localActionContext;
+            const invocation = workflowRunId ? readWorkflowActionInvocationV1(workflowRunId,
+                localAction?.actionCaller?.kind === 'workflowRun' ? localAction.actionRequestId
+                    : rpcContext?.callerInputAuthorization?.binding.workflowActionOrigin?.requestId) : null;
             const outcome = await this.handleIncomingPermissionResponse(response, {
                 expectedRequestKind: 'user_action',
+                ...(workflowRunId && invocation ? { answeredByWorkflow: {
+                    v: 2, kind: 'workflow_invocation', runId: workflowRunId, invocationRecordId: invocation.logicalInvocationId,
+                } } : {}),
                 ...(effectiveDecisionActor ? { permissionDecisionActorV1: effectiveDecisionActor } : {}),
                 ...(effectiveAnsweredBy ? { answeredBy: effectiveAnsweredBy } : {}),
                 ...(nonPerson ? { isCurrent: workflowQuestionEligible ? isVerifiedWorkflowQuestionAnswerEligible : isTokenQuestionAnswerEligible } : {}),
@@ -3888,6 +3898,7 @@ export abstract class BasePermissionHandler {
             expectedRequestKind?: 'permission' | 'user_action';
             permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
+            answeredByWorkflow?: SessionMessageProvenanceV2;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
             pendingNativeOnly?: true;
@@ -4026,6 +4037,7 @@ export abstract class BasePermissionHandler {
             expectedRequestKind?: 'permission' | 'user_action';
             permissionDecisionActorV1?: PresentUserDecisionActor;
             answeredBy?: SessionQuestionHandlerV1;
+            answeredByWorkflow?: SessionMessageProvenanceV2;
             admittedRemoteRecord?: PermissionMediationStoredRecord;
             isCurrent?: () => boolean;
             pendingNativeOnly?: true;
@@ -4102,6 +4114,7 @@ export abstract class BasePermissionHandler {
                 permissionDecisionActorV1: options.permissionDecisionActorV1,
             } : {}),
             ...(options?.answeredBy ? { answeredBy: options.answeredBy } : {}),
+            ...(options?.answeredByWorkflow ? { answeredByWorkflow: options.answeredByWorkflow } : {}),
             ...(options?.admittedRemoteRecord ? { remoteMediationSettlementId: options.admittedRemoteRecord.record.settlementId } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(options?.directResponse ? { directResponse: options.directResponse } : {}),
@@ -4116,6 +4129,7 @@ export abstract class BasePermissionHandler {
         legacyPending: PendingRequest | undefined;
         permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
+        answeredByWorkflow?: SessionMessageProvenanceV2;
         remoteMediationSettlementId?: string;
         isCurrent?: () => boolean;
     }> & Pick<PermissionRequestCoordinatorCompletedRequest, 'expectedQuestionOccurrence' | 'directResponse'>): Promise<boolean> {
@@ -4125,6 +4139,7 @@ export abstract class BasePermissionHandler {
             legacyPending,
             permissionDecisionActorV1,
             answeredBy,
+            answeredByWorkflow,
             remoteMediationSettlementId,
             isCurrent,
             expectedQuestionOccurrence,
@@ -4185,8 +4200,9 @@ export abstract class BasePermissionHandler {
             ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
             ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
             ...(answeredBy ? { answeredBy } : {}),
-            ...(orphanedQuestionAnswer || nativeSessionGrantModeVersion !== undefined ? { extraCompletedFields: {
+            ...(orphanedQuestionAnswer || nativeSessionGrantModeVersion !== undefined || answeredByWorkflow ? { extraCompletedFields: {
                 ...responseCompletion.extraCompletedFields,
+                ...(effectiveResponse.approved && answeredByWorkflow ? { answeredByWorkflow } : {}),
                 ...(nativeSessionGrantModeVersion !== undefined ? { nativeSessionGrantModeVersion } : {}),
                 ...(orphanedQuestionAnswer ? {
                     questionV1: context.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },

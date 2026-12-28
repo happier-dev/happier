@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { SessionMessageProvenanceV2Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
@@ -57,6 +58,8 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers);
         const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
         const actor = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
+        const workflow = actor?.success && actor.data.kind === 'automation'
+            ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow) : undefined;
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
         const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
         const credentials = await input.readCredentials();
@@ -75,7 +78,7 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
                     context: question.data, answers: answers.data,
                     ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
                 ...(displayText ? { displayText } : {}),
-                ...(actor?.success && actor.data.kind === 'session' ? {
+                ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {
                     senderSessionId: actor.data.sessionId,
                     answeredBy: { v: 1 as const, kind: 'happierSession' as const,
                         sourceSessionId: actor.data.sessionId, via: 'action' as const },
