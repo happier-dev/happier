@@ -852,14 +852,21 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     const list = z.array(block);
     return dialect === 'draft' ? list : list.check(z.minLength(1));
   };
-  const step = dialect === 'draft' ? replaceWorkflowChildFields(workflowStepFields, { decisionMode: z.optional(WorkflowDraftDecisionModeV1Schema) })
+  const draftNumericFields = {
+    timeoutMs: z.optional(WorkflowDraftNumberSchema),
+    retry: z.optional(replaceWorkflowChildFields(WorkflowRetryV1Schema, { maxAttempts: WorkflowDraftNumberSchema })),
+  };
+  const step = dialect === 'draft' ? replaceWorkflowChildFields(workflowStepFields, {
+    ...draftNumericFields, decisionMode: z.optional(WorkflowDraftDecisionModeV1Schema),
+  })
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
-  const action = optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
+  const action = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowActionLeafV1Schema, draftNumericFields)
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
   const wait = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowWaitLeafV1Schema, { document: workflowStepFields.shape.document })
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowWaitLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowWaitLeafV1Schema;
   const finish = optionalIds ? workflowFieldsWithOptionalId(WorkflowFinishLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowFinishLeafV1Schema;
-  const code = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowCodeLeafV1Schema, { code: z.string() })
+  const code = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowCodeLeafV1Schema, { ...draftNumericFields, code: z.string() })
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowCodeLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowCodeLeafV1Schema;
   const parallel = optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
   // A lane's blank name is omitted, exactly as a block's (one canonical spelling).

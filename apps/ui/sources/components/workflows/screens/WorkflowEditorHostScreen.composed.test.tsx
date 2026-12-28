@@ -4006,6 +4006,43 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(definitionActions.get).not.toHaveBeenCalled();
         expect(definitionActions.create).not.toHaveBeenCalled();
     });
+    it.each([
+        { edit: { timeoutMs: Number.NaN }, wire: { timeoutMs: null }, field: 'timeoutMs' },
+        { edit: { retry: { maxAttempts: Number.NaN } }, wire: { retry: { maxAttempts: null } }, field: 'retry/maxAttempts' },
+    ].flatMap(number => ['while editing', 'after remount'].map(when => ({ ...number, when }))))(
+        'answers the bound Agent with an unfinished $field $when', async ({ edit, wire, field, when }) => {
+            const boundary = await serveMountedDraftActionHome();
+            const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+            const { invokeWorkflowAuthoringAction } = await import('@/sync/ops/actions/workflowAuthoringAction');
+            const executor = createActionExecutor({ workflowAuthoringAction: invokeWorkflowAuthoringAction } as unknown as import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps);
+            const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+                serverId: boundary.scope.serverId, runtimeAccountId: boundary.scope.accountId };
+            const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+            let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            try {
+                const original = readBodyProps()!.draftStore.get();
+                const [first, ...rest] = original.blocks;
+                if (first?.kind !== 'step') throw new Error('Expected an Agent step');
+                await act(async () => readBodyProps()!.onChange({
+                    ...original, blocks: [{ ...first, ...edit }, ...rest],
+                }));
+                if (when === 'after remount') {
+                    await screen.unmount();
+                    screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                }
+                const result = await executor.execute('workflow.authoring.draft.get',
+                    { scope: boundary.scope, draftId: original.draftId }, context);
+                expect(result).toMatchObject({ ok: true, result: { status: 'available', drafts: [{
+                    definition: { blocks: [expect.objectContaining(wire)] },
+                    validationIssues: expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/' + field })]),
+                    dirty: true,
+                }] } });
+            } finally {
+                await screen.unmount();
+            }
+        },
+    );
+
     it('agent draft edits preserve result and workflow input tokens through the real document serializer', async () => {
         const boundary = await serveMountedDraftActionHome();
         const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');

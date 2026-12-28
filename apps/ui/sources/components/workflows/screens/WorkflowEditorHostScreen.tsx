@@ -2842,7 +2842,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             if (!current || !scope) return null;
             const validation = validateWorkflowEditorDraft(current.draft, { triggerEvents: triggers.triggerEvents });
             return WorkflowMountedDraftV1Schema.parse({ scope, draftId: current.draft.draftId, name: current.draft.name,
-                definition: projectNativeJsonValueForTransport(buildWorkflowDefinitionCandidate(current.draft)),
+                // Like the device draft, expose unfinished numbers as JSON null alongside their validation issues.
+                definition: JSON.parse(JSON.stringify(buildWorkflowDefinitionCandidate(current.draft))),
                 blockLabels: walkWorkflowBlocks(current.draft.blocks).map(block => ({ id: block.id, label: workflowBlockReferenceLabel(block) })),
                 settings: { description: current.description, projectTarget: current.projectTarget,
                     executionTarget: current.executionTarget, triggers: projectNativeJsonValueForTransport(current.triggers) },

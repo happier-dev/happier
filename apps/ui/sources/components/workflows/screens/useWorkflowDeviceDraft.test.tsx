@@ -187,6 +187,10 @@ const loop = (maxIterations: number): WorkflowBlock => ({
 });
 
 it.each([
+    { kind: 'zero retry attempts', unfinished: { ...decision({ kind: 'yesno' }), retry: { maxAttempts: 0 } },
+        corrected: decision({ kind: 'yesno' }), path: '/blocks/0/retry/maxAttempts' },
+    { kind: 'an unfinished timeout', unfinished: { ...decision({ kind: 'yesno' }), timeoutMs: Number.NaN },
+        corrected: decision({ kind: 'yesno' }), path: '/blocks/0/timeoutMs' },
     { kind: 'empty Choice', unfinished: decision({ kind: 'choice', choices: [] }),
         corrected: decision({ kind: 'choice', choices: ['Pass', 'Fail'] }), path: '/blocks/0/decisionMode/choices' },
     { kind: 'one Choice', unfinished: decision({ kind: 'choice', choices: ['Pass'] }),
