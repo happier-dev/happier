@@ -23,6 +23,7 @@ import { resolveMachineAdmissionInTx, resolveEffectiveMachineRoleInTx } from '@/
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readExternalActionManagedAcquireAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { refuseExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
+import { readManagedGuestLookupMachineId } from '@/app/auth/externalActionManagedSessionPurpose';
 import { ManagedAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedEnrollmentCorrelationV1Schema, ManagedControllerContextInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedBootstrapCredentialCreateV1Schema, ManagedControllerSubmitInputV1Schema, ManagedControllerMachineOutputV1Schema, resolveManagedAcquireReviewV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema, MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedWakeTargetsReadRequestV1Schema, ManagedWakeTargetsReadResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -700,8 +701,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             return getManagedMachineBatch({ actorAccountId: request.userId, input: request.body });
         }
         const binding = request.externalActionExecutionAuthorizationBinding;
-        const enrolledMachineId = binding && isSessionSpawnNewActionIdV1(binding.actionId) ? binding.machineId
-            : binding?.actionId === SESSION_HANDOFF_ACTION_ID_V1 && binding.handoffAdmission ? binding.handoffAdmission.targetMachineId : undefined;
+        const enrolledMachineId = readManagedGuestLookupMachineId(binding)
+            ?? (binding?.actionId === SESSION_HANDOFF_ACTION_ID_V1 ? binding.handoffAdmission?.targetMachineId : undefined);
         return request.externalActionDeploymentChildAdmission?.snapshotManagedMachine
             ?? getManagedMachine({ actorAccountId: request.userId, input: request.body,
                 includeForegroundPairing: 'includeForegroundPairing' in request.body && request.body.includeForegroundPairing === true

@@ -21,6 +21,8 @@ import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingRe
     projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1, projectExternalActionDeploymentLinkEnvelopeReplacementV1,
     projectExternalActionDeploymentMetadataEnvelopeEnvironmentIdV1, projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1,
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
+    projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
+    readExternalActionProjectSourceSetupEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
@@ -784,6 +786,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let presetPreparationAdmission: ExternalActionExecutionAuthorizationV1['binding']['presetPreparationAdmission'];
         let deploymentReadAdmission: ExternalActionExecutionAuthorizationV1['binding']['deploymentReadAdmission'];
         let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationV1['binding']['registryAppUpdateAdmission'];
+        let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationV1['binding']['projectSessionDefaultsAdmission'];
+        let projectSourceCheckoutId: ExternalActionExecutionAuthorizationV1['binding']['projectSourceCheckoutId'];
+        let projectSourceSetupRead: ExternalActionExecutionAuthorizationV1['binding']['projectSourceSetupRead'];
+        let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationV1['binding']['gitHubAppCloneSelection'];
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
         let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
         let teamCredentialResourceId: string | undefined;
@@ -807,6 +813,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 deploymentReadAdmission = projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
                 registryAppUpdateAdmission = projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({ actionId: request.actionId, envelope: request.envelope });
+                projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
+                gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
@@ -909,6 +919,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
                 ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                 ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
+                ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+                ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+                ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+                ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                 ...discussionOperands,
                 ...sessionBatchOperands,
                 ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),

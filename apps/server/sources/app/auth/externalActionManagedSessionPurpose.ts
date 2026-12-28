@@ -1,4 +1,5 @@
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupReportInputV1Schema, ManagedControllerContextInputV1Schema, ManagedResourceTargetV1Schema,
@@ -6,17 +7,26 @@ import { MachineSetupReportInputV1Schema, ManagedControllerContextInputV1Schema,
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 
-/** A Session start uses the requester's managed-target read and its bound birth follow-ups. */
+/** Project Open and Session start may read the managed row for their admitted guest. */
+export function readManagedGuestLookupMachineId(binding?: ExternalActionExecutionAuthorizationBindingV1): string | undefined {
+    if (binding && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || isProjectWorkspaceSyncOpenActionV1(binding.actionId))) {
+        return binding.machineId;
+    }
+    return undefined;
+}
+
+/** A Session start also uses its bound birth follow-ups. */
 export async function readManagedBoundSessionHttpPurpose(binding: ExternalActionExecutionAuthorizationBindingV1,
     effectActionId: string, proof: Readonly<{ method: string; path: string; body?: unknown }>): Promise<boolean | null> {
     const path = proof.path.split('?')[0];
-    if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || proof.method.toUpperCase() !== 'POST') return null;
-    if (proof.path === managedMachineActionEndpointPathV1(MANAGED_GET_ACTION_ID_V1)) {
+    if (proof.method.toUpperCase() !== 'POST') return null;
+    if (proof.path === managedMachineActionEndpointPathV1(MANAGED_GET_ACTION_ID_V1) && readManagedGuestLookupMachineId(binding)) {
         const target = ManagedResourceTargetV1Schema.safeParse(proof.body);
         // The managed reader binds the selected row to the admitted guest and projects it for the requester.
-        return effectActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && target.success
+        return effectActionId === binding.actionId && target.success
             && target.data.homeId === binding.serverIdentityId;
     }
+    if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
     if (path !== '/v1/machines/setup/report' && path !== '/v1/machines/managed/controller/context') return null;
     const report = path === '/v1/machines/setup/report' ? MachineSetupReportInputV1Schema.safeParse(proof.body) : null;
     const context = path === '/v1/machines/managed/controller/context'

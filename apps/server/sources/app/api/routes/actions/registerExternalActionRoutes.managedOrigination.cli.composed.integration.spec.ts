@@ -46,7 +46,7 @@ import {
     signExternalActionMachineRpcRequestV1,
 } from '@happier-dev/protocol/actions';
 import { projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeReviewedActionChildHttpProofV1, encodeExternalActionHttpBodyV1,
+import { encodeReviewedActionChildHttpProofV1, encodeExternalActionHttpBodyV1, isExternalActionAuthorizationBoundToEnvelope,
     EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -4309,6 +4309,11 @@ describe('ordinary Account managed Action origination', () => {
             const spawnInput = { executionTarget: { serverId: homeId, machineId: guest.id },
                 directory: { kind: 'path' as const, path: '/repo' },
                 agentTarget: { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } },
+                // A Project page sends its Project, and the new computer receives the person's files from this controller.
+                managedCreation: { homeId, managedId: row.id, controller: custodian.controller },
+                projectContext: { projectRef: { serverId: homeId, projectKey: 'guest-files' } },
+                sessionPlacement: { kind: 'managed' as const, projectFilesSource: {
+                    target: { serverId: homeId, machineId: custodian.controller.machineId }, directory: '/work/project' } },
                 creationKey: 'guest-start', initialInput: { text: privateText } };
             const childMaterial = { type: 'dataKey' as const, machineKey: retainedRequester ? tweetnacl.randomBytes(32) : new Uint8Array(32).fill(7) };
             const baseEnvelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId,
@@ -4429,6 +4434,12 @@ describe('ordinary Account managed Action origination', () => {
             if (origin) expect(deliveredChild?.principal)
                 .toMatchObject({ authority: 'account_automation', sessionActionOrigin: origin });
             expect(deliveredChild?.envelope).toEqual(envelope);
+            // The new computer re-opens this exact Start before it asks for the files.
+            for (const binding of [child.binding, deliveredChild!.executionAuthorization!.binding]) {
+                expect(binding.projectSessionDefaultsAdmission).toEqual({ projectRef: { serverId: homeId, projectKey: 'guest-files' } });
+                expect(isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: 'session.spawn_new', machineId: guest.id,
+                    envelope: deliveredChild!.envelope })).toBe(true);
+            }
             expect(JSON.stringify(deliveredChild)).not.toContain(privateText);
             if (retainedRequester) {
                 if (!deliveredChild) throw new Error('Missing actual Home child dispatch');

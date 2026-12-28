@@ -94,6 +94,57 @@ describe('managed creation continuation authority', () => {
         }
     });
 
+    it('lets a Project open on an enrolled guest read only its own managed computer', async () => {
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const people = [await createSignedDiscussionHttpFixture(undefined, [], false, custodian.id, { machineReads: true }),
+            await createSignedDiscussionHttpFixture(undefined, [], false, custodian.id, { machineReads: true })];
+        try {
+            const guests = await Promise.all(people.map(async f => {
+                await db.machine.update({ where: { id: f.machine.id }, data: { active: true, operationProtocolCapabilitiesRevision: 1,
+                    operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ requesterExecutionIsolation: { protocolVersions: [1] },
+                        externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
+                const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+                    installationId: crypto.randomUUID(), metadata: '{}' } });
+                const provider = { pluginId: 'native.provisioner', localId: 'guest' };
+                const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+                    controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+                    admittedActionRequestId: crypto.randomUUID(), admittedInput: { enrollmentAccountId: f.account.id },
+                    launch: { provider, schemaVersion: 1, name: 'Own guest', choices: {} },
+                    allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { id: f.machine.id } },
+                    enrolledMachineId: f.machine.id, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+                const root = await f.mint('projects.open', { serverId: homeId, machineId: f.machine.id,
+                    source: { kind: 'folder', path: '/repo' }, materialization: { kind: 'attach' } }, true);
+                return { f, managed, root };
+            }));
+            const path = managedMachineActionEndpointPathV1(MANAGED_GET_ACTION_ID_V1);
+            const read = ({ f, root }: typeof guests[number], payload: Readonly<{ homeId: string; managedId: string }>, effect = 'projects.open') =>
+                f.app.inject({ method: 'POST', url: path, payload, headers: {
+                    'x-happier-account-stored-content-protocol': '4',
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effect,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(root.binding.target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                        authorizationToken: root.token, effectActionId: effect, target: root.binding.target,
+                        installationId: f.machine.installationId!, requestId: root.binding.requestId,
+                        method: 'POST', path, body: payload, privateKey: f.keyPair.secretKey }),
+                } });
+            const [mine, theirs] = guests as [typeof guests[number], typeof guests[number]];
+            const own = { homeId, managedId: mine.managed.id };
+            const opened = await read(mine, own);
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json()).toMatchObject({ id: mine.managed.id });
+
+            const stranger = await read(theirs, own);
+            expect(stranger.statusCode).toBe(404);
+            expect(stranger.json()).toMatchObject({ code: 'managed_not_found' });
+            expect((await read(mine, { ...own, managedId: theirs.managed.id })).statusCode).toBe(404);
+            expect((await read(mine, { ...own, homeId: `srv_${'x'.repeat(32)}` })).statusCode).toBe(401);
+            expect((await read(mine, own, 'projects.trust.list')).statusCode).toBe(401);
+        } finally {
+            await Promise.all(people.map(f => f.app.close()));
+        }
+    });
+
     it.each([false, true].flatMap(controllerPresent => (['account', 'pat'] as const).map(credentialKind => ({ controllerPresent, credentialKind }))))('accepts the reviewed creator/custodian and refuses a guest Machine manager (controller=$controllerPresent credential=$credentialKind)', async ({ controllerPresent, credentialKind }) => {
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
