@@ -1,7 +1,7 @@
 import postcss from 'postcss';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { readDesignMdDocumentV1 } from '@happier-dev/plugin-sdk/resources';
-import { type DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
+import { readProjectedDesignTokenModeId, type DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import { isDesignCssValue } from '../artifacts/designMarkup.js';
 import { DESIGN_ASPECTS, DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from './designEvidenceV1.js';
 
@@ -44,26 +44,29 @@ function safeTokenName(name: string) {
 }
 
 function readCssTokens(css: string): DesignTokenModeV1[] {
-    const modeTokens = new Map<DesignTokenModeV1['kind'], Record<string, string>>();
+    const modes = new Map<string, DesignTokenModeV1>();
     try {
         postcss.parse(css).walkDecls(/^--/u, declaration => {
             const parent = declaration.parent;
             if (!parent || !isDesignCssValue(declaration.value)) return;
-            const tailwindTheme = parent.type === 'atrule' && parent.name === 'theme';
             const selector = parent.type === 'rule' ? parent.selector : '';
-            const dark = /(?:\.dark\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?dark\b)/u.test(selector)
-                || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*dark/u.test(parent.parent.params));
-            const light = /(?:\.light\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?light\b)/u.test(selector)
-                || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*light/u.test(parent.parent.params));
-            const global = tailwindTheme || /^(?::root|html)(?:\b|\s|$|\[|\.)/u.test(selector) || light || dark;
-            if (!global) return;
-            const mode = dark ? 'dark' : 'light';
-            const tokens = modeTokens.get(mode) ?? {};
-            modeTokens.set(mode, tokens);
-            tokens[safeTokenName(declaration.prop)] = declaration.value;
+            let id = readProjectedDesignTokenModeId(selector);
+            if (id === undefined) {
+                const tailwindTheme = parent.type === 'atrule' && parent.name === 'theme';
+                const dark = /(?:\.dark\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?dark\b)/u.test(selector)
+                    || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*dark/u.test(parent.parent.params));
+                const light = /(?:\.light\b|\[(?:data-theme|data-design-mode)\s*=\s*["']?light\b)/u.test(selector)
+                    || (parent.type === 'rule' && parent.parent?.type === 'atrule' && /prefers-color-scheme:\s*light/u.test(parent.parent.params));
+                if (!tailwindTheme && !/^(?::root|html)(?:\b|\s|$|\[|\.)/u.test(selector) && !light && !dark) return;
+                id = dark ? 'dark' : 'light';
+            }
+            const kind = id === 'light' || id === 'dark' ? id : 'custom';
+            const mode = modes.get(id) ?? { id, kind, name: kind === 'dark' ? 'Dark' : kind === 'light' ? 'Light' : id, tokens: {} };
+            modes.set(id, mode);
+            mode.tokens[safeTokenName(declaration.prop)] = declaration.value;
         });
     } catch { return []; }
-    return [...modeTokens].map(([kind, tokens]) => ({ id: kind, name: kind === 'dark' ? 'Dark' : 'Light', kind, tokens }));
+    return [...modes.values()];
 }
 
 function readDocumentTokens(frontmatter: ReadonlyMap<unknown, unknown> | null) {

@@ -102,6 +102,17 @@ export function projectDesignTokenModeSelector(id: string): string {
     return `[data-design-mode="${escapedId}"]`;
 }
 
+export function readProjectedDesignTokenModeId(selector: string): string | undefined {
+    const encoded = /^\[data-design-mode="((?:[^"\\]|\\[0-9a-f]{1,6} )+)"\]$/iu.exec(selector)?.[1];
+    if (encoded === undefined) return undefined;
+    const id = encoded.replace(/\\([0-9a-f]{1,6}) /giu, (_, hex: string) => {
+        const code = Number.parseInt(hex, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
+    });
+    const parsed = designId.safeParse(id);
+    return parsed.success ? parsed.data : undefined;
+}
+
 export function projectDesignTokensCss(modes: readonly DesignTokenModeV1[]): string {
     return modes.map(mode => {
         const declarations = Object.entries(mode.tokens).sort(([a], [b]) => a.localeCompare(b))

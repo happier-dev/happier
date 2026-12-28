@@ -23,6 +23,7 @@ import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../
 import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
+import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema } from './designRepoContracts.js';
@@ -619,19 +620,22 @@ it('rebinds a retained image from the selected bytes when the scene read omitted
     expect(Array.from(reopened.media?.assets.get(retained.assetId)?.bytes ?? [])).toEqual(Array.from(retained.bytes));
 });
 
-it('round-trips Design projected Light and Dark token selectors from repo tokens.css', async () => {
+it('round-trips projected Light, Dark and custom token selectors from repo tokens.css', async () => {
     const io = await checkout();
     await writeFile(join(root, 'DESIGN.md'), '# Design System\n');
-    await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+    const modes = [
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
-    ]));
+        { id: 'print dark', name: 'Print', kind: 'custom', tokens: { '--sc-ink': '#a1b2c3' } },
+    ] as const;
+    const tokensCss = projectDesignTokensCss(modes);
+    const values = modes.map(({ id, kind, tokens }) => ({ id, kind, tokens }));
+    const evidence = extractDesignEvidence({ source: 'repo', locator: 'tokens.css', revision: 'head', tokensCss });
+    expect.soft(evidence.aspects.colors?.modes.map(({ id, kind, tokens }) => ({ id, kind, tokens }))).toEqual(values);
+    await writeFile(join(root, 'tokens.css'), tokensCss);
     await copyDesignWorkToRepo(io.port, { ref, title: 'Launch', work, media: { assets: [image] } });
     const opened = await openDesignRepoWork(io.port, ref);
-    expect(opened.repoTokenModes).toEqual([
-        { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-ink': '#112233' } },
-        { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-ink': '#ddeeff' } },
-    ]);
+    expect(opened.repoTokenModes?.map(({ id, kind, tokens }) => ({ id, kind, tokens }))).toEqual(values);
 });
 
 it('publishes Make Token and Undo together with their HTML and leaves the previous scene open across interruption and conflict', async () => {
