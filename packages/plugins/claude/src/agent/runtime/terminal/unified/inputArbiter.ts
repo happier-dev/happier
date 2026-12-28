@@ -402,7 +402,7 @@ export function createClaudeUnifiedInputArbiter(
   ): Promise<void> {
     queue.shift();
     lastDeferredReason = null;
-    headInputState = queue.length > 0 ? 'queued' : 'failed_terminal';
+    headInputState = queue.length > 0 ? 'queued' : null;
     if (!turnNeutralControlInputs.has(input)) {
       await options.onPromptTerminallyRejectedBeforeProvider?.(input, result, rejection);
     }
@@ -957,8 +957,9 @@ export function createClaudeUnifiedInputArbiter(
         return;
       }
 
-      if (result.reason === 'invalid_prompt_text') {
-        lastFailureReason = null;
+      if (result.phase === 'before_write' && result.duplicateRisk === 'none'
+        && (result.reason === 'invalid_prompt_text' || turnNeutralControlInputs.has(input))) {
+        if (result.reason === 'invalid_prompt_text') lastFailureReason = null;
         await terminalizeUnwrittenInput(input, result);
         if (queue.length > 0) {
           headInputState = 'queued';
