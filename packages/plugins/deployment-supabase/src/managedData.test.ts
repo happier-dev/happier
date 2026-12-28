@@ -224,9 +224,9 @@ describe('activated Supabase managed data target', () => {
   });
 
   it.each(['ui', 'agent'] as const)('reads project choices before Environment creation through %s', async surface => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : request.url.includes('entitlements') ? { entitlements: [] } : [project]);
+    const h = await host(request => request.url.includes('available-regions') ? availableRegions
+      : request.url.includes('/entitlements') ? { message: 'Service unavailable' } : [project],
+    undefined, request => request.url.includes('/entitlements') ? 503 : 200);
     // COR3B-DATA-1115 captured this production draft without Environment coordinates.
     // The organization is the admitted selected-account default or the person's override.
     const draft = (localId: string) => {
@@ -238,7 +238,10 @@ describe('activated Supabase managed data target', () => {
         .toEqual({ organizationSlug: 'org-example', regions: [
           { code: 'emea', name: 'Europe', type: 'smartGroup' },
           { code: 'eu-central-1', name: 'Central EU (Frankfurt)', type: 'specific', provider: 'AWS' }],
-        subscription: 'organization', price: 'unknown', entitlementsObserved: true });
+        subscription: 'organization', price: 'unknown', entitlementsObserved: false });
+      expect(h.requests.map(request => request.url)).toEqual([
+        'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example',
+      ]);
       expect(await h.kit.invokeAction('projects-list', draft('projects-list'), { surface }))
         .toMatchObject({ projects: [{ ref: project.ref, organizationSlug: 'org-example' }] });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
@@ -259,10 +262,14 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('offers only observed region objects as creation choices through the options Action', async () => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : { entitlements: [] });
+  it('offers eligible regions for the chosen instance size through the options Action', async () => {
+    const h = await host(request => request.url.includes('available-regions') ? {
+      ...availableRegions,
+      all: { ...availableRegions.all, specific: [
+        ...availableRegions.all.specific,
+        { name: 'London', code: 'eu-west-2', type: 'specific', provider: 'AWS', status: 'unavailable' },
+      ] },
+    } : { entitlements: [] });
     try {
       const resource = h.kit.registration('resources', 'input-options');
       expect(resource).toBeDefined();
@@ -278,13 +285,28 @@ describe('activated Supabase managed data target', () => {
           .rejects.toMatchObject({ code: 'missing_option_dependency', details: { requiredDraftPath: 'providerAccountId' } });
       }
       expect(h.requests).toHaveLength(0);
-      const bytes = await resource.read({ ...context, query: { draftInput: preparation('projects-provision'), fieldPath: 'regionSelection' } });
+      const bytes = await resource.read({ ...context, query: {
+        draftInput: { ...preparation('projects-provision'), desiredInstanceSize: 'small' }, fieldPath: 'regionSelection',
+      } });
       expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
         .toEqual({ options: [{ value: { type: 'smartGroup', code: 'emea' }, label: 'Europe' },
           { value: { type: 'specific', code: 'eu-central-1' }, label: 'Central EU (Frankfurt)' }] });
-      expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+      expect(h.requests.map(request => [request.method, request.url])).toEqual([
+        ['GET', 'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example&desired_instance_size=small'],
+      ]);
     } finally { await h.kit.dispose(); }
   });
+
+  it('blocks provisioning review when the regions read fails', async () => {
+    const h = await host(request => request.url.includes('available-regions')
+      ? { message: 'Service unavailable' } : { entitlements: [] },
+    undefined, request => request.url.includes('available-regions') ? 503 : 200);
+    try {
+      await expect(h.kit.invokeAction('provision-options', preparation('provision-options'), { surface: 'ui' }))
+        .rejects.toMatchObject({ code: 'provider_request_failed', details: { httpStatus: 503 } });
+    } finally { await h.kit.dispose(); }
+  });
+
   it('contributes data-only roles with no activation-time provider work or guessed query API', async () => {
     const h = await host(() => ({}));
     try {

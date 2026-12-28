@@ -126,14 +126,9 @@ async function availableRegions(input: Scope & Pick<Operands<'provision-options'
 }
 async function options(input: Scope & Operands<'provision-options'>, context: Context) {
   const organization = account(input);
-  const [regions, entitlementResult] = await Promise.all([
-    availableRegions(input, context), request(context, `/v1/organizations/${encode(organization)}/entitlements`),
-  ]);
-  if (!object(entitlementResult) || !Array.isArray(entitlementResult.entitlements)) return failure('provider_response_invalid');
-  // Subscription is fixed by the organization. Entitlements are not a price
-  // quote and their open provider payload is never copied into Action output.
+  const regions = await availableRegions(input, context);
   return { organizationSlug: organization, regions, subscription: 'organization', price: 'unknown',
-    entitlementsObserved: true, ...(input.desiredInstanceSize ? { desiredInstanceSize: input.desiredInstanceSize } : {}) };
+    entitlementsObserved: false, ...(input.desiredInstanceSize ? { desiredInstanceSize: input.desiredInstanceSize } : {}) };
 }
 async function provision(input: Scope & Operands<'projects-provision'>, context: Context): Promise<JsonValue> {
   const organization = account(input);
