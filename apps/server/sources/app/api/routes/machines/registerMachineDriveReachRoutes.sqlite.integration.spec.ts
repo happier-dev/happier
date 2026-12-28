@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
     ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+    CALLER_MACHINE_DRIVE_REACH_PATH_V1,
     MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
     MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -11,6 +12,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
+import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { machinesRoutes } from './machinesRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
@@ -122,6 +124,20 @@ describe('registerMachineDriveReachRoutes (canonical Home-domain Actions)', () =
                 override: { kind: 'machines', machineIds: [machine.id] },
                 accountDefault: { kind: 'own_machine' },
             });
+
+            let standalonePolicyReads = 0;
+            const stopObserving = observeSqliteRequests({ before: request => {
+                if (request.model === 'Machine' && selectsField(request, 'driveReach')) standalonePolicyReads += 1;
+            } });
+            try {
+                const callerReach = await app.inject({
+                    method: 'GET', url: CALLER_MACHINE_DRIVE_REACH_PATH_V1,
+                    headers: { authorization: `Bearer ${terminalToken}` },
+                });
+                expect(callerReach.statusCode).toBe(200);
+                expect(callerReach.json()).toEqual({ rule: { kind: 'machines', machineIds: [machine.id] } });
+                expect(standalonePolicyReads).toBe(0);
+            } finally { stopObserving(); }
 
             // 3. Fail-closed: machine-bound sign-in cannot read or mutate drive reach
             for (const attempt of [
