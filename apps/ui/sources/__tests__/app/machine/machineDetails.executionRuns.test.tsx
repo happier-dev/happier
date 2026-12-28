@@ -27,7 +27,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     params: () => route.params, router: { push: routerPush, navigate: routerNavigate },
 }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@sentry/react-native', () => ({ addBreadcrumb: breadcrumb }));
+vi.mock('@sentry/react-native', () => ({ addBreadcrumb: breadcrumb, close: async () => true }));
 
 const { JSDOM } = await import('jsdom');
 const browser = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://machine-runs.test' });

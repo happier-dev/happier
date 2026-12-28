@@ -60,6 +60,7 @@ vi.mock('@/voice/context/voiceHooks', () => ({
 
 vi.mock('@/track', () => ({
     initializeTracking: vi.fn(),
+    trackLogout: vi.fn(),
     tracking: null,
 }));
 
