@@ -364,24 +364,20 @@ export function applyOpenDetailsTab(
         if (
             details.isOpen === true
             && details.focusedGroupId === existingGroupId
+            && (details.maximizedGroupId === null || details.maximizedGroupId === existingGroupId)
             && existingGroup.activeTabKey === params.tab.key
             && arePaneStateJsonValuesEqual(existing, nextTabState)
         ) {
             return details;
         }
-        return cleanupDetailsState({
+        return cleanupDetailsState(applySetActiveDetailsTab({
             ...details,
             isOpen: true,
-            focusedGroupId: existingGroupId,
             tabsByKey: {
                 ...details.tabsByKey,
                 [params.tab.key]: nextTabState,
             },
-            groupsById: {
-                ...details.groupsById,
-                [existingGroupId]: asDetailsGroup(activateGroupTab(asTabGroup(existingGroup), params.tab.key)),
-            },
-        });
+        }, params.tab.key));
     }
 
     if (params.openAs === 'preview') {
