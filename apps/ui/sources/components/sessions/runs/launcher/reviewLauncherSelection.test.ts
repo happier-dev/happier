@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ReviewStartInputSchema, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
-import { applyExecutionRunChildSelection, selectReviewLauncherRunner } from './executionRunChildChoice';
+import { applyExecutionRunChildSelection, selectReviewLauncherRunner, setExecutionRunOptionValue } from './executionRunChildChoice';
 import { compileReviewLauncherInput, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
@@ -37,6 +37,17 @@ describe('review launcher submission', () => {
             .toEqual([explicit]);
         expect(selectReviewLauncherEngines({ reviewers: [] }, ['codex'], choices).reviewers)
             .toEqual([{ kind: 'engine', engineId: 'codex' }]);
+    });
+
+    it('keeps the model, sign-in and options when the selected runner is chosen again', () => {
+        const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5' };
+        const configured = setExecutionRunOptionValue(
+            applyExecutionRunChildSelection({ runnerAgentTarget }, selection), 'reasoning_effort', 'high',
+        );
+        const reselected = selectReviewLauncherRunner(configured, { ...runnerAgentTarget, identity: { ...runnerAgentTarget.identity } });
+        expect(reselected).toEqual(configured);
+        expect(selectReviewLauncherRunner(reselected, null)).toEqual({ modelSelection: null, connectedServices: null });
     });
 
     it('changes the runner without carrying the previous Agent account or model into the next invocation', () => {

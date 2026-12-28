@@ -2,7 +2,8 @@ import { ExecutionRunStartFailureDetailsV1Schema, readExecutionRunStartRunCreati
     type ExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
@@ -74,6 +75,8 @@ export function setExecutionRunOptionValue(input: Record<string, unknown>, optio
 
 /** Switching runners drops the preceding Agent's model, account and native options. */
 export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null): Record<string, unknown> {
+    const current = AgentExecutionTargetV1Schema.safeParse(input.runnerAgentTarget);
+    if (runnerAgentTarget && current.success && backendTargetKeysMatch(current.data, runnerAgentTarget)) return input;
     const { runnerAgentTarget: _runner, ...rest } = clearChildConfiguration(input);
     return { ...rest, ...(runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin) };
 }
