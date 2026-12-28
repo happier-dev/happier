@@ -32,7 +32,10 @@ import { resolveCommittedExternalActionInputMachine } from '@/app/api/socket/ext
 
 import { type Fastify } from "../../types";
 
-function isApiTokenLabelRefusal(code: ApiTokenOperationError["code"]): boolean {
+type ApiTokenLabelRefusal = Extract<ApiTokenOperationError["code"],
+    "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected">;
+
+function isApiTokenLabelRefusal(code: ApiTokenOperationError["code"]): code is ApiTokenLabelRefusal {
     return code === "api_token_label_invalid"
         || code === "api_token_label_mode_mismatch"
         || code === "api_token_label_recipient_envelope_rejected";
