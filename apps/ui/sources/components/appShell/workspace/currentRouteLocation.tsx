@@ -75,12 +75,12 @@ export function readCurrentRouteLocation(href: string, pathParams: Readonly<Reco
     const pathname = url.pathname.split('/').map((segment) => {
         try { return decodeURIComponent(segment); } catch { return segment; }
     }).join('/');
-    const params: Record<string, string | string[]> = { ...pathParams };
+    const params: Record<string, string | string[]> = {};
     for (const key of new Set(url.searchParams.keys())) {
         const values = url.searchParams.getAll(key);
         params[key] = values.length > 1 ? values : values[0]!;
     }
-    return { pathname, params };
+    return { pathname, params: Object.assign(params, pathParams) };
 }
 
 /** The current route's pathname: the workspace's URL when it leads Expo's mirror, else Expo's. */
