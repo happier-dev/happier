@@ -63,7 +63,7 @@ import {
 import {
     SESSION_LIST_WARM_CACHE_MAX_ENTRIES,
 } from '../../domains/state/warmCacheAdapters';
-import { projectManager } from '../../runtime/orchestration/projectManager';
+import { projectManager, type ScmRefreshPublication } from '../../runtime/orchestration/projectManager';
 import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry';
 import { type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { isModelSelectableForSession, type SessionModelOptionsContext } from '@/sync/domains/models/modelOptions';
@@ -77,7 +77,7 @@ import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from 
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     mutateSessionModelModeField,
@@ -482,13 +482,8 @@ export type SessionsDomain = ActiveSessionMachineState & {
     updateSessionProjectScmSnapshot: (sessionId: string, snapshot: ScmWorkingSnapshot | null, serverId?: string | null) => void;
     updateSessionProjectScmSnapshotError: (sessionId: string, error: ProjectScmSnapshotError | null, serverId?: string | null) => void;
     publishSessionProjectScmSnapshots: (
-        publishes: ReadonlyArray<Readonly<{
-            sessionId: string;
-            serverId?: string | null;
-            snapshot: ScmWorkingSnapshot;
-            status: ScmStatus | null;
-            options?: import('../../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions;
-        }>>,
+        publishes: ReadonlyArray<ScmRefreshPublication & Readonly<{ sessionId: string; serverId?: string | null }>>,
+        workspaces?: ReadonlyArray<ScmRefreshPublication & Readonly<{ scope: WorkspaceScopeBase }>>,
     ) => void;
     getSessionProjectScmCommitSelectionPaths: (sessionId: string, serverId?: string | null) => string[];
     markSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
@@ -3036,37 +3031,42 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             ensureProjectManagerSession(sessionId);
             projectManager.updateSessionProjectScmSnapshotError(sessionId, error);
         },
-        publishSessionProjectScmSnapshots: (publishes) => {
-            // ProjectManager publishes SCM facts; only the legacy per-Session status mirror writes Zustand.
-            if (publishes.length === 0) return;
+        publishSessionProjectScmSnapshots: (publishes, workspaces = []) => {
+            const targets = new Map<string, {
+                scope: WorkspaceScopeBase;
+                publication: ScmRefreshPublication;
+                fromSession: boolean;
+                legacyIds: string[];
+            }>();
+            for (const workspace of workspaces) {
+                const key = tryBuildWorkspaceCacheKey(workspace.scope);
+                if (key) targets.set(key, { scope: workspace.scope, publication: workspace, fromSession: false, legacyIds: [] });
+            }
             const statusUpdates: Record<string, ScmStatus | null> = {};
-            for (const { sessionId, serverId, snapshot, status, options } of publishes) {
-                const scope = resolveSessionScmScope(sessionId, serverId);
-                if (serverId != null || scope) {
-                    if (!scope) continue;
-                    projectManager.updateWorkspaceScmSnapshot(scope, snapshot, options);
-                    projectManager.updateWorkspaceScmSnapshotError(scope, null);
-                    projectManager.updateWorkspaceScmStatus(scope, status);
-                    // A summary delivery has no rows: it cannot prove a selected path is gone.
-                    if (!snapshot.detail) {
-                        const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
-                        projectManager.pruneWorkspaceScmCommitSelectionPaths(scope, activePaths);
-                        projectManager.pruneWorkspaceScmCommitSelectionPatches(scope, activePaths);
-                    }
-                    if (serverId == null) statusUpdates[sessionId] = status;
+            for (const publication of publishes) {
+                const { sessionId, serverId } = publication;
+                let scope = resolveSessionScmScope(sessionId, serverId);
+                if (!scope && serverId == null) {
+                    ensureProjectManagerSession(sessionId);
+                    scope = projectManager.getProjectForSession(sessionId)?.key ?? null;
+                }
+                const key = scope && tryBuildWorkspaceCacheKey(scope);
+                if (!scope || !key) {
+                    if (serverId == null && publication.snapshot !== undefined) statusUpdates[sessionId] = publication.status;
                     continue;
                 }
-                ensureProjectManagerSession(sessionId);
-                projectManager.updateSessionProjectScmSnapshot(sessionId, snapshot, options);
-                projectManager.updateSessionProjectScmSnapshotError(sessionId, null);
-                projectManager.updateSessionProjectScmStatus(sessionId, status);
-                if (!snapshot.detail) {
-                    const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
-                    projectManager.pruneSessionProjectScmCommitSelectionPaths(sessionId, activePaths);
-                    projectManager.pruneSessionProjectScmCommitSelectionPatches(sessionId, activePaths);
-                }
-                statusUpdates[sessionId] = status;
+                const legacyIds = targets.get(key)?.legacyIds ?? [];
+                if (serverId == null) legacyIds.push(sessionId);
+                targets.set(key, { scope, publication, fromSession: true, legacyIds });
             }
+            for (const { scope, publication, fromSession, legacyIds } of targets.values()) {
+                const published = projectManager.publishWorkspaceScmRefresh(scope, publication, fromSession);
+                if (published && publication.snapshot !== undefined) {
+                    for (const id of legacyIds) statusUpdates[id] = publication.status;
+                }
+            }
+            // ProjectManager publishes SCM facts; only the legacy per-Session status mirror writes Zustand.
+            if (Object.keys(statusUpdates).length === 0) return;
             set((state) => {
                 let nextStatus = state.sessionScmStatus;
                 for (const [sessionId, status] of Object.entries(statusUpdates)) {

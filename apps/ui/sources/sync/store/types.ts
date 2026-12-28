@@ -215,15 +215,7 @@ export interface ProjectDomainSlice {
         error: import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null,
         serverId?: string | null,
     ) => void;
-    publishSessionProjectScmSnapshots: (
-        publishes: ReadonlyArray<Readonly<{
-            sessionId: string;
-            serverId?: string | null;
-            snapshot: ScmWorkingSnapshot;
-            status: ScmStatus | null;
-            options?: import('../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions;
-        }>>,
-    ) => void;
+    publishSessionProjectScmSnapshots: SessionsDomain['publishSessionProjectScmSnapshots'];
     getSessionProjectScmCommitSelectionPaths: (sessionId: string, serverId?: string | null) => string[];
     markSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
     unmarkSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;

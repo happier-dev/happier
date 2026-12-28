@@ -210,7 +210,7 @@ describe('Tauri / Terminal / SCM / Pane hot-path cost contracts', () => {
             sessionListRowsByServerId: { [serverId]: rows },
             machineListByServerId: { [serverId]: rawMachines },
         });
-        const scoped = getRepoScopeSessionIds('sess-0', '/repo', serverId);
+        const scoped = getRepoScopeSessionIds(['sess-0'], '/repo', serverId);
         expect(scoped).toHaveLength(40);
         // Should not linearly .find() on machineListByServerId once per session (41 times).
         expect(findSpy.mock.calls.length).toBeLessThanOrEqual(2);

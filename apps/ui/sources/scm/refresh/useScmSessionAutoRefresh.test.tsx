@@ -10,6 +10,8 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { EMPTY_SCM_CAPABILITIES } from '@/scm/core/snapshotMappers';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { storage } from '@/sync/domains/state/storage';
+import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
+import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import * as React from 'react';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -275,11 +277,13 @@ describe('useScmSessionAutoRefresh', () => {
         let renders = 0;
         const observer = await renderHook(() => { renders++; return useSessionProjectScmSnapshot('unchanged-session', 'home-b'); });
         const settledRenders = renders;
-        // Observe the public store publication cost without replacing its implementation.
-        const publications = vi.spyOn(storage.getState(), 'publishSessionProjectScmSnapshots');
+        const target = resolveWorkspaceTargetForSessionFromState(storage.getState(), { sessionId: 'unchanged-session', serverId: 'home-b' });
+        expect(target).not.toBeNull();
+        let publications = 0;
+        const unsubscribe = projectManager.subscribeScmSnapshots(() => { publications++; }, new Set([target!.workspaceCacheKey]));
         try {
             await vi.advanceTimersByTimeAsync(600_000);
-            expect(publications).toHaveBeenCalledTimes(0);
+            expect(publications).toBe(0);
             expect(renders).toBe(settledRenders);
             expect(storage.getState().getSessionProjectScmSnapshot('unchanged-session', 'home-b')).toBe(snapshot);
             machineRpc.mockResolvedValue({ success: true, snapshot: { ...snapshot!, branch: { ...snapshot!.branch, head: 'release' } } });
@@ -289,8 +293,8 @@ describe('useScmSessionAutoRefresh', () => {
             expect(storage.getState().getSessionProjectScmSnapshot('unchanged-session', 'home-b')?.branch.head).toBe('release');
             expect(observer.getCurrent()?.branch.head).toBe('release');
             expect(renders).toBe(settledRenders + 1);
-            expect(publications).toHaveBeenCalledTimes(1);
-        } finally { publications.mockRestore(); await observer.unmount(); }
+            expect(publications).toBe(1);
+        } finally { unsubscribe(); await observer.unmount(); }
     });
 
     it('keeps every refresh qualified to the mounted Home', async () => {

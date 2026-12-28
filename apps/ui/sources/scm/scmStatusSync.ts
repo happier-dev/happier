@@ -379,10 +379,10 @@ export class ScmStatusSync {
         actionErrorCode?: string): void {
         const state = storage.getState();
         const error = this.projectWorkspaceFailure(scope, reason, actionErrorCode);
-        state.updateWorkspaceScmSnapshotError(scope, error);
-        for (const { sessionId, serverId } of this.getProjectSessions(projectKey)) {
-            state.updateSessionProjectScmSnapshotError(sessionId, error, serverId);
-        }
+        state.publishSessionProjectScmSnapshots(
+            this.getProjectSessions(projectKey).map(ref => ({ ...ref, error })),
+            [{ scope, error }],
+        );
     }
 
     /** Session and Project refreshes join this same workspace queue. */
@@ -472,33 +472,28 @@ export class ScmStatusSync {
                 && !areScmWorkingSnapshotsEquivalentIgnoringFetchedAt(previousSnapshot, snapshot);
             const refs = new Map(this.getProjectSessions(activeKey).map(ref => [this.getSessionSyncKey(ref.sessionId, ref.serverId), ref]));
             if (snapshot.repo.isRepo && snapshot.repo.rootPath) {
-                for (const ref of [...refs.values()]) {
-                    for (const sessionId of getRepoScopeSessionIds(ref.sessionId, snapshot.repo.rootPath, ref.serverId ?? undefined)) {
-                        const key = this.getSessionSyncKey(sessionId, ref.serverId);
-                        refs.set(key, { sessionId, serverId: ref.serverId });
+                const sessionIdsByHome = new Map<string | null, string[]>();
+                for (const { sessionId, serverId } of refs.values()) {
+                    const ids = sessionIdsByHome.get(serverId);
+                    if (ids) ids.push(sessionId);
+                    else sessionIdsByHome.set(serverId, [sessionId]);
+                }
+                for (const [serverId, referenceIds] of sessionIdsByHome) {
+                    for (const sessionId of getRepoScopeSessionIds(referenceIds, snapshot.repo.rootPath, serverId)) {
+                        const key = this.getSessionSyncKey(sessionId, serverId);
+                        refs.set(key, { sessionId, serverId });
                         this.sessionToProjectKey.set(key, activeKey);
                     }
                 }
             }
             // A successful read settles the error to the watch's unavailability, if any, in one publication.
             const status = snapshot.repo.isRepo ? snapshotToScmStatus(snapshot) : null;
-            const publications = [...refs.values()]
-                .filter(ref => snapshotChanged || !state.getSessionProjectScmSnapshot(ref.sessionId, ref.serverId))
-                .map(ref => ({ ...ref, snapshot, status, options: publication }));
-            if (publications.length > 0) state.publishSessionProjectScmSnapshots(publications);
-            for (const target of canonicalScope.rootPath === scope.rootPath ? [scope] : [scope, canonicalScope]) {
-                if (snapshotChanged || !state.getWorkspaceScmSnapshot(target)) {
-                    state.updateWorkspaceScmSnapshot(target, snapshot, publication);
-                    state.updateWorkspaceScmStatus(target, status);
-                    if (!snapshot.detail && (!snapshot.entriesPage || snapshot.entriesPage.nextCursor === null)) {
-                        const paths = new Set(snapshot.entries.map(entry => entry.path));
-                        state.pruneWorkspaceScmCommitSelectionPaths(target, paths);
-                        state.pruneWorkspaceScmCommitSelectionPatches(target, paths);
-                    }
-                }
-                state.updateWorkspaceScmSnapshotError(target, settledError);
-            }
-            for (const ref of refs.values()) state.updateSessionProjectScmSnapshotError(ref.sessionId, settledError, ref.serverId);
+            const update = { snapshot, status, options: publication, onlyIfMissing: !snapshotChanged, error: settledError };
+            const workspaces = canonicalScope.rootPath === scope.rootPath ? [scope] : [scope, canonicalScope];
+            state.publishSessionProjectScmSnapshots(
+                [...refs.values()].map(ref => ({ ...ref, ...update })),
+                workspaces.map(scope => ({ scope, ...update })),
+            );
             if (pending && requestedPage === pendingPage && !snapshot.detail && this.projectEntriesRequests.get(projectKey) === pending) {
                 pending.answered = true;
             }
@@ -1021,7 +1016,7 @@ export class ScmStatusSync {
             const repoRoot = snapshot.repo.rootPath;
             if (snapshot.repo.isRepo && scopeId !== 'unknown' && repoRoot) {
                 activeProjectKey = `${scopeId}:${repoRoot}`;
-                scopeSessionIds = getRepoScopeSessionIds(sessionId, repoRoot);
+                scopeSessionIds = getRepoScopeSessionIds([sessionId], repoRoot);
                 if (activeProjectKey !== projectKey) {
                     moveProjectStateKey({
                         fromKey: projectKey,
@@ -1068,11 +1063,7 @@ export class ScmStatusSync {
                 this.publishSnapshotToSessions(state, publishSessionIds, snapshot);
             } else {
                 // No observable SCM changes; avoid churn. Still clear a previous error if present.
-                for (const scopedSessionId of scopeSessionIds) {
-                    if (state.getSessionProjectScmSnapshotError(scopedSessionId)) {
-                        state.updateSessionProjectScmSnapshotError(scopedSessionId, null);
-                    }
-                }
+                state.publishSessionProjectScmSnapshots(scopeSessionIds.map(sessionId => ({ sessionId, error: null })));
             }
 
             if (snapshotChanged) this.projectLastSnapshot.set(activeProjectKey, snapshot);
