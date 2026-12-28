@@ -150,6 +150,45 @@ function readRepositoryFacts(raw: JsonRecord): Readonly<{
   });
 }
 
+function pickSearchFields(record: JsonRecord, fields: readonly string[]): JsonRecord {
+  const selected: Record<string, unknown> = {};
+  for (const field of fields) {
+    const value = record[field];
+    // A non-null malformed leaf must stay distinct from a missing value.
+    if (value !== undefined) selected[field] = typeof value === 'object' && value !== null ? false : value;
+  }
+  return selected;
+}
+
+/** Retain only the Search fields the decoder and row projection use after Load More. */
+export function projectGithubSearchContinuationItem(raw: unknown): JsonRecord | null {
+  if (!isRecord(raw)) return null;
+  const repository = isRecord(raw.repository) ? {
+    ...pickSearchFields(raw.repository, ['id', 'name', 'full_name']),
+    owner: isRecord(raw.repository.owner) ? pickSearchFields(raw.repository.owner, ['login']) : null,
+  } : null;
+  const pullRequest = isRecord(raw.pull_request) ? pickSearchFields(raw.pull_request, ['merged_at']) : null;
+  return {
+    ...pickSearchFields(raw, [
+      'number', 'title', 'created_at', 'updated_at', 'repository_url', 'html_url',
+      'state', 'state_reason', 'draft', 'merged_at', 'closed_at', 'changed_files', 'comments',
+    ]),
+    repository,
+    pull_request: pullRequest,
+    user: isRecord(raw.user) ? pickSearchFields(raw.user, ['login']) : null,
+    labels: Array.isArray(raw.labels)
+      ? raw.labels.map(label => isRecord(label) ? pickSearchFields(label, ['name']) : typeof label === 'string' ? label : null)
+      : null,
+    // Preserve empty, missing and malformed assignee lists as distinct cases.
+    assignees: Array.isArray(raw.assignees)
+      ? raw.assignees.map(assignee => isRecord(assignee) ? pickSearchFields(assignee, ['login']) : null)
+      : null,
+    sub_issues_summary: isRecord(raw.sub_issues_summary)
+      ? pickSearchFields(raw.sub_issues_summary, ['total', 'completed'])
+      : null,
+  };
+}
+
 /**
  * Decodes one `/search/issues` item. An item carrying `pull_request` IS a pull request
  * and is mapped as one — never as an issue.

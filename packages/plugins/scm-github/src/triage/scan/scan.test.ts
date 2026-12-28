@@ -129,40 +129,69 @@ async function runWalk(input: Readonly<{
 }
 
 describe('GitHub triage scan', () => {
-  it('retains realistic native head pages inside the source continuation allocation', async () => {
+  it('retains the same sorted continuation for short and long descriptions', async () => {
+    async function readSortedPages(body: string) {
+      const transport = createStubGithubTransport({ respond: request => {
+        if (new URL(request.url).pathname === '/graphql') return githubChecksBatchResponse(request);
+        const url = new URL(request.url);
+        expect(url.searchParams.get('per_page')).toBe('10');
+        const page = Number(url.searchParams.get('page'));
+        const next = new URL(url); next.searchParams.set('page', String(page + 1));
+        const offset = laneOf(request) === 'review-requested' ? 0 : 100;
+        return { status: 200, headers: { Link: `<${next}>; rel="next"` },
+          body: githubSearchResponse({ items: Array.from({ length: 10 }, (_, index) => {
+            const value = offset + (page - 1) * 10 + index + 1;
+            return { ...GITHUB_SEARCH_ISSUE_ITEM, number: 10_000 - value, body,
+              updated_at: new Date(value * 1000).toISOString() };
+          }) }) };
+      } });
+      const deps = { client: await createTestGithubApiClient(transport), now: fixedClock(1_000), signal: transport.context.signal };
+      const input = { repositoryKeys: [REPOSITORY_KEY], sort: { field: 'updated' as const, direction: 'asc' as const } };
+      const first = await runGithubTriageScan({ ...input, page: { kind: 'initial', limit: 50 } }, deps);
+      expect(first.kind).toBe('page');
+      if (first.kind !== 'page') throw new Error('expected retained native rows');
+      expect(new TextEncoder().encode(first.continuation).byteLength).toBeLessThanOrEqual(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1);
+      expect(first.observations).toHaveLength(10);
+      expect(transport.requests.filter(request => new URL(request.url).pathname === '/search/issues')).toHaveLength(5);
+      const beforeReplay = transport.requests.length;
+      const replay = await runGithubTriageScan({ ...input, sort: { field: 'updated', direction: 'desc' },
+        page: { kind: 'continuation', token: first.continuation } }, deps);
+      expect(replay).toMatchObject({ kind: 'failed', failure: { code: 'github_scan_continuation_unrecognized' } });
+      expect(transport.requests).toHaveLength(beforeReplay);
+      const second = await runGithubTriageScan({ ...input, page: { kind: 'continuation', token: first.continuation } }, deps);
+      expect(second.kind).toBe('page');
+      if (second.kind === 'failed') throw new Error(second.failure.code);
+      expect(second.observations.map(row => row.kind === 'present' && row.snapshot.sourceUpdatedAtMs))
+        .toEqual(Array.from({ length: 10 }, (_, index) => (index + 11) * 1000));
+      expect(transport.requests.filter(request => new URL(request.url).pathname === '/search/issues')).toHaveLength(6);
+      return { first, second };
+    }
+
+    const short = await readSortedPages('Brief description');
+    const long = await readSortedPages('Detailed description. '.repeat(2_000));
+    expect(long).toEqual(short);
+  });
+
+  it('reports an incomplete scan if the continuation cannot retain the row facts', async () => {
+    const labels = Array.from({ length: 100 }, (_, index) => ({ name: `review-category-${index}-${'a'.repeat(30)}` }));
     const transport = createStubGithubTransport({ respond: request => {
       if (new URL(request.url).pathname === '/graphql') return githubChecksBatchResponse(request);
       const url = new URL(request.url);
-      expect(url.searchParams.get('per_page')).toBe('10');
-      const page = Number(url.searchParams.get('page'));
-      const next = new URL(url); next.searchParams.set('page', String(page + 1));
-      const offset = laneOf(request) === 'review-requested' ? 0 : 100;
+      const pageSize = Number(url.searchParams.get('per_page'));
+      const next = new URL(url);
+      next.searchParams.set('page', '2');
       return { status: 200, headers: { Link: `<${next}>; rel="next"` },
-        body: githubSearchResponse({ items: Array.from({ length: 10 }, (_, index) => {
-          const value = offset + (page - 1) * 10 + index + 1;
-          return { ...GITHUB_SEARCH_ISSUE_ITEM, number: 10_000 - value,
-            updated_at: new Date(value * 1000).toISOString() };
-        }) }) };
+        body: githubSearchResponse({ items: Array.from({ length: pageSize }, (_, index) => ({
+          ...GITHUB_SEARCH_ISSUE_ITEM, number: index + 1, labels,
+          updated_at: new Date((index + (laneOf(request) === 'review-requested' ? 1 : 100)) * 1000).toISOString(),
+        })) }) };
     } });
-    const deps = { client: await createTestGithubApiClient(transport), now: fixedClock(1_000), signal: transport.context.signal };
-    const input = { repositoryKeys: [REPOSITORY_KEY], sort: { field: 'updated' as const, direction: 'asc' as const } };
-    const first = await runGithubTriageScan({ ...input, page: { kind: 'initial', limit: 50 } }, deps);
-    expect(first.kind).toBe('page');
-    if (first.kind !== 'page') throw new Error('expected retained native rows');
-    expect(new TextEncoder().encode(first.continuation).byteLength).toBeLessThanOrEqual(MAX_TRIAGE_PAGING_TOKEN_UTF8_BYTES_V1);
-    expect(first.observations).toHaveLength(10);
-    expect(transport.requests.filter(request => new URL(request.url).pathname === '/search/issues')).toHaveLength(5);
-    const beforeReplay = transport.requests.length;
-    const replay = await runGithubTriageScan({ ...input, sort: { field: 'updated', direction: 'desc' },
-      page: { kind: 'continuation', token: first.continuation } }, deps);
-    expect(replay).toMatchObject({ kind: 'failed', failure: { code: 'github_scan_continuation_unrecognized' } });
-    expect(transport.requests).toHaveLength(beforeReplay);
-    const second = await runGithubTriageScan({ ...input, page: { kind: 'continuation', token: first.continuation } }, deps);
-    expect(second.kind).toBe('page');
-    if (second.kind === 'failed') throw new Error(second.failure.code);
-    expect(second.observations.map(row => row.kind === 'present' && row.snapshot.sourceUpdatedAtMs))
-      .toEqual(Array.from({ length: 10 }, (_, index) => (index + 11) * 1000));
-    expect(transport.requests.filter(request => new URL(request.url).pathname === '/search/issues')).toHaveLength(6);
+    const result = await runGithubTriageScan({ repositoryKeys: [REPOSITORY_KEY],
+      sort: { field: 'updated', direction: 'asc' }, page: { kind: 'initial', limit: 50 } },
+    { client: await createTestGithubApiClient(transport), now: fixedClock(1_000), signal: transport.context.signal });
+    expect(result).toMatchObject({ kind: 'complete', evidence: { kind: 'partial', reason: 'continuation-unavailable' } });
+    if (result.kind === 'failed') throw new Error(result.failure.code);
+    expect(result.observations).toHaveLength(10);
   });
 
   it('refuses an unsupported field before fetching an unsorted source page', async () => {

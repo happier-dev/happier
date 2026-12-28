@@ -10,6 +10,7 @@ import {
   type GithubScanStickyReasonV1,
 } from '../types.js';
 
+import { projectGithubSearchContinuationItem } from '../mapping/entry.js';
 import { validateGithubSearchNextUrl } from './link.js';
 import {
   githubScanLaneScopes,
@@ -91,7 +92,7 @@ export function encodeGithubScanContinuation(
     pagesConsumed: lane.pagesConsumed,
     ended: lane.ended,
     repositoryIndex: lane.repositoryIndex,
-    ...(frontier.sort === undefined ? {} : { pending: lane.pending, scopeIndex: lane.scopeIndex }),
+    ...(frontier.sort === undefined ? {} : { pending: lane.pending.map(projectGithubSearchContinuationItem), scopeIndex: lane.scopeIndex }),
   }));
   return encodeTriagePagingTokenV1({
     v: CONTINUATION_VERSION,
