@@ -51,7 +51,7 @@ function validateDescriptor(descriptor: unknown, errors: string[]): TriageSource
     }
     const admitted = admitTriageSourceDescriptorV1(parsed.data);
     if (!admitted.ok) {
-        errors.push('Triage source descriptor kind ids must be unique.');
+        errors.push(`Triage source descriptor: ${admitted.reason}`);
         return undefined;
     }
     return admitted.descriptor;
