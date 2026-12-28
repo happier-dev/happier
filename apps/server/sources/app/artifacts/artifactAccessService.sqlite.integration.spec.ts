@@ -250,6 +250,44 @@ describe("Artifact document grants (real SQLite)", () => {
         expect(await db.artifactGrant.findMany({ where: { artifactId: workflow.id } })).toEqual(before);
     });
 
+    it.each([
+        { kind: 'bot_template.v1', adminStatus: 403 },
+        { kind: 'workflow-definition.v1', adminStatus: 200 },
+    ])('reviews an audience only for those who may see who has a $kind', async ({ kind, adminStatus }) => {
+        const owner = await plainAccount();
+        const manager = await plainAccount();
+        const reader = await plainAccount();
+        await makeShareEligibleForTest(owner.id, [manager.id, reader.id]);
+        await makeShareEligibleForTest(manager.id, reader.id);
+        const artifact = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: artifact.id }, data: { kind: encodeArtifactKindV1({ kind: 'other', kindHint: kind }) } });
+        for (const [accountId, accessLevel] of [[manager.id, 'admin'], [reader.id, 'view']] as const) {
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId, accessLevel, createdByAccountId: owner.id } });
+        }
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = async (actorAccountId: string, audience?: readonly unknown[]) => await app.inject({ method: 'GET',
+                url: `/v1/artifacts/${artifact.id}/access/grants${audience ? `?requestedAudience=${encodeURIComponent(JSON.stringify(audience))}` : ''}`,
+                headers: { 'x-test-user-id': actorAccountId, ...protocolHeaders } });
+            for (const audience of [[], [{ kind: 'account', accountId: reader.id }]]) {
+                const reviewed = await read(manager.id, audience);
+                expect(reviewed.statusCode, reviewed.body).toBe(adminStatus);
+                if (adminStatus === 403) {
+                    expect(reviewed.json()).toMatchObject({ error: 'artifact_access_forbidden' });
+                    expect(reviewed.body).not.toContain(reader.id);
+                }
+                const byOwner = await read(owner.id, audience);
+                expect(byOwner.statusCode, byOwner.body).toBe(200);
+                expect(byOwner.json()).toMatchObject({ missingAudience: [] });
+                expect(byOwner.json().grants).toHaveLength(2);
+            }
+            // The share sheet's own list still opens for the admin.
+            const sheet = await read(manager.id);
+            expect(sheet.statusCode, sheet.body).toBe(200);
+            expect(sheet.json()).toMatchObject({ access: 'admin' });
+            expect(sheet.body.includes(reader.id)).toBe(adminStatus === 200);
+        });
+    });
+
     it('names a Team as missing while its owner is alone in it, until the Team or a folder above holds it', async () => {
         const owner = await plainAccount();
         const team = await db.team.create({ data: { name: 'Just me so far' } });

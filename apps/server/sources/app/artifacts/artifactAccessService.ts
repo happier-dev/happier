@@ -1742,10 +1742,11 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
         input.requestedAudience === undefined ? input.actorAccountId : undefined, true);
     if (!admission) return { ok: false, error: "artifact_not_found" };
     const { row, ownerWithFolder, admittedRow, access } = admission;
-    if (input.requestedAudience !== undefined && !mayManageArtifactGrants(access)) {
+    const mayInspect = mayInspectArtifactAudience(row.kind, access);
+    if (input.requestedAudience !== undefined && !(mayInspect && mayManageArtifactGrants(access))) {
         return { ok: false, error: 'artifact_access_forbidden' };
     }
-    const selfAccountId = input.requestedAudience !== undefined || mayInspectArtifactAudience(row.kind, access) ? undefined : input.actorAccountId;
+    const selfAccountId = mayInspect ? undefined : input.actorAccountId;
     const grants = await readArtifactGrantRosterInTx(tx, { ...input, kind: row.kind, selfAccountId, access });
     if (input.requestedAudience !== undefined) {
         const requested = input.requestedAudience.filter(principal => principal.kind !== 'account' || principal.accountId !== access.ownerAccountId);
