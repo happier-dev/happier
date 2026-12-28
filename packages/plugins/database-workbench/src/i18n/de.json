@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "Auswahl exportieren…",
   "plugins.database.export.selectedLine": "{count} ausgewählte Zeilen · alle Spalten",
   "plugins.database.export.selectedLineOne": "1 ausgewählte Zeile · alle Spalten",
+  "plugins.database.export.selectionLost": "Die ausgewählten Zeilen können nicht mehr exportiert werden.",
   "plugins.database.export.sheetTitle": "Zeilen exportieren",
   "plugins.database.export.title": "Exportieren…",
   "plugins.database.export.titleSelected": "{count} ausgewählte Zeilen exportieren…",

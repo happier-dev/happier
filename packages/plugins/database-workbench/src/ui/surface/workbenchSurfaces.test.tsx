@@ -6760,6 +6760,71 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
+  it('closes Export selected when a refresh replaces the selected keyless rows', async () => {
+    const daemon = daemonAnswers([descriptor], false);
+    const refresh = createDeferred<void>();
+    const notices: string[] = [];
+    let readingReplacement = false;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'refresh-export-selection', mountNonce: 'refresh-export-selection' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => input.open ? phoneSheet(input, 240) : null,
+        }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        ...connectionResourceHandlers(),
+        notify: ({ message }) => { notices.push(message); },
+        executeAction: async request => {
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
+          const replacement = readingReplacement;
+          if (replacement) await refresh.promise;
+          const answer = DatabaseOperationResultV1Schema.parse(await daemon(request));
+          if (!answer.ok || answer.operation !== 'rows.read') throw new Error('Expected rows');
+          const rows = ['Alpha', replacement ? 'Charlie' : 'Bravo'].map((name, index) => ({
+            cells: [{ type: 'integer', value: String(48212 + index) }, { type: 'text', value: name }, { type: 'text', value: 'open' }],
+          }));
+          return projectNativeJsonValueForTransport({ ...answer, result: { ...answer.result, rows } });
+        },
+      },
+    });
+    try {
+      await fixture.findByRole('button', { name: '48213' });
+      readingReplacement = true;
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      expect((await fixture.getByRole('button', { name: 'Refresh' })).state?.busy).toBe(true);
+      const bravo = document.querySelector<HTMLElement>('[role="button"][aria-label="48213"]');
+      await act(async () => { bravo?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+      await fixture.press(await fixture.getByRole('button', { name: 'Export selected…' }));
+      expect(await fixture.getByText('1 selected row · every column')).toBeTruthy();
+      expect(sheetFooterButtons('Export rows')).toContain('Copy');
+
+      await act(async () => refresh.resolve());
+      await settle(20);
+      expect(sheetFooterButtons('Export rows')).toEqual([]);
+      expect(await fixture.queryByRole('radio', { name: 'CSV' })).toBeUndefined();
+      expect(notices).toEqual(['The selected rows are no longer available to export.']);
+
+      const exportButton = await fixture.queryByRole('button', { name: 'Export…' });
+      if (exportButton) await fixture.press(exportButton);
+      else {
+        await fixture.press(await fixture.getByRole('button', { name: 'More' }));
+        await fixture.press(await fixture.getByRole('menuitem', { name: 'Export…' }));
+      }
+      expect(sheetFooterButtons('Export rows')).toContain('Copy');
+    } finally {
+      refresh.resolve();
+      await fixture.dispose();
+    }
+  });
+
   it.each([false, true])('exports selection safely after returning to a cached sort (primary key: %s)', async keyed => {
     const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
     const daemon = daemonAnswers([descriptor], keyed);

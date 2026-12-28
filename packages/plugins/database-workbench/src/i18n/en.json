@@ -484,6 +484,7 @@
   "plugins.database.export.selectedAction": "Export selected…",
   "plugins.database.export.selectedLine": "{count} selected rows · every column",
   "plugins.database.export.selectedLineOne": "1 selected row · every column",
+  "plugins.database.export.selectionLost": "The selected rows are no longer available to export.",
   "plugins.database.export.sheetTitle": "Export rows",
   "plugins.database.export.title": "Export…",
   "plugins.database.export.titleSelected": "Export {count} selected…",

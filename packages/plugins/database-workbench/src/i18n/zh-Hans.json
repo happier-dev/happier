@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "导出选中行…",
   "plugins.database.export.selectedLine": "已选 {count} 行 · 包含所有列",
   "plugins.database.export.selectedLineOne": "已选 1 行 · 包含所有列",
+  "plugins.database.export.selectionLost": "所选行已无法导出。",
   "plugins.database.export.sheetTitle": "导出行",
   "plugins.database.export.title": "导出…",
   "plugins.database.export.titleSelected": "导出选中的 {count} 行…",

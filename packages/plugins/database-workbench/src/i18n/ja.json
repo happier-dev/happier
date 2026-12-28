@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "選択した行をエクスポート…",
   "plugins.database.export.selectedLine": "選択した {count} 行 · すべての列",
   "plugins.database.export.selectedLineOne": "選択した 1 行 · すべての列",
+  "plugins.database.export.selectionLost": "選択した行はエクスポートできなくなりました。",
   "plugins.database.export.sheetTitle": "行をエクスポート",
   "plugins.database.export.title": "エクスポート…",
   "plugins.database.export.titleSelected": "選択した {count} 行をエクスポート…",

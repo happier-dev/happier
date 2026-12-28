@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "Экспортировать выбранное…",
   "plugins.database.export.selectedLine": "Выбрано строк: {count} · все столбцы",
   "plugins.database.export.selectedLineOne": "Выбрана 1 строка · все столбцы",
+  "plugins.database.export.selectionLost": "Выбранные строки больше недоступны для экспорта.",
   "plugins.database.export.sheetTitle": "Экспорт строк",
   "plugins.database.export.title": "Экспорт…",
   "plugins.database.export.titleSelected": "Экспорт выбранного ({count})…",

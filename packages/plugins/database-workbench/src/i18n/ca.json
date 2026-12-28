@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "Exporta les files seleccionades…",
   "plugins.database.export.selectedLine": "{count} files seleccionades · totes les columnes",
   "plugins.database.export.selectedLineOne": "1 fila seleccionada · totes les columnes",
+  "plugins.database.export.selectionLost": "Les files seleccionades ja no es poden exportar.",
   "plugins.database.export.sheetTitle": "Exporta files",
   "plugins.database.export.title": "Exporta…",
   "plugins.database.export.titleSelected": "Exporta {count} files seleccionades…",

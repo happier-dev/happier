@@ -479,6 +479,7 @@
   "plugins.database.export.selectedAction": "匯出選取項目…",
   "plugins.database.export.selectedLine": "已選取 {count} 筆資料列 · 包含所有欄位",
   "plugins.database.export.selectedLineOne": "已選取 1 筆資料列 · 包含所有欄位",
+  "plugins.database.export.selectionLost": "所選資料列已無法匯出。",
   "plugins.database.export.sheetTitle": "匯出資料列",
   "plugins.database.export.title": "匯出…",
   "plugins.database.export.titleSelected": "匯出選取的 {count} 筆…",
