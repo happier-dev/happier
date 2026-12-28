@@ -9980,6 +9980,45 @@ describe('the Collection toolbar', () => {
     } finally { view.unmount(); }
   });
 
+  it('moves section refresh and freshness between footer and View menu while keeping order available', () => {
+    const age = 'Updated 4 minutes ago';
+    const calls: string[] = [];
+    const view = mount({
+      search,
+      renderPopover: openPopover,
+      header: slots => <CollectionToolbar slots={slots} sectionSwitch={<Text>Tasks</Text>}
+        testID="section-tools" statusPlacement="footer"
+        freshness={{ tone: 'muted', label: age }}
+        refresh={{ label: 'Refresh', onPress: () => calls.push('refresh') }}
+        views={{ label: 'View', value: 'list', options: [{ value: 'list', label: 'List' }], onChange: () => {} }}
+        refine={{
+          label: 'Filters',
+          foldedChoices: {
+            groups: [{ id: 'order', accessibilityLabel: 'Order', items: [
+              { id: 'order:oldest', label: 'Oldest', kind: 'radio', radioGroupId: 'order' },
+            ] }],
+            radioGroups: [{ id: 'order', accessibilityLabel: 'Order', selectedId: null }],
+            onSelect: () => calls.push('oldest'),
+          },
+        }} />,
+    });
+    try {
+      for (const width of [1440, 390, 1440]) {
+        view.measure(width);
+        expect.soft(view.container.querySelectorAll('[aria-label="Refresh"]')).toHaveLength(width === 390 ? 0 : 1);
+        act(() => button(view.query('section-tools')!, 'View')!.click());
+        const refreshItem = [...view.container.querySelectorAll('[role="menuitem"]')]
+          .filter((item) => item.textContent?.startsWith('Refresh'));
+        expect.soft(refreshItem).toHaveLength(width === 390 ? 1 : 0);
+        expect.soft(view.container.textContent?.split(age)).toHaveLength(2);
+        const order = view.container.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Oldest"]');
+        expect(order).not.toBeNull();
+        act(() => order!.click());
+      }
+      expect(calls).toEqual(['oldest', 'oldest', 'oldest']);
+    } finally { view.unmount(); }
+  });
+
   it('keeps the search field mounted and focused while the toolbar folds and unfolds across the width breakpoint', () => {
     const view = mount({ search, header: toolbarHeader([]), renderPopover: openPopover });
     view.measure(1440);
