@@ -573,9 +573,11 @@ function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOpera
   const recovery = recoveryCommand ? readRestoreRecoveryFacts(data) : null;
   const recoveryPending = Boolean(recovery?.status && recovery.status !== 'none');
   if (recovery?.status === 'rollback_available' && recovery.affectedTargets.length > 0) {
-    output.line(`A previous restore was interrupted. Run \`${recoveryCommand}\` to roll it back.`);
+    output.line(recovery.phase === 'prepared'
+      ? `A restore was interrupted before any Home data changed. Run \`${recoveryCommand}\` to clear the staged restore.`
+      : `A previous restore was interrupted. Run \`${recoveryCommand}\` to roll it back.`);
   } else if (recovery?.status === 'finalization_available') {
-    output.line('The last restore completed and cleanup is pending. Run home status again after the Home is reachable.');
+    output.line(`The last restore completed and cleanup is pending. Run \`${recoveryCommand}\` to finish recovery.`);
   } else if (recoveryPending) {
     output.line('An interrupted restore needs manual repair. Keep the retained recovery files.');
   }
@@ -631,6 +633,7 @@ async function confirmYesNo(params: Readonly<{
 
 function readRestoreRecoveryFacts(inspection: SystemTaskJsonValue): Readonly<{
   status: string;
+  phase: string | null;
   affectedTargets: readonly string[];
 }> {
   const recovery = isRecord(inspection) && isRecord(inspection.restoreRecovery)
@@ -638,6 +641,7 @@ function readRestoreRecoveryFacts(inspection: SystemTaskJsonValue): Readonly<{
     : null;
   return {
     status: typeof recovery?.status === 'string' ? recovery.status : '',
+    phase: typeof recovery?.phase === 'string' ? recovery.phase : null,
     affectedTargets: Array.isArray(recovery?.affectedTargets)
       ? recovery.affectedTargets.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       : [],
@@ -1902,7 +1906,7 @@ export async function handleHomeCommand(
   if (subcommand === 'recover-restore') {
     if (args.length > 0) throw new Error(`Unknown home recover-restore arguments: ${args.join(' ')}`);
     const inspection = await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.inspect, purpose, runtime));
-    const { status, affectedTargets } = readRestoreRecoveryFacts(inspection);
+    const { status, phase, affectedTargets } = readRestoreRecoveryFacts(inspection);
     if (status === 'none') {
       if (!json) console.log('No interrupted Personal Home restore needs recovery.');
       return;
@@ -1910,10 +1914,13 @@ export async function handleHomeCommand(
     if (status === 'ambiguous') {
       throw Object.assign(new Error(`Restore recovery is ambiguous. Repair is required before mutation. Affected targets: ${affectedTargets.join(', ') || 'unknown'}`), { code: 'restore_recovery_ambiguous' });
     }
-    if (status !== 'rollback_available' || affectedTargets.length === 0) {
+    if ((status !== 'rollback_available' && status !== 'finalization_available') || affectedTargets.length === 0) {
       throw Object.assign(new Error('Personal Home inspection returned an invalid restore recovery state.'), { code: 'personal_home_inspection_incomplete' });
     }
-    if (!json) console.log(['Restore rollback is available for:', ...affectedTargets.map((target) => `- ${target}`)].join('\n'));
+    if (!json) console.log([
+      status === 'finalization_available' || phase === 'prepared' ? 'Restore cleanup is available for:' : 'Restore rollback is available for:',
+      ...affectedTargets.map((target) => `- ${target}`),
+    ].join('\n'));
     const inspectionRecord = isRecord(inspection) ? inspection : null;
     const recoveryIdentity = isRecord(inspectionRecord?.identity) && typeof inspectionRecord.identity.homeServerIdentityId === 'string'
       ? inspectionRecord.identity.homeServerIdentityId
@@ -1935,7 +1942,11 @@ export async function handleHomeCommand(
       await confirmDestructive({
         yes: yesFlag.present,
         interactive,
-        prompt: 'Roll back the interrupted restore using the retained recovery material?',
+        prompt: status === 'finalization_available'
+          ? 'Finish recovery and keep the restored Home data?'
+          : phase === 'prepared'
+            ? 'Clear the staged restore and keep the current Home data?'
+            : 'Roll back the interrupted restore using the retained recovery material?',
         nonInteractiveMessage: 'Non-interactive restore recovery requires --yes.',
         deps,
         ...(signal ? { signal } : {}),

@@ -484,16 +484,19 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         await startRelocationTask(prepared);
     }, [props.operations?.relocation, startRelocationTask]);
 
+    const restoreRecovery = control.inspection?.restoreRecovery;
+    const recoverByRollback = restoreRecovery?.status === 'rollback_available' && restoreRecovery.phase !== 'prepared';
+    const recoverySubtitle = restoreRecovery?.status === 'finalization_available'
+        ? t('personalHome.settings.restoreCleanupWarningBody')
+        : recoverByRollback ? t('personalHome.settings.recoverRestoreSubtitle') : undefined;
     const recoverRestore = React.useCallback(async () => {
-        const targets = control.inspection?.restoreRecovery.affectedTargets ?? [];
-        if (control.inspection?.restoreRecovery.status !== 'rollback_available' || targets.length === 0) return;
-        const confirmed = await Modal.confirm(
+        if (recoverByRollback && !(await Modal.confirm(
             t('personalHome.settings.recoverRestoreTitle'),
             t('personalHome.settings.recoverRestoreBody'),
             { confirmText: t('personalHome.settings.recoverRestoreAction'), destructive: true },
-        );
-        if (confirmed) await control.recoverPersonalHomeRestore();
-    }, [control]);
+        ))) return;
+        await control.recoverPersonalHomeRestore();
+    }, [control, recoverByRollback]);
 
     const [operationDetailsOpen, setOperationDetailsOpen] = React.useState(false);
 
@@ -772,9 +775,8 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
         <ItemGroup title={t('personalHome.settings.protectionTitle')}>
             <Item testID="settings.personalHomeRuntime.lastBackup" title={t('personalHome.settings.lastBackupTitle')} subtitle={latestBackup ? `${formatTimestamp(latestBackup.createdAt)} · ${latestBackup.archiveBytes == null ? t('personalHome.settings.unknownSize') : formatAppDataBytes(latestBackup.archiveBytes, { kind: 'storage' })}` : t('personalHome.settings.lastBackupUnknown')} showChevron={false} mode="info" />
             <Item testID="settings.personalHomeRuntime.backupsCount" title={t('personalHome.settings.backupsTitle')} subtitle={`${String(control.inspection?.backupsCount ?? 0)}${backupInventoryComplete ? '' : '+'}`} showChevron={false} mode="info" />
-            {control.inspection?.restoreRecovery.status === 'rollback_available' ? <Item testID="settings.personalHomeRuntime.recoverRestore" title={t('personalHome.settings.recoverRestoreAction')} subtitle={t('personalHome.settings.recoverRestoreSubtitle')} onPress={() => void recoverRestore()} disabled={disabled} destructive /> : null}
-            {control.inspection?.restoreRecovery.status === 'ambiguous' ? <Item testID="settings.personalHomeRuntime.restoreRecoveryWarning" title={t('personalHome.settings.restoreRecoveryWarningTitle')} subtitle={t('personalHome.settings.restoreRecoveryWarningBody')} showChevron={false} mode="info" /> : null}
-            {control.inspection?.restoreRecovery.status === 'finalization_available' ? <Item testID="settings.personalHomeRuntime.restoreRecoveryWarning" title={t('personalHome.settings.restoreCleanupWarningTitle')} subtitle={t('personalHome.settings.restoreCleanupWarningBody')} showChevron={false} mode="info" /> : null}
+            {restoreRecovery?.status === 'rollback_available' || restoreRecovery?.status === 'finalization_available' ? <Item testID="settings.personalHomeRuntime.recoverRestore" title={t('personalHome.settings.recoverRestoreAction')} subtitle={recoverySubtitle} onPress={() => void recoverRestore()} disabled={disabled} destructive={recoverByRollback} /> : null}
+            {restoreRecovery?.status === 'ambiguous' ? <Item testID="settings.personalHomeRuntime.restoreRecoveryWarning" title={t('personalHome.settings.restoreRecoveryWarningTitle')} subtitle={t('personalHome.settings.restoreRecoveryWarningBody')} showChevron={false} mode="info" /> : null}
         </ItemGroup>
         <ItemGroup title={t('personalHome.settings.advancedTitle')} description={t('personalHome.settings.advancedFooter')}>
             {versionRow}

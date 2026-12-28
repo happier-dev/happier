@@ -847,16 +847,19 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(parseRemotePersonalHomeApprovalInput(JSON.stringify(valid))).toEqual(valid);
   });
 
-  it('binds restore recovery to freshly inspected identity and affected targets through stdin only', async () => {
+  it.each([
+    ['rollback_available', ['/srv/home.restore-stage-123'], 'rolled_back'],
+    ['finalization_available', ['/srv/home'], 'restored'],
+  ] as const)('binds %s recovery to freshly inspected identity and affected targets through stdin only', async (status, paths, outcome) => {
     const controller = new AbortController();
     const inspection = {
       purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:53288' }, running: false,
       identity: { homeServerIdentityId: 'home-1' }, layout: { dataDir: '/srv/home' },
       storage: { ownedErasePaths: ['/srv/home'], estimatedOwnedBytes: 2048, destinationEmpty: false },
-      restoreRecovery: { status: 'rollback_available', affectedTargets: ['/srv/home', '/srv/home.rollback'] },
+      restoreRecovery: { status, affectedTargets: [...paths] },
     };
     const runPersonalHomeCommand = vi.fn(async ({ args }: { args: readonly string[] }): Promise<SystemTaskJsonObject> => (
-      args[1] === 'status' ? inspection : { outcome: 'rolled_back', affectedTargets: inspection.restoreRecovery.affectedTargets }
+      args[1] === 'status' ? inspection : { outcome, affectedTargets: inspection.restoreRecovery.affectedTargets }
     ));
     const prompt = vi.fn(async () => ({ confirmed: true }));
     const kind = createRemoteSshManageHostTaskKind({
@@ -869,12 +872,12 @@ describe('createRemoteSshManageHostTaskKind', () => {
         action: 'personalHome.recoverRestore', relayRuntime: { channel: 'stable', mode: 'user' },
         ssh: { target: 'dev@example.test', auth: 'agent' },
       }, signal: controller.signal, emit: () => undefined, prompt,
-    })).resolves.toMatchObject({ personalHome: { outcome: 'rolled_back' } });
+    })).resolves.toMatchObject({ personalHome: { outcome } });
     expect(prompt).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'personal_home.confirm_remote_recover_restore.v1',
       data: expect.objectContaining({
         sshHost: 'dev@example.test', homeServerIdentityId: 'home-1',
-        paths: ['/srv/home', '/srv/home.rollback'], estimatedBytes: 2048,
+        paths, estimatedBytes: 2048,
       }),
     }));
     const recoveryCall = runPersonalHomeCommand.mock.calls.at(-1)?.[0] as { args: readonly string[]; input?: string; signal?: AbortSignal; timeoutMs?: number | null };
@@ -882,7 +885,7 @@ describe('createRemoteSshManageHostTaskKind', () => {
     expect(recoveryCall.args.join(' ')).not.toMatch(/home-1|2048|confirmation-token/u);
     expect(parseRemotePersonalHomeApprovalInput(recoveryCall.input ?? '')).toMatchObject({
       operation: 'recover-restore', homeServerIdentityId: 'home-1',
-      paths: ['/srv/home', '/srv/home.rollback'], estimatedBytes: 2048,
+      paths, estimatedBytes: 2048,
     });
     expect(recoveryCall).not.toHaveProperty('signal');
     expect(recoveryCall.timeoutMs).toBeNull();

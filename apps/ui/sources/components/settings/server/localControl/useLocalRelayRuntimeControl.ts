@@ -77,7 +77,7 @@ type PersonalHomeInspection = Readonly<{
     estimatedOwnedBytesComplete: boolean;
     estimatedOwnedBytesReason: string | null;
     destinationEmpty: boolean | null;
-    restoreRecovery: Readonly<{ status: 'none' | 'rollback_available' | 'finalization_available' | 'ambiguous'; affectedTargets: readonly string[] }>;
+    restoreRecovery: Readonly<{ status: 'none' | 'rollback_available' | 'finalization_available' | 'ambiguous'; phase?: string; affectedTargets: readonly string[] }>;
     relocationRecovery: Readonly<{
         operationId: string;
         destinationMachineId: string;
@@ -583,6 +583,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
                 : null,
             restoreRecovery: {
                 status: restoreRecoveryStatus,
+                ...(typeof restoreRecoveryValue.phase === 'string' ? { phase: restoreRecoveryValue.phase } : {}),
                 affectedTargets: Array.isArray(restoreRecoveryValue.affectedTargets)
                     ? restoreRecoveryValue.affectedTargets.filter((value): value is string => typeof value === 'string') : [],
             },
@@ -684,7 +685,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
             return restore;
         }, [inspectAfterMutation, runPersonalHomeTask]),
         recoverPersonalHomeRestore: React.useCallback(async () => {
-            if (inspection?.restoreRecovery.status !== 'rollback_available') return null;
+            if (inspection?.restoreRecovery.status !== 'rollback_available' && inspection?.restoreRecovery.status !== 'finalization_available') return null;
             const outcome = await runPersonalHomeTask('relay.runtime.personal_home.restore.v1', { personalHomeOperation: { action: 'recover' } });
             if (outcome.status !== 'completed') return null;
             const data = outcome.result.data as Record<string, unknown> | undefined;

@@ -686,6 +686,9 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
         startHome: () => deps.lifecycle.start(),
         healthCheck: healthCheck ?? (async () => false),
         recoverConfiguration: (artifact) => deps.recoverConfiguration(layout, artifact),
+        finalizeConfiguration: (artifact) => deps.finalizeConfiguration
+          ? deps.finalizeConfiguration(layout, artifact)
+          : Promise.reject(new Error('Canonical Personal Home configuration finalizer is unavailable.')),
       });
     }, false);
   };

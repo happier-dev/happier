@@ -1106,7 +1106,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(alertRef().mock.calls.flat().join('\n')).not.toContain('Recovery state is ambiguous');
     });
 
-    it('does not offer rollback or finalization choices for a completed restore', async () => {
+    it('offers recovery for a completed restore that still needs cleanup', async () => {
         const harness = createScriptedRunnerHarness();
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
         await resolveInitialInspectionWith(harness, {
@@ -1114,12 +1114,11 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
         } as typeof INSPECT_RESULT_DATA);
 
-        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRestore')).toBeNull();
-        expect(screen.findByTestId('settings.personalHomeRuntime.finalizeRestore')).toBeNull();
-        const cleanupWarning = screen.findByTestId('settings.personalHomeRuntime.restoreRecoveryWarning');
-        expect(cleanupWarning?.props.title).toBe('Restore cleanup needs attention');
-        expect(cleanupWarning?.props.subtitle).toContain('cleanup');
-        expect(cleanupWarning?.props.subtitle).not.toContain('ambiguous');
+        const recovery = screen.findByTestId('settings.personalHomeRuntime.recoverRestore');
+        expect(recovery?.props.subtitle).toContain('cleanup');
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
+        expect(harness.specByKind('relay.runtime.personal_home.restore.v1')?.params).toMatchObject({ action: 'recover' });
+        expect(confirmRef()).not.toHaveBeenCalled();
     });
 
     it('keeps ambiguous restore recovery distinct from completed-restore cleanup', async () => {
@@ -1138,21 +1137,30 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(repairWarning?.props.subtitle).not.toContain('cleanup');
     });
 
-    it('keeps one explicit rollback action for an interrupted restore', async () => {
+    it('clears an interrupted restore stage through the recovery action', async () => {
         const harness = createScriptedRunnerHarness();
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
-            restoreRecovery: { status: 'rollback_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
+            restoreRecovery: { status: 'rollback_available', phase: 'prepared', affectedTargets: ['/data/home.restore-stage'] },
         } as typeof INSPECT_RESULT_DATA);
 
-        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRestore')).toBeTruthy();
-        expect(screen.findByTestId('settings.personalHomeRuntime.finalizeRestore')).toBeNull();
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
+        expect(harness.specByKind('relay.runtime.personal_home.restore.v1')?.params).toMatchObject({ action: 'recover' });
+        expect(confirmRef()).not.toHaveBeenCalled();
+    });
+
+    it('asks before rolling back an interrupted restore that changed Home data', async () => {
+        const harness = createScriptedRunnerHarness();
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await resolveInitialInspectionWith(harness, {
+            ...INSPECT_RESULT_DATA,
+            restoreRecovery: { status: 'rollback_available', phase: 'promoting', affectedTargets: ['/data/home'] },
+        } as typeof INSPECT_RESULT_DATA);
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
         expect(confirmRef()).toHaveBeenCalledTimes(1);
         expect(confirmRef().mock.calls.at(-1)?.[1]).not.toContain('/data/home');
-        expect(confirmRef().mock.calls.at(-1)?.[1]).not.toContain('/data/home.rollback');
     });
 
     it('can back up and verify first, refreshes facts, then starts erase with one destructive confirmation', async () => {

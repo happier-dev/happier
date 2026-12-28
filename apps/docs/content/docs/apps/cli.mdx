@@ -935,7 +935,9 @@ On a replacement computer with only the CLI installed, run `happier home restore
 
 The restore itself is staged: the new data is extracted and validated beside the Home, migrated forward using only the migrations shipped with the installed runtime (never a downgrade), then swapped in and health-checked with its Home identity verified before success is reported. If a step after the swap fails, Happier attempts to restore the previous data; if rollback itself cannot finish, the Home stays stopped with recovery material retained instead of silently running mixed data.
 
-`recover-restore` inspects the canonical restore journal and, when a rollback is available, requires explicit confirmation before restoring the retained previous destination. It is a no-op when no interrupted restore exists. Ambiguous recovery state fails closed and leaves the Home stopped for manual repair instead of guessing which bytes are authoritative. The SSH forms run the same owner-controlled workflow remotely; destructive approval is bound to the reported SSH host, Home identity, paths, and estimated size.
+When `status` reports an interrupted restore, run the `recover-restore` command it prints. If the interruption happened before the Home data changed, recovery clears the staged restore. After data replacement begins, recovery rolls back to the previous data. If the restore already completed, recovery keeps the restored data and finishes cleanup once the Home is running and healthy. Where recovery rolls back, it restarts the previous Home if it was running before the restore.
+
+`recover-restore` requires confirmation and is a no-op when no interrupted restore exists. Ambiguous recovery state leaves the Home stopped for manual repair. The SSH forms run the same workflow remotely, with approval bound to the reported SSH host, Home identity, paths, and estimated size.
 
 ### Erase
 

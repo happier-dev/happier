@@ -813,7 +813,7 @@ export function createRemoteSshManageHostTaskKind(
           if (inspection.restoreRecovery.status === 'none') {
             return { action: parsed.action, personalHome: { outcome: 'not_required' } } satisfies SystemTaskJsonObject;
           }
-          if (inspection.restoreRecovery.status !== 'rollback_available' || inspection.restoreRecovery.affectedTargets.length === 0) {
+          if (inspection.restoreRecovery.status !== 'rollback_available' && inspection.restoreRecovery.status !== 'finalization_available') {
             throw new SystemTaskExecutionError('restore_recovery_ambiguous', 'Remote Personal Home restore recovery is not safely actionable.');
           }
           const approval = createRemotePersonalHomeApproval('recover-restore', inspection, inspection.restoreRecovery.affectedTargets);

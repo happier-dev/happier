@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import {
   createPersonalHomeOperations,
@@ -1687,7 +1690,9 @@ describe('PersonalHomeOperations facade', () => {
       await mkdir(layout.configDir, { recursive: true });
       await writeFile(artifact, 'previous-configuration');
 
-      await expect(createPersonalHomeOperations(makeDeps(layout).deps).reconcileRestore()).resolves.toMatchObject({
+      const { deps, setRunning } = makeDeps(layout);
+      setRunning(true);
+      await expect(createPersonalHomeOperations(deps).reconcileRestore()).resolves.toMatchObject({
         outcome: 'finalized',
       });
       await expect(stat(join(layout.dataDir, '.operations', 'restore-journal.json'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1696,6 +1701,166 @@ describe('PersonalHomeOperations facade', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps completed restore files while the Home is stopped and starts the restored Home before explicit cleanup', async () => {
+    const { root, layout } = await fixture('restore-contact-completed-stopped');
+    try {
+      await writeRestoreRecoveryJournal(layout, 'finalization_available');
+      const artifact = join(layout.configDir, 'server.env.00000000-0000-4000-8000-000000000001.restore-rollback');
+      await mkdir(layout.configDir, { recursive: true });
+      await writeFile(artifact, 'previous-configuration');
+      const { deps, events } = makeDeps(layout, {
+        finalizeConfiguration: async (_layout, path) => {
+          expect(await deps.lifecycle.isRunning()).toBe(true);
+          await rm(path);
+        },
+      });
+      const ops = createPersonalHomeOperations(deps);
+      await expect(ops.reconcileRestore()).resolves.toMatchObject({ outcome: 'recovery_required' });
+      await expect(ops.inspect()).resolves.toMatchObject({
+        running: false,
+        restoreRecovery: { status: 'finalization_available', phase: 'completed' },
+      });
+      await expect(readFile(artifact, 'utf8')).resolves.toBe('previous-configuration');
+      await expect(ops.recoverRestore()).resolves.toMatchObject({ outcome: 'restored', restartedHome: true });
+      expect(events).toEqual(['home:start']);
+      await expect(readFile(layout.databasePath, 'utf8')).resolves.toBe('sqlite-fixture');
+      await expect(stat(artifact)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('identifies staged recovery material before a restore has touched any Home targets', async () => {
+    const { root, layout } = await fixture('restore-contact-prepared');
+    try {
+      await writeRestoreRecoveryJournal(layout, 'rollback_available');
+      await expect(createPersonalHomeOperations(makeDeps(layout).deps).inspect()).resolves.toMatchObject({
+        restoreRecovery: { status: 'rollback_available', phase: 'prepared', affectedTargets: [expect.stringContaining('.restore-stage-')] },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retains the completed restore rollback while relocation is activating', async () => {
+    const { root, layout } = await fixture('relocation-activating-restore');
+    try {
+      await writeRestoreRecoveryJournal(layout, 'finalization_available');
+      const artifact = join(layout.configDir, 'server.env.00000000-0000-4000-8000-000000000001.restore-rollback');
+      await mkdir(layout.configDir, { recursive: true });
+      await writeFile(artifact, 'previous-configuration');
+      await writeFile(join(layout.dataDir, '.operations', 'relocation-destination.json'), JSON.stringify({
+        version: 1,
+        operationId: 'relocation-1',
+        status: 'activating',
+        bundleSha256: 'a'.repeat(64),
+        expectedHomeServerIdentityId: publishedDestinationDescriptor.homeServerIdentityId,
+        expectedCanonicalServerUrl: publishedDestinationDescriptor.canonicalServerUrl,
+        sourceDescriptorRevision: 1,
+        connectionDescriptor: publishedDestinationDescriptor,
+        authenticated: true,
+        accountCount: 1,
+        sessionCount: 0,
+      }));
+      const { deps, setRunning, events } = makeDeps(layout);
+      setRunning(true);
+      await expect(createPersonalHomeOperations(deps).recoverRestore()).resolves.toMatchObject({ outcome: 'recovery_required' });
+      await expect(readFile(artifact, 'utf8')).resolves.toBe('previous-configuration');
+      expect(events).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['prepared', 'preserving', 'promoting', 'applying_configuration', 'activating', 'completed', 'rolling_back'] as const)(
+    'recovers and restores again after an interrupted %s phase',
+    { timeout: 60_000 },
+    async (phase) => {
+      const source = await fixture('interruption-source');
+      const { root, layout } = await fixture('interruption-target');
+      try {
+        const configPath = join(layout.configDir, 'server.env');
+        const publicPath = join(layout.publicFilesDir, 'nested', 'readme.txt');
+        await mkdir(layout.configDir, { recursive: true });
+        await writeFile(configPath, 'previous-configuration');
+        await writeFile(source.layout.databasePath, 'incoming-database');
+        await writeFile(join(source.layout.publicFilesDir, 'nested', 'readme.txt'), 'incoming-file');
+        const incoming = await createPersonalHomeBackup({
+          layout: source.layout,
+          outputPath: join(source.layout.backupsDir, 'incoming.tar'),
+          stagingDir: join(source.root, 'backup-staging'),
+          homeServerIdentityId: 'home-identity',
+          schemaVersion: '1',
+          happierVersion: '0.0.0',
+          configuration: {},
+          sqlite: sqliteOk,
+        });
+        const recoveryPath = join(layout.backupsDir, 'recovery.tar');
+        const loader = fileURLToPath(new URL('../../../registerSourceRuntime.mjs', import.meta.url));
+        const child = fileURLToPath(new URL('./restoreInterruptionChild.mjs', import.meta.url));
+        const interruption = await promisify(execFile)(process.execPath, [
+          '--conditions=happier-source', '--import', loader, child, root, incoming.path, recoveryPath, phase,
+        ], { env: { ...process.env, HOME: root, USERPROFILE: root, TMPDIR: root, TMP: root, TEMP: root } }).catch((error: NodeJS.ErrnoException) => {
+          if (Number(error.code) !== 42) throw error;
+          return error.code;
+        });
+        expect(interruption).toBe(42);
+        expect(await readFile(join(root, 'service-commands'), 'utf8')).toMatch(/^stop\n/u);
+
+        const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
+        const journal = JSON.parse(await readFile(journalPath, 'utf8')) as { stage: string; configurationRollbackArtifact?: string };
+        const completed = phase === 'completed';
+        const { deps, events } = makeDeps(layout, {
+          recoverConfiguration: async (_layout, artifact) => writeFile(configPath, await readFile(artifact)),
+        });
+        let checkingRecovery = true;
+        const ops = createPersonalHomeOperations({
+          ...deps,
+          lifecycle: {
+            ...deps.lifecycle,
+            start: async () => {
+              await assertPersonalHomeBootAdmission(layout);
+              await deps.lifecycle.start();
+            },
+            healthCheck: async () => {
+              if (!checkingRecovery) return true;
+              await expect(stat(journal.stage)).resolves.toBeTruthy();
+              if (journal.configurationRollbackArtifact) {
+                await expect(readFile(journal.configurationRollbackArtifact, 'utf8')).resolves.toBe('previous-configuration');
+              }
+              await expect(readFile(layout.databasePath, 'utf8')).resolves.toBe(completed ? 'incoming-database' : 'sqlite-fixture');
+              await expect(readFile(configPath, 'utf8')).resolves.toBe(completed ? 'incoming-configuration' : 'previous-configuration');
+              await expect(readFile(publicPath, 'utf8')).resolves.toBe(completed ? 'incoming-file' : 'public');
+              return true;
+            },
+          },
+        });
+        const inspection = await ops.inspect();
+        expect(inspection.restoreRecovery).toMatchObject({
+          phase,
+          status: completed ? 'finalization_available' : 'rollback_available',
+        });
+        expect(inspection.restoreRecovery.affectedTargets.length).toBeGreaterThan(0);
+        await expect(ops.recoverRestore()).resolves.toMatchObject({
+          outcome: completed ? 'restored' : 'rolled_back', restartedHome: true,
+        });
+        expect(events).toEqual(['home:start']);
+        checkingRecovery = false;
+        await expect(ops.inspect()).resolves.toMatchObject({ running: true, restoreRecovery: { status: 'none' } });
+        await expect(stat(journal.stage)).rejects.toMatchObject({ code: 'ENOENT' });
+        if (journal.configurationRollbackArtifact) {
+          await expect(stat(journal.configurationRollbackArtifact)).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+        await expect(verifyPersonalHomeArchive(recoveryPath)).resolves.toMatchObject({ homeServerIdentityId: 'home-identity' });
+        await expect(ops.restore({ archivePath: incoming.path, confirmOverwrite: true })).resolves.toMatchObject({ outcome: 'restored' });
+        await expect(readFile(layout.databasePath, 'utf8')).resolves.toBe('incoming-database');
+      } finally {
+        await rm(source.root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('reads a Home without a restore while another operation holds it', { timeout: 60_000 }, async () => {
     const { root, layout } = await fixture('restore-contact-concurrent');
@@ -1718,9 +1883,10 @@ describe('PersonalHomeOperations facade', () => {
       const artifact = join(layout.configDir, 'server.env.00000000-0000-4000-8000-000000000001.restore-rollback');
       await mkdir(layout.configDir, { recursive: true });
       await writeFile(artifact, 'previous-configuration');
-      const { deps } = makeDeps(layout, {
+      const { deps, setRunning } = makeDeps(layout, {
         finalizeConfiguration: async () => { throw new Error('configuration cleanup unavailable'); },
       });
+      setRunning(true);
       const ops = createPersonalHomeOperations(deps);
 
       await expect(ops.backup({ outputPath: join(layout.backupsDir, 'must-not-exist.tar') })).rejects.toMatchObject({

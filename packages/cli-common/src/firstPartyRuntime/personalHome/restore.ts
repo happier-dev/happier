@@ -55,7 +55,7 @@ type RestoreJournalEntry = { target: string; source: string; rollback: string; h
 type ConfigurationRollbackState = 'pending' | 'applied';
 type RestoreJournal = { version: 2; phase: 'prepared' | 'preserving' | 'promoting' | 'applying_configuration' | 'activating' | 'completed' | 'rolling_back'; stage: string; wasRunning: boolean; configurationRollbackArtifact?: string; configurationRollbackState?: ConfigurationRollbackState; entries: RestoreJournalEntry[] };
 export type PersonalHomeRestoreRecoveryFacts = Readonly<{ status: 'none' | 'rollback_available' | 'finalization_available' | 'ambiguous'; phase?: RestoreJournal['phase']; affectedTargets: readonly string[] }>;
-export type PersonalHomeRestoreRecoveryResult = Readonly<{ outcome: 'rolled_back' | 'recovery_required'; restartedHome: boolean; error?: string }>;
+export type PersonalHomeRestoreRecoveryResult = Readonly<{ outcome: 'rolled_back' | 'restored' | 'recovery_required'; restartedHome: boolean; error?: string }>;
 export type PersonalHomeRestoreFinalizationResult = Readonly<{ outcome: 'none' | 'finalized' | 'recovery_required'; removedPaths: readonly string[]; error?: string }>;
 
 const journalPathFor = (layout: PersonalHomeRuntimeLayout): string => join(layout.dataDir, '.operations', 'restore-journal.json');
@@ -215,7 +215,17 @@ async function cleanupJournalPromotionSources(journal: RestoreJournal): Promise<
   }
 }
 const rollbackable = (journal: RestoreJournal): boolean => (journal.phase !== 'applying_configuration' && journal.phase !== 'activating') || typeof journal.configurationRollbackArtifact === 'string';
-export async function inspectPersonalHomeRestoreRecovery(layout: PersonalHomeRuntimeLayout): Promise<PersonalHomeRestoreRecoveryFacts> { const journal = await readJournal(layout); return journal ? { status: journal.phase === 'completed' ? 'finalization_available' : rollbackable(journal) ? 'rollback_available' : 'ambiguous', phase: journal.phase, affectedTargets: journal.entries.filter((entry) => entry.state !== 'untouched').map((entry) => entry.target) } : { status: 'none', affectedTargets: [] }; }
+export async function inspectPersonalHomeRestoreRecovery(layout: PersonalHomeRuntimeLayout): Promise<PersonalHomeRestoreRecoveryFacts> {
+  const journal = await readJournal(layout);
+  if (!journal) return { status: 'none', affectedTargets: [] };
+  const affectedTargets = journal.entries.filter((entry) => entry.state !== 'untouched').map((entry) => entry.target);
+  return {
+    status: journal.phase === 'completed' ? 'finalization_available' : rollbackable(journal) ? 'rollback_available' : 'ambiguous',
+    phase: journal.phase,
+    // Before any live target changes, recovery still removes the canonical staging directory.
+    affectedTargets: affectedTargets.length === 0 ? [journal.stage] : affectedTargets,
+  };
+}
 /**
  * Direct process-start admission for the canonical restore journal.
  *
@@ -237,8 +247,7 @@ export async function assertPersonalHomeRestoreAllowsActivation(layout: Personal
   }
   if (!journal || journal.phase === 'activating' || journal.phase === 'completed') return;
   if (journal.phase === 'rolling_back'
-    && journal.configurationRollbackArtifact === undefined
-    && journal.configurationRollbackState === undefined
+    && (journal.configurationRollbackArtifact === undefined || journal.configurationRollbackState === 'applied')
     && journal.entries.every((entry) => entry.state === 'untouched' || entry.state === 'rollback_applied')) {
     return;
   }
@@ -301,37 +310,74 @@ async function rollbackConfigurationFromJournal(
     journal.phase = 'rolling_back';
     await writeJournal(journalPathFor(layout), journal);
   }
-  await removePathDurably(artifact);
-  delete journal.configurationRollbackArtifact;
-  delete journal.configurationRollbackState;
-  journal.phase = 'rolling_back';
-  await writeJournal(journalPathFor(layout), journal);
 }
-export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{ layout: PersonalHomeRuntimeLayout; operationLeaseHeld: true; isHomeRunning(): Promise<boolean>; stopHome(): Promise<void>; startHome(): Promise<void>; healthCheck(): Promise<boolean>; recoverConfiguration(rollbackArtifact: string): Promise<void> }>): Promise<PersonalHomeRestoreRecoveryResult> {
+export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{
+  layout: PersonalHomeRuntimeLayout;
+  operationLeaseHeld: true;
+  isHomeRunning(): Promise<boolean>;
+  stopHome(): Promise<void>;
+  startHome(): Promise<void>;
+  healthCheck(): Promise<boolean>;
+  recoverConfiguration(rollbackArtifact: string): Promise<void>;
+  finalizeConfiguration?(rollbackArtifact: string): Promise<void>;
+}>): Promise<PersonalHomeRestoreRecoveryResult> {
   const path = journalPathFor(params.layout);
   if (!(await personalHomeRestoreJournalExists(params.layout))) return { outcome: 'rolled_back', restartedHome: false };
-  let journal: RestoreJournal | null;
-  try {
-    // Journal bytes are intentionally not trusted until the canonical lifecycle owner proves the
-    // Home is stopped. A corrupt journal must never leave a possibly active Home serving mixed
-    // restore state, even though its serialized paths are rejected before filesystem mutation.
-    await stopHomeBeforeRollback(params);
-    journal = await readJournal(params.layout);
-    if (!journal) throw new PersonalHomeRestoreError('recovery_required', 'Personal Home restore journal disappeared during recovery.');
-    await assertJournalMutationPathsSafe(params.layout, journal);
-  } catch (error) {
-    return { outcome: 'recovery_required', restartedHome: false, error: error instanceof Error ? error.message : String(error) };
-  }
   let restartedHome = false;
   try {
+    const journal = await readJournal(params.layout).catch(async (error: unknown) => {
+      await stopHomeBeforeRollback(params).catch((stopError: unknown) => {
+        throw new Error(`${String(error)} Personal Home could not be proven stopped: ${String(stopError)}`);
+      });
+      throw error;
+    });
+    if (!journal) throw new PersonalHomeRestoreError('recovery_required', 'Personal Home restore journal disappeared during recovery.');
+    if (journal.phase === 'completed' && params.finalizeConfiguration) {
+      const finalization = await finalizeRunningPersonalHomeRestore({
+        ...params,
+        finalizeConfiguration: params.finalizeConfiguration,
+        startHome: async () => {
+          await assertJournalMutationPathsSafe(params.layout, journal);
+          await params.startHome();
+          restartedHome = true;
+        },
+      });
+      if (finalization.outcome !== 'finalized') {
+        return { outcome: 'recovery_required', restartedHome, error: finalization.error ?? 'Finish Personal Home relocation before cleaning up its retained restore files.' };
+      }
+      return { outcome: 'restored', restartedHome };
+    }
+    // Both a corrupt journal and rollback require the lifecycle owner to stop the Home.
+    await stopHomeBeforeRollback(params);
+    await assertJournalMutationPathsSafe(params.layout, journal);
     await rollbackConfigurationFromJournal(params.layout, journal, params.recoverConfiguration);
     await rollbackFromJournal(params.layout, journal);
     if (journal.wasRunning) { await params.startHome(); restartedHome = true; if (!(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification'); }
+    if (journal.configurationRollbackArtifact) await removePathDurably(journal.configurationRollbackArtifact);
     await cleanupJournalPromotionSources(journal);
     await removePathDurably(journal.stage);
     await unlinkDurably(path);
     return { outcome: 'rolled_back', restartedHome };
   } catch (error) { return { outcome: 'recovery_required', restartedHome, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+async function finalizeRunningPersonalHomeRestore(params: Parameters<typeof finalizePersonalHomeRestoreWithLease>[0] & Readonly<{
+  isHomeRunning(): Promise<boolean>;
+  startHome?(): Promise<void>;
+  healthCheck(): Promise<boolean>;
+}>): Promise<PersonalHomeRestoreFinalizationResult> {
+  try {
+    if (await personalHomeRelocationDestinationRetainsRestoreRollback(params.layout.dataDir)) {
+      return { outcome: 'none', removedPaths: [] };
+    }
+    if (params.startHome && !(await params.isHomeRunning())) await params.startHome();
+    if (!(await params.isHomeRunning()) || !(await params.healthCheck())) {
+      throw new Error('The restored Personal Home must be running and healthy before cleanup.');
+    }
+    return await finalizePersonalHomeRestoreWithLease(params);
+  } catch (error) {
+    return { outcome: 'recovery_required', removedPaths: [], error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export async function finalizePersonalHomeRestoreWithLease(params: Readonly<{
@@ -403,10 +449,7 @@ export async function reconcilePersonalHomeRestoreWithLease(params: Readonly<{
   }
 
   if (journal.phase === 'completed') {
-    if (await personalHomeRelocationDestinationRetainsRestoreRollback(params.layout.dataDir)) {
-      return { outcome: 'none', removedPaths: [] };
-    }
-    return finalizePersonalHomeRestoreWithLease(params);
+    return finalizeRunningPersonalHomeRestore(params);
   }
 
   if (journal.phase !== 'activating') {
@@ -593,6 +636,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       if (!failed) { persistedJournal.phase = 'rolling_back'; await writeJournal(journalPath, persistedJournal).catch(() => { failed = true; }); }
       if (!failed) await rollbackFromJournal(params.layout, persistedJournal).catch(() => { failed = true; });
       if (!failed && wasRunning && params.startHome) { await params.startHome().catch(() => { failed = true; }); if (!failed && params.healthCheck && !(await params.healthCheck())) failed = true; }
+      if (!failed && persistedJournal.configurationRollbackArtifact) await removePathDurably(persistedJournal.configurationRollbackArtifact).catch(() => { failed = true; });
       if (!failed) await unlinkDurably(journalPath).catch(() => { failed = true; });
       retainStage = failed;
       return { outcome: failed ? 'recovery_required' : 'rolled_back', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), rollbackPaths: persistedJournal.entries.filter((entry) => entry.hadTarget).map((entry) => entry.rollback), error: error instanceof Error ? error.message : String(error), configurationArtifact: 'applied_by_owner' };

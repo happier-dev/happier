@@ -2296,21 +2296,29 @@ describe('handleHomeCommand', () => {
     }) });
   });
 
-  it('points status at the interrupted restore recovery for the selected runtime', async () => {
+  it.each([
+    ['prepared', 'rollback_available', ['/data/home.restore-stage-123']],
+    ['preserving', 'rollback_available', ['/data/home']],
+    ['promoting', 'rollback_available', ['/data/home']],
+    ['applying_configuration', 'rollback_available', ['/data/home']],
+    ['activating', 'rollback_available', ['/data/home']],
+    ['completed', 'finalization_available', ['/data/home']],
+    ['rolling_back', 'rollback_available', ['/data/home']],
+  ] as const)('points status at the interrupted %s restore recovery for the selected runtime', async (phase, status, affectedTargets) => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const inspection = success('inspect', {
       ...nonEmptyInspectionData,
       running: false,
-      restoreRecovery: { status: 'rollback_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
+      restoreRecovery: { status, phase, affectedTargets: [...affectedTargets] },
     });
     const { deps } = createDeps([homeStatus, inspection]);
 
     await handleHomeCommand(['status', '--channel', 'preview', '--mode', 'system'], deps);
 
-    const status = output.mock.calls.flat().join('\n');
-    expect(status).toContain('A previous restore was interrupted.');
-    expect(status).toContain('happier home recover-restore --channel preview --mode system');
-    expect(status).not.toContain('Owned erase path');
+    const message = output.mock.calls.flat().join('\n');
+    expect(message).toContain('happier home recover-restore --channel preview --mode system');
+    expect(message).toContain(phase === 'prepared' ? 'clear the staged restore' : phase === 'completed' ? 'finish recovery' : 'roll it back');
+    expect(message).not.toContain('Owned erase path');
   });
 
   it('returns a stable no-op without starting recovery when no restore recovery is needed', async () => {
@@ -2326,14 +2334,14 @@ describe('handleHomeCommand', () => {
     await expect(handleHomeCommand(['recover-restore', '--yes'], deps)).rejects.toMatchObject({ code: 'restore_recovery_ambiguous' });
     expect(start).toHaveBeenCalledTimes(2);
   });
-  it('rejects completed restore finalization facts through recover-restore', async () => {
+  it('runs recovery when a completed restore needs finalization', async () => {
     const finalization = success('inspect', { ...nonEmptyInspectionData, restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] } });
-    const { deps, start } = createDeps([homeStatus, finalization]);
-
-    await expect(handleHomeCommand(['recover-restore', '--yes'], deps))
-      .rejects.toMatchObject({ code: 'personal_home_inspection_incomplete' });
-
-    expect(start).toHaveBeenCalledTimes(2);
+    const { deps, start } = createDeps([homeStatus, finalization, success('recover', { outcome: 'restored' })]);
+    await handleHomeCommand(['recover-restore', '--yes'], deps);
+    expect(start).toHaveBeenLastCalledWith({ spec: expect.objectContaining({
+      kind: PERSONAL_HOME_SYSTEM_TASK_KINDS.restore,
+      params: expect.objectContaining({ action: 'recover' }),
+    }) });
   });
 
   it('does not expose the removed finalize-restore command', async () => {
