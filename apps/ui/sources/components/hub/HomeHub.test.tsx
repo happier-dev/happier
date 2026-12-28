@@ -1606,14 +1606,31 @@ describe('HomeHub plugin widgets', () => {
         }
     });
 
-    it('opens Add from a group\'s empty slot and puts the new widget into that group', async () => {
+    it('offers saved groups at the top level and adds only widgets into a Home group slot', async () => {
         widgets.projection = widgetProjectionOf([
             { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' },
         ], { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
         const only: WidgetInstanceV1 = { v: 1, id: 'grouped-only', definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} };
         settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'full',
             frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance: only, size: 'small' }] }] };
-        const screen = await renderHome();
+        const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
+        const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const fragment = WidgetLayoutFragmentV1Schema.parse({ v: 1, id: 'saved-checks', name: 'Saved checks',
+            inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } },
+            group: { width: 'full', children: [{ kind: 'widget', instance: { v: 1, definition: only.definition, bindings: {} } }] },
+        });
+        const inventory = createArtifactStoreBoundary({ ownerAccountId: () => 'account-home', encryptionMode: 'plain' });
+        inventory.replaceStoredRow(createPlainArtifactHttpFixture({ id: fragment.id, title: fragment.name,
+            isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            rawHeader: buildWidgetLayoutFragmentArtifactHeaderV1(fragment), body: JSON.stringify(fragment) }, 'account-home'));
+        const screen = await renderHome(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/artifacts' && url.searchParams.get('kind') === 'widget_layout_fragment') {
+                const response = await inventory.handle(`${url.pathname}${url.search}`, init);
+                if (response) return response;
+            }
+            return artifact.request(input, init);
+        });
         await lay(screen, { [only.id]: 300 });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
         // While customizing, the lone widget keeps its half beside an empty slot.
@@ -1622,15 +1639,19 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        const savedGroup = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
+            .flatMap((section: WidgetAddSection) => section.entries).find((row: { title: string }) => row.title === fragment.name);
         await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
         await screen.pressByTestIdAsync('home-hub.customizing.add');
-        await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        await vi.waitFor(() => expect(savedGroup(openedPicker())).toBeDefined());
         await act(async () => { openedPicker()!.props.onRequestClose(); });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         await screen.pressByTestIdAsync('home-hub.section.happier.slot.add');
         await vi.waitFor(() => expect(openedPicker()).toBeDefined());
+        await vi.waitFor(() => expect(openedPicker()?.props.pendingSections).toEqual([]));
         const surface = openedPicker()!;
+        expect(savedGroup(surface)).toBeUndefined();
         const entry = surface.props.sections.flatMap((section: WidgetAddSection) => section.entries)
             .find((candidate: { title: string }) => candidate.title === 'Checks')!;
         const setup = entry.setup!();

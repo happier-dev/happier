@@ -66,7 +66,8 @@ async function artifactHttp(url: RequestInfo | URL, init?: RequestInit, boundary
             isDecrypted: true, header: { title: 'Unreadable layout' }, title: 'Unreadable layout', body: '{}',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'account-a'));
     if (artifactReadFails && /^\/v1\/artifacts\/[^/]+$/.test(path) && (init?.method ?? 'GET') === 'GET')
-        return Response.json({ error: artifactReadFailureStatus === 503 ? 'database_transaction_timeout' : 'Failed to get artifact' },
+        return Response.json({ error: artifactReadFailureStatus === 503 ? 'database_transaction_timeout'
+            : artifactReadFailureStatus === 403 ? 'artifact_access_forbidden' : 'Failed to get artifact' },
             { status: artifactReadFailureStatus });
     return boundary.handle(path + new URL(String(url)).search, init);
 }
@@ -873,6 +874,63 @@ it('keeps admitted widget frames still when the Usage cost basis settles and sho
         });
         await vi.waitFor(() => expect(current.layout.state).toMatchObject({ status: 'ready', placements: [{ instance: { displayName: 'Recovered' } }] }));
     } finally { artifactReadFails = false; await screen.unmount(); }
+});
+
+it.each(['desktop dismissal', 'phone Done', 'bound phone dismissal'] as const)(
+    'closes the retained Add gallery through %s after a layout refresh refuses access', async dismissal => {
+    const { Popover } = await import('@/components/ui/popover/Popover');
+    const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
+    const { WidgetSheetShell } = await import('../flow/WidgetFlowShell');
+    const { BaseModal } = await import('@/modal/components/BaseModal');
+    const { Dimensions } = await import('react-native');
+    const phone = dismissal !== 'desktop dismissal';
+    const originalDimensions = Dimensions.get('window');
+    const dimensions = phone ? vi.spyOn(Dimensions, 'get').mockReturnValue({ ...originalDimensions, width: 390, height: 844 }) : null;
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {} };
+    let ready = false;
+    let reload!: ReturnType<typeof useWidgetAreaLayout>['reload'];
+    function Area() {
+        const { port } = useCorePageWidgetAreaBinding(input);
+        const layout = useWidgetAreaLayout(port!, input.context);
+        ready = layout.state.status === 'ready';
+        reload = layout.reload;
+        return <WidgetArea port={port} context={input.context} layout={layout} geometry="grid"
+            title="Overview" surfaceName="Overview" testID="core.area" />;
+    }
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        const mounted = await (dismissal === 'bound phone dismissal'
+            ? renderMountedCurrentUiContext(<Area />)
+            : renderScreen(<Area />));
+        screen = mounted;
+        const gallery = () => mounted.findAllByType(WidgetAddSurface).find(node => node.props.testID === 'core.area.addPopover');
+        await vi.waitFor(() => expect(ready).toBe(true));
+        await screen.pressByTestIdAsync('core.area.add');
+        expect(gallery()).toBeDefined();
+        artifactReadFails = true;
+        await act(async () => { await reload(); });
+        expect(screen.findByTestId('core.area.readFailed')).not.toBeNull();
+        expect(gallery()).toBeDefined();
+        artifactReadFailureStatus = 403;
+        await act(async () => { await reload(); });
+        expect(screen.findByTestId('core.area.unavailable')).not.toBeNull();
+        expect(gallery()).toBeDefined();
+        if (dismissal === 'phone Done') {
+            await screen.pressByTestIdAsync('core.area.addPopover.done');
+        } else if (dismissal === 'bound phone dismissal') {
+            const modal = gallery()!.findByType(WidgetSheetShell).findByType(BaseModal);
+            await act(async () => { modal.props.onClose(); });
+        } else {
+            const popover = gallery()!.findByType(Popover);
+            await act(async () => { popover.props.onRequestClose(); });
+        }
+        expect(gallery()).toBeUndefined();
+        expect(screen.findByTestId('core.area.unavailable')).not.toBeNull();
+    } finally {
+        artifactReadFails = false;
+        try { await screen?.unmount(); }
+        finally { dimensions?.mockRestore(); }
+    }
 });
 
 it.each(['account retirement', 'server deactivation', 'unmount'] as const)('refuses admitted core-page writes from a captured port after %s', async retirement => {

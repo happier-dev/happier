@@ -203,6 +203,8 @@ export function useAccountWidgetAddSections(input: Readonly<{
     context?: WidgetSurfaceContext;
     /** A Project area places a saved group in its own column. */
     area?: WidgetProjectAreaV1;
+    /** A group's empty slot accepts a widget, rather than a whole group. */
+    groupId?: string;
     testID: string;
 }>): Readonly<{
     sections: readonly WidgetAddSection[];
@@ -237,7 +239,7 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const candidates = useWidgetCatalogueOffers(discovered, scope, presented ? lifetime : null);
     const phone = useDeviceType() === 'phone';
     // Saved groups only where groups can be placed (Home, Project, plugin and core-page areas).
-    const groupCapable = scope !== null && supportsWidgetGroupsV1(scope.owner.kind);
+    const groupCapable = scope !== null && input.groupId === undefined && supportsWidgetGroupsV1(scope.owner.kind);
     const { fragments, status: fragmentsStatus, retry: retryFragments, actionsFor: fragmentActions } = useYourWidgetLayoutFragments(groupCapable ? { serverId: scope.serverId, accountId: scope.accountId } : null);
     const area = input.area;
     const providedContext = React.useMemo(() => context ? widgetProvidedContext(context) : NO_PROVIDED_CONTEXT, [context]);

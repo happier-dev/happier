@@ -222,6 +222,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     const loadingFrame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[props.geometry]).style;
     const addAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [addOpen, setAddOpen] = React.useState(false);
+    const closeAdd = React.useCallback(() => setAddOpen(false), []);
     // What the last change came to, said where it belongs (never a line that pushes the area down):
     // a refused change on the card it was for, with Retry, until a later change succeeds; one held
     // for someone's approval as the header's quiet meta. A refused add stays on its gallery tile.
@@ -264,7 +265,8 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     // group and the handle of every group, on every pointer, including a group with one remaining
     // child. Other widgets keep the existing touch DnD route.
     const hasGroup = ready?.items.some(item => item.kind === 'group'
-        && (props.area === undefined || (item.area ?? 'main') === props.area)) === true;
+        && (props.dashboard?.areaChoice?.some(choice => choice.area === (item.area ?? 'main'))
+            ?? (props.area === undefined || (item.area ?? 'main') === props.area))) === true;
     const coarsePrimaryPointer = useCoarsePrimaryPointer();
     const canOrganize = canAdd && (hasGroup || (ready?.placements.length ?? 0) > 1 && (Platform.OS !== 'web' || coarsePrimaryPointer));
     const accountLifetime = props.port.accountLifetime;
@@ -321,9 +323,8 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
         }] : []),
         ...(canAdd ? [{ key: `${chromeKey}:add`, title: t('widgetAdd.areaAdd', { surface: props.surfaceName }),
             invoke: (value?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1) => setAddOpen(typeof value === 'boolean' ? value : !addOpen) }] : []),
-        ...(addOpen ? [{ key: `${chromeKey}:close`, title: `${t('common.close')}: ${props.surfaceName}`, invoke: () => setAddOpen(false) }] : []),
+        ...(addOpen ? [{ key: `${chromeKey}:close`, title: `${t('common.close')}: ${props.surfaceName}`, invoke: closeAdd }] : []),
     ] : [], { unbound: 'local' });
-    const closeAdd = React.useCallback(() => { void chromeCommands.invoke(`${chromeKey}:close`); }, [chromeCommands, chromeKey]);
     const organizeControl = canOrganize ? <RoundButton size="small" display="secondary" testID={`${props.testID}.organize`}
         title={t(organizing ? 'common.done' : 'entityDragDrop.organize.title')}
         onPress={() => { void chromeCommands.invoke(`${chromeKey}:organize`); }} /> : null;
@@ -574,7 +575,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
         const candidate = readWidgetDescriptor(runtime.pluginUiProjection, instance.definition, localize);
         return candidate ? [candidate] : [];
     }), [instances, runtime.pluginUiProjection, localize]);
-    const descriptors = useWidgetInstanceDescriptors(props.surface, instances, installed);
+    const descriptors = useWidgetInstanceDescriptors(props.surface, instances, installed, props.port?.accountLifetime);
     const byId = React.useMemo(() => new Map(widgets.map((entry, index): [string, AreaWidget] => [entry.instance.id, {
         placement: { instance: entry.instance, ...(entry.size ? { size: entry.size } : {}), ...(entry.frameStyle ? { frameStyle: entry.frameStyle } : {}), ...(entry.area ? { area: entry.area } : {}) },
         size: normalizeWidgetSizeForSurfaceV1(props.surface.owner.kind, entry.size, descriptors[index]?.sizeDeclaration),
@@ -1190,7 +1191,7 @@ function WidgetAreaAddPopover(props: Readonly<{
             ...(props.groupId ? { groupId: props.groupId } : {}) }), t('widgetAdd.addFailed'),
     ), [area, props.groupId, write]);
     const { sections, pendingSections } = useAccountWidgetAddSections({ scope: props.surface, instances, addInstance, labels, context: props.context,
-        ...(area ? { area } : {}), testID: props.testID });
+        ...(area ? { area } : {}), ...(props.groupId ? { groupId: props.groupId } : {}), testID: props.testID });
     const destination = props.areaChoice && area ? (
         <SegmentedTabBar
             tabs={props.areaChoice.map((option) => ({ id: option.area, label: option.label }))}

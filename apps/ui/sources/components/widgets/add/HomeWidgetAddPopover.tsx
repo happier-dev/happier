@@ -84,7 +84,8 @@ function OpenHomeWidgetAddPopover(props: React.ComponentProps<typeof HomeWidgetA
     const groupId = props.groupId;
     const { addInstance: addToHome } = layout;
     const addInstance = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => addToHome(instance, size, groupId), [addToHome, groupId]);
-    const { sections, pendingSections } = useAccountWidgetAddSections({ scope, instances, addInstance, labels: HOME_LABELS, testID: props.testID });
+    const { sections, pendingSections } = useAccountWidgetAddSections({ scope, instances, addInstance, labels: HOME_LABELS,
+        ...(groupId ? { groupId } : {}), testID: props.testID });
     const router = useNewSessionEntryRouter();
     const ask = React.useMemo(() => {
         const lifetime = account ? captureActiveServerAccountScopeLifetime() : null;

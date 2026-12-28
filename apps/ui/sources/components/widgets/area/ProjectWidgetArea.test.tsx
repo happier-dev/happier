@@ -9,6 +9,8 @@ await vi.hoisted(async () => {
 });
 import { act } from 'react-test-renderer';
 import {
+  buildWidgetDefinitionArtifactHeaderV1,
+  WidgetDefinitionV1Schema,
   buildWidgetSurfaceArtifactHeaderV1,
   buildWidgetSurfaceArtifactIdV1,
   WidgetAreaLayoutV1Schema,
@@ -43,7 +45,7 @@ import { widgetProvidedContext } from '@/components/widgets/surface/widgetSurfac
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { useWidgetAreaLayout } from './useWidgetAreaLayout';
 
@@ -222,15 +224,26 @@ it('opens a foreign-Home Source dashboard as that Home viewer and refuses its re
   } finally { await disconnect(); await homes.dispose(); }
 });
 
-it('loads the addressed Project layout and dashboard list while another Home is active', async () => {
-  let document: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
+it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for widget %s while another Home is active', async (flow) => {
+  const definition = WidgetDefinitionV1Schema.parse({ v: 1, id: 'release-health', name: 'Release health',
+    body: { kind: 'builtin', id: 'project_about' }, inputs: { fields: [{ path: 'label', title: 'Label', widget: 'text' }] },
+    inputSchema: { type: 'object', properties: { label: { type: 'string' } }, additionalProperties: false },
+    sizeDeclaration: { sizes: ['medium', 'full'], defaultSize: 'medium' }, provenance: { source: { kind: 'authored' } } });
+  const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'project-viewer', encryptionMode: 'plain' });
+  artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: definition.id, title: definition.name,
+    isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    rawHeader: buildWidgetDefinitionArtifactHeaderV1(definition), body: JSON.stringify(definition) }, 'project-viewer'));
   const homes = await serveActionHomes({ homes: [
-    { key: 'project', serverUrl: 'https://addressed-project-layout.test', accountId: 'project-viewer' },
+    { key: 'project', serverUrl: 'https://addressed-project-layout.test', accountId: 'project-viewer',
+      settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'widgets.item.inputs.set': ['ui'], 'widgets.item.size.set': ['ui'],
+      } }) } },
     { key: 'active', serverUrl: 'https://active-project-layout.test', accountId: 'active-viewer' },
   ], route: request => {
     if (request.home !== 'project' || request.accountId !== 'project-viewer'
       || !request.path.startsWith('/v1/artifacts')) return undefined;
-    return document?.request(request.url, { method: request.method, headers: request.headers,
+    const url = new URL(request.url);
+    return artifacts.handle(`${url.pathname}${url.search}`, { method: request.method, headers: request.headers,
       ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
   } });
   const disconnect = await homes.restoreActiveConnection();
@@ -241,13 +254,29 @@ it('loads the addressed Project layout and dashboard list while another Home is 
       rootPath: '/repo', projectKey: 'foreign-project', createdAtMs: 1 };
     const surface: WidgetSurfaceRefV1 = { serverId, accountId: 'project-viewer',
       owner: { kind: 'project', projectId: projectRef.projectKey, layoutId: 'named' } };
-    const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [] };
-    document = createLayoutArtifactHttpBoundary('project-viewer', {
-      artifactId: buildWidgetSurfaceArtifactIdV1(surface), kind: 'widget-area-layout.v1',
-      defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
-      buildHeader: buildWidgetSurfaceArtifactHeaderV1,
-    });
-    document.seed(layout);
+    const layout: WidgetAreaLayoutV1 = { v: 1, surface, name: 'Addressed dashboard', items: [
+      { kind: 'widget', area: 'main', instance: { v: 1, id: 'builtin-about', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } },
+      { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about'
+        ? { kind: 'inline', definition } : { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
+    ] };
+    const gridSurface: WidgetSurfaceRefV1 = { serverId, accountId: surface.accountId,
+      owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
+    const gridId = buildWidgetSurfaceArtifactIdV1(gridSurface);
+    if (flow === 'size') {
+      const gridLayout: WidgetAreaLayoutV1 = { v: 1, surface: gridSurface, items: [
+        { kind: 'widget', size: 'medium', instance: { v: 1, id: 'release',
+          definition: { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
+      ] };
+      artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: gridId, title: 'Usage', isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        rawHeader: buildWidgetSurfaceArtifactHeaderV1(gridLayout), body: JSON.stringify(gridLayout) }, 'project-viewer'));
+    }
+    const id = buildWidgetSurfaceArtifactIdV1(surface);
+    const layoutBody = JSON.stringify(layout);
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: 'Addressed dashboard', isDecrypted: true,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), body: layoutBody }, 'project-viewer'));
+    const readStoredLayout = () => WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!));
     const { useProjectWidgetAreaBinding } = await import('./useProjectWidgetAreaBinding');
     const { useProjectDashboards } = await import('@/components/projects/overview/useProjectDashboards');
     const hook = await renderHook(() => ({
@@ -261,8 +290,67 @@ it('loads the addressed Project layout and dashboard list while another Home is 
     await vi.waitFor(() => expect(hook.getCurrent().dashboards.state).toMatchObject({
       status: 'ready', dashboards: expect.arrayContaining([expect.objectContaining({ name: 'Addressed dashboard', surface })]),
     }));
+    const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+    const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+    const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
+    const binding = hook.getCurrent().binding;
+    const { useCorePageWidgetAreaBinding } = await import('./useCorePageWidgetAreaBinding');
+    const { WidgetArea } = await import('./WidgetArea');
+    const gridContext = {};
+    function UsageGrid() {
+      const { port } = useCorePageWidgetAreaBinding({ serverId, pageId: 'usage', area: 'main',
+        authority: binding.port!.accountLifetime, context: gridContext });
+      return <WidgetArea port={port} context={gridContext} geometry="grid" title="Usage" surfaceName="Usage" testID="usage-grid" />;
+    }
+    const overview = flow === 'size' ? <UsageGrid />
+      : <ProjectOverviewDocument port={binding.port!} context={binding.context} projectName="Project" />;
+    const screen = await renderScreen(overview);
+    const prefix = flow === 'size' ? 'usage-grid' : 'project-overview-main';
+    const actions = (view: typeof screen, id: string) => view.findAllByType(ItemRowActions)
+      .find(node => node.props.overflowTriggerTestID === `${prefix}.widget.${id}.menuTrigger`)?.props.actions ?? [];
+    const select = (view: typeof screen, id: string, action: string) => actions(view, id)
+      .find((entry: { id: string }) => entry.id === action);
+    if (flow === 'about') {
+      await vi.waitFor(() => expect(select(screen, 'release', 'about')?.onPress).toBeTypeOf('function'));
+      await act(async () => select(screen, 'release', 'about').onPress());
+      await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)[0]?.props.definition?.name).toBe(definition.name));
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      await act(async () => {
+        await TokenStorage.removeCredentialsForServerUrl(homes.homes.project!.serverUrl, { serverId });
+      });
+      await vi.waitFor(() => expect(screen.findAllByType(WidgetAboutPanel)).toHaveLength(0));
+      expect(artifacts.readPlainBody(id)).toBe(layoutBody);
+      await screen.unmount();
+    } else if (flow === 'size') {
+      await vi.waitFor(() => expect(select(screen, 'release', 'size-medium')?.selected).toBe(true));
+      await act(async () => select(screen, 'release', 'size-full').onPress());
+      await vi.waitFor(() => expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(gridId)!)).items)
+        .toMatchObject([{ kind: 'widget', size: 'full', instance: { id: 'release' } }]));
+      await screen.unmount();
+      const reopened = await renderScreen(overview);
+      await vi.waitFor(() => expect(select(reopened, 'release', 'size-full')?.selected).toBe(true));
+      await reopened.unmount();
+    } else {
+      await vi.waitFor(() => expect(select(screen, 'builtin-about', 'about')?.onPress).toBeTypeOf('function'));
+      await vi.waitFor(() => expect(select(screen, 'release', 'editInputs')?.onPress).toBeTypeOf('function'));
+      const editorId = 'project-overview-main.widget.release.editInputs';
+      const inputId = `${editorId}.field.label.input`;
+      await act(async () => select(screen, 'release', 'editInputs').onPress());
+      await vi.waitFor(() => expect(screen.findByTestId(inputId)).not.toBeNull());
+      await act(async () => screen.changeTextByTestId(inputId, 'Ready for review'));
+      expect(screen.findByTestId(inputId)?.props.value).toBe('Ready for review');
+      await screen.pressByTestIdAsync(`${editorId}.submit`);
+      await vi.waitFor(() => expect(readStoredLayout().items.find(item => item.kind === 'widget' && item.instance.id === 'release'),
+        screen.getTextContent())
+        .toMatchObject({ instance: { bindings: { label: { kind: 'value', value: 'Ready for review' } } } }));
+      await screen.unmount();
+      const reopened = await renderScreen(overview);
+      await vi.waitFor(() => expect(select(reopened, 'release', 'editInputs')?.onPress).toBeTypeOf('function'));
+      await act(async () => select(reopened, 'release', 'editInputs').onPress());
+      await vi.waitFor(() => expect(reopened.findByTestId(inputId)?.props.value).toBe('Ready for review'));
+      await reopened.unmount();
+    }
     expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('active-viewer');
-    expect(document.writes).toEqual([]);
     await hook.unmount();
   } finally { restoreLoader(); await disconnect(); await homes.dispose(); }
 });
@@ -975,16 +1063,103 @@ it.each(['owner', 'view'] as const)(
   },
 );
 
-it.each(['stacked', 'phone'] as const)(
-  'shares Project Organize with rendered grips and keyboard staging in %s composition',
-  async (composition) => {
+it('offers saved groups at the top level and adds only widgets into a Project group slot', async () => {
+  const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
+  const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
+  const { useProjectWidgetAreaBinding } = await import('./useProjectWidgetAreaBinding');
+  const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+  const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+  const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+  const fallback = createHomeHubArtifactHttpBoundary('viewer');
+  const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'viewer', encryptionMode: 'plain' });
+  let workspaceRefs: readonly WorkspaceRefV1[] = [];
+  const definition = { kind: 'builtin' as const, id: 'project_sessions' };
+  const existing = { v: 1 as const, definition, bindings: {} };
+  const fragment = WidgetLayoutFragmentV1Schema.parse({ v: 1, id: 'saved-project-group', name: 'Saved Project group',
+    inputs: { fields: [] }, inputSchema: { type: 'object' }, provenance: { source: { kind: 'authored' } },
+    group: { width: 'full', children: [{ kind: 'widget', instance: existing }] },
+  });
+  artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: fragment.id, title: fragment.name,
+    isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    rawHeader: buildWidgetLayoutFragmentArtifactHeaderV1(fragment), body: JSON.stringify(fragment) }, 'viewer'));
+  const connection = await restoreServerAccountForTest({ serverUrl: 'https://project-slot.test', accountId: 'viewer',
+    request: async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs }));
+      }
+      return url.pathname.startsWith('/v1/artifacts')
+        ? (await artifacts.handle(`${url.pathname}${url.search}`, init))! : fallback.request(input, init);
+    },
+  });
+  const restoreLoader = await installRealActionExecutorModuleLoader();
+  try {
+    const serverId = connection.home.id;
+    const projectRef = { id: 'slot-checkout', serverId, machineId: 'project-machine',
+      rootPath: '/repo', projectKey: 'slot-project', createdAtMs: 1 };
+    workspaceRefs = [projectRef];
+    applyProjectAccountRowsFixture(storage, { workspaceRefs });
+    const surface: WidgetSurfaceRefV1 = { serverId, accountId: 'viewer',
+      owner: { kind: 'project', projectId: projectRef.projectKey } };
+    const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [
+      { kind: 'group', id: 'main-group', area: 'main', width: 'full', children: [
+        { kind: 'widget', instance: { ...existing, id: 'existing-widget' } },
+      ] },
+    ] });
+    const id = buildWidgetSurfaceArtifactIdV1(surface);
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: 'Dashboard', isDecrypted: true,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      rawHeader: buildWidgetSurfaceArtifactHeaderV1(layout), body: JSON.stringify(layout) }, 'viewer'));
+    function Overview() {
+      const binding = useProjectWidgetAreaBinding({ serverId, projectName: 'Project', activeCheckout: projectRef });
+      return binding.port ? <ProjectOverviewDocument port={binding.port} context={binding.context} projectName="Project" /> : null;
+    }
+    const screen = await renderScreen(<Overview />);
+    try {
+      const prefix = 'project-overview-main';
+      const picker = (id: string) => screen.findAllByType(WidgetAddSurface).find(node => node.props.testID === id);
+      const entries = (node: ReturnType<typeof picker>): import('../add/widgetAddModel').WidgetAddEntry[] =>
+        node?.props.sections.flatMap((section: import('../add/widgetAddModel').WidgetAddSection) => section.entries) ?? [];
+      await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.add`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${prefix}.add`);
+      await vi.waitFor(() => expect(entries(picker(`${prefix}.addPopover`)).find(entry => entry.title === fragment.name)).toBeDefined());
+      await act(async () => picker(`${prefix}.addPopover`)!.props.onRequestClose());
+      await screen.pressByTestIdAsync(`${prefix}.organize`);
+      const groupId = `${prefix}.group.main-group`;
+      await screen.pressByTestIdAsync(`${groupId}.slot.add`);
+      await vi.waitFor(() => expect(picker(`${groupId}.slotAdd`)?.props.pendingSections).toEqual([]));
+      const slot = entries(picker(`${groupId}.slotAdd`));
+      expect(slot.find(entry => entry.title === fragment.name)).toBeUndefined();
+      const setup = slot.find(entry => entry.id === 'plugin-builtin:project_about')?.setup?.();
+      expect(setup).toBeDefined();
+      await act(async () => {
+        const outcome = await setup!.submit(setup!.initial);
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+      });
+      expect(WidgetAreaLayoutV1Schema.parse(JSON.parse(artifacts.readPlainBody(id)!)).items).toMatchObject([
+        { kind: 'group', id: 'main-group', children: [
+          { instance: { id: 'existing-widget' } }, { instance: { definition: { kind: 'builtin', id: 'project_about' } } },
+        ] },
+      ]);
+    } finally { await screen.unmount(); }
+  } finally { restoreLoader(); await connection.dispose(); }
+});
+
+it.each([
+  { composition: 'stacked', asideOnly: false },
+  { composition: 'phone', asideOnly: false },
+  { composition: 'stacked', asideOnly: true },
+  { composition: 'phone', asideOnly: true },
+] as const)(
+  'shares Project Organize in $composition composition (aside only: $asideOnly)',
+  async ({ composition, asideOnly }) => {
     const previous = storage.getState();
     const fallback = createHomeHubArtifactHttpBoundary('viewer');
     let area:
       | ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>>
       | undefined;
     const connection = await restoreServerAccountForTest({
-      serverUrl: `https://project-organize-${composition}.test`,
+      serverUrl: `https://project-organize-${composition}-${asideOnly}.test`,
       accountId: 'viewer',
       request: (input, init) =>
         area?.request(input, init) ?? fallback.request(input, init),
@@ -999,7 +1174,7 @@ it.each(['stacked', 'phone'] as const)(
       const saved: WidgetAreaLayoutV1 = {
         v: 1,
         surface,
-        items: (['main', 'aside'] as const).map((column) => ({
+        items: (asideOnly ? ['aside'] as const : ['main', 'aside'] as const).map((column) => ({
           kind: 'group',
           id: `${column}-group`,
           area: column,
@@ -1092,7 +1267,7 @@ it.each(['stacked', 'phone'] as const)(
         );
       expect(screen.findAllByType(EntityDragGripTrigger)).toHaveLength(0);
       await act(async () =>
-        screen.findByTestId('project-overview-main.organize')!.props.onPress(),
+        screen.findByTestId('project-overview-main.organize')?.props.onPress(),
       );
       const mainPrefix =
         composition === 'phone'
@@ -1102,12 +1277,13 @@ it.each(['stacked', 'phone'] as const)(
         composition === 'phone'
           ? 'project-overview-merged'
           : 'project-overview-aside';
+      const gripTestId = asideOnly ? `${asidePrefix}.group.aside-group.move` : `${mainPrefix}.group.main-group.move`;
       const grip = () =>
         screen
           .findAllByType(EntityDragGripTrigger)
           .find(
             (node) =>
-              node.props.testID === `${mainPrefix}.group.main-group.move`,
+              node.props.testID === gripTestId,
           )!;
       expect(grip()).toBeDefined();
       expect(

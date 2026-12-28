@@ -146,7 +146,7 @@ function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOvervie
     const stacked = phone || arrangement !== 'columns';
     const areaChoice = (['main', 'aside'] as const).map((area) => ({ area, title: dashboard(area).addTitle,
         label: t(area === 'main' ? 'projects.widgets.mainAreaChoice' : 'projects.widgets.sideAreaChoice') }));
-    const trailingAdd = <WidgetArea {...shared} layout={projections.main} area="main" display="add"
+    const trailingAdd = <WidgetArea {...shared} layout={projections.phone} area="main" display="add"
         dashboard={{ ...dashboard('main'), areaChoice }} testID="project-overview-main" />;
     return <ProjectOverviewLayout bar={props.bar ?? null} identity={identity} onArrangementChange={setArrangement}
         // While the document first reads, the body is reserved under the bar with nothing that leaves on
