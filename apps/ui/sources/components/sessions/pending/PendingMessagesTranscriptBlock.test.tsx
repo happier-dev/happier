@@ -1067,17 +1067,21 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.unmount();
         });
 
-        it('names the withdrawal on a row the Machine check already refused, and offers no way to send it', async () => {
+        it.each([
+            ['session_input_target_unavailable', 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable'],
+            ['host_retired_before_dispatch', 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch'],
+        ] as const)('names the withdrawal and offers no way to send a row blocked as %s', async (reason, replacedCopy) => {
             sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
                 metadata: { path: '/repo', lifecycleStateReason: 'machine_access_withdrawn' } };
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1', discardedMessages: [], pendingMessages: [{ ...queued, pendingDeliveryStatus: 'blocked' as const,
-                    pendingDeliveryBlockedReason: 'session_input_target_unavailable' as const }] }));
+                    pendingDeliveryBlockedReason: reason }] }));
             await hoverPendingMessageRow(screen, 'pending-withdrawn');
             expect(screen.getTextContent()).toContain(t('session.accessWithdrawn'));
-            expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.targetUnavailable'));
+            expect(screen.getTextContent()).not.toContain(t(replacedCopy));
             expect(screen.findByTestId('pendingMessages.sendNow:pending-withdrawn')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.deliverAndResume:pending-withdrawn')).toBeNull();
             expect(screen.findByTestId('pendingMessages.remove:pending-withdrawn')).toBeTruthy();
             await screen.unmount();
         });

@@ -397,7 +397,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const providerMessage = runnerAuthorityUnavailable ? providerRefusal?.cause : providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
-    const cause = machineAccessRemoved && (reason === 'runtime_config_blocked' || reason === 'session_input_target_unavailable')
+    const cause = machineAccessRemoved && (reason === 'runtime_config_blocked'
+        || reason === 'session_input_target_unavailable' || reason === 'host_retired_before_dispatch')
         ? t('session.accessWithdrawn') : null;
     // A provider that never took the message because the Session's start failed: the start-failure banner's typed
     // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
