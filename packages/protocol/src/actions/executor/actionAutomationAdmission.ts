@@ -98,6 +98,11 @@ function projectBeforeActionEvidenceV1(
   };
 }
 
+function readActorActionAutomationTrigger(row: ActionAutomationSelectedTriggerV1) {
+  if (row.consent === undefined) return row;
+  return row.consent.status === 'current' ? row.consent.row : undefined;
+}
+
 /** Project an Account-custodied invocation for the Restricted E2EE mint. The executor owns settlement. */
 export async function readRestrictedSpawnBeforeActionSelectionV1(
   context: ActionExecutorContext | undefined,
@@ -109,9 +114,16 @@ export async function readRestrictedSpawnBeforeActionSelectionV1(
   if (selection.before.length === 0) return [];
   if (!context.actionRequestId) return undefined;
   const evidence = projectBeforeActionEvidenceV1(invocation.actionId, context.actionRequestId, context, selection);
-  const result = await matchActionAutomationTriggersV1(selection, evidence, selection.before);
+  const bySource = new Map(selection.before.flatMap(row => {
+    const trigger = readActorActionAutomationTrigger(row);
+    return trigger ? [[row, trigger] as const] : [];
+  }));
+  const result = await matchActionAutomationTriggersV1(selection, evidence, [...bySource.keys()]);
   if (result.notices.some(notice => notice.code !== 'action_automation_skipped' || notice.reason !== 'conditionNotMatched')) return undefined;
-  return result.matched.map(({ automationId, triggerId, triggerRevision }) => ({ automationId, triggerId, triggerRevision }));
+  return result.matched.flatMap(row => {
+    const trigger = bySource.get(row);
+    return trigger ? [{ automationId: trigger.automationId, triggerId: trigger.triggerId, triggerRevision: trigger.triggerRevision }] : [];
+  });
 }
 export type ActionAutomationSelectArgsV1 = Readonly<{
   actionId: string;
@@ -781,8 +793,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
       const selectedKeys = new Set(selected.map(row => JSON.stringify([row.automationId, row.triggerId])));
       const admitted = selection.before.flatMap(row => {
         if (!selectedKeys.has(JSON.stringify([row.automationId, row.triggerId]))) return [];
-        const trigger = row.ownerAccountId === options.accountId ? row
-          : row.consent?.status === 'current' ? row.consent.row : undefined;
+        const trigger = readActorActionAutomationTrigger(row);
         return trigger ? [{ row, trigger }] : [];
       });
       if (admitted.length === 0) return { runs: [], notices: [] };
@@ -802,8 +813,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
     },
     settle: async ({ selection, event, context }) => {
       const admitted = selection.after.flatMap(row => {
-        const trigger = row.ownerAccountId === options.accountId ? row
-          : row.consent?.status === 'current' ? row.consent.row : undefined;
+        const trigger = readActorActionAutomationTrigger(row);
         return trigger ? [{ row, trigger }] : [];
       });
       if (admitted.length === 0) return;

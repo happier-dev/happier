@@ -19,6 +19,7 @@ import { ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import { automationSubjectKeyV1 } from '../../automations/automationSubjectV1.js';
 import { AutomationRunCauseSchema } from '../../automations/automationRunCause.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { ActionAutomationTriggerReferenceV1Schema } from '../../automations/automationActionTriggerV1.js';
 
 it('uses the invoking Machine for Account Action checks; with none, keeps own checks and visibly skips shared ones', async () => {
@@ -40,6 +41,28 @@ it('uses the invoking Machine for Account Action checks; with none, keeps own ch
   expect(await port.select({ ...args, context: {} })).toMatchObject({ status: 'ready', before: [rows[0]], after: [rows[1]],
     notices: [{ code: 'action_automation_skipped', reason: 'machineRequired', automationId: 'shared',
       triggerId: 'shared-before', workflowId: 'workflow' }] });
+});
+
+it('projects only the actor-owned consent when minting a Restricted start', async () => {
+  const actionId = 'session.spawn_new';
+  const base = { automationId: 'author-automation', triggerId: AutomationTriggerIdSchema.parse('author-trigger'), triggerRevision: 1,
+    workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'author',
+    actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const };
+  const accepted = { ...base, automationId: 'actor-automation', triggerId: AutomationTriggerIdSchema.parse('actor-trigger'),
+    triggerRevision: 5, ownerAccountId: 'actor' };
+  const context = { actionRequestId: 'request', runtimeAccountId: 'actor' };
+  const port = createActionAutomationPortV1({ accountId: 'actor', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} });
+  const actionAutomationAdmission = createActionAutomationInvocationV1({ actionId, context, port, selection: {
+    status: 'ready', subjects: [], after: [], before: [
+      { ...base, consent: { status: 'current', row: accepted } },
+      { ...base, triggerId: AutomationTriggerIdSchema.parse('no-consent'), consent: { status: 'missing' } },
+      { ...base, triggerId: AutomationTriggerIdSchema.parse('stale-consent'), consent: { status: 'stale', row: accepted } },
+    ],
+    privateMatching: async (_evidence, selected) => ({ matched: selected, notices: [] }),
+  } });
+  await expect(readRestrictedSpawnBeforeActionSelectionV1({
+    actionRequestId: 'request', runtimeAccountId: 'actor', actionAutomationAdmission,
+  })).resolves.toEqual([{ automationId: accepted.automationId, triggerId: accepted.triggerId, triggerRevision: 5 }]);
 });
 
 it('avoids a nested Ask by excluding only the producing Before trigger from an admitted Workflow child', async () => {

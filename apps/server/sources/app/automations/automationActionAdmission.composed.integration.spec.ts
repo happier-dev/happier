@@ -36,6 +36,7 @@ import { DatabaseManualTargetV1Schema, DatabaseWorktreeTargetV1Schema } from "@h
 import { inTx } from '@/storage/inTx';
 import { migrateArtifactAccountEncryptionInTx } from '@/app/artifacts/artifactWriteService';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { isCurrentRestrictedSpawnBeforeActionSelectionInTx } from './automationActionAdmissionService';
 import { resolveAutomationActionReachInTx } from './automationActionReachAdmission';
 import { listWorkflowRuns } from '@/app/workflows/workflowRunService';
 import { eventRouter, type ClientConnection, type UpdatePayload } from '@/app/events/eventRouter';
@@ -792,6 +793,42 @@ describe("Action occurrence admission through the real router", () => {
             expect(matched.json().results[0]).toMatchObject({ kind: "admitted" });
             expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
         } finally { await app.close(); }
+    });
+
+    it("accepts only the actor's current consent for an enabled Restricted Before source", async () => {
+        const [author, actor, other] = await Promise.all(['author', 'actor', 'other'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const createAutomation = (accountId: string) => db.automation.create({ data: {
+            accountId, name: 'Before start', enabled: true, templateVersion: 1,
+            templateCiphertext: JSON.stringify(createAutomationWorkflowRecipeFixture({
+                templateVersion: 1, directory: '/repo', prompt: 'Check the start',
+            })),
+        } });
+        const [source, consent] = await Promise.all([createAutomation(author.id), createAutomation(actor.id)]);
+        const sourceTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine' };
+        const definition = { kind: 'action' as const, phase: 'before' as const, mode: 'wait' as const,
+            onFailure: 'refuse' as const, actionIds: ['session.spawn_new'], subject };
+        const sourceTrigger = await db.automationTrigger.create({ data: { id: sourceTriggerId, automationId: source.id,
+            kind: definition.kind, enabled: true, revision: 0, phase: definition.phase, mode: definition.mode, onFailure: definition.onFailure,
+            reachesOthers: true, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject),
+            actionIdsJson: JSON.stringify(definition.actionIds),
+            definitionEnvelope: JSON.stringify({ t: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 },
+                content: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', definition,
+                    binding: { v: 1, automationId: source.id, triggerId: sourceTriggerId, triggerRevision: 0, triggerKind: 'action' } }) }),
+        } });
+        const consentTrigger = await db.automationTrigger.create({ data: { id: randomUUID(), automationId: consent.id,
+            kind: 'action', enabled: true, consentForAutomationId: source.id, consentForTriggerId: sourceTrigger.id,
+            consentedWorkflowRevision: 1 } });
+        const current = (accountId = actor.id, trigger = consentTrigger) => inTx(tx =>
+            isCurrentRestrictedSpawnBeforeActionSelectionInTx(tx, { accountId, actionId: 'session.spawn_new',
+                selection: [{ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision }] }));
+        await expect(current()).resolves.toBe(true);
+        await expect(current(other.id)).resolves.toBe(false);
+        await expect(current(actor.id, sourceTrigger)).resolves.toBe(false);
+        await db.automationTrigger.update({ where: { id: sourceTrigger.id }, data: { enabled: false } });
+        await expect(current()).resolves.toBe(false);
     });
 
     it("places a reference-only consent Run on the invoking Machine without definition assignments", async () => {
