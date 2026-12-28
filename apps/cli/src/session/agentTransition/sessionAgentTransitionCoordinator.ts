@@ -1199,9 +1199,23 @@ export async function runSessionAgentTransition(
     timeoutMs: params.strictIdleTimeoutMs ?? resolveSessionControlStopTimeoutMs(),
     ...(recoverySignal ? { signal: recoverySignal } : {}),
     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-  }).catch(() => null);
+  }).catch((error: unknown) => {
+    const failure = parseActionExecuteFailure(error);
+    if (!failure) throw error;
+    throw createActionExecuteFailureError({ ...failure, effectAttempted: false });
+  });
   recoverySignal?.throwIfAborted();
-  if (!idle?.ok) return effects.rejected('source_not_idle');
+  // The wait ran out while the Session still worked. Every other refusal keeps its own cause.
+  if (!idle.ok && idle.code === 'timeout') return effects.rejected('source_not_idle');
+  if (!idle.ok) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: idle.code,
+      error: idle.code,
+      effectAttempted: false,
+      ...(idle.candidates ? { details: { candidates: idle.candidates } } : {}),
+    });
+  }
 
   /* --------------------------------------------------------------------- *
    * 7.2 Quiesce and stop.

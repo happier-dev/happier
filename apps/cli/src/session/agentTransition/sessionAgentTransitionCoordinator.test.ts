@@ -381,6 +381,28 @@ describe('runSessionAgentTransition — pre-stop failures leave the source untou
     expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
   });
 
+  it.each(['session_not_found', 'server_unreachable'] as const)('preserves %s before fencing or stopping the source', async code => {
+    const failureCause = { phase: 'session_transport.currentness', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null };
+    const harness = createTransitionDepsHarness({
+      waitForSessionIdle: vi.fn(async () => {
+        if (code === 'session_not_found') return { ok: false as const, code };
+        throw Object.assign(new Error('Session Home is unavailable'), {
+          ok: false, code, errorCode: code, error: 'Session Home is unavailable', failureCause,
+        });
+      }),
+    });
+
+    await expect(runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest(),
+      deps: harness.deps,
+    })).rejects.toMatchObject({
+      ok: false, errorCode: code, ...(code === 'session_not_found' ? { effectAttempted: false } : { failureCause }),
+    });
+    expect(harness.deps.callSessionProviderInputAdmission).not.toHaveBeenCalled();
+    expect(harness.deps.requestSessionStop).not.toHaveBeenCalled();
+  });
+
   it('reopens the exact epoch fence when currentness is lost after quiesce but before stop', async () => {
     const harness = createTransitionDepsHarness();
     let transportCall = 0;
