@@ -126,6 +126,7 @@
       "distribution": "store",
       "channel": "dev",
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "publicdev",
         "EXPO_UPDATES_CHANNEL": "dev",
         "EXPO_APP_NAME": "Happier (dev)",
@@ -144,6 +145,7 @@
         "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
       },
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "publicdev",
         "EXPO_UPDATES_CHANNEL": "dev",
         "EXPO_APP_NAME": "Happier (dev)",
@@ -185,6 +187,7 @@
       "distribution": "store",
       "channel": "preview",
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "preview",
         "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
@@ -200,6 +203,7 @@
         "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
       },
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "preview",
         "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
@@ -214,6 +218,7 @@
       "distribution": "store",
       "channel": "alpha",
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "alpha",
         "EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL": "alpha",
         "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
@@ -238,6 +243,7 @@
         "resourceClass": "large"
       },
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
         "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
@@ -249,6 +255,7 @@
       "distribution": "store",
       "channel": "preview",
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",
@@ -267,6 +274,7 @@
         "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
       },
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
         "HAPPIER_ANDROID_BUILD_ARCHS": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
@@ -285,6 +293,7 @@
         "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
       },
       "env": {
+        "HAPPIER_CONTROLLER_BUILD_ORIGIN": "official",
         "APP_ENV": "production",
         "HAPPIER_APP_VARIANT_OVERRIDE": "preview",
         "EXPO_UPDATES_CHANNEL": "preview",

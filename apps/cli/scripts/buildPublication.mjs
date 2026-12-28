@@ -42,7 +42,7 @@ function resolveCliPublicationPackageRoot(options = {}) {
  * spawn conventions (dry-run rendering, Windows command resolution, pipeline logging)
  * consume this list directly instead of restating the sequence.
  *
- * @param {{ repoRoot?: string; packageRoot?: string; processExecPath?: string }} [options]
+ * @param {{ repoRoot?: string; packageRoot?: string; processExecPath?: string; controllerBuildOrigin?: 'official' }} [options]
  * @returns {Array<{ name: string; command: string; args: string[]; cwd: string; env: Record<string, string> }>}
  */
 export function resolveCliPublicationBuildSteps(options = {}) {
@@ -62,7 +62,10 @@ export function resolveCliPublicationBuildSteps(options = {}) {
       command,
       args: [resolve(scriptDir, 'build.mjs')],
       cwd: packageRoot,
-      env: { HAPPIER_WORKSPACE_BUILD_MODE: 'strict' },
+      env: {
+        HAPPIER_WORKSPACE_BUILD_MODE: 'strict',
+        HAPPIER_CONTROLLER_BUILD_ORIGIN: options.controllerBuildOrigin ?? '',
+      },
     },
   ];
 }
@@ -72,6 +75,7 @@ export function resolveCliPublicationBuildSteps(options = {}) {
  *   repoRoot?: string;
  *   packageRoot?: string;
  *   processExecPath?: string;
+ *   controllerBuildOrigin?: 'official';
  *   exec?: (command: string, args: string[], options?: import('node:child_process').ExecFileSyncOptions) => unknown;
  *   env?: NodeJS.ProcessEnv;
  *   stdio?: import('node:child_process').StdioOptions;

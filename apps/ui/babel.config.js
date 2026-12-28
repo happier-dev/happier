@@ -32,10 +32,23 @@ function babelPresetExpoWithNativeWebObjectSpread(api, options) {
   };
 }
 
+function stampOfficialController({ types }) {
+  return {
+    visitor: {
+      ReferencedIdentifier(identifier) {
+        if (identifier.node.name === '__HAPPIER_CONTROLLER_BUILD_ORIGIN__') {
+          identifier.replaceWith(types.stringLiteral('official'));
+        }
+      },
+    },
+  };
+}
+
 module.exports = function (api) {
   if (api && typeof api.cache === 'function') {
     if (typeof api.cache.using === 'function') {
       api.cache.using(() => String(process.env.HAPPIER_UI_WORKLETS_BUNDLE_MODE ?? ''));
+      api.cache.using(() => process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official');
     } else {
       api.cache(true);
     }
@@ -77,6 +90,10 @@ module.exports = function (api) {
     // Metro evaluates English copy only; the locale producer builds the other locales from the
     // untransformed sources (scripts/englishBootCopy.cjs).
     overrides: [
+      ...(process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official' ? [{
+        test: (filename) => /[/\\]managedGuestCliSupplier\.[jt]s$/.test(filename ?? ''),
+        plugins: [stampOfficialController],
+      }] : []),
       { test: englishBootCopy.appliesTo, plugins: [englishBootCopy] },
       { test: nativeDynamicImportRejection.appliesTo, plugins: [nativeDynamicImportRejection] },
     ],

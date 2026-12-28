@@ -157,6 +157,7 @@ config.cacheVersion = JSON.stringify([
   createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'babel.config.js'))).digest('hex'),
   workletsBundleModeEnabled,
   webProductionDevRoutesExcluded,
+  process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official',
   process.env.HAPPIER_UI_METRO_CACHE_IDENTITY ?? '',
 ]);
 

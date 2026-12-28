@@ -481,6 +481,7 @@ export const managedMachinesEn = {
             unreadTitle: ({ name }: { name: string }) => `Can’t check ${name} right now`,
             unreadCause: "Its state can’t be read right now. The computer may still exist and may bill while it runs. If this lasts, open its page under Machines to cancel it or manage it from another computer.",
             homeFilesMissing: "Home has no install files for this computer yet. Try again in a few minutes.",
+            signedReleaseMissing: "No signed Happier release matches this Home. If you built this Home from source, use a Happier app or CLI built from source.",
             setupChanged: "The computer changed while Happier was setting it up, so setup stopped. Try again.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "The provider"} can’t find this machine with the current connection. If you changed the key, check your old account there.${then === 'delete' ? ' If it’s gone, delete it here.' : then === 'archive' ? ' If it’s gone, archive it here.' : ''}`,
             notFoundShort: "Not found at the provider",

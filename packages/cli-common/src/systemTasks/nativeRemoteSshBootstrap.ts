@@ -65,7 +65,7 @@ export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps,
 export { buildUserManagerGroupRefreshStep } from '../machineSetup/userManagerGroups.js';
 
 export { resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity,
-  readManagedGuestCliIdentity, selectManagedGuestCliPayload, MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES,
+  readManagedGuestCliIdentity, readManagedGuestCliInstallIdentity, selectManagedGuestCliPayload, MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES,
   prepareManagedGuestCliPayloadInstallAndRunCommand,
   type ManagedGuestCliSourceRequest, type ManagedGuestCliBuildInput, type ManagedGuestCliBuildTarget,
   type ManagedGuestCliLocalBuildPayload, type ManagedGuestCliLocalBuildMetadata } from './ssh/managedGuestCliSupplier.js';

@@ -27,5 +27,10 @@ await componentArtifacts.compileBunBinary({
   // a continuously synchronized source mirror cannot remove it before promotion.
   cwd: outDir,
   // Freeze the QA acquisition gate in standalone hsetup; runtime NODE_ENV cannot enable it.
-  defines: { 'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV === 'development' ? 'development' : 'production') },
+  defines: {
+    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV === 'development' ? 'development' : 'production'),
+    ...(process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official' && {
+      __HAPPIER_CONTROLLER_BUILD_ORIGIN__: JSON.stringify('official'),
+    }),
+  },
 });

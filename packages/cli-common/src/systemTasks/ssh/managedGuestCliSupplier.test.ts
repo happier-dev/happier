@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
-import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity, resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from './managedGuestCliSupplier.js';
+import { prepareManagedGuestCliBuildInput, readManagedGuestCliInstallIdentity, resolveManagedGuestCliHomePlacement, resolveManagedGuestCliBuildIdentity, resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from './managedGuestCliSupplier.js';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
@@ -427,6 +427,53 @@ describe('managed guest CLI source supplier', () => {
     };
     return { boundary, urls };
   };
+  it.each(['home-payload', 'public-release'] as const)('uses the Home line and ring for an official controller with %s', async source => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const http = homeFetch(source, ['0.3.8', '0.3.4-preview.1', '0.4.0-preview.1'], 'preview');
+    await expect(resolveManagedGuestCliSource({
+      homeUrl: 'https://home.example', channel: 'stable', binaryPath: '/missing/happier', fetchImpl: http.boundary,
+      runRemoteText: async () => ({ status: 0, stdout: 'managed_guest_cli_absent', stderr: '' }),
+    })).resolves.toEqual({ kind: 'public-release', versionId: '0.3.4-preview.1' });
+    await expect(resolveManagedGuestCliBuildIdentity({
+      homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, fetchImpl: http.boundary,
+    })).resolves.toMatchObject({ identity: 'public-release:0.3.4-preview.1' });
+  });
+  it('keeps standalone alpha on its usual release except for an official controller joining a source Home', async () => {
+    const homeUrl = 'https://home.example';
+    expect(resolveManagedGuestCliHomePlacement({ homeUrl, channel: 'alpha' })).toEqual({});
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const placement = resolveManagedGuestCliHomePlacement({ homeUrl, channel: 'alpha' });
+    expect(placement).toEqual({ homeUrl, requireHomePayload: false });
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: homeFetch('public-release').boundary,
+    })).resolves.toBeUndefined();
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: async () => { throw new TypeError('fetch failed'); },
+    })).resolves.toBeUndefined();
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: homeFetch('home-payload', [], 'preview').boundary,
+    })).resolves.toEqual({ source: 'home-payload', line: '0.3', channel: 'preview' });
+  });
+  it('gives an official controller an actionable refusal when the source Home has no compatible release', async () => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const guestCli = GuestCliIdentityV1Schema.parse({
+      source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+        target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64',
+      }],
+    });
+    const http = homeFetch('home-payload', ['0.4.1', '0.3.4-preview.1']);
+    const transferArchive = vi.fn();
+    await expect(installManagedGuestCliViaRemoteDownload({
+      homeUrl: 'https://home.example', channel: 'stable', os: 'linux', arch: 'x64',
+      guestCli, fetchImpl: http.boundary, transferArchive,
+      runRemoteText: async () => ({ status: 0, stdout: 'managed_guest_cli_absent', stderr: '' }),
+    })).rejects.toMatchObject({
+      code: 'managed_guest_cli_signed_release_missing',
+      message: expect.stringContaining('use a Happier app or CLI built from source'),
+    });
+    expect(transferArchive).not.toHaveBeenCalled();
+    expect(http.urls).not.toContain('https://home.example/v1/runtime/guest-cli/payloads/linux/x64');
+  });
   it('retains the actual development payload identity and projects only installation material', async () => {
     const prepare = (identity: string) => prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example',
       target: { os: 'linux', arch: 'x64' }, fetchImpl: homeFetch('home-payload').boundary,

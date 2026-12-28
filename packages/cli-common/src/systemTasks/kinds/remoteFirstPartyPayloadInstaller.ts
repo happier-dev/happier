@@ -19,9 +19,11 @@ import {
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import {
+  allowsManagedGuestCliSourcePayload,
   installManagedGuestCliViaRemoteDownload,
-  readManagedGuestCliIdentity,
+  readManagedGuestCliInstallIdentity,
   resolveManagedGuestCliSource,
+  usesManagedGuestCliHomePayload,
   type ManagedGuestCliBuildTarget,
   type ManagedGuestCliLocalBuildPayload,
   type ManagedGuestCliLocalBuildMetadata,
@@ -295,7 +297,8 @@ export async function installRemoteFirstPartyComponentPayload(
     ...deps,
   } satisfies RemoteFirstPartyPayloadInstallDeps;
   const channel = normalizeBootstrapReleaseChannel(params.channel);
-  let localCliPayloadRoot = params.componentId === 'happier-cli' && (params.requireHomePayload || channel !== 'alpha')
+  let localCliPayloadRoot = params.componentId === 'happier-cli' && allowsManagedGuestCliSourcePayload()
+    && (params.requireHomePayload || channel !== 'alpha')
     ? readManagedGuestCliLocalPayloadRoot()
     : '';
   if (params.requireHomePayload && !params.homeUrl) {
@@ -319,16 +322,15 @@ export async function installRemoteFirstPartyComponentPayload(
     ...(params.signal ? { signal: params.signal } : {}),
   });
   const guestCliPromise = cliHomeUrl
-    ? (params.guestCli !== undefined
-      ? Promise.resolve(params.guestCli)
-      : readManagedGuestCliIdentity({ homeUrl: cliHomeUrl, signal: params.signal, homeFetchImpl: resolvedDeps.homeFetchImpl }))
+    ? readManagedGuestCliInstallIdentity({ homeUrl: cliHomeUrl, requireHomePayload: params.requireHomePayload,
+      guestCli: params.guestCli, signal: params.signal, homeFetchImpl: resolvedDeps.homeFetchImpl })
     : Promise.resolve(undefined);
   const [targetResult, guestCliResult] = await Promise.allSettled([targetPromise, guestCliPromise]);
   if (targetResult.status === 'rejected') throw targetResult.reason;
   if (guestCliResult.status === 'rejected') throw guestCliResult.reason;
   const target = targetResult.value;
   const guestCli = guestCliResult.value;
-  if (cliHomeUrl && guestCli?.source === 'home-payload' && (guestCli.payloads || !localCliPayloadRoot)) {
+  if (cliHomeUrl && guestCli && usesManagedGuestCliHomePayload(guestCli) && (guestCli.payloads || !localCliPayloadRoot)) {
     params.onPhase?.('transfer');
     return await installManagedGuestCliViaRemoteDownload({ homeUrl: cliHomeUrl, channel, ...target,
       guestCli, remoteHomeDir: params.remoteHomeDir, signal: params.signal, homeFetchImpl: resolvedDeps.homeFetchImpl,

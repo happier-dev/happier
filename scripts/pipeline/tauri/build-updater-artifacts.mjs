@@ -417,6 +417,7 @@ export function resolveBaseTauriEnv({ environment, tauriTarget = '', signingKeyP
     CI: 'true',
     APP_ENV: environment,
     EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: environment,
+    HAPPIER_CONTROLLER_BUILD_ORIGIN: 'official',
     // Preparation runs outside Tauri's hook, so forward the same target to hsetup.
     ...(tauriTarget ? { TAURI_ENV_TARGET_TRIPLE: tauriTarget } : {}),
     EXPO_UNSTABLE_WEB_MODAL: '1',

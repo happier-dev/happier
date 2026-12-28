@@ -509,16 +509,16 @@ or `publicdev`, the dev channel); release packaging supplies that channel.
 Older Homes without a valid identity report `guest_cli_identity_unavailable`;
 the supplier does not infer a release line from their package version.
 
-Managed guest recovery uses the same source decision even when the guest daemon
-cannot connect. A `home-payload` Home does not expose that controller-local
-archive as a guest download. Restore a compatible controller with the Home's
-payload and its retained Account/Home profile, then run the existing managed
-Machine Update/Retry install. Keep the guest's enrollment and data; copying a
-payload or selecting a public release is not this recovery path. For a
-`public-release` Home, the existing native/SSH supplier can acquire the exact
-same-line, same-channel signed release without a running guest daemon. The
-standalone `self update` command retains its installed-channel contract; it is
-not an automatic Home-aware managed-guest upgrader.
+Official Happier controllers install signed CLI releases on other computers.
+The shared supplier selects the signed release for the Home's line and channel,
+including when the Home was built from source. If that Home has no compatible
+signed release, use an App or CLI built from source.
+
+A source-built controller can recover a managed guest with the Home's local
+payload and its retained Account/Home profile. Use the existing managed Machine
+Update/Retry install to keep the guest's enrollment and data. A source-built
+Home can also opt into its own admitted rental enrollment with a digest-pinned
+archive. The standalone `self update` command uses its installed channel.
 
 On a managed SSH guest, service verification runs `happier daemon status --json`
 under the admitted guest account. The SSH call uses the setup operation's

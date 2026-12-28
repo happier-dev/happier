@@ -10,6 +10,8 @@ import { isManagedResizeActionIdV1, MANAGED_CANCEL_ACTION_ID_V1, MANAGED_DELETE_
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
+import { usesManagedGuestCliHomePayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
+
 export type ManagedProvisionerDiscoveryAction = 'machines.provisioners.list' | 'machines.provisioners.check' | 'machines.provisioners.options';
 export type ManagedProvisionerDiscoveryEntry = MachineProvisionersListResultV1['provisioners'][number];
 export type ManagedProvisionerSelection = readonly ManagedProvisionerDiscoveryEntry[] | ActionExecuteFailure | null;
@@ -76,14 +78,17 @@ export function readMachineProvisionerHostAvailability(input: Readonly<{
     localPayloadAvailable?: boolean;
     /** This consumer installs the archive pinned by the enrollment admission. */
     remotePayloadAvailable?: boolean;
+    /** A person copies this command and runs the installer on the destination. */
+    personRunsInstaller?: true;
 }>): Pick<MachineProvisionerCheckResultV1, 'available' | 'code'> & Readonly<{
     executionTarget: 'account' | 'daemon'; controller?: ManagedMachineV1['controller']; requiresController: boolean;
 }> {
     if (!input.provisioner && !input.guestCli) return { available: false, code: 'guest_cli_identity_unavailable',
         executionTarget: 'account', requiresController: false };
     // Machine placement runs the same Account role with native host services; it does not change its declaration.
-    const payloadRequiresController = input.guestCli?.source === 'home-payload' && input.localPayloadAvailable !== true
-        && !(input.remotePayloadAvailable === true && input.guestCli.payloads?.length);
+    const usesHomePayload = usesManagedGuestCliHomePayload(input.guestCli, input.personRunsInstaller);
+    const payloadRequiresController = usesHomePayload && input.localPayloadAvailable !== true
+        && !(input.remotePayloadAvailable === true && input.guestCli?.payloads?.length);
     const executionTarget = input.acquireExecutionTarget === 'daemon' || payloadRequiresController
         || input.provisioner && input.host === 'browser' && input.provisioner.browserReachable !== true && input.controller
         ? 'daemon' : 'account';

@@ -34,6 +34,7 @@ export function resolveUiWebExportEnv({ baseEnv = process.env, channel }) {
     CI: baseEnv.CI ?? '1',
     EXPO_UNSTABLE_WEB_MODAL: '1',
     EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: channel,
+    HAPPIER_CONTROLLER_BUILD_ORIGIN: 'official',
   });
 }
 

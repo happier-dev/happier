@@ -465,6 +465,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Ahora no se puede comprobar ${name}`,
             unreadCause: "Ahora no se puede leer su estado. El equipo puede seguir existiendo y facturar mientras funcione. Si esto continúa, abre su página en Máquinas para cancelarlo o gestionarlo desde otro equipo.",
             homeFilesMissing: "Home aún no tiene archivos de instalación para este equipo. Inténtalo de nuevo en unos minutos.",
+            signedReleaseMissing: "No hay ninguna versión firmada de Happier compatible con este Home. Si compilaste este Home desde el código fuente, usa una app o CLI de Happier compilada desde el código fuente.",
             setupChanged: "El equipo cambió mientras Happier lo configuraba, así que la configuración se detuvo. Inténtalo de nuevo.",
             absentUnderCurrentKey: ({ provider, then }: { provider?: string; then?: 'delete' | 'archive' }) => `${provider ?? "El proveedor"} no encuentra esta máquina con la conexión actual. Si cambiaste la clave, revisa allí tu cuenta anterior.${then === 'delete' ? ' Si ya no existe, elimínala aquí.' : then === 'archive' ? ' Si ya no existe, archívala aquí.' : ''}`,
             notFoundShort: "No encontrada en el proveedor",
