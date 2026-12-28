@@ -72,7 +72,7 @@ const pool: MultiProviderPoolV1 = {
 };
 const otherPool: MultiProviderPoolV1 = { ...pool, id: 'personal', label: 'Personal pool' };
 
-async function mountPool(fixtureId: string, route: 'saved' | 'new' = 'saved', delaySettings = false) {
+async function mountPool(fixtureId: string, route: 'saved' | 'new' | 'pools' = 'saved', delaySettings = false) {
     const initialSettings = {
         multiProviderPoolsV1: [pool, otherPool],
         defaultMultiProviderPoolIdV1: pool.id,
@@ -83,7 +83,7 @@ async function mountPool(fixtureId: string, route: 'saved' | 'new' = 'saved', de
     let reads = 0;
     let allowNewReads = !delaySettings;
     let http: ReturnType<typeof createAccountSettingsHttpBoundary> | undefined;
-    connectedServicesModuleState.searchParams = route === 'saved' ? { poolId: pool.id } : { add: '1' };
+    connectedServicesModuleState.searchParams = route === 'saved' ? { poolId: pool.id } : route === 'new' ? { add: '1' } : {};
     const { accountId, serverId } = await account.restore({
         accountId: fixtureId,
         httpAnswers: {
@@ -216,6 +216,19 @@ describe('saving a multi-provider pool', () => {
             await act(async () => resumeSettings());
             await vi.waitFor(() => expect(name()?.props.value).toBe(pool.label), { timeout: 10_000 });
             expect(screen.findByTestId('multi-provider-pool:default-switch')?.props.value).toBe(true);
+        } finally {
+            resumeSettings();
+            await screen.unmount();
+        }
+    });
+
+    it('offers no new pool on the pools page until the saved pools are read', async () => {
+        const { screen, name, waitForRetry, resumeSettings } = await mountPool('pools-page', 'pools', true);
+        try {
+            await waitForRetry();
+            expect(storage.getState().settingsVersion).toBeNull();
+            expect(name()).toBeNull();
+            expect(screen.getTextContent()).toContain('common.loading');
         } finally {
             resumeSettings();
             await screen.unmount();

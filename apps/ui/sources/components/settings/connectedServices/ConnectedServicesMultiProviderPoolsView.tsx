@@ -218,7 +218,7 @@ export function ConnectedServicesMultiProviderPoolsView() {
     const catalogMachine = index.targetSelection.selectedTargetServerMatchesActiveAccount && index.targetSelection.canExecute
         ? index.targetSelection.selectedTarget : null;
     if (landing) return <Redirect href={buildMultiProviderPoolSettingsRoute(landing.id, requestedSetting) as never} />;
-    if (routePoolId && !selected && !settingsReady) return (
+    if (!adding && !selected && !settingsReady) return (
         <ItemList testID="multi-provider-pools" pageColumn="wide">
             <SettingsPageHeader title={t('multiProviderPools.title')} alwaysShowTitle leading={<PageHeaderMarkIcon name="stack" />} />
             <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
