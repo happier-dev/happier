@@ -3192,6 +3192,66 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             unrelatedReads: 0, nonTerminalPushes: 100, nonTerminalReads: 0, terminalReads: 1, missingStateReads: 1, unknownRunReads: 1 });
     });
 
+    it('reads a changed settled turn once and shows a completed answer with its notice', async () => {
+        const getCount = () => calls(SESSION_RPC_METHODS.EXECUTION_RUN_GET).length;
+        const notify = (run: ExecutionRunPublicState) => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run,
+        });
+        const publish = (run: ExecutionRunPublicState) => act(async () => notify(run));
+        const occurrenceId = 'occurrence-1';
+        const turn = { turnId: 'first-turn', inputIds: ['first-input'] };
+        runState = liveRun({ intent: 'agent', inputTurns: { occurrenceId, current: { ...turn, state: 'active' } } });
+        await mount(); await loaded();
+        const initial = getCount();
+        const failed = liveRun({ intent: 'agent', inputTurns: { occurrenceId, last: { ...turn, state: 'failed' } } });
+        getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });
+        await publish(failed);
+        await vi.waitFor(() => expect(getCount()).toBeGreaterThan(initial));
+        const countAfterFailure = getCount();
+        let unrelatedAt2 = 0;
+        for (let frame = 1; frame <= 20; frame += 1) {
+            await publish({ ...failed, transcript: { persistenceMode: 'persistent', epoch: frame } });
+            if (frame === 2) {
+                unrelatedAt2 = getCount() - countAfterFailure;
+                console.info('settled turn lookups after 2 unrelated frames', unrelatedAt2);
+            }
+        }
+        const unrelatedAt20 = getCount() - countAfterFailure;
+        console.info('settled turn lookups after 20 unrelated frames', unrelatedAt20);
+
+        const nextTurn = { turnId: 'second-turn', inputIds: ['second-input'], state: 'completed' as const };
+        const idle = liveRun({ intent: 'agent', inputTurns: { occurrenceId, last: nextTurn } });
+        const notice = { code: 'agent_turn_output_limit', message: 'Output limit' };
+        runState = { ...idle, inputTurns: { occurrenceId, last: { ...nextTurn, error: notice } } };
+        latestToolResult = { stdout: 'The completed answer is here.', exitCode: 0 };
+        getReply = async () => wireResult();
+        // Two pushes can arrive before React commits the first.
+        await act(async () => {
+            notify(idle);
+            notify({ ...idle, transcript: { persistenceMode: 'persistent', epoch: 21 } });
+        });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit'));
+        const nextTurnReads = getCount() - countAfterFailure - unrelatedAt20;
+        console.info('settled turn lookups on next real change', nextTurnReads);
+        expect(nextTurnReads).toBe(1);
+
+        await publish({ ...idle, transcript: { persistenceMode: 'persistent', epoch: 22 } });
+        expect(screen.getTextContent()).toContain('The completed answer is here.');
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit');
+        expect(getCount() - countAfterFailure - unrelatedAt20).toBe(1);
+
+        const completed = createRun({ intent: 'agent', status: 'succeeded', finishedAtMs: 23 });
+        runState = { ...completed, error: notice };
+        await publish(completed);
+        await vi.waitFor(() => expect(info().run.status).toBe('succeeded'));
+        expect(screen.getTextContent()).toContain('The completed answer is here.');
+        expect({
+            unrelatedReadsAfter2: unrelatedAt2,
+            unrelatedReadsAfter20: unrelatedAt20,
+            completionNoticeVisible: screen.getTextContent().includes('session.runtimeFailure.outputLimit'),
+        }).toEqual({ unrelatedReadsAfter2: 0, unrelatedReadsAfter20: 0, completionNoticeVisible: true });
+    });
+
     it('applies public Run pushes to lean reviewer reads and shared headers without another get', async () => {
         const runs = [{ kind: 'execution' as const, machineId: 'm1', sessionId: 's1', runId: 'run_1' }];
         let run = createRun();

@@ -143,7 +143,7 @@ import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/ev
 import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { formatSessionFailureLine, presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { formatSessionFailureLine, presentExecutionRunCompletionNotice, presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
@@ -300,7 +300,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const respondToRunPrompt = React.useCallback(async (response: ExecutionRunPromptResponse) => {
         await executeValue(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, { runId: props.runId, ...response }, runOperation);
     }, [executeValue, props.runId, runOperation]);
-    const [state, setState] = React.useState<LoadState>({ status: 'loading' });
+    const [state, setRenderedState] = React.useState<LoadState>({ status: 'loading' });
+    const latestState = React.useRef(state);
+    const setState = React.useCallback((next: LoadState) => {
+        latestState.current = next;
+        setRenderedState(next);
+    }, []);
     const [daemonProcessLine, setDaemonProcessLine] = React.useState<string | null>(null);
     const [stopFailure, setStopFailure] = React.useState<Readonly<{ message: string; diagnostic: string | null }> | null>(null);
     /** The Run's machine did not confirm a stop: the whole-session fallback is on offer. */
@@ -369,7 +374,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const load = React.useCallback(async (checkingPrompt = false) => {
+    const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn') => {
         loadControllerRef.current?.abort();
         // Presence changes re-enter this same loader when the computer returns.
         if (detachedMachineOffline) return;
@@ -427,8 +432,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 : first;
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
+            // A failed enrichment read leaves the current activity witness visible.
+            if (reason === 'settled_turn' && loadedRunAddressRef.current === runAddressKey) return;
             if (props.sessionId === null) {
-                if (checkingPrompt) return;
+                if (reason === 'prompt') return;
                 // An unavailable refresh leaves the open Run and its controls in place.
                 if (retainedDraftAddressRef.current === runAddressKey || (
                     loadedRunAddressRef.current === runAddressKey && result.errorCode === 'execution_run_target_unavailable'
@@ -499,10 +506,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             source: 'session_rpc',
         });
         return result;
-    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
+    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript, setState]);
 
     const readRunPromptOutcome = React.useCallback(async (requestId: string) => {
-        const result = await load(true);
+        const result = await load('prompt');
         if (!result) throw new Error(t('runs.runDetails.failedToLoad'));
         return result.permissionOffers?.some(offer => offer.requestId === requestId)
             || result.questionOffers?.some(offer => offer.requestId === requestId) ? 'pending' : 'settled';
@@ -559,17 +566,25 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const runActivityMachineId = props.workspace?.machineId;
     const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
         if (notification.runId !== null && notification.runId !== props.runId) return;
-        const attachedRun = props.sessionId !== null && state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
-            ? state : null;
+        // Compare with the last applied witness even if several pushes precede a render.
+        const current = latestState.current;
+        const attachedRun = props.sessionId !== null && current.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
+            ? current : null;
         const next = attachedRun && applyExecutionRunActivityState(attachedRun, notification);
-        if (next) {
-            const waiting = Boolean(next.run.usageLimitRecovery);
-            const waitChanged = waiting !== Boolean(attachedRun?.run.usageLimitRecovery);
-            setState(waitChanged ? { ...next, usageLimitRecoveryTarget: undefined } : next);
-            // A settled failure's cause and a changed wait's recovery target come from the exact read.
-            const failedTurnNeedsRead = !next.run.inputTurns?.current && next.run.inputTurns?.last?.state === 'failed';
-            if (waitChanged || failedTurnNeedsRead) {
-                if (presented) void load();
+        if (attachedRun && next) {
+            const waitChanged = Boolean(next.run.usageLimitRecovery) !== Boolean(attachedRun.run.usageLimitRecovery);
+            const previousTurns = attachedRun.run.inputTurns;
+            const turns = next.run.inputTurns;
+            const previousTurn = previousTurns?.last;
+            const turn = turns?.last;
+            const sameTurn = turn && previousTurn && turns?.occurrenceId === previousTurns?.occurrenceId
+                && turn.turnId === previousTurn.turnId && turn.state === previousTurn.state;
+            // An unchanged socket witness does not carry the already-fetched result or cause.
+            const run = sameTurn && turns ? { ...next.run, inputTurns: { ...turns, last: previousTurn } } : next.run;
+            setState({ ...next, run, ...(waitChanged ? { usageLimitRecoveryTarget: undefined } : {}) });
+            const settledTurnChanged = !sameTurn && !turns?.current && (turn?.state === 'failed' || turn?.state === 'completed');
+            if (waitChanged || settledTurnChanged) {
+                if (presented) void load(waitChanged ? undefined : 'settled_turn');
                 else lastAutomaticLoad.current = null;
             }
             return;
@@ -1151,7 +1166,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const failedBeforeReply = runFailed && unfinishedAnswer === null && !structuredCard
         && runTranscriptMessages.every(message => message.kind === 'user-text');
     const renderMarker = transcriptMessage?.kind === 'tool-call' && !failedBeforeReply;
-    const runError = (lastIdleTurn?.state === 'completed' ? lastIdleTurn.error : failedTurn?.error)
+    const completionNotice = presentExecutionRunCompletionNotice(lastIdleTurn?.state === 'completed' ? lastIdleTurn.error
+        : state.status === 'loaded' && state.run.status === 'succeeded' ? state.run.error : undefined);
+    const runError = failedTurn?.error
         ?? (runFailed ? state.run.error ?? markerFailure?.error ?? { code: 'execution_run_failed' } : undefined);
     const turnIssue = runError?.runtimeIssueV1;
     // With agent messages, the marker's transcript can present its own result.
@@ -1430,6 +1447,11 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         lines={turnFailure.modelDetails}
                     /> : null}
                 </> : null}
+                {completionNotice && !conversationStatesFailure(runTranscriptMessages, completionNotice) ? (
+                    <Text testID="session-run-details-completion-notice" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
+                        {completionNotice}
+                    </Text>
+                ) : null}
                 {failedBeforeReply ? null : headerKeyRecovery ?? accountRecovery}
                 {showPreMarkerState ? (
                     <View
