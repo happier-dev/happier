@@ -3346,6 +3346,7 @@
 | `./protocol` | `parseSavedSecretRefV1` | value | any |
 | `./protocol` | `pluginJsonValuesEqual` | value | any |
 | `./protocol` | `previousGrowthGscWindow` | value | any |
+| `./protocol` | `projectDeploymentPreviewDomainStateV1` | value | any |
 | `./protocol` | `projectDeploymentPreviewPublicationStatusV1` | value | any |
 | `./protocol` | `projectDeploymentPreviewStateV1` | value | any |
 | `./protocol` | `projectNativeJsonValueForTransport` | value | any |

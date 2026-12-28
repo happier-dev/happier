@@ -361,6 +361,7 @@ export type DeploymentsActionInputById = {
         generatedSecretAudience?: ActionDtoShape_3df2936a92d0d9f0;
         domainBindings?: ActionDtoShape_cef7270528ac1324;
         firstTargetLink?: ActionDtoShape_e70f568e12d6e5a1;
+        healthObserverMachineId?: string | undefined;
     };
     readonly "deployments.environments.update": {
         contentArtifactId: string;
@@ -1572,6 +1573,7 @@ export type DeploymentsActionResultById = {
             generatedSecretAudience?: ActionDtoShape_3df2936a92d0d9f0;
             domainBindings?: ActionDtoShape_cef7270528ac1324;
             firstTargetLink?: ActionDtoShape_e70f568e12d6e5a1;
+            healthObserverMachineId?: string | undefined;
         };
         review: {
             creationDefaults: ActionDtoShape_f3864ae9224f850e;
@@ -2330,6 +2332,7 @@ export type DeploymentsActionResultById = {
             deployedSha: string;
             targetUrl: null | string;
             domainless?: true | undefined;
+            domainFailed?: true | undefined;
             machineId?: string | undefined;
             health?: 'healthy' | 'unhealthy' | undefined;
             services?: string[] | undefined;
