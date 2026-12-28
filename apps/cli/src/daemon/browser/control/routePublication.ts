@@ -165,6 +165,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
     retire: () => void;
     dispose: () => Promise<void>;
     releaseBrowserForEndedRunner: (sessionId: string) => Promise<void>;
+    subscribeSimulatorRecordingChanges: (sourceId: string, listener: () => void) => () => void;
     endSimulatorRecordingsForStoppedSession: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForSessionDeleted: (sessionId: string) => Promise<void>;
     purgeBrowserStorageForLogout: () => Promise<void>;
