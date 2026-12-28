@@ -92,17 +92,23 @@ function artifactReadRequests() {
 }
 
 describe('externalActionAccountTransport telemetry collector key-pin coalescing', () => {
-    it.each([2, 20])('opens shared runtime Links using one Environment page (%i Environments)', async count => {
+    it.each([
+        { count: 2, ownerMode: 'plain' },
+        { count: 2, ownerMode: 'e2ee' },
+        { count: 20, ownerMode: 'e2ee' },
+    ] as const)('opens shared $ownerMode runtime Links for an encrypted reader ($count Environments)', async ({ count, ownerMode }) => {
         const ownerId = 'collector-owner';
         const guestId = 'collector-guest';
         const guestSecret = new Uint8Array(32).fill(32);
         const homeId = 'srv_shared_runtime_pins';
-        const { serverId: sharedHome } = await addSealingAccountHomeForTests(homes, {
-            name: 'Shared runtime Links', serverUrl: 'https://shared-runtime-pins.test',
-            serverIdentityId: homeId, accountId: ownerId, active: false,
-            credentials: { token: createAccountTokenForTests(ownerId), secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url') },
-        });
-        const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId: guestId, recoverySecret: guestSecret });
+        const home = { name: 'Shared runtime Links', serverUrl: 'https://shared-runtime-pins.test',
+            serverIdentityId: homeId, accountId: ownerId, active: false };
+        const sharedHome = ownerMode === 'plain' ? await homes.addHome({ ...home, accountEncryptionMode: 'plain' })
+            : (await addSealingAccountHomeForTests(homes, {
+                ...home, credentials: { token: createAccountTokenForTests(ownerId), secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url') },
+            })).serverId;
+        const guestRecipient = ownerMode === 'e2ee'
+            ? await makeSignedAccountResourceRecipient({ homeId, accountId: guestId, recoverySecret: guestSecret }) : undefined;
         const owner = await captureLazyActionAccountContext(sharedHome);
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
         const collector = { machineId, installationId: 'collector-installation',
@@ -112,7 +118,6 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         const kind = DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
         try {
             const { encryption } = await owner.resolveAccountEncryption();
-            if (!encryption) throw new Error('Expected the owner to have encryption');
             for (let index = 0; index < count; index += 1) {
                 const environmentId = `shared-env-${index}`;
                 const link = createDeploymentTargetLinkHeaderV1({ id: `link-${index}`, environmentId, contentArtifactId: `link-content-${index}` });
@@ -130,16 +135,23 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                 });
 
                 await owner.createArtifactDocument({ artifactId: link.contentArtifactId,
-                    header: { kind, title: 'Runtime', telemetryCollectorPin: { environmentId, collector } },
+                    header: { kind, title: 'Runtime', ...(guestRecipient ? { telemetryCollectorPin: { environmentId, collector } } : {}) },
                     body: '{}' });
+                const stored = homes.artifacts(sharedHome).read(link.contentArtifactId)!;
+                if (!guestRecipient) {
+                    homes.answer(sharedHome, `/v1/artifacts/${link.contentArtifactId}`, {
+                        body: projectArtifactBoundaryReadRow({ ...stored, access: 'view' }),
+                    });
+                    continue;
+                }
+                if (!encryption) throw new Error('Expected the owner to have encryption');
                 const opened = await owner.readArtifactPublicLinkResource(link.contentArtifactId, undefined, { prepareRecipientKeys: false });
                 if (!opened?.dataKey) throw new Error('Expected the owner to open the sealed Link');
-                const stored = homes.artifacts(sharedHome).read(link.contentArtifactId)!;
                 const privateKey = await encryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
                     dataKeyPurpose: 'artifact-provenance',
                 });
                 if (!privateKey) throw new Error('Expected the owner to open the Link private metadata key');
-                const recipient = { kind: 'other' as const, recipient: verified };
+                const recipient = { kind: 'other' as const, recipient: guestRecipient.verified };
                 const [content, provenance] = await Promise.all([
                     sealAccountRecipientDataKey({ recipient, purpose: resolveArtifactDataKeyPurposeV1(kind),
                         dataKey: opened.dataKey, randomBytes: getRandomBytes }),
@@ -163,7 +175,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         const answerPage = (links?: typeof runtimeTargetLinks) => homes.answer(sharedHome, environmentPath, { body: {
             ok: true, items, nextCursor: null, coverage: 'complete', ...(links ? { runtimeTargetLinks: links } : {}),
         } });
-        const expected = items.map(({ id }) => ({ environmentId: id, runtimeLinkPin: collector }));
+        const expected = items.map(({ id }) => ({ environmentId: id, runtimeLinkPin: ownerMode === 'plain' ? 'plain' : collector }));
         const read = () => readAccountTelemetryCollectorKeyPins(guest, items.map(({ id }) => id));
         const measure = (from: number) => {
             const paths = homes.requests.slice(from).map(({ path }) => path.split('?')[0]!);

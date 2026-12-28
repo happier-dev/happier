@@ -1082,7 +1082,8 @@ export function refuseRuntimeLinkCollectorKeyV1(environmentId: string): never {
 export type TelemetryCollectorKeyPinV1 = Readonly<{
   environmentId: string;
   collector?: InstallationKeyPinV1;
-  runtimeLinkPin?: InstallationKeyPinV1 & Readonly<{ installationId: string }>;
+  /** The exact shared Link either pins its installation or opens as Home-managed content. */
+  runtimeLinkPin?: (InstallationKeyPinV1 & Readonly<{ installationId: string }>) | 'plain';
   environmentContent?: Readonly<{ reference: DeploymentArtifactContentReferenceV1; contentKey: Uint8Array | null }>;
 }>;
 export type SavedHealthWatcherKeyPinV1 = Readonly<{ environmentId: string; watcher: DeploymentSavedHealthWatcherPinV1 }>;
@@ -1094,9 +1095,8 @@ export function readTelemetryEnvironmentContentV1(binding: ExternalActionExecuti
 }
 
 /**
- * Home delivers the collector key for an Environment read. An E2EE reader seals
- * only to the key its Environment's private content pins; plain content is
- * server-readable by contract, so a plain reader keeps the delivered key.
+ * An E2EE reader opens pin evidence before sealing. An opened plain Runtime Link
+ * can use the Home-vouched key, while an encrypted Link must name its installation.
  */
 export function isTelemetryCollectorKeyPinRequiredV1(binding: Pick<ExternalActionExecutionAuthorizationV1['binding'],
   'telemetryCollectorCodec' | 'accountEncryptionMode'>): boolean {
@@ -1158,17 +1158,22 @@ function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizat
   }
   const environmentIds = admission && 'telemetryCollector' in admission ? admission.telemetryCollector.environmentIds : [];
   const byEnvironment = new Map(input.collectorKeyPins?.map(pin => [pin.environmentId, pin]));
+  const unbound: string[] = [];
+  const mismatched: string[] = [];
   for (const environmentId of environmentIds) {
-    const pin = byEnvironment.get(environmentId)?.runtimeLinkPin;
-    if (pin && (pin.installationId !== binding.installationId || !isInstallationKeyPinnedV1(pin, binding.machineId, fingerprint)))
-      refuseRuntimeLinkCollectorKeyV1(environmentId);
+    const { runtimeLinkPin, collector } = byEnvironment.get(environmentId) ?? {};
+    if (runtimeLinkPin === 'plain') continue;
+    if (runtimeLinkPin) {
+      if (runtimeLinkPin.installationId !== binding.installationId || !isInstallationKeyPinnedV1(runtimeLinkPin, binding.machineId, fingerprint))
+        refuseRuntimeLinkCollectorKeyV1(environmentId);
+    } else if (!collector) {
+      unbound.push(environmentId);
+    } else if (!isInstallationKeyPinnedV1(collector, binding.machineId, fingerprint)) {
+      mismatched.push(environmentId);
+    }
   }
-  const collectorFor = (id: string) => byEnvironment.get(id)?.runtimeLinkPin ?? byEnvironment.get(id)?.collector;
-  const unbound = environmentIds.filter(environmentId => !collectorFor(environmentId));
   if (!environmentIds.length || unbound.length)
     refuseInstallationKey('installation_key_unbound', { environmentIds: unbound, recovery: 'telemetry_setup' });
-  const mismatched = environmentIds.filter(environmentId =>
-    !isInstallationKeyPinnedV1(collectorFor(environmentId)!, binding.machineId, fingerprint));
   if (mismatched.length) refuseInstallationKey('installation_key_mismatch', { environmentIds: mismatched, recovery: 'telemetry_setup' });
 }
 

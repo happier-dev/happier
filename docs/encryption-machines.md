@@ -487,8 +487,8 @@ envelope can then read the substituted installation key.
   request's digest.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
-Machine or Environment content are server-readable by contract. A Machine whose
-content the reader cannot open, such as a foreign custodian's managed
+Machine, Environment, or Runtime Link content are server-readable by contract.
+A Machine whose content the reader cannot open, such as a foreign custodian's managed
 controller without a content grant, has no unforgeable source. The owner
 accepted that residual (2026-11-20). Not yet pinned (open, 2026-11-22): CLI
 finite wakes through another person's controller, scoped managed controllers, the managed creation codec, the

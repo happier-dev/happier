@@ -1397,7 +1397,7 @@ function createTelemetryCollectorKeyPinPorts(input: TelemetryEnvironmentReader &
   };
 }
 
-/** An E2EE reader seals only to the collector key its Environment content pins; a plain reader needs no pin. */
+/** An encrypted reader opens the Environment's collector key evidence before sealing. */
 async function readTelemetryCollectorKeyPins(authorization: ExternalActionExecutionAuthorizationV1,
   reader: Parameters<typeof createTelemetryCollectorKeyPinPorts>[0]) {
   const admission = authorization.binding.deploymentReadAdmission;
