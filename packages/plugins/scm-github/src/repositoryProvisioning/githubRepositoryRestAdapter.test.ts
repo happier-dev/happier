@@ -392,6 +392,31 @@ describe('GitHub REST repository provisioning adapter', () => {
     })).resolves.toMatchObject({ nameWithOwner: `${publishedOwner}/starter` });
   });
 
+  it.each(['user', undefined] as const)('refuses Internal for a personal repository with owner kind %s', async (ownerKind) => {
+    const requests: string[] = [];
+    const adapter = mod.createGithubRepositoryRestAdapter({
+      resolveToken: async () => ({ kind: 'available', token: 'redacted-test-token' }),
+      fetcher: async (url, init) => {
+        const path = new URL(url).pathname;
+        requests.push(`${init?.method} ${path}`);
+        return path === '/user' ? jsonResponse({ login: 'octocat' })
+          : jsonResponse({ full_name: 'octocat/starter', html_url: 'https://github.com/octocat/starter', visibility: 'private' });
+      },
+    });
+
+    await expect(adapter.createRepository({
+      provider: githubProvider,
+      owner: 'OCTOCAT',
+      ...(ownerKind === undefined ? {} : { ownerKind }),
+      repositoryName: 'starter',
+      visibility: 'internal',
+    })).rejects.toMatchObject({
+      errorCode: 'REMOTE_REJECTED',
+      message: expect.stringMatching(/Internal.*organization/),
+    });
+    expect(requests).toEqual(['GET /user']);
+  });
+
   it('refuses a personal owner different from the authenticated GitHub login before creating a repository', async () => {
     const writes: string[] = [];
     const adapter = mod.createGithubRepositoryRestAdapter({
