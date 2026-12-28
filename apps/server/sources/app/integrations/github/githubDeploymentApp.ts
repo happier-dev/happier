@@ -118,25 +118,26 @@ export function canDeploymentAppCheckOrgs(env: NodeJS.ProcessEnv, orgs: readonly
  * Checks one user's membership in one organization through the deployment
  * App installation for that organization (purpose: login eligibility).
  *
- * Missing deployment configuration, a missing installation for the org, and
- * a 404 from GitHub all mean "not a member" (`false`); any other upstream
- * failure is thrown so the caller can distinguish transient breakage.
+ * `null` means the App can't be asked: no deployment configuration is loaded, or
+ * it names no installation for the org. A 404 from GitHub means "not a member"
+ * (`false`); any other upstream failure is thrown so the caller can distinguish
+ * transient breakage.
  */
 export async function isOrgMemberViaDeploymentApp(params: {
     org: string;
     username: string;
     env: NodeJS.ProcessEnv;
-}): Promise<boolean> {
+}): Promise<boolean | null> {
     const org = params.org.toString().trim().toLowerCase();
     const username = params.username.toString().trim();
     const config = resolveGithubAppConfigFromEnv(params.env);
     if (!config) {
-        return false;
+        return null;
     }
 
     const installationId = config.installationsByOrg.get(org);
     if (!installationId) {
-        return false;
+        return null;
     }
 
     // The same purpose-narrowed installation client the directory adapter uses.

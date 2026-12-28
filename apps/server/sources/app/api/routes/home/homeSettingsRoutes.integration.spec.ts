@@ -5,6 +5,7 @@ import type { Fastify as HomeApi } from "../../types";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { enableSchemaValidation } from "../../utils/enableSchemaValidation";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -49,6 +50,9 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
+
+// GitHub is faked through the global fetch stub.
+vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 const sqliteStatements: string[] = [];
@@ -1509,6 +1513,43 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             expect(await answers()).toEqual(before);
         } finally {
             release();
+        }
+    });
+
+    it.each(["0", "1"])("lets the owner back in after the restart when organizations and the GitHub App are saved together (regular checks %s)", async regularChecks => {
+        vi.stubEnv("AUTH_REQUIRED_LOGIN_PROVIDERS", "github");
+        vi.stubEnv("AUTH_OFFBOARDING_ENABLED", regularChecks);
+        vi.stubEnv("AUTH_OFFBOARDING_INTERVAL_SECONDS", "86400");
+        for (const key of ["AUTH_GITHUB_ALLOWED_ORGS", "AUTH_GITHUB_ORG_MEMBERSHIP_SOURCE", "AUTH_GITHUB_APP_ID", "AUTH_GITHUB_APP_PRIVATE_KEY", "AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG"]) vi.stubEnv(key, undefined);
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const outsider = await createAccount("admin");
+        await linkGitHub(owner.accountId, "home-owner", "eligible");
+        await linkGitHub(outsider.accountId, "octocat", "eligible");
+        const release = forgetSignInAnswersOnChange();
+        vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+            const url = input instanceof Request ? input.url : String(input);
+            if (url.includes("/access_tokens")) return Response.json({ token: "installation-token" }, { status: 201 });
+            return url.endsWith("/orgs/acme/members/home-owner") ? new Response(null, { status: 204 }) : Response.json({ message: "Not Found" }, { status: 404 });
+        });
+        const read = async () => [(await post(app, "/v1/home/settings/get", owner.token, {})).statusCode, (await post(app, "/v1/home/settings/get", outsider.token, {})).statusCode];
+        try {
+            const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+            const saved = await post(app, "/v1/home/settings/set", owner.token, { expectedRevision: 0,
+                values: { AUTH_GITHUB_ALLOWED_ORGS: ["acme"], AUTH_GITHUB_APP_ID: "42", AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG: "acme=7" },
+                secrets: { AUTH_GITHUB_APP_PRIVATE_KEY: { replace: privateKey } } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await read()).toEqual([403, 403]);
+
+            // The next start loads the App and remembers no earlier answer.
+            applyStartupHomeEnvToProcess(await loadStartupHomeEnv({ env: process.env, readStored: readStoredHomeSettingsForStartup, log: () => {} }), process.env);
+            eventRouter.announceSignInPolicyChange();
+            expect(await read()).toEqual([200, 403]);
+        } finally {
+            release();
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            await loadStartupHomeEnv({ env: process.env, readStored: async () => ({ values: {}, secrets: {} }), log: () => {} });
         }
     });
 
