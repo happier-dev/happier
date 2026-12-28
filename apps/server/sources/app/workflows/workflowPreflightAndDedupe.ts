@@ -25,8 +25,7 @@ export type WorkflowActiveRunSnapshotV1 = Readonly<{
 /**
  * Canonical overlap admission policy for scheduled vs event-driven triggers.
  * - Schedules default to `keep_latest` (coalesce overlapping ticks without stacking runs).
- * - Event triggers default to `queue_all` per distinct subject key (distinct Sentry issues
- *   or PRs never collapse into one, while identical active subject keys coalesce).
+ * - Event triggers default to `queue_all`. They coalesce repeated subjects unless each occurrence is admitted independently.
  * - `run_now` always admits and preserves the regular schedule's `nextRunAt`.
  */
 export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
@@ -34,6 +33,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
     scopeSessionId?: string | null;
     subjectKey?: string | null;
+    distinctOccurrence?: boolean;
     activeRuns: readonly WorkflowActiveRunSnapshotV1[];
 }>): WorkflowOverlapAdmissionResultV1 {
     if (params.triggerKind === 'run_now') {
@@ -41,6 +41,11 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     }
 
     const policy = params.overlapPolicy ?? resolveDefaultAutomationOverlapPolicyV1(params.triggerKind);
+    // Event admission already rejoined exact deliveries before reaching overlap.
+    if (policy === 'queue_all' && params.distinctOccurrence) {
+        return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition: 'keep' };
+    }
+
     // Scoped automatic firings retain only the latest pending occurrence unless
     // admission identified a distinct Event subject. Admission policy still
     // decides whether this occurrence is admitted or coalesced below.

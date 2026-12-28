@@ -263,6 +263,10 @@ type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
     select: typeof currentEventAdmissionTriggerSelect;
 }>;
 
+function isSentryIssueTransitionEvent(eventRef: AutomationPluginEventOccurrenceEvidenceV1["eventRef"]): boolean {
+    return eventRef.pluginId === "happier.sentry" && eventRef.localId === "issue-transition";
+}
+
 function resolveEventOverlapPolicy(
     automation: CurrentEventAdmissionTrigger["automation"],
     authoredPolicy: AutomationOverlapPolicyV1 | undefined,
@@ -1005,6 +1009,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
+        const distinctOccurrence = isSentryIssueTransitionEvent(params.hostEvidence.eventRef);
         const settledCandidates = candidates.map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
             const overlap = resolveWorkflowOverlapAdmissionV1({
@@ -1012,6 +1017,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 scopeSessionId: candidate.scopeSessionId,
                 overlapPolicy: candidate.overlapPolicy,
                 subjectKey,
+                distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
             return overlap.action === "skip"
@@ -1908,6 +1914,7 @@ export async function admitAutomationEventV1(
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
+        const distinctOccurrence = isSentryIssueTransitionEvent(input.eventRef);
         const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
         for (const candidate of candidates) {
             const overlap = resolveWorkflowOverlapAdmissionV1({
@@ -1915,6 +1922,7 @@ export async function admitAutomationEventV1(
                 scopeSessionId: candidate.scopeSessionId,
                 overlapPolicy: candidate.overlapPolicy,
                 subjectKey: candidate.workflowSubject?.subjectKey ?? null,
+                distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
             if (overlap.action === "skip") {

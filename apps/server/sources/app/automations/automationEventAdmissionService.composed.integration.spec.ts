@@ -2,13 +2,20 @@ import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/bu
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import {
     sealWorkflowCheckpointStoredEnvelopeV1,
+    sealWorkflowProgressStoredEnvelopeV1,
+    sealWorkflowRunAcceptedEnvelopesV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
 import { withoutWorkflowStepRole } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
-import { reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import {
+    initializeWorkflowRunExecution,
+    reserveWorkflowRunObservation,
+    resolveAutomationWorkflowAcceptedSnapshot,
+    transitionWorkflowRun,
+} from '@/app/workflows/workflowRunService';
 import { createDeferred } from '@/testkit/createDeferred';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -73,6 +80,7 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { AutomationObservationOnlyDefinitionV1Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from "@happier-dev/protocol/deployments/healthCheckV1";
 import {
@@ -85,6 +93,8 @@ import type { AutomationSubjectV1, AutomationSubjectContextV1 } from "@happier-d
 
 import { GITHUB_AUTOMATION_EVENT_CATALOG } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
 import { normalizeGithubWebhookDelivery } from "../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization";
+import { buildTriageEntryRouteSegmentV1, TriageIssueTransitionV1Schema } from "@happier-dev/triage-protocol/v1";
+import { SENTRY_CONTRIBUTION_ID, SENTRY_ENTRY_KIND_ID, SENTRY_PLUGIN_ID } from "../../../../../packages/plugins/sentry/src/sentryContracts";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
@@ -107,6 +117,8 @@ import {
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { enrollE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from "@/testkit/accountEncryption";
+import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
@@ -115,6 +127,7 @@ import {
     admitAutomationEventV1 as admitAutomationEventV1Impl,
 } from "./automationEventAdmissionService";
 import { claimAutomationRun } from "./automationClaimService";
+import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
 import { createAutomation, setAutomationEnabled } from "./automationCrudService";
 import { startAutomationRun } from "./automationRunService";
@@ -193,6 +206,7 @@ type StoredGithubCheckpointRow = Readonly<{
 type DynamicEventActionExecutor = (args: DynamicRecord) => Promise<unknown>;
 type DynamicAdoptedDefinitionSet = DynamicRecord & Readonly<{
     refresh(signal?: AbortSignal): Promise<unknown>;
+    prepareAdmission(params: DynamicRecord): Promise<AsyncIterable<unknown> | null>;
 }>;
 type DynamicGithubObserver = Readonly<{
     runCycle(context: unknown): Promise<void>;
@@ -201,6 +215,7 @@ type DynamicGithubObserver = Readonly<{
 type CurrentAutomationAdmissionSources = Readonly<{
     createEventActionExecutor(params: DynamicRecord): DynamicEventActionExecutor;
     createAdoptedDefinitionSet(params: DynamicRecord): DynamicAdoptedDefinitionSet;
+    workflowSubjectIndexSupport: symbol;
     createGithubObserver(params: DynamicRecord): DynamicGithubObserver;
     createGithubCheckpointRowId(params: DynamicRecord): string;
     createGithubCheckpointRow(params: DynamicRecord): GithubCheckpointRow;
@@ -247,6 +262,7 @@ async function loadCurrentAutomationAdmissionSources(): Promise<CurrentAutomatio
     const [
         executorModule,
         adoptedSetModule,
+        adoptedSetCoreModule,
         observerModule,
         checkpointModule,
         contractsModule,
@@ -258,6 +274,10 @@ async function loadCurrentAutomationAdmissionSources(): Promise<CurrentAutomatio
         ).href),
         import(/* @vite-ignore */ new URL(
             `${cliAutomationSourceRoot}automationEventAdoptedDefinitionSetHost.ts`,
+            import.meta.url,
+        ).href),
+        import(/* @vite-ignore */ new URL(
+            `${cliAutomationSourceRoot}automationEventAdoptedDefinitionSet.ts`,
             import.meta.url,
         ).href),
         import(/* @vite-ignore */ new URL(
@@ -280,6 +300,8 @@ async function loadCurrentAutomationAdmissionSources(): Promise<CurrentAutomatio
     if (
         !isRecord(executorModule)
         || !isRecord(adoptedSetModule)
+        || !isRecord(adoptedSetCoreModule)
+        || typeof adoptedSetCoreModule.automationEventWorkflowSubjectIndexSupport !== "symbol"
         || !isRecord(observerModule)
         || !isRecord(checkpointModule)
         || !isRecord(contractsModule)
@@ -298,6 +320,7 @@ async function loadCurrentAutomationAdmissionSources(): Promise<CurrentAutomatio
         createAdoptedDefinitionSet: readRequiredFunction<
             CurrentAutomationAdmissionSources["createAdoptedDefinitionSet"]
         >(adoptedSetModule, "createAutomationEventAdoptedDefinitionSetHostV1"),
+        workflowSubjectIndexSupport: adoptedSetCoreModule.automationEventWorkflowSubjectIndexSupport,
         createGithubObserver: readRequiredFunction<
             CurrentAutomationAdmissionSources["createGithubObserver"]
         >(observerModule, "createGithubAutomationEventCheckpointedPullObserver"),
@@ -642,6 +665,7 @@ function encryptedStrictEventDefinitionRecipe(params: Readonly<{
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>;
     prompt: string;
     templateVersion?: number;
+    accountScopedWriteV2At?: number | null;
 }>): string {
     const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
         v: 1,
@@ -649,7 +673,7 @@ function encryptedStrictEventDefinitionRecipe(params: Readonly<{
         template: {
             t: "encrypted",
             c: sealAccountScopedBlobCiphertext({
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: params.accountScopedWriteV2At ?? null }),
                 kind: "automation_template_payload",
                 material: params.snapshot.material,
                 payload: { v: 1, prompt: params.prompt },
@@ -917,6 +941,26 @@ function input(params: Readonly<{
     };
 }
 
+const SENTRY_TEST_SOURCE_INSTANCE_ID = "00000000-0000-4000-8000-000000000042";
+const SENTRY_TEST_EVENT_REF = { pluginId: SENTRY_PLUGIN_ID, localId: "issue-transition" };
+
+function sentryIssueTransition(entryId: string, phase: "open" | "updated" | "resolved" = "open") {
+    return TriageIssueTransitionV1Schema.parse({
+        phase,
+        sourceInstanceId: SENTRY_TEST_SOURCE_INSTANCE_ID,
+        issueFingerprint: `fingerprint-${entryId}`,
+        issueRef: buildTriageEntryRouteSegmentV1({
+            source: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_CONTRIBUTION_ID },
+            kindId: SENTRY_ENTRY_KIND_ID,
+            collisionScope: "https://sentry.io\u001facme",
+            entryId,
+        }),
+        providerUpdatedAt: 123,
+        evidence: { v: 1, items: [{ source: { kind: "alert", label: "Sentry" },
+            author: { kind: "unknown" }, text: "Checkout timeout" }] },
+    });
+}
+
 async function plainHostEvidence() {
     const account = await db.account.findUniqueOrThrow({
         where: { id: ACCOUNT_ID },
@@ -986,8 +1030,8 @@ async function admitAutomationEventV1(params: Parameters<typeof admitAutomationE
     return { results: response.results };
 }
 
-async function configureE2eeAccount() {
-    const signing = tweetnacl.sign.keyPair();
+async function configureE2eeAccount(recoverySecret?: Uint8Array) {
+    const signing = recoverySecret ? tweetnacl.sign.keyPair.fromSeed(recoverySecret) : tweetnacl.sign.keyPair();
     const content = tweetnacl.box.keyPair();
 
     await db.account.update({
@@ -1004,17 +1048,20 @@ async function configureE2eeAccount() {
             ),
         },
     });
+    if (recoverySecret) await enrollE2eeFixtureAccount(ACCOUNT_ID, recoverySecret);
     const account = await db.account.findUniqueOrThrow({
         where: { id: ACCOUNT_ID },
-        select: { seq: true },
+        select: { seq: true, accountScopedWriteV2At: true },
     });
     const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: "e2ee",
-        material: { type: "dataKey", machineKey: content.secretKey },
+        material: { type: "dataKey", machineKey: content.secretKey,
+            ...(recoverySecret ? { contentRoot: deriveAccountContentRootV2(recoverySecret) } : {}) },
         dataKeyPublicKey: content.publicKey,
     });
     return {
         snapshot,
+        accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null,
         accountCurrentness: {
             mode: "e2ee" as const,
             version: account.seq,
@@ -1160,6 +1207,7 @@ describe("Automation Event admission", () => {
         pluginSubject?: boolean;
         payloadSchema?: PluginJsonSchemaV2;
         maximumObservationAgeMs?: number | null;
+        sourceInstanceId?: string;
         supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
     }> = {}): Promise<void> {
         const release = releaseFacts({
@@ -2384,7 +2432,7 @@ describe("Automation Event admission", () => {
             defaults: { ...starter.definition.defaults,
                 agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.test", localId: "test" } } },
         }, "investigate-sentry");
-        await seed({ eventRef, payloadSchema: GITHUB_EVENT_PAYLOAD_SCHEMA });
+        await seed({ eventRef, payloadSchema: TriageIssueTransitionV1Schema.jsonSchema, sourceInstanceId: SENTRY_TEST_SOURCE_INSTANCE_ID });
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
             createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: process.cwd(), prompt: "Investigate the issue" }));
         if (recipe.kind !== "available") throw new Error("Invalid Workflow recipe fixture");
@@ -2397,7 +2445,7 @@ describe("Automation Event admission", () => {
         for (const [phase, ordinal] of [["open", 1], ["resolved", 2], ["open", 3], ["open", 3]] as const) {
             const event = { ...input({
                 occurrenceId: `sentry-transition-${ordinal}`,
-                payload: { phase, issueRef: "sentry-issue-42", providerUpdatedAt: 123 },
+                payload: sentryIssueTransition("42", phase),
             }), eventRef };
             const response = await admitAutomationEventV1({ accountId: ACCOUNT_ID,
                 caller: { ...caller, pluginId: eventRef.pluginId }, input: event });
@@ -2808,11 +2856,16 @@ describe("Automation Event admission", () => {
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
     });
 
-    async function configureE2eeEventAutomation() {
-        const e2ee = await configureE2eeAccount();
+    async function configureE2eeEventAutomation(params: Readonly<{
+        eventRef?: typeof SENTRY_TEST_EVENT_REF;
+        sourceInstanceId?: string;
+        recoverySecret?: Uint8Array;
+    }> = {}) {
+        const e2ee = await configureE2eeAccount(params.recoverySecret);
         const e2eeRecipe = encryptedStrictEventDefinitionRecipe({
             snapshot: e2ee.snapshot,
             prompt: "frozen v1",
+            accountScopedWriteV2At: e2ee.accountScopedWriteV2At,
         });
         await db.automation.update({
             where: { id: AUTOMATION_ID },
@@ -2824,7 +2877,8 @@ describe("Automation Event admission", () => {
                 definitionEnvelope: JSON.stringify(
                     sealAutomationTriggerDefinitionStoredEnvelopeV1({
                         mode: "e2ee",
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: e2ee.snapshot.material,
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: e2ee.accountScopedWriteV2At }),
+                        material: e2ee.snapshot.material,
                         randomBytes: (length) => new Uint8Array(length).fill(3),
                         binding: {
                             v: 1,
@@ -2832,12 +2886,12 @@ describe("Automation Event admission", () => {
                             triggerId: TRIGGER_ID,
                             triggerRevision: 1,
                             triggerKind: "pluginEvent",
-                            eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                            eventRef: params.eventRef ?? { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
                             sourceSelectorId: SOURCE_SELECTOR_ID,
                         },
                         definition: {
                             v: 1,
-                            sourceInstanceId: "repository-happier-example",
+                            sourceInstanceId: params.sourceInstanceId ?? EVENT_ADMISSION_SOURCE_INSTANCE_ID,
                             sourceConfig: {},
                             displayLabel: "Repository happier/example",
                             filter: null,
@@ -3670,14 +3724,36 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({ automationId: SECOND_AUTOMATION_ID });
     });
 
-    it.each(["pullRequestMerged", "issueOpened", "issueLabeled"] as const)(
-        "keeps distinct GitHub %s deliveries queued for a busy Session and rejoins exact redelivery",
-        async (kind) => {
-            const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind)!;
+    it.each([
+        { source: "Sentry", kind: "issue-transition", mode: "plain", incumbent: "busy Session" },
+        { source: "Sentry", kind: "issue-transition", mode: "e2ee", incumbent: "busy Session" },
+        { source: "Sentry", kind: "issue-transition", mode: "plain", incumbent: "running first Run" },
+        { source: "Sentry", kind: "issue-transition", mode: "e2ee", incumbent: "running first Run" },
+        { source: "GitHub", kind: "pullRequestMerged", mode: "plain", incumbent: "busy Session" },
+        { source: "GitHub", kind: "issueOpened", mode: "plain", incumbent: "busy Session" },
+        { source: "GitHub", kind: "issueLabeled", mode: "plain", incumbent: "busy Session" },
+        { source: "generic", kind: "subjectless", mode: "plain", incumbent: "busy Session" },
+        { source: "generic", kind: "subjectless", mode: "e2ee", incumbent: "busy Session" },
+    ] as const)(
+        "queues $source $kind deliveries behind a $incumbent in $mode and rejoins exact redelivery",
+        async ({ source, kind, mode, incumbent }) => {
+            const catalog = GITHUB_AUTOMATION_EVENT_CATALOG.find(event => event.kind === kind);
             const occurredAt = "2024-08-10T00:00:00.000Z";
             const receivedAtMs = Date.parse(occurredAt) + 1_000;
             const repository = { id: 77, full_name: "acme/widgets" };
-            const normalize = (number: number, providerDeliveryId: string) => {
+            const normalize = (number: number, providerDeliveryId: string, phase?: "updated" | "resolved") => {
+                if (source === "Sentry") return {
+                    eventRef: SENTRY_TEST_EVENT_REF,
+                    occurrenceId: providerDeliveryId,
+                    occurredAtMs: Date.parse(occurredAt),
+                    payload: sentryIssueTransition(String(number), phase),
+                };
+                if (source === "generic") return {
+                    eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                    occurrenceId: providerDeliveryId,
+                    occurredAtMs: Date.parse(occurredAt),
+                    payload: { action: "opened" },
+                };
                 const item = { id: 100 + number, number, title: "Review change" };
                 const body = kind === "pullRequestMerged"
                     ? { action: "closed", repository, pull_request: {
@@ -3695,35 +3771,171 @@ describe("Automation Event admission", () => {
                     providerDeliveryId,
                     receivedAtMs,
                 });
-                if (automationEvent === null || automationEvent.eventRef.localId !== catalog.localId) {
+                if (automationEvent === null || automationEvent.eventRef.localId !== catalog?.localId) {
                     throw new Error("Expected the subscribed GitHub Event");
                 }
                 return automationEvent;
             };
             const { eventRef } = normalize(11, "incumbent");
-            await seed({ eventRef, payloadSchema: catalog.payloadSchema });
-            const admit = (number: number, deliveryId: string) => {
-                const event = normalize(number, deliveryId);
-                return admitAutomationEventV1({
-                    accountId: ACCOUNT_ID,
-                    caller: { ...caller, pluginId: event.eventRef.pluginId, occurrenceId: event.occurrenceId },
-                    input: {
-                        ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
-                        eventRef: event.eventRef,
-                        observationReceivedAt: receivedAtMs,
+            const sourceInstanceId = source === "Sentry" ? SENTRY_TEST_SOURCE_INSTANCE_ID : undefined;
+            const payloadSchema = source === "Sentry" ? TriageIssueTransitionV1Schema.jsonSchema : catalog?.payloadSchema;
+            await seed({ eventRef, payloadSchema, sourceInstanceId });
+            const e2ee = mode === "e2ee"
+                ? (await configureE2eeEventAutomation({ eventRef, sourceInstanceId,
+                    ...(incumbent === "running first Run" ? { recoverySecret: tweetnacl.randomBytes(32) } : {}),
+                })).e2ee
+                : undefined;
+            const eventCaller = { ...caller, pluginId: eventRef.pluginId };
+            const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID,
+                materializationId: MATERIALIZATION_ID };
+            const adopted = e2ee ? await (async () => {
+                const sources = await loadCurrentAutomationAdmissionSources();
+                const adopted = sources.createAdoptedDefinitionSet({
+                    credentials: { token: "test-token", encryption: e2ee.snapshot.material },
+                    caller: materialization,
+                    occurrenceId: eventCaller.occurrenceId,
+                    sourceCustody: eventCaller.sourceCustody,
+                    transport: { kind: "checkpointedPull" },
+                    occurrenceSignal: new AbortController().signal,
+                    isOccurrenceCurrent: () => true,
+                    revalidateCallerMaterialization: async () => true,
+                    revalidateCallerOccurrence: async () => true,
+                    readStoredDefinitions: async ({ input }: DynamicRecord) => {
+                        const page = await readAutomationEventStoredDefinitionsV1({ accountId: ACCOUNT_ID, caller: eventCaller, input });
+                        return Object.defineProperty(page, sources.workflowSubjectIndexSupport, { value: true });
                     },
+                    resolveAccountEncryptionCurrentness: async (): Promise<AccountEncryptionCurrentnessResponse> => {
+                        const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID },
+                            select: { seq: true, updatedAt: true } });
+                        return { ...e2ee.accountCurrentness, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                            accountScopedWriteV2At: e2ee.accountScopedWriteV2At,
+                            signingKeyFingerprint: null, recipientEnvelopeReadiness: { status: "available" } };
+                    },
+                    resolveAccountEncryptionMaterial: async () => e2ee.snapshot,
                 });
+                await expect(adopted.refresh()).resolves.toMatchObject({ kind: "adopted" });
+                return adopted;
+            })() : undefined;
+            const admit = async (number: number, deliveryId: string, phase?: "updated" | "resolved") => {
+                const event = normalize(number, deliveryId, phase);
+                const eventInput = {
+                    ...input({ payload: event.payload, occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs }),
+                    eventRef: event.eventRef,
+                    observationReceivedAt: receivedAtMs,
+                };
+                if (!adopted) return await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller: eventCaller, input: eventInput });
+                const requests = await adopted.prepareAdmission({
+                    accountId: ACCOUNT_ID,
+                    caller: { pluginId: eventCaller.pluginId, occurrenceId: eventCaller.occurrenceId,
+                        sourceCustody: eventCaller.sourceCustody, materialization },
+                    input: eventInput,
+                    randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+                });
+                if (!requests) throw new Error("Expected an encrypted admission request");
+                const results = [];
+                for await (const raw of requests) {
+                    const request = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(raw);
+                    if ("input" in request) throw new Error("Expected only encrypted host evidence");
+                    expect(request.hostEvidence.definitions[0]).not.toHaveProperty("workflowSubject");
+                    expect(JSON.stringify(request)).not.toContain("Checkout timeout");
+                    expect(JSON.stringify(request)).not.toContain("issueRef");
+                    const admitted = await admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: eventCaller, request });
+                    results.push(...admitted.results);
+                }
+                return { results };
             };
-            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
-                createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" }));
+            const fixture = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Review change" });
+            if (fixture.workflow.t !== "plain" || !fixture.workflow.v.inlineDefinition) throw new Error("Expected an inline Workflow fixture");
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(e2ee ? {
+                ...fixture,
+                workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: e2ee.accountScopedWriteV2At }),
+                    kind: "automation_template_payload", material: e2ee.snapshot.material, payload: fixture.workflow.v,
+                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                }) },
+            } : fixture);
             if (recipe.kind !== "available") throw new Error("Expected a Workflow fixture");
             await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
                 templateCiphertext: recipe.serialized, targetType: null,
             } });
             const session = await db.session.create({ data: {
-                accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+                accountId: ACCOUNT_ID, tag: randomUUID(), encryptionMode: mode, metadata: "{}",
             } });
             await db.automation.update({ where: { id: AUTOMATION_ID }, data: { scopeSessionId: session.id } });
+            const queuedRuns = () => db.automationRun.findMany({
+                where: { automationId: AUTOMATION_ID, state: "queued" },
+                select: { id: true, subjectKey: true },
+            });
+            if (incumbent === "running first Run") {
+                const [opened] = (await admit(12, "first-item-opened")).results;
+                expect(opened).toMatchObject({ kind: "admitted" });
+                if (opened?.kind !== "admitted") throw new Error("Expected an admitted Run ID");
+                const { run, accountCurrentness } = await claimAutomationRun({
+                    accountId: ACCOUNT_ID, machineId: MACHINE_ID, leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent",
+                });
+                if (!run?.executionInputEnvelope || !accountCurrentness) throw new Error("Expected a claimed Workflow Run");
+                expect(run).toMatchObject({ id: opened.runId, state: "claimed" });
+
+                const runIdentity = { accountId: ACCOUNT_ID, runId: run.id };
+                const runDataKey = e2ee ? tweetnacl.randomBytes(32) : undefined;
+                const seal = runDataKey
+                    ? { mode: "e2ee" as const, runDataKey, randomBytes: tweetnacl.randomBytes }
+                    : { mode: "plain" as const };
+                const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                    definition: fixture.workflow.v.inlineDefinition,
+                    context: {
+                        source: { kind: "automation", automationId: AUTOMATION_ID },
+                        inputs: {}, machineId: MACHINE_ID, executionTarget: { kind: "session" },
+                        workspaceTarget: { project: { machineId: MACHINE_ID, directory: "/repo", checkoutRootPath: "/repo" } },
+                        authorization: { principal: { kind: "host" } },
+                    },
+                });
+                const accepted = await resolveAutomationWorkflowAcceptedSnapshot({
+                    ...runIdentity, automationId: AUTOMATION_ID, machineId: MACHINE_ID, originSessionId: session.id,
+                    expectedAttempt: run.attempt, expectedRevision: run.revision, accountCurrentness,
+                    definitionEnvelope: run.executionInputEnvelope,
+                    ...sealWorkflowRunAcceptedEnvelopesV1({ ...seal, ...runIdentity, acceptedSnapshot }),
+                    ...(runDataKey ? { recipientKeyEnvelopes: [
+                        await sealResourceRecipientEnvelopeFixture(ACCOUNT_ID, "workflow-run", runDataKey),
+                    ] } : {}),
+                });
+                const rootId = randomUUID();
+                const running = await initializeWorkflowRunExecution({
+                    ...runIdentity, machineId: MACHINE_ID, parentAttempt: run.attempt,
+                    expectedRevision: accepted.run.revision, accountCurrentness, rootLifecycle: "running",
+                    checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                        ...seal, binding: { v: 1, purpose: "checkpoint", ...runIdentity },
+                        checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "1",
+                            frontier: { nextBlockOrdinal: 0, paused: false } },
+                    })),
+                    rootInvocation: { id: rootId,
+                        contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                            ...seal, binding: { v: 1, purpose: "invocation_progress", ...runIdentity,
+                                recordId: rootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+                            progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] },
+                                blockKind: "root", attempt: "0", logicalInvocationRecordId: rootId },
+                        })),
+                    },
+                });
+                expect(running).toMatchObject({ run: { id: opened.runId, state: "running" }, initialization: "created" });
+
+                const [resolved] = (await admit(12, "first-item-resolved", "resolved")).results;
+                const [reopened] = (await admit(12, "first-item-reopened")).results;
+                if (resolved?.kind !== "admitted" || reopened?.kind !== "admitted") {
+                    throw new Error("Expected resolution and reopening to be admitted while the first Run is running");
+                }
+                await expect(admit(12, "first-item-reopened")).resolves.toMatchObject({
+                    results: [{ kind: "rejoined", runId: reopened.runId }],
+                });
+                expect((await queuedRuns()).sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+                    [resolved.runId, reopened.runId].sort((a, b) => a.localeCompare(b)).map(id => ({ id, subjectKey: null })),
+                );
+                await expect(db.automationRun.findUnique({ where: { id: opened.runId }, select: { state: true } }))
+                    .resolves.toEqual({ state: "running" });
+                await expect(claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
+                    leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" })).resolves.toMatchObject({ run: null });
+                return;
+            }
             await expect(admit(11, "incumbent")).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
             const busy = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
                 leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
@@ -3732,28 +3944,49 @@ describe("Automation Event admission", () => {
             const [first] = (await admit(12, "first")).results;
             const [second] = (await admit(13, "second")).results;
             if (first?.kind !== "admitted" || second?.kind !== "admitted") throw new Error("Expected two admitted Events");
-            await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID, state: "queued" } })).resolves.toBe(2);
+            const expectedQueuedIds = source === "generic" ? [second.runId] : [first.runId, second.runId];
+            expect((await queuedRuns()).map(run => run.id).sort()).toEqual([...expectedQueuedIds].sort());
 
-            await expect(admit(12, "another-delivery-for-the-first-item")).resolves.toMatchObject({
-                results: [{ kind: "skipped", reason: "overlap_coalesced" }],
-            });
-            await expect(admit(12, "first")).resolves.toMatchObject({ results: [{ kind: "rejoined", runId: first.runId }] });
+            const replay = source === "generic" ? second : first;
+            await expect(admit(source === "generic" ? 13 : 12, source === "generic" ? "second" : "first"))
+                .resolves.toMatchObject({ results: [{ kind: "rejoined", runId: replay.runId }] });
+
+            if (source === "Sentry") {
+                const [resolved] = (await admit(12, "first-item-resolved", "resolved")).results;
+                const [reopened] = (await admit(12, "first-item-reopened")).results;
+                if (resolved?.kind !== "admitted" || reopened?.kind !== "admitted") {
+                    throw new Error("Expected the resolution and reopening to be admitted while the first Run waits");
+                }
+                expectedQueuedIds.push(resolved.runId, reopened.runId);
+                await expect(admit(12, "first-item-reopened")).resolves.toMatchObject({
+                    results: [{ kind: "rejoined", runId: reopened.runId }],
+                });
+                expect(await queuedRuns()).toEqual(expect.arrayContaining(expectedQueuedIds.map(id => ({ id, subjectKey: null }))));
+            } else if (source === "GitHub") {
+                await expect(admit(12, "another-delivery-for-the-first-item")).resolves.toMatchObject({
+                    results: [{ kind: "skipped", reason: "overlap_coalesced" }],
+                });
+            }
+
             await expect(claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
                 leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" })).resolves.toMatchObject({ run: null });
             await db.automationRun.update({ where: { id: busy.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
-            const claimedIds = new Set<string>();
-            for (const _ of [first, second]) {
+            const claimedIds: string[] = [];
+            for (const _ of expectedQueuedIds) {
                 const claimed = await claimAutomationRun({ accountId: ACCOUNT_ID, machineId: MACHINE_ID,
                     leaseDurationMs: 30_000, expectedTriggerKind: "pluginEvent" });
-                expect(claimed.run).not.toBeNull();
-                claimedIds.add(claimed.run!.id);
-                await db.automationRun.update({ where: { id: claimed.run!.id }, data: { state: "succeeded", finishedAt: new Date() } });
+                if (claimed.run === null) throw new Error("Expected a queued Event Run");
+                claimedIds.push(claimed.run.id);
+                await db.automationRun.update({ where: { id: claimed.run.id }, data: { state: "succeeded", finishedAt: new Date() } });
             }
-            expect(claimedIds).toEqual(new Set([first.runId, second.runId]));
-            const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
-            expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
-                .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
-            expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
+            expect(claimedIds.sort()).toEqual(expectedQueuedIds.sort());
+            await expect(queuedRuns()).resolves.toEqual([]);
+            if (source === "GitHub") {
+                const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+                expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
+                    .toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
+                expect(dispositions.filter(item => item.disposition === "admitted_ran")).toHaveLength(3);
+            }
         },
     );
 
