@@ -1144,14 +1144,15 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                 if (scenario === 'deadline-stop') {
                     const ordinary = { kind: 'unused', afterMs: 30 * 60_000, effect: 'stop' };
                     expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
-                    let arrivingRun: Awaited<ReturnType<typeof scheduleRun>>;
+                    let arrivingRunId: string | undefined;
                     let pauses = 0;
                     duringPause = async () => {
                         pauses++;
                         duringPause = undefined;
-                        arrivingRun = await scheduleRun();
-                        expect(arrivingRun?.kind).toBe('admitted');
-                        emitHostedPresetWake({ kind: 'run', runId: arrivingRun!.run.id });
+                        const arriving = await scheduleRun();
+                        if (arriving?.kind !== 'admitted') throw new Error('Expected the arriving Run to be admitted');
+                        arrivingRunId = arriving.run.id;
+                        emitHostedPresetWake({ kind: 'run', runId: arrivingRunId });
                     };
                     await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
                         action: MANAGED_RETENTION_UPDATE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
@@ -1165,7 +1166,7 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                     });
                     await worker.settled();
                     expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
-                    expect(await db.automationRunAssignment.findFirst({ where: { runId: arrivingRun!.run.id } }))
+                    expect(await db.automationRunAssignment.findFirst({ where: { runId: String(arrivingRunId) } }))
                         .toMatchObject({ machineId: enrolled.id });
                     expect(acquireRequests).toBe(1);
                     return;
