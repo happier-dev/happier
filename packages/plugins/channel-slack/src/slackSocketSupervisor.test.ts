@@ -15,7 +15,16 @@ const snapshot = ConversationProviderConnectionReconciliationSnapshotV1Schema.pa
   providerConfig: { teamId: 'T1', appId: 'A1', botUserId: 'U1', botId: 'B1', label: 'Happier' }, credentialRef,
   authorityEpoch: 7, enabled: true, deletionState: 'none', requiresFullSharedMessageContent: false });
 
-function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; disconnect?: 'refresh_requested' | 'unexpected'; failFacts?: boolean; retryAfterSeconds?: number }> = {}) {
+const secondConnection = ConversationProviderConnectionReconciliationSnapshotV1Schema.parse({
+  ...snapshot, connectionId: 'connection-2', providerConnectionKey: 'slack:team:T2:app:A2',
+  providerConfig: { teamId: 'T2', appId: 'A2', botUserId: 'U2', botId: 'B2', label: 'Second workspace' },
+  credentialRef: { ...credentialRef, accountId: 'slack:T2:U2' },
+});
+
+function harness(input: Readonly<{
+  empty?: boolean; unreadable?: boolean; disconnect?: 'refresh_requested' | 'unexpected'; failFacts?: boolean;
+  retryAfterSeconds?: number; secondRetryAfterSeconds?: number; beforeRead?: (connectionId: string) => Promise<void>;
+}> = {}) {
   const supervisor = createSlackSocketSupervisor();
   const controller = new AbortController();
   const frames: unknown[] = [{ type: 'hello', connection_info: { app_id: 'A1' } }, {
@@ -53,10 +62,14 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   let sourceLists = 0;
   let socketsOpened = 0;
   let socketsClosed = 0;
-  const listed = !input.empty;
-  let current = snapshot;
+  const connections = new Map(input.empty ? [] : [[snapshot.connectionId, snapshot]]);
   const unavailable = { list: false, read: input.unreadable ?? false, account: false };
-  let rateLimitedOnce = input.retryAfterSeconds !== undefined;
+  const retryAfter = new Map<string, number>();
+  if (input.retryAfterSeconds !== undefined) retryAfter.set('1', input.retryAfterSeconds);
+  if (input.secondRetryAfterSeconds !== undefined) {
+    connections.set(secondConnection.connectionId, secondConnection);
+    retryAfter.set('2', input.secondRetryAfterSeconds);
+  }
   const accountListeners = new Set<(event: ConnectedAccountBindingEvent) => void>();
   let background!: BackgroundServiceContext;
   const execute = vi.fn(async (action: string | Readonly<{ pluginId: string; localId: string }>, value: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
@@ -88,11 +101,14 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList) {
       lists += 1;
       if (unavailable.list) throw new Error('Account is unavailable');
-      return listed ? { [current.connectionId]: current } : {};
+      return Object.fromEntries(connections);
     }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead) {
       reads += 1;
-      return unavailable.read || !listed ? {} : { [current.connectionId]: current };
+      const { connectionId } = value as { connectionId: string };
+      await input.beforeRead?.(connectionId);
+      const current = connections.get(connectionId);
+      return unavailable.read || !current ? {} : { [connectionId]: current };
     }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest) { admissions.push(ConversationProviderObservationIngestInputV1Schema.parse(value)); return; }
     if (action.localId === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.transportFactReport) {
@@ -107,18 +123,28 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
   // boundaries. The worker, provider API, classifier and protocol stay real.
   const services = {
     actions: { execute },
-    connectedAccounts: { async materialize() { return { kind: 'environment', env: { SLACK_BOT_TOKEN: 'xoxb-test', SLACK_APP_TOKEN: 'xapp-test' } }; },
+    connectedAccounts: { async materialize(_purpose: string, _request: unknown, options: { expectedAccount: { accountId: string } }) {
+      const workspace = options.expectedAccount.accountId === secondConnection.credentialRef?.accountId ? '2' : '1';
+      return { kind: 'environment', env: { SLACK_BOT_TOKEN: `xoxb-fixture-${workspace}`, SLACK_APP_TOKEN: `xapp-fixture-${workspace}` } };
+    },
       watch(_purpose: string, listener: (event: ConnectedAccountBindingEvent) => void) { accountListeners.add(listener); return { dispose() { accountListeners.delete(listener); } }; } },
-    http: { async openWebSocket() { socketsOpened += 1; return openSocket(socketsOpened === 1 ? frames : [{ type: 'hello', connection_info: { app_id: 'A1' } }]); }, async request({ url }: Readonly<{ url: string }>) {
-      if (rateLimitedOnce && url.includes('auth.test')) {
-        rateLimitedOnce = false;
-        return { status: 429, finalUrl: url, headers: { 'retry-after': String(input.retryAfterSeconds) },
+    http: { async openWebSocket({ url }: { url: string }) {
+      socketsOpened += 1;
+      const workspace = new URL(url).searchParams.get('ticket');
+      return openSocket(workspace === '1' && socketsOpened === 1 ? frames : [{ type: 'hello', connection_info: { app_id: `A${workspace}` } }]);
+    }, async request({ url, headers, body: requestBody }: Readonly<{ url: string; headers: Record<string, string>; body?: Uint8Array }>) {
+      const token = requestBody ? new URLSearchParams(new TextDecoder().decode(requestBody)).get('token') : headers.Authorization;
+      const workspace = token?.endsWith('-2') ? '2' : '1';
+      const delay = retryAfter.get(workspace);
+      if (delay !== undefined && url.includes('auth.test')) {
+        retryAfter.delete(workspace);
+        return { status: 429, finalUrl: url, headers: { 'retry-after': String(delay) },
           body: new TextEncoder().encode(JSON.stringify({ ok: false, error: 'ratelimited' })) };
       }
-      const body = url.includes('auth.test') ? { ok: true, team_id: 'T1', user_id: 'U1', bot_id: 'B1' }
-        : url.includes('bots.info') ? { ok: true, bot: { id: 'B1', user_id: 'U1', app_id: 'A1', name: 'Happier' } }
+      const body = url.includes('auth.test') ? { ok: true, team_id: `T${workspace}`, user_id: `U${workspace}`, bot_id: `B${workspace}` }
+        : url.includes('bots.info') ? { ok: true, bot: { id: `B${workspace}`, user_id: `U${workspace}`, app_id: `A${workspace}`, name: 'Happier' } }
           : url.includes('conversations.info') ? { ok: true, channel: { id: 'C1', is_im: false, is_mpim: false, is_private: false, is_archived: false } }
-            : { ok: true, url: 'wss://wss-primary.slack.com/link?ticket=fixture' };
+            : { ok: true, url: `wss://wss-primary.slack.com/link?ticket=${headers.Authorization?.endsWith('-2') ? '2' : '1'}` };
       return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
     } },
     logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
@@ -127,7 +153,7 @@ function harness(input: Readonly<{ empty?: boolean; unreadable?: boolean; discon
     qualifiedId: `happier.channel.slack/backgroundServices/${SLACK_SOCKET_BACKGROUND_SERVICE_ID}` },
     surface: 'background', invokedAtMs: 1700000000000, signal: controller.signal, services };
   return { supervisor, background, admissions, facts, sourceStatuses, controller, unavailable,
-    setSnapshot(value: typeof snapshot) { current = value; },
+    setSnapshot(value: typeof snapshot) { connections.set(value.connectionId, value); },
     resyncCredentials(authorityChanged = true) { for (const listener of [...accountListeners]) listener({ kind: 'resync', authorityChanged }); },
     get lists() { return lists; }, get reads() { return reads; }, get socketsOpened() { return socketsOpened; },
     get sourceLists() { return sourceLists; },
@@ -292,6 +318,52 @@ describe('Slack socket supervisor through real target worker Action', () => {
       expect(h.lists).toBe(recovered);
       expect(vi.getTimerCount()).toBe(0);
     } finally { h.controller.abort(); await h.supervisor.dispose(); await running; vi.useRealTimers(); }
+  });
+
+  it.each([true, false])('reconciles an elapsed retry after refreshing another connection (enabled: %s)', async (enabled) => {
+    vi.useFakeTimers();
+    let markReadStarted!: () => void;
+    const secondReadStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+    let releaseSecondRead!: () => void;
+    const secondReadReleased = new Promise<void>(resolve => { releaseSecondRead = resolve; });
+    const h = harness({ retryAfterSeconds: 45, secondRetryAfterSeconds: 90, async beforeRead(connectionId) {
+      if (connectionId !== secondConnection.connectionId) return;
+      markReadStarted();
+      await secondReadReleased;
+    } });
+    const ready = (connectionId: string) => h.facts.some(report =>
+      report.connectionId === connectionId && report.fact.kind === 'providerReadiness' && report.fact.status === 'ready');
+    const running = h.supervisor.run(h.background);
+    try {
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(h.socketsOpened).toBe(0);
+      h.supervisor.invalidateConnections(secondConnection.connectionId);
+      await secondReadStarted;
+      if (!enabled) h.setSnapshot({ ...snapshot, enabled: false, authorityEpoch: 8 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.socketsOpened).toBe(0);
+
+      releaseSecondRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready(snapshot.connectionId)).toBe(enabled);
+      expect(h.socketsOpened).toBe(enabled ? 1 : 0);
+      expect(h.admissions).toHaveLength(enabled ? 1 : 0);
+      expect(ready(secondConnection.connectionId)).toBe(false);
+      if (enabled) expect(h.sourceStatuses.at(-1)).toMatchObject({ kind: 'source', triggerId: 'slack-trigger', state: 'observing', code: 'none' });
+
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(h.socketsOpened).toBe(enabled ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ready(secondConnection.connectionId)).toBe(true);
+      expect(h.socketsOpened).toBe(enabled ? 2 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      releaseSecondRead();
+      h.controller.abort();
+      await h.supervisor.dispose();
+      await running;
+      vi.useRealTimers();
+    }
   });
 
   it('asks for the account again when it was removed, and is ready once it is back', async () => {

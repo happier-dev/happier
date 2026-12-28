@@ -368,10 +368,18 @@ export function createSlackSocketSupervisor() {
           if (selected.length === 1) await reconcile(current, selected[0]);
           else await Promise.all(selected.map((connectionId) => reconcile(current, connectionId)));
           if (controller.signal.aborted) break;
+          const now = Date.now();
+          let deadline = recoveryAt;
+          for (const [connectionId, at] of retryAt) {
+            if (at > now) {
+              if (deadline === undefined || at < deadline) deadline = at;
+            } else if (!workers.has(connectionId)) {
+              // A targeted refresh can outlast another connection's retry.
+              retryAt.delete(connectionId);
+              changedConnections.add(connectionId);
+            }
+          }
           if (invalidated()) continue;
-          const deadlines = [...retryAt.values()].filter(at => at > Date.now());
-          if (recoveryAt !== undefined) deadlines.push(recoveryAt);
-          const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             await new Promise<void>(resolve => {
