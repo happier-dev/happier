@@ -5,6 +5,7 @@ import { appendMachineVitalsSeriesV1, projectMachineVitalsSeriesV1, projectMachi
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineDaemonRpcFailure, type MachineDaemonRpcFailure } from '../machineDaemonRpcErrors';
 
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { createSharedSubscriptionStore, type SharedSubscriptionWatchOutcome } from '@/sync/runtime/subscriptions/sharedSubscriptionStore';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { isMachineResourceStateStale } from './machineResourceAvailability';
@@ -326,6 +327,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 }
                 if (signal?.aborted) return { status: 'unavailable' };
                 if (!result.ok) {
+                    if (isDemoUnavailable(result)) return { status: 'unavailable' };
                     if (result.reason === 'older_happier') {
                         markUnsupported(input, result);
                         return { status: 'unavailable' };

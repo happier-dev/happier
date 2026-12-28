@@ -424,8 +424,12 @@ it('keeps recorded Machine vitals readable without a live watch', async () => {
         await vi.waitFor(() => expect(machineResourceStore.getState(machine)).toMatchObject({
             status: 'ready', snapshot: { state: 'unavailable', sample: story.vitals.sample },
         }));
-        expect(connect).not.toHaveBeenCalled();
         expect(await watchMachineVitalsViaMachineRpc(machine)).toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
+        await machineResourceStore.retry(machine);
+        expect(machineResourceStore.getState(machine)).toMatchObject({
+            status: 'ready', snapshot: { state: 'unavailable', sample: story.vitals.sample },
+        });
+        expect(connect).not.toHaveBeenCalled();
     } finally {
         release();
         connect.mockRestore();
