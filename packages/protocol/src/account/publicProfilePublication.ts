@@ -9,7 +9,7 @@ import { BuiltinPublicPresentationV1Schema } from '../widgets/builtinWidgetDescr
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { PublicProfileAtmosphereV1Schema, PublicProfilePreparedAtmosphereV1Schema } from './publicProfileAtmosphere.js';
 import { PublicProfileIdentityV1Schema, PublicProfileLinkV1Schema,
-  PublicProfileMetadataV1Schema, PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema } from './publicProfile.js';
+  PublicProfileMetadataV1Schema, PublicProfilePolicyPatchV1Schema, PublicProfilePolicyV1Schema, PublicProfileSnapshotV1Schema } from './publicProfile.js';
 import { normalizePublicProfileReportUrlV1 } from './publicProfileReportUrl.js';
 
 export { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
@@ -107,7 +107,7 @@ export const PublicProfilePublishBodyV1Schema = lazyZodSchema(() => z.strictObje
   appearance: PublicProfilePreparedAppearanceV1Schema,
 }));
 export const PublicProfileUpdateBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  policy: z.optional(PublicProfilePolicyV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
+  policy: z.optional(PublicProfilePolicyPatchV1Schema), metadata: z.optional(PublicProfileMetadataV1Schema), projectSelections: z.optional(selections),
   query: z.optional(preparedQuery), snapshot: z.optional(PublicProfileSnapshotV1Schema),
   layout: z.optional(PublicProfileLayoutV1Schema), appearance: z.optional(PublicProfilePreparedAppearanceV1Schema),
 }).check(z.refine(value => Object.values(value).some(value => value !== undefined))));

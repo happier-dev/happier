@@ -2,7 +2,7 @@ import { invalidActionOutputFailure } from './resultProjection.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { throwIfAborted } from '../../abortSignal.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, type UsageQuery } from '../../inputs/usageQuery.js';
-import { PublicProfilePolicyV1Schema, type PublicProfilePolicyV1,
+import { mergePublicProfilePolicy, PublicProfilePolicyV1Schema, type PublicProfilePolicyV1,
   type PublicProfileMetadataV1, PublicProfileLinkV1Schema } from '../../account/publicProfile.js';
 import { resolvePublicProfileArtifactPeriod } from '../../account/publicProfileAccounting.js';
 import { PublicProfileOwnerReadV1Schema, PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
@@ -211,7 +211,7 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     const layout = intent.layout ? await preparePublicProfileLayout(intent.layout, layoutDeps, context) : undefined;
     throwIfAborted(context.signal);
     if (layout && 'ok' in layout) return { kind: 'settled', result: layout };
-    const policy = intent.policy ?? record.policy;
+    const policy = mergePublicProfilePolicy(record.policy, intent.policy);
     const metadata = intent.metadataSelection ? await resolveMetadata(intent.metadataSelection, policy, ports, context) : undefined;
     if (metadata === null) return unavailable('project_visibility_unavailable');
     if (metadata && 'ok' in metadata) return { kind: 'settled', result: metadata };

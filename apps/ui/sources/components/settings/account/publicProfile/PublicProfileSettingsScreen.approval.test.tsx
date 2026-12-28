@@ -129,6 +129,10 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
         return { body: { kind: 'updated', record: record() } };
       },
     });
+    // The older Home refuses the partial write. The App must display that refusal.
+    harness.answer(serverId, 'PUT /v1/account/public-profile/policy', {
+      status: 400, body: { error: 'Bad Request' },
+    });
     const features = createRootLayoutFeaturesResponse({
       features: { account: { publicProfiles: { enabled: true } } },
     });
@@ -167,6 +171,15 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
       await act(async () => refreshResponse.resolve());
       await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-sync')?.props.accessibilityState).not.toMatchObject({ busy: true }));
       expect(routerPush).not.toHaveBeenCalled();
+
+      await act(async () => {
+        screen.findByTestId('settings-public-profile-indexing-switch')?.props.onValueChange(true);
+      });
+      const indexingWrites = () => harness.requestsFor('/v1/account/public-profile/policy')
+        .filter(request => request.method === 'PUT').map(request => request.input);
+      await vi.waitFor(() => expect(indexingWrites()).toEqual([{ policy: { indexable: true } }]));
+      await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-notice')).toBeTruthy());
+      expect(screen.findByTestId('settings-public-profile-indexing-switch')?.props.value).toBe(false);
     } finally {
       resumeResponse.resolve();
       refreshResponse.resolve();

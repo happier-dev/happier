@@ -38,7 +38,7 @@ export function usePublicProfileConsent(input: Readonly<{
     setState({ kind: 'pending', field, shown });
     try {
       const outcome = await input.execution.execute('account.public_profile.update', {
-        policy: { ...policy, fields: { ...policy.fields, [field]: shown } },
+        policy: { fields: { [field]: shown } },
       });
       if (!outcome.ok) {
         setState({ kind: 'failed', field, shown,

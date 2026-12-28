@@ -342,7 +342,7 @@ export const PublicProfileSettingsScreen = React.memo(
               indexable={record.policy.indexable}
               disabled={pending !== null || Boolean(restriction)}
               onChange={(indexable) =>
-                run('update', { policy: { ...record.policy!, indexable } })
+                run('update', { policy: { indexable } })
               }
             />
           </ItemGroup>

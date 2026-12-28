@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { PublicProfileOwnerRecordV1Schema, PublicProfileOwnerReadV1Schema, PublicProfileUpdateBodyV1Schema, PublicProfileMutationResultV1Schema, DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, type PublicProfileLayoutV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, mergePublicProfilePolicy } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfileSnapshot } from '@happier-dev/protocol/account/projectPublicProfile';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -55,8 +55,8 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
         writes.push(request);
         await held;
         if (options.refuse) return { status: 503, body: { error: 'unavailable' } };
-        const policy = request.policy;
-        if (!serverRecord || !policy) throw new Error('Expected a policy-only update');
+        if (!serverRecord?.policy || !request.policy) throw new Error('Expected a policy-only update');
+        const policy = mergePublicProfilePolicy(serverRecord.policy, request.policy);
         serverRecord = PublicProfileOwnerRecordV1Schema.parse({ ...serverRecord, policy,
           snapshot: projectPublicProfileSnapshot(serverRecord.snapshot!, policy) });
         if (options.uncertain) return { dispatchThenFail: true };
@@ -79,7 +79,10 @@ async function setup(options: Readonly<{ published?: boolean; refuse?: boolean; 
     return { ...consent, record, draft, reload: owner.reload, ownerReady: owner.state.kind === 'ready' };
   });
   await vi.waitFor(() => expect(hook.getCurrent().ownerReady).toBe(true));
-  return { hook, writes, release };
+  return { hook, writes, release, editFromAnotherDevice: () => {
+    if (!serverRecord?.policy) throw new Error('Expected a published profile');
+    serverRecord = { ...serverRecord, policy: mergePublicProfilePolicy(serverRecord.policy, { fields: { avatar: false } }) };
+  } };
 }
 
 describe('published profile consent', () => {
@@ -90,7 +93,7 @@ describe('published profile consent', () => {
     let pending!: Promise<void>;
     await act(async () => { pending = hook.getCurrent().updateField('activeDays', false); });
     await vi.waitFor(() => expect(writes).toHaveLength(1));
-    expect(writes).toEqual([{ policy: { ...initialRecord.policy, fields: { ...initialRecord.policy!.fields, activeDays: false } } }]);
+    expect(writes).toEqual([{ policy: { fields: { activeDays: false } } }]);
     expect(hook.getCurrent().state.kind).toBe('pending');
     expect(hook.getCurrent().draft!.policy.fields.activeDays).toBe(true);
     await act(async () => { await hook.getCurrent().updateField('tokens', false); });
@@ -108,6 +111,17 @@ describe('published profile consent', () => {
     expect(hook.getCurrent().record!.snapshot!.facts).not.toHaveProperty('activeDays');
     await act(async () => { await hook.getCurrent().reload(); });
     expect(hook.getCurrent().record!.policy!.fields.activeDays).toBe(false);
+  });
+
+  it('sends only the reversed field when Undo follows another device’s edit', async () => {
+    const { hook, writes, release, editFromAnotherDevice } = await setup();
+    release();
+    await act(async () => { await hook.getCurrent().updateField('name', false); });
+    expect(hook.getCurrent().state.kind).toBe('acknowledged');
+    editFromAnotherDevice();
+    await act(async () => { await hook.getCurrent().undo(); });
+    expect(writes).toEqual([{ policy: { fields: { name: false } } }, { policy: { fields: { name: true } } }]);
+    expect(hook.getCurrent().record?.policy?.fields).toMatchObject({ name: true, avatar: false });
   });
 
   it('reconciles an uncertain response by reading the committed policy without replaying the write', async () => {

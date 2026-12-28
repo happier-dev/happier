@@ -1,4 +1,5 @@
 import { PublicProfileAppearanceV1Schema, type PublicProfileMutationResultV1, type PublicProfileUpdateBodyV1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { mergePublicProfilePolicy } from '@happier-dev/protocol/account/publicProfile';
 import { projectPublicProfileSnapshot, projectPublicProfileMetadata } from '@happier-dev/protocol/account/projectPublicProfile';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { inTx } from '@/storage/inTx';
@@ -27,7 +28,7 @@ export async function updatePublicProfile(accountId: string, body: PublicProfile
                     await retirePublicProfilePictureInTx(tx, accountId, current.appearance.atmosphere.picture.ref.id);
                 }
             }
-            const policy = body.policy ?? current.policy;
+            const policy = mergePublicProfilePolicy(current.policy, body.policy);
             const metadata = projectPublicProfileMetadata(body.metadata ?? current.metadata, policy);
             const query = body.query ? normalizeUsageQuery(body.query) : current.query;
             const queryChanged = getUsageQueryKey(query) !== getUsageQueryKey(current.query);

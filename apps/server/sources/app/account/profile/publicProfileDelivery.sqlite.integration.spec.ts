@@ -33,6 +33,81 @@ describe('anonymous public-profile delivery', () => {
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { vi.restoreAllMocks(); harness.restoreEnv(); await db.account.deleteMany(); });
 
+    it('preserves independent policy edits from two devices', async () => {
+        const account = await db.account.create({ data: {
+            publicKey: 'profile-policy-owner', username: 'policy_owner', name: 'Profile Owner',
+        } });
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+            metadata: {}, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: { tokens: 10, activeDays: 2 } },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
+            const ownerPath = '/v1/account/public-profile';
+            const device = () => {
+                const headers = { 'x-test-user-id': account.id };
+                return {
+                    read: async () => PublicProfileOwnerReadV1Schema.parse((await app.inject({ url: ownerPath, headers })).json()),
+                    update: (policy: unknown) => app.inject({ method: 'PUT', url: ownerPath + '/policy', headers, payload: { policy } }),
+                };
+            };
+            const a = device();
+            const b = device();
+            const publish = (policy: unknown) => app.inject({ method: 'POST', url: ownerPath + '/publish',
+                headers: { 'x-test-user-id': account.id }, payload: { ...candidate, policy } });
+            const readPublic = async () => {
+                const result = PublicProfileReadResultV1Schema.parse((await app.inject('/v1/public/profiles/policy_owner')).json());
+                if (result.kind !== 'published') throw new Error('Expected published profile');
+                return result.view;
+            };
+            expect((await publish({ fields: { name: true } })).statusCode).toBe(400);
+            expect((await publish(candidate.policy)).json()).toMatchObject({ kind: 'updated' });
+            const copyA = await a.read();
+            const copyB = await b.read();
+            if (copyA.kind !== 'ready' || copyB.kind !== 'ready') throw new Error('Expected two copies of the profile');
+            const policyA = copyA.record.policy!;
+            const policyB = copyB.record.policy!;
+            expect((await readPublic()).identity.name).toBe('Profile Owner');
+
+            const hidden = await a.update({ fields: { name: !policyA.fields.name } });
+            expect(hidden.statusCode).toBe(200);
+            expect(hidden.json()).toMatchObject({ kind: 'updated' });
+            expect((await readPublic()).identity).not.toHaveProperty('name');
+
+            for (const change of [{ fields: { avatar: !policyB.fields.avatar } }, { indexable: !policyB.indexable }]) {
+                const response = await b.update(change);
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ kind: 'updated' });
+                expect((await readPublic()).identity).not.toHaveProperty('name');
+            }
+
+            const simultaneous = await Promise.all([a.update({ fields: { tokens: !policyA.fields.tokens } }),
+                b.update({ fields: { activeDays: !policyB.fields.activeDays } })]);
+            for (const response of simultaneous) {
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ kind: 'updated' });
+            }
+            expect((await b.update({ fields: { unrecognizedField: true } })).statusCode).toBe(400);
+
+            const undo = await a.update({ fields: { name: policyA.fields.name } });
+            expect(undo.json()).toMatchObject({ kind: 'updated', record: { policy: { indexable: true,
+                fields: { name: true, avatar: false, tokens: false, activeDays: false } } } });
+            const view = await readPublic();
+            expect(view.indexable).toBe(true);
+            expect(view.identity).toMatchObject({ name: 'Profile Owner' });
+            expect(view.identity).not.toHaveProperty('avatarUrl');
+
+            // A client sending complete policies still sets every choice.
+            const fullHide = { ...policyA, fields: { ...policyA.fields, name: false } };
+            expect((await a.update(fullHide)).json()).toMatchObject({ kind: 'updated' });
+            expect((await readPublic()).identity).not.toHaveProperty('name');
+            const olderApp = await b.update(policyB);
+            expect(olderApp.json()).toMatchObject({ kind: 'updated', record: { policy: policyB } });
+            expect((await readPublic()).identity.name).toBe('Profile Owner');
+        });
+    });
+
     it('serves the selected Account photo or planet in JSON and cold HTML, including while paused', async () => {
         const account = await db.account.create({ data: { publicKey: 'profile-selected-avatar', username: 'avatar_choice' } });
         const avatarPath = `${accountAvatarObjectPrefix(account.id)}photo.png`;

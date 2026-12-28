@@ -19,6 +19,24 @@ export const PublicProfilePolicyV1Schema = lazyZodSchema(() => z.strictObject({
   fields: policyFields, indexable: z.boolean(),
 }));
 export type PublicProfilePolicyV1 = z.infer<typeof PublicProfilePolicyV1Schema>;
+
+export const PublicProfilePolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({
+  fields: z.optional(z.partialRecord(PublicProfileFieldV1Schema, z.boolean())),
+  indexable: z.optional(z.boolean()),
+}));
+export type PublicProfilePolicyPatchV1 = z.infer<typeof PublicProfilePolicyPatchV1Schema>;
+
+export function mergePublicProfilePolicy(
+  policy: PublicProfilePolicyV1,
+  patch: PublicProfilePolicyPatchV1 | undefined,
+): PublicProfilePolicyV1 {
+  if (!patch) return policy;
+  return {
+    fields: { ...policy.fields, ...patch.fields },
+    indexable: patch.indexable ?? policy.indexable,
+  };
+}
+
 export const DEFAULT_PUBLIC_PROFILE_POLICY_V1: PublicProfilePolicyV1 = {
   fields: Object.fromEntries(PUBLIC_PROFILE_FIELDS_V1.map(field => [field,
     ['name', 'avatar', 'since', 'supporter', 'tokens', 'activeDays', 'agentTime', 'mergedPrs', 'currentStreak', 'bestStreak', 'peakParallel', 'calendar', 'agentMix', 'sourceSplit', 'highlights'].includes(field),

@@ -116,7 +116,11 @@ writes in one `AccountPublicProfile` row. Ordinary mutations condition their
 writes on the admitted row and use the canonical transaction replay on a
 conflict, so a late refresh cannot revive a paused or withdrawn page or restore
 hidden fields. Initial Publish still excludes concurrent identity release while
-admitting the handle and creating the row. An Update that needs new facts
+admitting the handle and creating the row. `PUT /v1/account/public-profile/policy`
+accepts an optional `policy` with selected `fields` booleans and/or an `indexable`
+boolean. The Home merges supplied values into the current row on each
+transaction attempt. A full policy sets every choice. First Publish still
+requires a full policy, and unknown fields are rejected. An Update that needs new facts
 commits its prepared snapshot in that same write. A policy hide prunes stored facts even
 when Usage is offline; layout-only updates preserve current consent. Refresh
 replaces permitted facts only for an already published record and cannot publish,
