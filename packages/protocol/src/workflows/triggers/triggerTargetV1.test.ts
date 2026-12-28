@@ -14,6 +14,18 @@ describe('saved Workflow Trigger selection', () => {
     });
   });
 
+  it('uses the saved lifetime Session and accepts definitions saved before it was recorded', () => {
+    const automation = { workflowDefinitionId, scopeSessionId: 'session-one' };
+    const saved = { ...boundContext, scopeSessionId: 'session-one' };
+    const available = { kind: 'available', target: { kind: 'workflow', ref: workflowDefinitionId }, expectedOwner: owner };
+    expect(readTriggerTargetV1(automation, boundContext)).toEqual(available);
+    expect(readTriggerTargetV1(automation, saved)).toEqual(available);
+    expect(readTriggerTargetV1({ ...automation, scopeSessionId: 'session-two' }, saved))
+      .toEqual({ kind: 'unavailable', code: 'source_unavailable' });
+    expect(readTriggerTargetV1({ workflowDefinitionId }, saved))
+      .toEqual({ kind: 'unavailable', code: 'source_unavailable' });
+  });
+
   it('asks the person to save a retained reference before execution', () => {
     expect(readTriggerTargetV1({ workflowDefinitionId }, context)).toEqual({
       kind: 'unavailable', code: 'workflow_trigger_target_save_required',

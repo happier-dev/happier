@@ -3185,7 +3185,8 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
         const approvedTriggerAdmission = current.triggerAdmission;
         if (approvedTriggerAdmission) {
             if (input.authentication?.authenticationAuthority !== "present_user") throw new WorkflowRunServiceError("run_access_denied");
-            if (input.mode !== "use_result" || input.contentEnvelope !== current.row.contentEnvelope
+            // The answer is kept in the content, so a completion that leaves it unchanged carries none.
+            if (input.mode !== "use_result" || input.contentEnvelope === current.row.contentEnvelope
                 || current.run.state !== "waiting_for_review") throw new WorkflowRunServiceError("invalid_input");
         }
         if (current.actionApproval) {

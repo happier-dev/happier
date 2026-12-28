@@ -26,7 +26,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -2582,6 +2582,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             number: pr.data.number, author: pr.data.author.login ?? pr.data.author.id,
           } : null);
           const options = claim.signal ? { signal: claim.signal } : undefined;
+          // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
+          const park = !mergeCommitSha && !checksEvent && (!pr.success
+            || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
           const claimIdentity = { runId: claim.runId, parentAttempt: claim.attempt,
             expectedRevision: claim.expectedRevision, occurrenceKey: cause.occurrenceKey };
           if (!admissionFacts.success) {
@@ -2627,12 +2630,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               return refuse('pull_request_admission', 'content_unavailable');
             if (row.lifecycle === 'waiting_for_review') return { state: 'waiting_for_review' };
             if (row.lifecycle !== 'completed') return refuse('pull_request_admission', 'ineligible_state');
+            // The Home can't reopen a completed row, so one without the person's kept decision ends the start.
+            if (park && !(opened.kind === 'available' && isWorkflowHoldAnsweredV1(opened.content.review)))
+              return refuse('pull_request_admission', 'content_unavailable');
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
-            const park = !mergeCommitSha && !checksEvent && (!pr.success
-              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
               : undefined;
@@ -2858,6 +2861,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let triggerDefaultApprovalProfileId: string | null | undefined;
       let triggerDefContent = openedContent.triggerDefinition;
       const approvalCause = claim.automationCause;
+      // An encrypted Account saves every event definition, so a missing one is refused like one that doesn't open.
+      if (accountWitness.mode === 'e2ee' && triggerDefContent === null && !claim.inlineAutomationAction
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent') {
+        return refuse('trigger_definition', 'content_unavailable');
+      }
       if (approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
         && (!restricted || (triggerDefContent !== null && typeof triggerDefContent === 'object' && 'binding' in triggerDefContent))) {
         const openedTrigger = readAutomationTriggerDefinitionStoredPayloadV1({

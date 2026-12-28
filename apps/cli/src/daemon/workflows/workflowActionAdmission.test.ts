@@ -146,6 +146,23 @@ describe('accepted Workflow Action approval replay', () => {
       authorization: { ...context.actionCaller.authorization, admittedPermissionCeiling: 'yolo' } } }, phase: 'approval_replay' })).toBeNull();
     expect(await read({ runId: h.runId, context: { ...context, runtimeAccountId: 'other-account' }, phase: 'approval_replay' })).toBeNull();
   });
+  it('refuses an approved step of a Run whose key was only sealed to the Account', async () => {
+    const h = await pausedWorkflow(true);
+    const context = { actionRequestId: h.context.actionRequestId, runtimeAccountId: h.accountId,
+      executionRunWorkflowRunId: h.runId, actionCaller: { kind: 'workflowRun' as const, runId: h.runId,
+        authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } } } };
+    // Whoever knows only the Account's public key can seal the same Run key to it.
+    const publicKey = await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(new Uint8Array(32).fill(7)));
+    const sealedTo = (await prepareWorkflowRunDataKeyV1({ accountId: h.accountId, randomBytes: length => new Uint8Array(length).fill(3),
+      targetAccountRecipient: { recipientAccountId: h.accountId, publicKey, bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) } }))
+      .recipientKeyEnvelopes[0].encryptedDataKey;
+    const read = createWorkflowActionAdmissionReader({ nativeAccountId: h.accountId, resolveEncryption: async () => h.encryption,
+      storage: { ...h.storage, execute: async (...args: Parameters<typeof h.storage.execute>) => {
+        const stored = await h.storage.execute(...args) as { keyCensus?: object };
+        return stored.keyCensus ? { ...stored, keyCensus: { ...stored.keyCensus, dataEncryptionKey: sealedTo, callerDataEncryptionKey: sealedTo } } : stored;
+      } } });
+    expect(await read({ runId: h.runId, context, phase: 'approval_replay' })).toBeNull();
+  });
   it('admits a deployment leaf after its original PAT expires, while new admissions refuse it', async () => {
     const original = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-pat-root', binding: {
       serverIdentityId: 'identity', accountId: 'owner', principalId: 'owner', credentialId: 'expired-pat',

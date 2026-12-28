@@ -82,7 +82,8 @@ describe('workflow review pipeline', () => {
     const key = workflowInvocationKey({ runId: 'continue', blockId: 'person', scope: [], attempt: 0 });
     await store.ensureIntent({ key, recordId: 'person-row', runId: 'continue', blockKind: 'wait', blockId: 'person', memberOrdinal: '0',
       path: { blockId: 'person', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
-    await store.commitFact({ key, lifecycle: 'completed', ...(value === undefined ? {} : { result: value }) });
+    await store.commitFact({ key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
+      ...(value === undefined ? {} : { result: value }) });
     const coordinator = createWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: async (params) => {
         expect(params.input.values).toEqual(value === undefined ? [] : [null]);
         await params.beforeInputAdmission();
@@ -527,7 +528,7 @@ describe('workflow review pipeline', () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     const row = [...store.records.values()].find((record) => record.blockId === 'held')!;
     expect(row.lifecycle).toBe('waiting_for_review');
-    await store.commitFact({ key: row.key, lifecycle: 'completed' });
+    await store.commitFact({ key: row.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     await coordinator.refreshReviewHolds();
     await next.promise;
     slow.resolve();

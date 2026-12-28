@@ -56,7 +56,8 @@ export function readTriggerTargetV1(
   options?: Readonly<{ forEditing: true }>,
 ): ReadTriggerTargetV1Result {
   const payload = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(openedPayload);
-  if (!payload.success || (payload.data.onComplete !== undefined && !automation.scopeSessionId)) {
+  if (!payload.success || (payload.data.onComplete !== undefined && !automation.scopeSessionId)
+    || (payload.data.scopeSessionId !== undefined && payload.data.scopeSessionId !== automation.scopeSessionId)) {
     return { kind: 'unavailable', code: 'source_unavailable' };
   }
   const ref = automation.workflowDefinitionId;

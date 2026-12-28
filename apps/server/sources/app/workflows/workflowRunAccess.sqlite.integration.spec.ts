@@ -170,13 +170,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }));
         if (!accountCurrentness) throw new Error('Expected available Account currentness');
         const invocationId = workflowAdmissionReviewIdV1(runId);
-        const seal = (headSha: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        const seal = (headSha: string, requestedFromContentRevision?: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
                 recordId: invocationId, ...WORKFLOW_ADMISSION_REVIEW_SLOT_V1 },
             progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: '0',
                 invocationPath: { blockId: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, scope: [] },
                 logicalInvocationRecordId: invocationId,
-                input: { occurrenceKey, headSha, repository: 'acme/widgets', number: 17, author: 'contributor' } },
+                input: { occurrenceKey, headSha, repository: 'acme/widgets', number: 17, author: 'contributor' },
+                ...(requestedFromContentRevision === undefined ? {} : {
+                    review: { decision: { kind: 'use_result', requestedFromContentRevision } },
+                }) },
         }));
         const envelope = seal('a'.repeat(40));
         const path = '/v3/automations/runs/workflow-storage';
@@ -276,13 +279,15 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 expect(result).toEqual({ status: 'applied' });
                 return;
             }
-            const substituted = await post({ ...approve, contentEnvelope: seal('b'.repeat(40)) });
-            expect(substituted.statusCode, substituted.body).toBe(422);
-            const allowed = await post(approve);
+            const unchanged = await post(approve);
+            expect(unchanged.statusCode, unchanged.body).toBe(422);
+            const approvedEnvelope = seal('a'.repeat(40), approve.expectedContentRevision);
+            const answer = { ...approve, contentEnvelope: approvedEnvelope };
+            const allowed = await post(answer);
             expect(allowed.statusCode, allowed.body).toBe(200);
             expect(allowed.json()).toMatchObject({ run: { state: 'queued' },
-                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: envelope } });
-            expect((await post(approve)).statusCode).toBe(409);
+                invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: approvedEnvelope } });
+            expect((await post(answer)).statusCode).toBe(409);
             if (source) {
                 await db.session.delete({ where: { id: source.id } });
                 expect((await claim()).run).toBeNull();

@@ -1,5 +1,5 @@
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
@@ -1070,6 +1070,13 @@ function createWorkflowFinalResult(
 
 function holdReadiness(row: WorkflowCoordinatorInvocation) {
   return classifyWorkflowHoldV1({ isCurrent: row.lifecycle !== 'superseded', lifecycle: row.lifecycle, progress: { review: row.review } });
+}
+
+/** A hold that reads completed goes on only with the person's kept decision; the Home can't reopen the row, so the Run stops. */
+function requireHoldAnswer(row: WorkflowCoordinatorInvocation): void {
+  if (row.lifecycle === 'completed' && !isWorkflowHoldAnsweredV1(row.review)) {
+    throw new WorkflowLeafFailure('failed', 'content_unavailable');
+  }
 }
 
 /** Dependency calls and exact held-row reads share this run-local quiescence owner. */
@@ -2783,6 +2790,7 @@ async function executeWaitBlock(
   }
   if (row.lifecycle === 'waiting_for_review') row = await awaitReviewedInvocation(row, context);
   if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
+  requireHoldAnswer(row);
   const failure = persistedFailure(row, context.automationCause);
   if (failure) throw failure;
   if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
@@ -2907,7 +2915,10 @@ async function executeCodeBlock(
     admitted = await awaitReviewedInvocation(admitted, context);
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
-  if (admitted?.lifecycle === 'completed') return;
+  if (admitted?.lifecycle === 'completed') {
+    if (block.pauseForReview) requireHoldAnswer(admitted);
+    return;
+  }
   const pendingPreSpawnApproval = (admitted?.lifecycle === 'waiting_for_approval' || admitted?.lifecycle === 'needs_attention')
     && admitted.execution?.kind === 'action'
     ? ActionApprovalRequestCreatedResultSchema.safeParse(admitted.execution.output)
@@ -3299,6 +3310,7 @@ async function executeCodeBlock(
     }, context);
     admitted = await awaitReviewedInvocation(admitted, context);
     if (holdReadiness(admitted) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
+    requireHoldAnswer(admitted);
     if (admitted.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
     return;
   }
@@ -3335,6 +3347,7 @@ async function executeActionBlock(
     if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
   }
   if (row?.lifecycle === 'completed') {
+    if (leaf.pauseForReview) requireHoldAnswer(row);
     const result = row.result ?? null;
     return result;
   }
@@ -4090,6 +4103,7 @@ async function executeActionBlock(
     await settleRetainedObservation();
     row = await awaitReviewedInvocation(row, context);
     if (holdReadiness(row) === 'generate') throw new WorkflowLeafFailure('interrupted', 'continuation_unavailable');
+    requireHoldAnswer(row);
     if (row.lifecycle !== 'completed') throw new WorkflowRuntimeInterruption();
   } else {
     if (!validated.ok) return await fail('schema_mismatch');
@@ -4290,6 +4304,12 @@ async function executeStepBlock(
           resolved.review.decision.requestedFromContentRevision]) });
     }
     return await executeStepBlock(step, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues);
+  }
+  if (step.pauseForReview && existing?.lifecycle === 'completed') {
+    // A result the person asked to generate completes its replacement attempt without a second review.
+    const requested = existing.review?.resultSource?.kind === 'execution_input' && existing.previousAttemptRecordId
+      ? await context.deps.store.readByLogicalInvocation(existing.previousAttemptRecordId) : undefined;
+    if (requested?.review?.decision?.kind !== 'generate') requireHoldAnswer(existing);
   }
   const valueRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
   const binding = context.seed ? createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame,

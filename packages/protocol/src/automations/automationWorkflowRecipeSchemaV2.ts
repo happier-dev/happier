@@ -124,6 +124,8 @@ defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTr
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,
+  /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
+  scopeSessionId: z.optional(z.string().check(z.minLength(1))),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
   deploymentPreview: z.optional(z.strictObject({
     ...DeploymentPreviewTemplateRefV1Schema.shape,

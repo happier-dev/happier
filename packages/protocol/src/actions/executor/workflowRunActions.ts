@@ -2667,10 +2667,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       throw workflowError('content_unavailable');
     const key = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(signal), census });
     if (key.kind !== 'available') throw workflowError(key.reason);
-    const progress = openProgress(runId, index, exact.contentEnvelope, { accountId: census.ownerAccountId, enc: key.encryption });
+    const owner = { accountId: census.ownerAccountId, enc: key.encryption };
+    const progress = openProgress(runId, index, exact.contentEnvelope, owner);
     if (!WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.input).success) throw workflowError('content_unavailable');
-    return { index, progress, parentRevision: readProgressParentRevision(exact.parentRevision),
-      contentEnvelope: exact.contentEnvelope, census };
+    return { ...owner, index, progress, parentRevision: readProgressParentRevision(exact.parentRevision), census };
   };
 
   function readProgressParentRevision(value: unknown): number {
@@ -3901,7 +3901,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return { kind: 'json', schema: schema.data };
   };
 
-  const sealReviewProgress = (opened: OpenedRun, index: OpenedRow['index'], progress: WorkflowProgressEnvelopeV1) =>
+  const sealReviewProgress = (opened: Pick<OpenedRun, 'accountId' | 'enc'>, index: OpenedRow['index'], progress: WorkflowProgressEnvelopeV1) =>
     serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       ...sealMode(opened.enc, deps.randomBytes), binding: { v: 1, purpose: 'invocation_progress', accountId: opened.accountId,
         runId: index.runId, recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
@@ -3962,11 +3962,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (args.input.mode !== 'use_result' || args.input.value !== undefined || args.input.note !== undefined
         || args.input.followUp !== undefined) throw workflowError('invalid_input');
       const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal);
+      const progress = applyWorkflowInvocationFactV1({ ...prior.progress, review: { ...prior.progress.review,
+        decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision } } }, {}, {
+        previousLifecycle: prior.index.lifecycle, lifecycle: 'completed', observedAtMs: Date.now(),
+      });
       let stored: unknown;
       try {
         stored = await deps.storage.execute({ operation: 'invocations.complete_review', runId: input.runId,
           invocationId: prior.index.id, invocationAttempt: prior.index.attempt, expectedContentRevision: input.expectedContentRevision,
-          contentEnvelope: prior.contentEnvelope, accountCurrentness: prior.census.ownerAccountCurrentness,
+          contentEnvelope: sealReviewProgress(prior, prior.index, progress), accountCurrentness: prior.census.ownerAccountCurrentness,
           mode: 'use_result' }, signal ? { signal } : {});
       } catch (error) {
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });

@@ -217,7 +217,9 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
         const envelope = request.originalActionEnvelope;
         const opening = { authorization: original, machineId: input.machineId, installationId: installation.installationId,
           serverIdentityId: binding.serverIdentityId, installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') };
-        let evidence: Parameters<typeof admitAccount>[2] = { accountKeyProofChecked, openedCodec };
+        // A Workflow step's requester proved the Account when their Run was accepted. The step's Ask isn't asked for it again.
+        let evidence: Parameters<typeof admitAccount>[2] = {
+          accountKeyProofChecked: workflowRequester ? true : accountKeyProofChecked, openedCodec };
         if (!openedCodec && (original.providerDescribeCodec || usesManagedControllerExternalActionCodecV1(binding))) {
           const codec = await openInstalledControllerCodec(opening);
           if (!codec) { await prepared.dispose?.(); return null; }

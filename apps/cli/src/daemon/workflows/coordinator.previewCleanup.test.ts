@@ -67,7 +67,8 @@ it.each(['immediate', 'reclaimed'] as const)('retains immutable %s native deploy
     const row = store.list().find(row => row.blockId === 'provision');
     if (!row) throw new Error('Expected provisioning invocation');
     expect(row.execution).toMatchObject({ kind: 'action', output: result });
-    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { selected: 'review-result' } });
+    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { selected: 'review-result' },
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
     expect(store.read(row.key)).toMatchObject({ result: { selected: 'review-result' },
         execution: { output: result } });
@@ -112,7 +113,8 @@ it('retains the actual companion connection after review replaces the binding re
     const row = store.list().find(row => row.blockId === 'ordinary-binding-write');
     if (!row) throw new Error('Expected binding connection invocation');
     expect(row.execution).toMatchObject({ input, output: result });
-    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { ok: true, environmentId: 'review-edited', revision: 9 } });
+    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { ok: true, environmentId: 'review-edited', revision: 9 },
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
     expect(store.read(row.key)).toMatchObject({ execution: { output: result }, result: { environmentId: 'review-edited' } });
 });
@@ -144,7 +146,8 @@ it.each(['main', 'companion'] as const)('retains the actual created %s Environme
     const row = store.list().find(row => row.blockId === 'create');
     if (!row) throw new Error('Expected Create invocation');
     expect(row.execution).toMatchObject({ output: result });
-    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { ok: true, environmentId: 'review-edited', revision: 9 } });
+    await store.commitFact({ key: row.key, lifecycle: 'completed', result: { ok: true, environmentId: 'review-edited', revision: 9 },
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
     expect(store.read(row.key)).toMatchObject({ execution: { output: result }, result: { environmentId: 'review-edited' } });
 });

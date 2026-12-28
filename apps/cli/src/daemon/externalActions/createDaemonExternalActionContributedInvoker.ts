@@ -234,7 +234,12 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       let workflowStepSecrets: Pick<ActionExecutorContext, 'admittedWorkflowStepSecrets'> = {};
       const currentness = await classifyApprovalExecutionOriginCurrentness({
         check: async reportStale => {
-          preparedSource = await prepareRequesterSource(origin, signal);
+          // A Run's own encrypted Account was proven when the Run was accepted. Currentness admits
+          // that person for the step; a step it admits nobody for still asks for the proof below.
+          const provenAtRunStart = origin.caller.kind === 'workflowRun' && sourceBinding !== undefined
+            && 'authentication' in sourceBinding && sourceBinding.accountEncryptionMode === 'e2ee'
+            && sourceBinding.accountId === sourceBinding.custodianAccountId;
+          if (!provenAtRunStart) preparedSource = await prepareRequesterSource(origin, signal);
           if (preparedSource === null) { reportStale('credential_changed'); return false; }
           const checkCurrentness = preparedSource
             ? input.resolvePreparedApprovalExecutionOriginCurrentness?.(preparedSource.authorization)
@@ -250,6 +255,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             onWorkflowStepSecrets: fact => { workflowStepSecrets = fact; },
             ...(signal ? { signal } : {}),
           })) return false;
+          if (provenAtRunStart && !admittedWorkflowRequester) {
+            preparedSource = await prepareRequesterSource(origin, signal);
+            if (preparedSource === null) { reportStale('credential_changed'); return false; }
+          }
           // Home verified the original switched leaf. Replay can now open its
           // invocation on this installation, without consulting the Run's custody.
           if (originalAuthorization?.invocationTransportKey && originalAuthorization.binding.workflowActionOrigin) {

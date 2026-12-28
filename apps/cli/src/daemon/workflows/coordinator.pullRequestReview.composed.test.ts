@@ -902,11 +902,9 @@ describe('PR review automation through the workflow coordinator', () => {
     }));
     const hold = page.invocationDetails?.find(row => row.progress.invocationPath.blockId === 'approve-pr-setup');
     if (!hold) throw new Error('Missing wait from the old accepted snapshot');
-    const stored = storage.rows().find(row => row.index.id === hold.index.id)!;
-    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
-      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
-      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
-      mode: 'use_result', contentEnvelope: stored.contentEnvelope });
+    await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+      invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision, mode: 'use_result' },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
     expect(await claim(1)).toMatchObject({ state: 'succeeded' });
     expect(h.source.prepareInputs).toHaveLength(1);
     expect(h.reviews).toHaveLength(1);

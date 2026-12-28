@@ -3291,7 +3291,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.scmRequests).toEqual([]);
     const [wait] = held;
     if (!wait) throw new Error('Missing PR risk review');
-    await h.store.commitFact({ key: wait.key, lifecycle: 'completed' });
+    await h.store.commitFact({ key: wait.key, lifecycle: 'completed',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
 
     const outcome = await h.runRetained(runId);
     if (policy === 'ask') {
@@ -3342,7 +3343,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
 
     const held = h.store.list().find(row => row.blockId === 'confirm-open-pr' && row.lifecycle === 'waiting_for_review');
     if (!held) throw new Error('Missing PR risk review');
-    await h.store.commitFact({ key: held.key, lifecycle: 'completed' });
+    await h.store.commitFact({ key: held.key, lifecycle: 'completed',
+      review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     expect(await h.runAccepted(snapshot, false)).toMatchObject({ state: 'succeeded' });
     expect(h.scmRequests).toHaveLength(1);
   });

@@ -160,7 +160,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
       throw captured;
     } },
   });
-  return { coordinate, snapshots, effects, acceptedEnvelopes };
+  return { coordinate, snapshots, effects, acceptedEnvelopes, admission };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -309,12 +309,13 @@ describe('scoped workflow claim admission', () => {
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
     { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'privatePreset' }, { mode: 'hosted', step: 'workflow' },
     { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithPrivatePreset' },
-    { mode: 'controller', step: 'otherBranch' },
+    { mode: 'controller', step: 'otherBranch' }, { mode: 'controller', step: 'missingEventDefinition' },
   ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
     const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
       savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
       // A push to a branch this trigger doesn't watch isn't a failure.
       otherBranch: { state: 'skipped' as const, reason: 'filtered' },
+      missingEventDefinition: { reason: 'content_unavailable' },
       readsSession: { reason: 'placement_requires_session_machine', blockId: 'read-session' },
       privatePreset: { reason: 'placement_cannot_read_private_session_preset', blockId: 'own-preset' },
       workflowWithPrivatePreset: { reason: 'placement_cannot_read_private_session_preset', blockId: 'own-preset' } }[step];
@@ -335,7 +336,7 @@ describe('scoped workflow claim admission', () => {
       wait,
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
-      privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait,
+      privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait, missingEventDefinition: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const occurredAt = 1_800_000_000_000;
@@ -343,7 +344,7 @@ describe('scoped workflow claim admission', () => {
     const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
       requestId: 'question-one', requestKind: 'user_action' } as const;
     const attentionKind = 'decision';
-    const pushed = step === 'otherBranch' ? normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
+    const pushed = step === 'otherBranch' || step === 'missingEventDefinition' ? normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
       ref: 'refs/heads/feature', after: 'b'.repeat(40), before: 'a'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' } })),
     eventType: 'push', providerDeliveryId: 'push-1', receivedAtMs: 1 }).automationEvent! : undefined;
     const push = pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
@@ -359,9 +360,9 @@ describe('scoped workflow claim admission', () => {
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
       ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
-        : { inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
+        : { inlineDefinition: { version: 1, inputs: push ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
-      ...(push ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
+      ...(step === 'otherBranch' ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
     });
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
       managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
@@ -452,7 +453,7 @@ describe('scoped workflow claim admission', () => {
           ...(step === 'savedWorkflow' ? { definition: { blocks: [{ id: 'approval' }] }, source: { kind: 'automation', automationId: scope.automationId,
               definitionId: savedRef, revision: savedVersion.revision, savedBy: savedVersion.savedBy } }
             : { definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId } }),
-          inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId },
+          ...(push ? {} : { inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId } }),
         } });
       }
       return await storage.execute(operation, options);
@@ -726,7 +727,7 @@ describe('scoped workflow claim admission', () => {
     ] });
   });
 
-  it.each(['base', 'full'] as const)('resolves the saved preview source from %s retained PR evidence', async (shape) => {
+  it.each(['base', 'full', 'fork', 'fork answered'] as const)('resolves the saved preview source from %s retained PR evidence', async (shape) => {
     const template = createDeploymentEnvironmentDetailV1();
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/widgets' };
     template.content.definition = { kind: 'repository', ref: 'main' };
@@ -734,8 +735,7 @@ describe('scoped workflow claim admission', () => {
       runtimeTargetLinkId: template.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] };
     const event = ScmHostingPullRequestLifecycleV1Schema.parse({ id: '77', number: 17, action: 'opened',
       headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository,
-      // A pull request from outside waits for a person first; this one is the team's own.
-      headRepository: repository, authorAssociation: 'internal',
+      headRepository: shape.startsWith('fork') ? { ...repository, repository: 'contributor/widgets' } : repository, authorAssociation: 'internal',
       author: { id: '19', login: 'alice', kind: 'human' } });
     const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
     const base = { v: 1 as const, kind: 'pluginEvent' as const,
@@ -766,6 +766,29 @@ describe('scoped workflow claim admission', () => {
       definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
       workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
       deploymentPreview: { serverId: template.environment.serverId, environmentId: template.environment.id } } }) };
+    if (shape.startsWith('fork')) {
+      expect(await harness.coordinate(pending)).toMatchObject({ state: 'waiting_for_review' });
+      const held = harness.admission.rows()[0]!;
+      const resume = () => harness.coordinate({ ...pending, expectedRevision: harness.admission.run().revision });
+      if (shape === 'fork answered') {
+        const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+          resolveEncryption: async () => ({ kind: 'available', witness }), normalizeAbsolutePath: path => path,
+          randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+          definitions: { get: async () => { throw new Error('Review needs no definition'); } }, storage: harness.admission });
+        await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+          invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: 'use_result' },
+          context: { surface: 'ui', authority: 'present_user' } });
+        await resume();
+        expect(admittedSource?.blocks[0]).toMatchObject({ kind: 'action', actionId: 'deployments.environments.create' });
+        return;
+      }
+      await harness.admission.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+        invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+        contentEnvelope: held.contentEnvelope, mode: 'use_result' });
+      expect(await resume()).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      expect(enrollmentsRead).toEqual([]);
+      return;
+    }
     await harness.coordinate(pending);
     expect(admittedSource?.blocks[0]).toMatchObject({ kind: 'action', actionId: 'deployments.environments.create', input: {
       preview: { kind: 'literal', value: { pullRequestId: event.id, headSha: event.headSha } },

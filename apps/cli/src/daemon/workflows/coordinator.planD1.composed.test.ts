@@ -1663,6 +1663,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
         await store.commitFact({
           key: invocation.key,
           lifecycle: 'completed',
+          review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } },
           result: invocation.result,
         });
       },

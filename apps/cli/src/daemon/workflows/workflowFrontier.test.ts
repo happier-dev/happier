@@ -367,7 +367,8 @@ describe('recorded durable workflow frontier', () => {
       const row = f.boundary.rows().find((row) => row.index.lifecycle === 'waiting_for_review');
       expect(row).toBeDefined();
       const invocation = await humanStore.readByLogicalInvocation(row!.index.id);
-      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}` });
+      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}`,
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
       await f.boundary.execute({ operation: 'resume', runId, expectedRevision: f.boundary.run().revision });
       const metrics = { requests: 0, openedEnvelopes: 0, openedBytes: 0, materializedResultBytes: 0, peakHeapBytes: 0 };
       const openedIds: string[] = [];
@@ -476,7 +477,8 @@ describe('recorded durable workflow frontier', () => {
       const row = f.boundary.rows().find(row => row.index.lifecycle === 'waiting_for_review');
       expect(row).toBeDefined();
       const invocation = await humanStore.readByLogicalInvocation(row!.index.id);
-      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}` });
+      await humanStore.commitFact({ key: invocation!.key, lifecycle: 'completed', result: `accepted-${wake}`,
+        review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
       await f.boundary.execute({ operation: 'resume', runId, expectedRevision: f.boundary.run().revision });
       const restart = measure();
       activeMetrics = restart.metrics;

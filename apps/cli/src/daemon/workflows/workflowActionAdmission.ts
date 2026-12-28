@@ -333,7 +333,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
       || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
     if (!material) return null;
-    const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data });
+    const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data, accountMadeOnly: true });
     if (key.kind !== 'available') return null;
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...key.encryption.runCrypto,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.data.ownerAccountId, runId },

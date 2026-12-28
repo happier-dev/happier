@@ -4905,7 +4905,8 @@ describe('workflow trigger Automation composition', () => {
     const receipt = WorkflowTriggerWriteResultV1Schema.parse(added.result);
     expect(f.rows.get(receipt.set.automationId)).toMatchObject({ scopeSessionId: 'session-b',
       assignments: [{ machineId: project.machineId }], executionRecipe: { workflow: { t: 'plain', v: {
-        workspace: { directory: project.directory }, inlineDefinition: request.target.kind === 'inline' ? request.target.definition : null,
+        scopeSessionId: 'session-b', workspace: { directory: project.directory },
+        inlineDefinition: request.target.kind === 'inline' ? request.target.definition : null,
       } } } });
     const listed = await boundary.execute('workflow.trigger.list', { lifetimeSession: { sessionId: 'session-b' } }, caller);
     expect(listed).toMatchObject({ ok: true });
@@ -5212,6 +5213,7 @@ describe('workflow trigger Automation composition', () => {
     expect(rows.size).toBe(0);
     expect(prepared).toMatchObject([{ workflowDefinitionId: ref, assignments: [{ machineId: project.machineId }],
       executionRecipe: { v: 2, workflow: { t: 'plain', v: {
+        scopeSessionId: 'prepared-session',
         workspace: { directory: project.directory }, approvalProfileId: 'profile:inherited-birth' } } },
       triggers: [{ trigger: { events: [event], policy: { kind: 'everyMatch' }, triggerDefinitionEnvelope: { t: 'plain', v: {
         definition: { subject: { kind: 'session', serverId: 'portable-home', sessionId: 'prepared-session' } },

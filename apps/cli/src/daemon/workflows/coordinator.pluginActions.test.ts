@@ -153,7 +153,7 @@ describe('workflow contributed Action leaves', () => {
     expect(recorded).toEqual([expect.objectContaining({ lifecycle: initialLifecycle, result })]);
     if (pauseForReview) {
       const row = store.list().find(row => row.blockId === 'send')!;
-      await store.commitFact({ key: row.key, lifecycle: 'completed', result });
+      await store.commitFact({ key: row.key, lifecycle: 'completed', result, review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     }
     expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
     expect(executions).toBe(1);
@@ -272,7 +272,8 @@ describe('workflow contributed Action leaves', () => {
       if (review) {
         // A person's selected downstream result is not the provider's original
         // effect identity. Cleanup readers consume execution.output only.
-        await store.commitFact({ key: row.key, lifecycle: 'completed', result: { kind: 'accepted', custodyId: 'reviewed-other' } });
+        await store.commitFact({ key: row.key, lifecycle: 'completed', result: { kind: 'accepted', custodyId: 'reviewed-other' },
+          review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
         expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
         expect(store.read(row.key)).toMatchObject({ result: { custodyId: 'reviewed-other' } });
         expect(store.read(row.key)?.execution).not.toHaveProperty('output');

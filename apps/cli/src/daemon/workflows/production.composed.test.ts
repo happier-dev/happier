@@ -32,6 +32,7 @@ import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
@@ -7237,6 +7238,9 @@ describe('production workflow coordinator', () => {
     { author: 'CONTRIBUTOR', association: 'advanced-default-checkout', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'unavailable-approved-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'external-fork', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    // Settled without the person's answer in its content.
+    { author: 'CONTRIBUTOR', association: 'unanswered-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'unanswered-fork', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'unknown', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
     // Its trigger names one exact commit, so the person has already chosen it.
     { author: undefined, association: 'checks', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
@@ -7266,7 +7270,7 @@ describe('production workflow coordinator', () => {
     const updatedHead = 'f'.repeat(40);
     const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
       || association === 'unavailable-approved-head';
-    const fork = advanced || association === 'internal-fork' || association === 'external-fork';
+    const fork = advanced || association === 'internal-fork' || association === 'external-fork' || association === 'unanswered-fork';
     const mergeCommitSha = 'c'.repeat(40);
     const merged = association === 'merged-fork' || association === 'merged-lifecycle' || association === 'gitlab-merged' || association === 'gitlab-merged-fast-forward' || association === 'bitbucket-merged';
     const ownBranch = association.includes('-own-');
@@ -7424,6 +7428,15 @@ describe('production workflow coordinator', () => {
     const claim = { runId, attempt: 0, expectedRevision: 0, automationId,
       accountCurrentness, automationCause: cause, causeWorkDepth: 0,
       automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
+      // An encrypted Account always saves the event's definition with its trigger.
+      ...(material ? { triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'e2ee', material: material.material, randomBytes: getRandomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        binding: { v: 1, automationId, triggerId, triggerRevision: 1, triggerKind: 'pluginEvent',
+          eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, displayLabel: 'Pull request', filter: null,
+          maximumObservationAgeMs: null, sourceConfig: {} },
+      })) } : {}),
       definitionEnvelope: seal('automation_template_payload', {
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
           version: 1, inputs: pinned ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
@@ -7463,9 +7476,22 @@ describe('production workflow coordinator', () => {
     expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
     expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
     if (association === 'internal-fork' || association === 'unnamed-source' || delivered) return;
-    await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
-      invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
-      accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
+    if (association === 'unanswered-fork') {
+      await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
+        invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
+        accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
+      expect(await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision }))
+        .toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      return;
+    }
+    const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+      resolveEncryption: resolveAccountEncryption, normalizeAbsolutePath: path => path, randomBytes: getRandomBytes,
+      definitions: { get: async () => { throw new Error('Review needs no definition'); } }, storage });
+    await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+      invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision, mode: 'use_result' },
+      context: { surface: 'ui', authority: 'present_user' } });
     remoteHead = updatedHead;
     const approved = await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision });
     if (advanced) {

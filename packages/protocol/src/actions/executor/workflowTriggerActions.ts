@@ -1212,7 +1212,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   };
   const createTriggerSet = async (input: Omit<z.infer<typeof AutomationExecutionDefinitionCreateRequestSchema>, 'executionRecipe'>,
     context: WorkflowTriggerContextV1, caller?: Caller, deploymentEnvironment?: Parameters<typeof deps.sealContext>[0]['deploymentEnvironment']) => {
-    const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1, context, caller,
+    const executionRecipe = await deps.sealContext({ automationId: input.automationId, templateVersion: 1,
+      context: input.scopeSessionId ? { ...context, scopeSessionId: input.scopeSessionId } : context, caller,
       ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
     return deps.automations.create({ ...input, executionRecipe }, undefined, caller?.signal, caller);
   };
@@ -1520,7 +1521,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(row.templateCiphertext !== undefined && !row.observationOnly ? { legacy: { editable: false as const, reason: 'created_in_0_2' as const } } : {}) };
   };
   /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
-  const disclosedContext = ({ privateProvisionArm, startedByBroker: _starter, ...context }: WorkflowTriggerContextV1) => ({ context,
+  const disclosedContext = ({ privateProvisionArm, startedByBroker: _starter, scopeSessionId: _scope, ...context }: WorkflowTriggerContextV1) => ({ context,
     ...(privateProvisionArm?.withdrawalPending ? { turnOffPending: true as const } : {}) });
   const projectedDefinition = async (row: WorkflowTriggerWrittenRow & WorkflowTriggerListRow, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
@@ -1759,10 +1760,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     ...(input.priority === undefined ? {} : { priority: input.priority }),
     ...(input.maxActiveRuns === undefined ? {} : { maxConcurrentRuns: input.maxActiveRuns }),
   });
-  const reconcile = async (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1, target: TriggerTargetV1,
+  const reconcile = async (row: AutomationDefinitionDetail, authoredContext: WorkflowTriggerContextV1, target: TriggerTargetV1,
     targetProject: WorkflowRunsOnTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
       & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth' | 'termsAcceptance' | 'restrictedArmingGrant'>>,
-    enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller) => deps.automations.reconcile(row.id, {
+    enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller) => {
+    const context = row.scopeSessionId == null ? authoredContext : { ...authoredContext, scopeSessionId: row.scopeSessionId };
+    return deps.automations.reconcile(row.id, {
       expectedTemplateVersion: row.templateVersion,
       name: context.display?.name ?? row.name,
       description: context.display !== undefined ? context.display.description : row.description,
@@ -1778,6 +1781,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         : projectAssignments(targetProject, row.assignments[0]),
       ...changes,
     }, row, undefined, caller?.signal, caller);
+  };
 
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
@@ -2914,7 +2918,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,
           description: context.display?.description ?? null,
           enabled: true, workflowDefinitionId: draft.target.kind === 'workflow' ? draft.target.ref : null,
-          executionRecipe: await deps.sealContext({ automationId, templateVersion: 1, context, caller: input.caller }),
+          executionRecipe: await deps.sealContext({ automationId, templateVersion: 1,
+            context: { ...context, scopeSessionId: input.preparedFinalSessionId }, caller: input.caller }),
           assignments: projectAssignments(project),
           triggers: [{ triggerId, trigger: admittedTrigger }],
         }));

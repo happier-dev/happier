@@ -946,6 +946,12 @@ export function classifyWorkflowHoldV1(row: Readonly<{
   return row.progress.review?.decision?.kind === 'generate' ? 'generate' : 'awaiting_person';
 }
 
+/** The person's kept decision answers a hold. The Home-readable lifecycle alone doesn't: it may read completed without one. */
+export function isWorkflowHoldAnsweredV1(review: WorkflowProgressEnvelopeV1['review']): boolean {
+  const kind = review?.decision?.kind;
+  return kind === 'use_result' || kind === 'withdraw';
+}
+
 /** The Action result or the retained startup operation identifies the Ask it is waiting on. */
 export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
   if (execution?.kind !== 'action') return null;

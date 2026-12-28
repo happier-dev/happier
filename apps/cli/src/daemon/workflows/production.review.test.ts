@@ -57,7 +57,7 @@ async function harness(acceptedEnvelope = 'opaque', paused = false) {
 }
 
 describe('durable review coordinator', () => {
-  it('round-trips a Panel contract from production admission into the Account review reader', async () => {
+  it('keeps the Panel contract and requires its saved answer across a restart', async () => {
     const definition = resolveBuiltinWorkflowDefinitionV1('plan-with-a-panel')!.definition;
     const inputs = bindAutomationWorkflowInputs({ definition, evidence: { request: 'A text-only plan' } });
     const engine = buildBackendTargetKeyV2(generationAgentTarget);
@@ -131,6 +131,57 @@ describe('durable review coordinator', () => {
     // rejection: matching JSON bytes alone cannot make a result reviewable.
     expect(decodeExecutionRunResultObservation({ encoding: 'typed', value: held.progress.result }, undefined))
       .toMatchObject({ ok: false, reason: 'not_text' });
+    await boundary.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+      invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+      contentEnvelope: boundary.rowById(held.index.id)!.contentEnvelope, mode: 'use_result' });
+    const resume = () => coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
+      acceptedEnvelope, accountCurrentness: encryption.witness });
+    expect(await resume()).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+  });
+  it.each([
+    { answer: 'none' }, { answer: 'use_result' },
+  ] as const)('goes on from a wait step only with its saved answer (answer: $answer)', async ({ answer }) => {
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'wait', id: 'human', document: { text: 'Continue', references: [], attachments: [] } }] };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
+        authoredDefinition: definition, definition, startedBy: 'user', workDepth: 0, metadata: null, frozenChildren: {},
+        materializedLeaves: [{ sourceKey: '$root', blockId: 'human', kind: 'wait', selection: {},
+          authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' } }],
+        source: { kind: 'inline' }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      } }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, accountId, machineId: 'machine', origin: { kind: 'direct' },
+      acceptedEnvelope, state: 'claimed' });
+    // A new coordinator each time, as after a daemon restart.
+    const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId: 'machine', storage: boundary,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'default' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true, onCommittedTransition: async () => {}, onReviewEntered: async () => {},
+      execution: { credentials: { token: 'token', encryption: null }, serverId: 'server',
+        machineAdmissionTransport: async () => { throw new Error('Wait cannot admit input'); },
+        resolveExistingSessionConversation: async () => null,
+        detachedRun: { actionExecutor: createActionExecutor({} as ActionExecutorDeps),
+          buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
+      } })({ runId, attempt: 0, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness: encryption.witness });
+    expect(await coordinate()).toMatchObject({ state: 'waiting_for_review' });
+    const held = boundary.rows().find(row => row.index.lifecycle === 'waiting_for_review')!;
+    if (answer === 'none') {
+      await boundary.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+        invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+        contentEnvelope: held.contentEnvelope, mode: 'use_result' });
+      expect(await coordinate()).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      return;
+    }
+    const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+      definitions: { get: async () => { throw new Error('Review uses the accepted definition'); } }, storage: boundary });
+    await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+      invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: answer },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+    expect(await coordinate()).toMatchObject({ state: 'succeeded' });
   });
   it.each(['transport', 'revoked'] as const)('renews admitted custody without re-reading accepted authority (%s)', async outcome => {
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
@@ -520,7 +571,7 @@ describe('durable review coordinator', () => {
       accountCurrentness: accountEncryption.witness, acceptedEnvelope })).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
     expect(boundary.checkpointEnvelope()).toBe(contentBeforeRefusal);
   });
-  it.each(['its own', 'only the public', "another Account's", 'no'] as const)('starts a claimed Run of an encrypted Account only with its own key (%s key)', async key => {
+  it.each(['its own', 'its own, answered', 'only the public', "another Account's", 'no'] as const)('starts a claimed Run of an encrypted Account only with its own key (%s key)', async key => {
     const createAccount = (byte: number) => {
       const secret = new Uint8Array(32).fill(byte);
       const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -563,8 +614,26 @@ describe('durable review coordinator', () => {
           buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }) },
       } });
     const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope, accountCurrentness: own.encryption.witness });
-    if (key === 'its own') expect(result).toMatchObject({ state: 'waiting_for_review' });
-    else {
+    if (key === 'its own' || key === 'its own, answered') {
+      expect(result).toMatchObject({ state: 'waiting_for_review' });
+      const held = boundary.rows().find(row => row.index.lifecycle === 'waiting_for_review')!;
+      const resume = () => coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
+        acceptedEnvelope, accountCurrentness: own.encryption.witness });
+      if (key === 'its own, answered') {
+        const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+          resolveEncryption: async () => own.encryption, normalizeAbsolutePath: path => path, randomBytes,
+          definitions: { get: async () => { throw new Error('Review uses the accepted definition'); } }, storage: boundary });
+        await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+          invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: 'use_result' },
+          context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+        expect(await resume()).toMatchObject({ state: 'succeeded' });
+        return;
+      }
+      await boundary.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+        invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+        contentEnvelope: held.contentEnvelope, mode: 'use_result' });
+      expect(await resume()).toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+    } else {
       expect(result).toEqual({ state: 'failed', reason: 'waiting_for_keys', preInitializationFailure: true });
       expect(boundary.rows()).toEqual([]);
     }

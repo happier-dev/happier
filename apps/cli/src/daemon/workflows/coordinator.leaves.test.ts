@@ -1193,7 +1193,7 @@ describe('workflow Action leaves', () => {
       review: { resultSource: { kind: 'execution_input' } } });
     expect(await coordinator.run(params)).toMatchObject({ state: 'waiting_for_review' });
     expect(effects).toBe(1); expect(entries).toBe(1);
-    await store.commitFact({ key: store.list()[0]!.key, lifecycle: 'completed' });
+    await store.commitFact({ key: store.list()[0]!.key, lifecycle: 'completed', review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
     expect(await coordinator.run(params)).toMatchObject({ state: 'succeeded' });
     expect(effects).toBe(1);
   });
