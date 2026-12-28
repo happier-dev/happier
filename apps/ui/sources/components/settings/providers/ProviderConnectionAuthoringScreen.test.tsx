@@ -583,27 +583,71 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(probeProviderDraft).not.toHaveBeenCalled();
     });
 
-    it('opens Gateway Connect for the addressed Home while another Home is active', async () => {
+    it.each(['active', 'addressed'] as const)('uses the addressed Home when only the %s Home has a gateway account', async (owner) => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         await account.publishMachines(foreignServerId, [createMachineFixture({
             ...machine, id: 'machine-b', activeAt: Date.now(),
         })]);
         await account.selectMachine(foreignServerId, 'machine-b');
+        const features = createRootLayoutFeaturesResponse({
+            features: { providers: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+        });
+        await account.publishFeatures(account.serverId, features);
+        await account.publishFeatures(foreignServerId, features);
+        await seedConnectedAccounts(owner === 'active' ? [CODEX_SERVICE] : []);
+        const target = { kind: 'account' as const, account: { service: CODEX_SERVICE, accountId: '37a1d8ec-633c-4bda-9e0d-7055ac95b8a0' } };
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        account.home.answer(foreignServerId, 'GET /v1/account/profile', { body: {
+            ...profileDefaults,
+            id: 'account-foreign',
+            connectedAccountsV4: owner === 'addressed' ? [{
+                ref: target.account, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
+                displayName: 'Addressed subscription', scopes: [],
+            }] : [],
+        } });
+        const foreign = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: foreignServerId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        });
         const { ConnectedServiceGatewayPage } = await import('../connectedServices/ConnectedServiceGatewayPage');
+        const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
         const screen = await renderScreen(<ConnectedServiceGatewayPage
             contributionKey="happier.provider.cliproxyapi/cliproxyapi" displayName="Other Home gateway"
+            onCreated={() => {}} onDiscard={() => {}}
         />);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-gateway-slot:openai-upstream:connect')).toBeTruthy());
-        await screen.pressByTestIdAsync('provider-gateway-slot:openai-upstream:connect');
-        const modal = modalShow.mock.calls.at(-1)?.[0] as {
-            props?: { request?: unknown }; onRequestClose?: () => void;
-        } | undefined;
-        expect(modal?.props?.request).toMatchObject({
-            scope: { serverId: resolveServerProfileScopeIdForIdentifier(foreignServerId), accountId: 'account-foreign' },
-            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-        });
-        modal?.onRequestClose?.();
-        expect(routerPush).not.toHaveBeenCalled();
+        const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)
+            .find(row => row.props.declaration.purpose === 'openai-upstream');
+        if (owner === 'active') {
+            await vi.waitFor(() => {
+                expect(chooser()?.props.value ?? null).toBeNull();
+                expect(GATEWAY_CREATE(screen)?.props.disabledReason).toBe('settingsProvidersCollection.gateway.createNeedsAccount');
+                expect(screen.findByTestId('provider-gateway-slot:openai-upstream:connect')).toBeTruthy();
+            }, GATEWAY_WAIT);
+            await screen.pressByTestIdAsync('provider-gateway-slot:openai-upstream:connect');
+            const modal = modalShow.mock.calls.at(-1)?.[0] as {
+                props?: { request?: unknown }; onRequestClose?: () => void;
+            } | undefined;
+            expect(modal?.props?.request).toMatchObject({
+                scope: { serverId: resolveServerProfileScopeIdForIdentifier(foreignServerId), accountId: 'account-foreign' },
+                service: CODEX_SERVICE,
+            });
+            modal?.onRequestClose?.();
+            expect(foreign.writes).toBe(0);
+        } else {
+            await vi.waitFor(() => expect(chooser()?.props.value).toEqual(target), GATEWAY_WAIT);
+            expect(GATEWAY_CREATE(screen)?.props.disabled).toBe(false);
+            expect(screen.getTextContent()).toContain('Addressed subscription');
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            const menu = () => screen.findAllByType(DropdownMenu)
+                .find(item => item.props.testID === 'provider-gateway-slot:openai-upstream:menu')!;
+            await React.act(async () => menu().props.onOpenChange(true));
+            expect(menu().props.items.map(item => item.title)).toContain('Addressed subscription');
+            await React.act(async () => menu().props.onOpenChange(false));
+            await screen.pressByTestIdAsync('settings-provider-authoring-connect');
+            await waitForHomeGovernance(() => expect(foreign.writes).toBe(1));
+            expect(foreign.catalog.connections[0]?.purposeBindingDefaults).toEqual({ 'openai-upstream': target });
+        }
         expect(stored.writes).toBe(0);
     });
 

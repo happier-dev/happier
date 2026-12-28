@@ -60,7 +60,8 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
         onDiscard={props.onDiscard ?? (() => router.replace(slot
             ? buildConnectedAccountSettingsRoute(slot.target.service, { kind: 'group', groupId: slot.target.groupId }) ?? '/(app)/settings/connected-services'
             : '/(app)/settings/connected-services'))}
-        renderManagedDeployment={({ scope, deployment, families, modelRoles, machines, onChange, onPreselect, disabled }) => <ProviderGatewaySections
+        renderManagedDeployment={({ binding, deployment, families, modelRoles, machines, onChange, onPreselect, disabled }) => <ProviderGatewaySections
+            accountBinding={binding}
             localizedTextPluginId={contributionIdentity.pluginId}
             declarations={families} slots={deployment.purposeBindingDefaults}
             familyFacts={presentProviderGatewayFamilyFacts({ contributionKey, purposes: families, localize })}
@@ -74,7 +75,7 @@ export function ConnectedServiceGatewayPage(props: GatewayPageProps = {}) {
             }}
             onConnectService={(serviceKey) => {
                 const service = parseQualifiedPluginContributionKey(serviceKey) ?? undefined;
-                fireAndForget(presentConnectSheet({ scope, service, intent: 'link' }), { tag: 'ConnectedServiceGatewayPage.connect' });
+                fireAndForget(presentConnectSheet({ scope: binding?.scope ?? null, service, intent: 'link' }), { tag: 'ConnectedServiceGatewayPage.connect' });
             }}
             placement={deployment.gatewayPlacement ?? undefined}
             machines={machines.map(row => ({ machineId: row.target.machineId, displayName: row.displayName, online: row.online }))}

@@ -47,9 +47,10 @@ import {
 import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-type AddressedAccounts = Readonly<{
+export type AddressedConnectedAccountInventory = Readonly<{
   lifetime: ServerAccountScopeLifetime | null;
-  accounts: AccountProfile['connectedAccountsV4'] | undefined;
+  accounts: Readonly<AccountProfile['connectedAccountsV4']> | undefined;
+  groups?: Readonly<AccountProfile['connectedAccountGroupsV4']>;
 }>;
 
 const SUMMARY_ACCOUNT_PROFILE_KEYS = ['connectedAccountsV4'] as const;
@@ -73,7 +74,7 @@ function usePurposeTargetProfile(
   transport: ConnectedAccountPurposeTargetChoicesInput['sourceNegotiation'] | undefined,
   accountsOnly?: boolean,
   teamResourcesOnly?: boolean,
-  addressed?: AddressedAccounts,
+  addressed?: AddressedConnectedAccountInventory,
 ) {
   const profileKeys = addressed || transport !== 'advertised-v4' || teamResourcesOnly
     ? SUMMARY_NO_PROFILE_KEYS : accountsOnly ? SUMMARY_ACCOUNT_PROFILE_KEYS : SUMMARY_GROUP_PROFILE_KEYS;
@@ -81,11 +82,13 @@ function usePurposeTargetProfile(
     accounts: addressed
       ? transport === 'advertised-v4' && !teamResourcesOnly ? addressed.accounts ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS
       : profileKeys.length > 0 ? state.profile.connectedAccountsV4 ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
-    groups: profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+    groups: addressed
+      ? transport === 'advertised-v4' && !accountsOnly && !teamResourcesOnly ? addressed.groups ?? EMPTY_GROUPS : EMPTY_GROUPS
+      : profileKeys === SUMMARY_GROUP_PROFILE_KEYS ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
   })), { profile: profileKeys });
 }
 
-function usePurposeTargetAccountTransport(addressed?: AddressedAccounts) {
+function usePurposeTargetAccountTransport(addressed?: AddressedConnectedAccountInventory) {
   const profileId = useStorage(state => addressed ? null : state.profile.id, { profile: addressed ? [] : ['id'] });
   const focusedFeatures = useServerFeaturesRuntimeSnapshot({ enabled: !addressed });
   const addressedFeatures = useServerFeaturesSnapshotForServerId(addressed?.lifetime?.scope.serverId,
@@ -103,9 +106,10 @@ function usePurposeTargetAccountTransport(addressed?: AddressedAccounts) {
 export function useSoleConnectedAccountPurposeTarget(
   declarations: readonly Readonly<{ purpose: string; service: PluginContributionIdentityV1; required?: boolean }>[],
   registry: ConnectedServiceRegistrySnapshot,
+  addressed: AddressedConnectedAccountInventory,
 ) {
-  const transport = usePurposeTargetAccountTransport();
-  const profile = usePurposeTargetProfile(transport);
+  const transport = usePurposeTargetAccountTransport(addressed);
+  const profile = usePurposeTargetProfile(transport, false, false, addressed);
   return React.useMemo(() => {
     if (transport !== 'advertised-v4') return undefined;
     const choices = declarations.flatMap(declaration => buildConnectedAccountPurposeTargetChoices({
@@ -134,7 +138,7 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   showDivider?: boolean;
   registry?: ConnectedServiceRegistrySnapshot;
   /** A Home-owned form supplies the inventory for its captured Account. */
-  addressedAccounts?: AddressedAccounts;
+  addressedAccounts?: AddressedConnectedAccountInventory;
   /** Plugin that authored the localized purpose title. */
   localizedTextPluginId: string;
   declaration: Readonly<{
@@ -283,8 +287,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
       ...choiceInput,
       accounts: selectedInventory !== null && !props.teamResourcesOnly
         ? (addressed ? addressed.accounts : state.profile.connectedAccountsV4) ?? EMPTY_ACCOUNTS : EMPTY_ACCOUNTS,
-      groups: !addressed && selectedInventory === 'group' && !props.accountsOnly && !props.teamResourcesOnly
-        ? state.profile.connectedAccountGroupsV4 ?? EMPTY_GROUPS : EMPTY_GROUPS,
+      groups: selectedInventory === 'group' && !props.accountsOnly && !props.teamResourcesOnly
+        ? (addressed ? addressed.groups : state.profile.connectedAccountGroupsV4) ?? EMPTY_GROUPS : EMPTY_GROUPS,
       labelsByKey: getConnectedMetadataCatalog(metadataScope).labelsByKey,
     });
     // Flat presentation values give the store owner a stable selected summary even

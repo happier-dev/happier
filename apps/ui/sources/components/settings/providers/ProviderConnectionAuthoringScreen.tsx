@@ -47,7 +47,7 @@ import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useProviderCatalog } from '@/sync/store/useProviderCatalog';
-import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { ProviderFeatureAvailabilityNotice, useProviderFeatureAvailability } from './ProviderFeatureAvailability';
@@ -67,7 +67,6 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { ProviderFieldRow } from './authoring/ProviderFieldRow';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 
 const EMPTY_ENDPOINT_TEMPLATES = [] as const;
 
@@ -178,7 +177,7 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
     onDiscard?: () => void;
     /** The existing authoring owner holds this buffer; collection composition supplies its fields. */
     renderManagedDeployment?: (input: Readonly<{
-        scope: AccountSettingsScope | null;
+        binding: ServerCredentialAccountScopeBinding | null;
         deployment: ProviderManagedGatewayDraft;
         declarations: NonNullable<ReturnType<typeof readProviderGatewayContributionPurposesV1>>;
         families: NonNullable<ReturnType<typeof readProviderGatewayFamilyAvailability>>;
@@ -235,7 +234,7 @@ export function useProviderConnectionEditor(
     // Route seeds belong to the selected target, whose identity exists before
     // its credential/presence resolution can admit machine execution.
     const candidateMachineId = props.managedDeployment ? null : providerTarget.connectionRouteTarget.machine?.machineId ?? null;
-    const { describeProviderConnections, probeProviderDraft, accountScope: { resolution } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
+    const { describeProviderConnections, probeProviderDraft, accountScope: { resolution, binding } } = useProviderActionClient(serverId, accountAddressAvailable ? undefined : null);
     const addressedScope = accountAddressAvailable && resolution.kind === 'bound' ? resolution.scope : null;
     const focused = useIsFocused() && presented;
     // A preview the Machine refuses describes no Provider, so one only the Machine declares needs its list to show its form.
@@ -978,7 +977,7 @@ export function useProviderConnectionEditor(
                     ready: managedCanCreate,
                     // While the families load, Create waits without a reason; the reason is for a loaded draft.
                     ...(managedReady && !managedCanCreate ? { blockedReason: t('settingsProvidersCollection.gateway.createNeedsAccount') } : {}),
-                    fields: props.renderManagedDeployment?.({ scope: addressedScope, deployment: managedDeployment,
+                    fields: props.renderManagedDeployment?.({ binding: accountAddressAvailable ? binding : null, deployment: managedDeployment,
                         declarations: managedPurposes, families: managedFamilies, modelRoles: managedModelRoles, machines: providerTarget.machineRows,
                         disabled: saveInProgress || !managedReady, onChange: next => {
                             if (accountStillCurrent()) setManagedDeployment(next);

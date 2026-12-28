@@ -1515,6 +1515,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             {gateway ? (
                 <ProviderGatewaySections
                     key={connection.connectionId}
+                    accountBinding={accountAddressAvailable ? binding : null}
                     localizedTextPluginId={contributionAuthorPluginId}
                     declarations={gateway.declarations}
                     familyFacts={gatewayFamilyFacts}
