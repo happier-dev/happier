@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { formatToolPolicyRefusal } from '../permissions/formatToolPolicyRefusal.js';
 import {
   confinedChildDir, confinedPath, isId, KILO_IO_CONCURRENCY, parseKiloSqliteJson, readConfinedLeafDocument, record, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
@@ -185,7 +186,7 @@ export async function readMessage(
       });
       const output = state.status === 'completed' ? state.output : state.status === 'error' ? state.error : null;
       if (typeof output === 'string') items.push({ ...base, messageRole: 'event', raw: { role: 'agent', content: {
-        type: 'acp', agentId: 'kilo', data: { type: 'tool-result', id, callId: part.callID, output,
+        type: 'acp', agentId: 'kilo', data: { type: 'tool-result', id, callId: part.callID, output: state.status === 'error' ? formatToolPolicyRefusal(output) : output,
           ...(state.status === 'error' ? { isError: true } : {}) },
       } } });
       else if (state.status !== 'pending' && state.status !== 'running') unknown();

@@ -190,6 +190,26 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
 });
 
 describe('registered Kilo JSON history', () => {
+  it('reopens a tool permission refusal with the reason displayed by the live session', async () => {
+    const f = await fixture();
+    const part = f.data.parts.find(item => item.type === 'tool')!;
+    const path = join(f.root, 'part', part.messageID, `${part.id}.json`);
+    const original = JSON.parse(await readFile(path, 'utf8'));
+    const reason = 'The user has specified a rule which prevents you from using this specific tool call.';
+    await f.put(path, { ...original, state: {
+      status: 'error',
+      input: original.state.input,
+      error: reason + ' Here are some of the relevant rules [{"permission":"bash","action":"deny","pattern":"*"}]',
+    } });
+
+    const page = await f.reader.pageTranscript({ ...f.request, remoteSessionId: part.sessionID, direction: 'older' });
+    expect(page).toMatchObject({ ok: true, value: { items: expect.arrayContaining([
+      expect.objectContaining({ raw: expect.objectContaining({ content: expect.objectContaining({
+        data: expect.objectContaining({ type: 'tool-result', output: reason, isError: true }),
+      }) }) }),
+    ]) } });
+  });
+
   it('observes the complete source, honors admission-only resolution, and binds continuations to the source and query', async () => {
     const f = await fixture();
     const resolved = await f.reader.resolveSource(f.request);

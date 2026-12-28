@@ -37,6 +37,7 @@ it.each([
       await session.send('Try to run touch made.txt');
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
       expect(session.shown()).toContain('The user has specified a rule which prevents you from using this specific tool call.');
+      expect(session.shown()).not.toContain('Here are some of the relevant rules');
       expect(session.asked).toBe(0);
     } finally {
       await session.dispose();
