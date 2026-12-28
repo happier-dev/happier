@@ -1060,6 +1060,69 @@ describe('MachinePathBrowserModal', () => {
         expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)).toBeNull();
     });
 
+    it('S141 keeps the Windows file address from the Home where the picker opened', async () => {
+        const targetHome = await addPathHome({ serverUrl: 'https://path-browser-target.example.test', name: 'Target Home', serverIdentityId: 'srv_path_search_target' });
+        const root = 'C:/work/billing';
+        const directory = 'C:\\work\\billing\\Data';
+        const file = directory + '\\Analytics.sqlite';
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === root ? [{ name: 'Data', path: directory, type: 'directory' }]
+                : directoryPath === directory ? [{ name: 'Analytics.sqlite', path: file, type: 'file' }] : [],
+            truncated: false,
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" serverId={targetHome.id}
+            rootDirectoryPath={root} selectionMode="file" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId(directory));
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'c:/work/billing-old/Data\\Analytics.sqlite'); });
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(true);
+        expect(screen.findByTestId(getPathBrowserRowTestId(file))).toBeFalsy();
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'c:/work/BILLING/dAtA\\Analytics.sqlite'); });
+        await waitForTestId(screen, getPathBrowserRowTestId(file));
+        expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledWith(
+            expect.objectContaining({ directoryPath: directory, serverId: targetHome.id }),
+        );
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith(file, 'machine-1');
+    });
+
+    it.each([
+        { name: 'folding a POSIX folder', root: '/work', separator: '/', collapseAll: false },
+        { name: 'collapsing all POSIX folders', root: '/work', separator: '/', collapseAll: true },
+        { name: 'folding a Windows folder', root: 'C:/work', separator: '\\', collapseAll: false },
+    ])('S141 keeps $name while a path is typed', async ({ root, separator, collapseAll }) => {
+        const directory = [root.replaceAll('/', separator), 'Data'].join(separator);
+        const nested = [directory, 'Logs'].join(separator);
+        const file = [nested, 'report.sql'].join(separator);
+        const typed = separator === '/' ? file : 'c:/WORK/data/logs\\report.sql';
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === root ? [{ name: 'Data', path: directory, type: 'directory' }]
+                : directoryPath === directory ? [{ name: 'Logs', path: nested, type: 'directory' }]
+                    : directoryPath === nested ? [{ name: 'report.sql', path: file, type: 'file' }] : [],
+            truncated: false,
+        }));
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1"
+            rootDirectoryPath={root} selectionMode="file" onResolve={vi.fn()} onClose={vi.fn()} />);
+        const toggle = getPathBrowserToggleTestId(directory);
+        await waitForTestId(screen, toggle);
+        await act(async () => { screen.changeTextByTestId('path-browser-search', typed); });
+        await waitForTestId(screen, getPathBrowserRowTestId(file));
+        expect(screen.findByTestId(toggle)?.props.accessibilityState?.expanded).toBe(true);
+
+        if (collapseAll) {
+            await screen.pressByTestIdAsync('path-browser-more');
+            await screen.pressByTestIdAsync('path-browser-collapse-all');
+        } else {
+            await screen.pressByTestIdAsync(toggle);
+        }
+        expect(screen.findByTestId('path-browser-search')?.props.value).toBe(typed);
+        expect(screen.findByTestId(toggle)?.props.accessibilityState?.expanded).toBe(false);
+        expect(screen.findByTestId(getPathBrowserRowTestId(nested))).toBeNull();
+    });
+
     it('can search deep paths on the machine when scoped, not just already-loaded nodes', async () => {
         vi.useFakeTimers();
         const onPickPath = vi.fn();
@@ -1190,6 +1253,45 @@ describe('MachinePathBrowserModal', () => {
 
         expect(onPickPath).toHaveBeenCalledWith('/Users/leeroy/.ssh');
         vi.useRealTimers();
+    });
+
+    it.each([false, true])('S141 keeps the search root after picking a deep result (loaded: %s)', async loaded => {
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/Users'
+            ? { ok: true, entries: [{ name: 'first', path: '/Users/first', type: 'directory' }], truncated: false }
+            : defaultDirectoryEntries(input));
+        machineWorkspaceFileListMock.mockImplementation(async (_machineId, input) => ({
+            ok: true,
+            paths: input.query === 'first' ? ['first/'] : ['second/'],
+            truncated: false,
+        }));
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1"
+            onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId('/'));
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/'));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users'));
+        if (loaded) {
+            await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/Users'));
+            await waitForTestId(screen, getPathBrowserRowTestId('/Users/first'));
+        }
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users'));
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'first'); });
+        await vi.waitFor(() => expect(machineWorkspaceFileListMock).toHaveBeenCalledWith(
+            'machine-1', expect.objectContaining({ rootPath: '/Users', query: 'first' }), expect.anything(),
+        ));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/first'));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users/first'));
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false);
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', 'second'); });
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(true);
+        await vi.waitFor(() => expect(machineWorkspaceFileListMock).toHaveBeenCalledWith(
+            'machine-1', expect.objectContaining({ rootPath: '/Users', query: 'second' }), expect.anything(),
+        ));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/second'));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/Users/second'));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/Users/second', 'machine-1');
     });
 
     it('disables confirm while a deep search error is surfaced', async () => {
@@ -1376,6 +1478,26 @@ describe('MachinePathBrowserModal', () => {
         await act(async () => { screen.changeTextByTestId('path-browser-search', '~/'); });
         expect(await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
         expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+    });
+
+    it('S141 retries a failed capped-folder file lookup from the visible error', async () => {
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/Users'
+            ? { ok: true, entries: [{ name: 'report.sql.bak', path: '/Users/report.sql.bak', type: 'file' }], truncated: true }
+            : defaultDirectoryEntries(input));
+        machineWorkspaceFileListMock
+            .mockResolvedValueOnce({ ok: false, errorCode: 'ripgrep_failed', exitCode: 2 })
+            .mockResolvedValueOnce({ ok: true, paths: ['report.sql'], truncated: false });
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" rootDirectoryPath="/Users"
+            selectionMode="file" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/report.sql.bak'));
+        await act(async () => { screen.changeTextByTestId('path-browser-search', '/Users/report.sql'); });
+        await vi.waitFor(() => expect(screen.findByTestId('path-browser-search-error-action')).toBeTruthy());
+        await screen.pressByTestIdAsync('path-browser-search-error-action');
+        await vi.waitFor(() => expect(machineWorkspaceFileListMock).toHaveBeenCalledTimes(2));
+        await waitForTestId(screen, getPathBrowserRowTestId('/Users/report.sql'));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith('/Users/report.sql', 'machine-1');
     });
 
     it('finds a typed path inside a capped folder by asking the Machine for that name (QA-BREADTH Q11)', async () => {
@@ -1772,24 +1894,34 @@ describe('MachinePathBrowserModal', () => {
         }
     });
 
-    it('opens a context menu on right click and creates a folder in the clicked directory', async () => {
+    it.each([false, true])('S141 creates a folder without picking it as a file (prior file: %s)', async priorFile => {
         modalPromptMock.mockResolvedValueOnce('child');
+        const file = '/Users/existing.sql';
+        const folder = '/Users/child';
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/Users'
+            ? { ok: true, entries: [
+                { name: 'existing.sql', path: file, type: 'file' },
+                ...(machineCreateDirectoryMock.mock.calls.length > 0 ? [{ name: 'child', path: folder, type: 'directory' as const }] : []),
+            ], truncated: false }
+            : defaultDirectoryEntries(input));
+        const onResolve = vi.fn();
 
         const screen = await renderInModalChrome(<MachinePathBrowserModal
             machineId="machine-1"
             selectionMode="file"
             includeFiles={true}
-            onResolve={vi.fn()}
+            onResolve={onResolve}
             onClose={vi.fn()}
         />);
 
         await waitForTestId(screen, getPathBrowserToggleTestId('/'));
         await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/'));
 
-        const confirmBefore = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
-        expect(confirmBefore?.props.disabled).toBe(true);
-
         const usersRow = await waitForTestId(screen, getPathBrowserRowTestId('/Users'));
+        await screen.pressByTestIdAsync(getPathBrowserToggleTestId('/Users'));
+        await waitForTestId(screen, getPathBrowserRowTestId(file));
+        if (priorFile) await screen.pressByTestIdAsync(getPathBrowserRowTestId(file));
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(!priorFile);
         const preventDefault = vi.fn();
         const stopPropagation = vi.fn();
         await act(async () => {
@@ -1802,7 +1934,7 @@ describe('MachinePathBrowserModal', () => {
         await waitForTestId(screen, 'dropdown-option-create-folder');
 
         const confirmAfter = screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
-        expect(confirmAfter?.props.disabled).toBe(true);
+        expect(confirmAfter?.props.disabled).toBe(!priorFile);
 
         await screen.pressByTestIdAsync('dropdown-option-create-folder');
         // Folder creation admits the menu command before it closes the current directory menu.
@@ -1813,6 +1945,12 @@ describe('MachinePathBrowserModal', () => {
                 expect.anything(),
             ));
         });
+        await waitForTestId(screen, getPathBrowserRowTestId(folder));
+        expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(!priorFile);
+        if (priorFile) {
+            await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+            expect(onResolve).toHaveBeenCalledWith(file, 'machine-1');
+        }
     });
 
     it('uses context-menu semantics instead of row long-press on web to avoid delayed tap selection', async () => {
