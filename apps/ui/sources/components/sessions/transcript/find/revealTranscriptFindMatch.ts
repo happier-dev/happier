@@ -4,7 +4,7 @@ import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jum
 import type { TranscriptViewportJumpAlignment } from '../viewport/transcriptViewportTypes';
 import type { TranscriptFindMatch } from './useTranscriptFind';
 import { expandTranscriptToolCallGroupsForMessage } from '../rowHost/useTranscriptToolCallsExpansionState';
-import { FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
+import { FIND_MATCH_CURRENT_FILE_TEST_ID, FIND_MATCH_CURRENT_TEST_ID } from '@/components/ui/text/findMarkTestIds';
 
 /**
  * Expand through the row owners, then navigate once through the canonical jump host. Where the
@@ -39,7 +39,8 @@ export async function revealTranscriptFindMatch(match: TranscriptFindMatch, inpu
     // Materializing that window is owned by the same jump host as Search-hit navigation.
     // The current match's fill marks the landing; the jump's row attention ring would be a second mark.
     const jump = () => input.jumpToTarget(target, { ...context, preferTargetWindow: true, landingCue: false,
-        align: { kind: 'reveal', clearancePx: input.readClearancePx(), focusTestId: FIND_MATCH_CURRENT_TEST_ID } });
+        align: { kind: 'reveal', clearancePx: input.readClearancePx(),
+            focusTestId: FIND_MATCH_CURRENT_TEST_ID, focusFallbackTestId: FIND_MATCH_CURRENT_FILE_TEST_ID } });
     const result = await jump();
     if (result.status === 'not-found') throw new Error('Find target unavailable');
     if (!input.placeAgainOnceDrawn || result.status === 'aborted') return;

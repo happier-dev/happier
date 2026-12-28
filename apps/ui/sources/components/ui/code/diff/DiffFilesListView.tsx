@@ -11,6 +11,7 @@ import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewMode
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { usePierreDiffRendererPreload } from '@/components/ui/code/diff/pierre/pierreRendererLoader';
 import { Text } from '@/components/ui/text/Text';
+import { FIND_MATCH_CURRENT_FILE_TEST_ID } from '@/components/ui/text/findMarkTestIds';
 import { t } from '@/text';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
 import { PierreScrollRootVirtualizerProvider } from '@/components/ui/code/diff/pierre/PierreScrollRootVirtualizerProvider';
@@ -221,6 +222,7 @@ const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFile
 type DiffFileRowProps<TFile extends DiffFileEntry> = Readonly<{
     item: DiffFilesListViewItem<TFile>;
     index: number;
+    revealFindViaFile: boolean;
     focusStore: FocusedFileKeyStore;
     inlineRendererContext: React.Context<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>;
     fileRowColor: string;
@@ -274,8 +276,11 @@ const DiffFileRow = React.memo(function DiffFileRow<TFile extends DiffFileEntry>
         })
         : false;
 
+    // A light-DOM landing lets the transcript reach the selected file before an offscreen
+    // renderer can mount its target line. Mounted Find marks still take precedence.
+    const findAnchor = props.revealFindViaFile && findState?.scrollToLineId !== undefined;
     return (
-        <View>
+        <View testID={findAnchor ? FIND_MATCH_CURRENT_FILE_TEST_ID : undefined}>
             {props.renderBeforeFileRow ? props.renderBeforeFileRow({ file, index }) : null}
 
             {props.renderFileRow ? (
@@ -744,13 +749,14 @@ function DiffFilesListViewInner<TFile extends DiffFileEntry>(
         wrapLines,
     ]);
 
-    const renderFileNode = React.useCallback((item: DiffFilesListViewItem<TFile>, index: number) => {
+    const renderFileNode = React.useCallback((item: DiffFilesListViewItem<TFile>, index: number, revealFindViaFile = false) => {
         const ctx = renderContextRef.current;
         if (!ctx) return null;
         return (
             <DiffFileRow
                 item={item}
                 index={index}
+                revealFindViaFile={revealFindViaFile}
                 focusStore={focusStore}
                 inlineRendererContext={inlineRendererContext}
                 fileRowColor={ctx.fileRowColor}
@@ -823,7 +829,7 @@ function DiffFilesListViewInner<TFile extends DiffFileEntry>(
                     ))}
                     {listData.map((item, index) => (
                         <React.Fragment key={item.key}>
-                            {renderFileNode(item, index)}
+                            {renderFileNode(item, index, true)}
                         </React.Fragment>
                     ))}
                     {ListFooterComponent

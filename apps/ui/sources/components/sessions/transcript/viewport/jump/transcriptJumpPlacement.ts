@@ -85,7 +85,7 @@ export function resolveWebTranscriptJumpTargetScrollTop(
     viewportHeight: input.clientHeight,
     focusTopPx:
       input.align.kind === 'reveal'
-        ? readWebFocusTop(input.item, input.align.focusTestId, itemRect.top)
+        ? readWebFocusTop(input.item, input.align.focusTestId, input.align.focusFallbackTestId, itemRect.top)
         : null,
   });
   const itemOffsetPx = resolveTranscriptJumpPlacementItemOffset(
@@ -101,17 +101,26 @@ export function resolveWebTranscriptJumpTargetScrollTop(
 function readWebFocusTop(
   item: RectElement,
   focusTestId: string | undefined,
+  fallbackTestId: string | undefined,
   itemTop: number,
 ): number | null {
   if (!focusTestId || typeof item.querySelectorAll !== 'function') return null;
+  const selector = `[data-testid="${focusTestId}"]`
+    + (fallbackTestId ? `, [data-testid="${fallbackTestId}"]` : '');
   let top: number | null = null;
-  for (const node of item.querySelectorAll(`[data-testid="${focusTestId}"]`)) {
+  let fallbackTop: number | null = null;
+  for (const node of item.querySelectorAll(selector)) {
     const rect = node.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) continue;
     const visibleTop = clampToClippingAncestors(node, item, rect.top, rect.height);
-    if (top === null || visibleTop < top) top = visibleTop;
+    if (fallbackTestId && node.getAttribute('data-testid') === fallbackTestId) {
+      if (fallbackTop === null || visibleTop < fallbackTop) fallbackTop = visibleTop;
+    } else if (top === null || visibleTop < top) {
+      top = visibleTop;
+    }
   }
-  return top === null ? null : top - itemTop;
+  const landingTop = top ?? fallbackTop;
+  return landingTop === null ? null : landingTop - itemTop;
 }
 
 /**

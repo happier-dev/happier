@@ -52,7 +52,7 @@ export type TranscriptViewportJumpAlignment =
      * Show the item below a top clearance (a floating capsule). An item taller than the
      * remaining viewport places its first mounted `focusTestId` element there instead.
      */
-    | Readonly<{ kind: 'reveal'; clearancePx: number; focusTestId?: string }>;
+    | Readonly<{ kind: 'reveal'; clearancePx: number; focusTestId?: string; focusFallbackTestId?: string }>;
 
 export type TranscriptViewportCommand =
     | Readonly<{ kind: 'none'; sessionId: string; reason: string; mode: TranscriptViewportMode }>

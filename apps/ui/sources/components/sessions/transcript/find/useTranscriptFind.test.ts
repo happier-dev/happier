@@ -116,8 +116,8 @@ describe('transcript Find model', () => {
         clearance = 102;
         await reveal();
         expect(aligns).toEqual([
-            { kind: 'reveal', clearancePx: 64, focusTestId: 'find-match-current' },
-            { kind: 'reveal', clearancePx: 102, focusTestId: 'find-match-current' },
+            { kind: 'reveal', clearancePx: 64, focusTestId: 'find-match-current', focusFallbackTestId: 'find-match-current-file' },
+            { kind: 'reveal', clearancePx: 102, focusTestId: 'find-match-current', focusFallbackTestId: 'find-match-current-file' },
         ]);
     });
     it.each([{ stopped: false, jumps: 2 }, { stopped: true, jumps: 1 }])(
