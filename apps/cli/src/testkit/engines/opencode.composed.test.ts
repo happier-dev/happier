@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
@@ -462,6 +463,51 @@ it.each([
       { name: call.name, input: call.input, state: 'completed', permission: { status: 'approved' } },
       { name: call.name, input: call.input, state: 'completed', permission: { status: 'approved' } },
     ]);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
+it.each([
+  {
+    name: 'a closed single choice after a blank option',
+    field: { key: 'target', type: 'string', title: 'Target', options: [
+      { label: '', value: '' }, { label: '  Preview  ', value: '  Preview  ' },
+    ] },
+    allowCustom: false,
+    customText: null,
+    expected: '  Preview  ',
+  },
+  {
+    name: 'multiple selections with custom text',
+    field: { key: 'target', type: 'multiselect', title: 'Target', custom: true, options: [
+      { label: 'Preview', value: 'preview-id' },
+    ] },
+    allowCustom: true,
+    customText: 'Another target',
+    expected: ['preview-id', 'Another target'],
+  },
+] as const)('posts the native OpenCode V2 answer for $name', ({ field, allowCustom, customText, expected }) => withOpenCodeV2Engine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const reply = vendor.askForm([field]);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
+    const request = Object.values(conversation.pendingAsks)[0]!;
+    const { questions } = buildAgentRequestSemanticSummary({
+      kind: 'user_action', toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
+    });
+    expect.soft(questions).toMatchObject([{ allowCustom, choices: [{ label: 'Preview' }] }]);
+    const question = questions[0]!;
+    await conversation.answerQuestions({
+      answers: { [question.answerKey]: [question.choices[0]!.value] },
+      ...(customText === null ? {} : { answerDetails: { [question.answerKey]: { freeText: customText } } }),
+    });
+    expect(await reply).toEqual({ target: expected });
+    await vendor.say('Form received.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
   } finally {
     await conversation.dispose();
   }

@@ -1868,24 +1868,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         await failQuestionInteraction(result?.status ?? 'presentation_failed');
         return;
       }
-      const answers = hostQuestions.map((hostQuestion, questionIndex) => {
+      const answers = hostQuestions.map((hostQuestion) => {
         const answer = result.answers[hostQuestion.id];
-        if (!answer) return [] as string[];
+        if (!answer) return [];
         if (answer.kind === 'text') return [answer.value];
-        const originalOptions = Array.isArray(questions[questionIndex]?.options)
-          ? (questions[questionIndex]?.options as readonly unknown[])
-              .map(asRecord)
-              .filter(
-                (option): option is Readonly<Record<string, unknown>> => option !== null,
-              )
-          : [];
+        if (hostQuestion.type === 'text') return [];
         const renderChoice = (
           choice: Readonly<{ kind: 'choice'; choiceId: string }>
             | Readonly<{ kind: 'custom'; value: string }>,
         ): string => {
           if (choice.kind === 'custom') return choice.value;
-          const index = Number.parseInt(choice.choiceId.split(':').at(-1) ?? '', 10);
-          return normalizeString(originalOptions[index]?.label);
+          return hostQuestion.choices.find(({ id }) => id === choice.choiceId)?.label ?? '';
         };
         if (answer.kind === 'singleChoice') return [renderChoice(answer.answer)].filter(Boolean);
         return answer.answers.map(renderChoice).filter(Boolean);

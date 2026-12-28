@@ -15,7 +15,9 @@ export function buildOpenCodeHostQuestions(formId: string, rawQuestions: unknown
   return readRecords(rawQuestions).map((question, questionIndex) => {
     const id = `${formId}:${questionIndex}`;
     const prompt = normalizeString(question.question) || normalizeString(question.header);
-    const options = readRecords(question.options).filter(option => normalizeString(option.label).length > 0);
+    const options = readRecords(question.options).flatMap(({ label, description }) =>
+      typeof label === 'string' && label.trim() ? [{ label, description: normalizeString(description) }] : [],
+    );
     if (options.length === 0) return { id, prompt, type: 'text' as const, required: true };
     return {
       id,
@@ -24,10 +26,10 @@ export function buildOpenCodeHostQuestions(formId: string, rawQuestions: unknown
       required: true,
       choices: options.map((option, optionIndex) => ({
         id: `${id}:choice:${optionIndex}`,
-        label: normalizeString(option.label),
-        ...(normalizeString(option.description) ? { description: normalizeString(option.description) } : {}),
+        label: option.label,
+        ...(option.description ? { description: option.description } : {}),
       })),
-      allowCustom: question.multiple !== true,
+      allowCustom: typeof question.allowCustom === 'boolean' ? question.allowCustom : question.multiple !== true,
     };
   }) satisfies InteractionTransientAuthorQuestionV1[];
 }

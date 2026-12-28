@@ -82,9 +82,17 @@ export type OpenCodeVendor = SimulatedVendor & {
   refuseFiles(by: 'server' | 'model'): void;
   readonly refusedFiles: number;
   retryV2Answer(error: { type: string; message: string; status: number }, attempt: number): void;
+  askForm(fields: readonly OpenCodeFormField[]): Promise<Record<string, unknown>>;
   /** The model asks the person; resolves with the labels OpenCode was given, or null for a dismissal. */
   askQuestions(questions: readonly OpenCodeQuestion[]): Promise<readonly (readonly string[])[] | null>;
 };
+type OpenCodeFormField = Readonly<{
+  key: string;
+  type: 'string' | 'multiselect';
+  title: string;
+  options: readonly Readonly<{ label: string; value: string }>[];
+  custom?: boolean;
+}>;
 export type OpenCodeQuestion = Readonly<{ header: string; question: string; multiple?: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 
 /** OpenCode's own server: requests over HTTP, and one event stream for everything that happens. */
@@ -102,6 +110,7 @@ export const withOpenCodeEngine = (
   const conversations = new Map<string, Message[]>();
   const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
   const answers = new Map<string, PermissionAnswer>();
+  const formReplies = new Map<string, (answer: Record<string, unknown>) => void>();
   const questionAnswers = new Map<string, (labels: string[][] | null) => void>();
   let turn: Turn | null = null;
   let status: Row = { type: 'idle' };
@@ -427,6 +436,13 @@ export const withOpenCodeEngine = (
           return message ? answer({ data: v2History(message) }) : answer({ error: 'Not Found' }, 404);
         }
         if (operation === 'interrupt' && method === 'POST') return abort(sessionID);
+        if (operation === 'form' && suboperation === 'reply' && method === 'POST' && requestID) {
+          const settle = formReplies.get(requestID);
+          if (!settle) return answer({ error: 'Not Found' }, 404);
+          formReplies.delete(requestID);
+          settle(read<{ answer: Record<string, unknown> }>().answer);
+          return noContent();
+        }
         if (operation === 'permission' && suboperation === 'reply' && method === 'POST') {
           const pending = requestID && answers.get(requestID);
           if (!pending || pending.request.sessionID !== sessionID) return answer({ error: 'Not Found' }, 404);
@@ -722,6 +738,14 @@ export const withOpenCodeEngine = (
           running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
         }
         return reply === 'always' ? 'allowed from now on' : allowed ? 'allowed' : 'refused';
+      },
+      async askForm(fields) {
+        const { server, sessionID } = readTurn();
+        const id = nextId('frm');
+        return await new Promise(resolve => {
+          formReplies.set(id, resolve);
+          server.emit('form.created', { form: { id, sessionID, fields } });
+        });
       },
       async askQuestions(questions) {
         const running = readTurn();

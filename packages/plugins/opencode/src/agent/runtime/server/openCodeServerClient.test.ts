@@ -2025,7 +2025,7 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     await expect(client.questionList()).resolves.toEqual([{
       id: 'form_1',
       sessionID: 'ses-1',
-      questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, formTitle: 'Release' }],
+      questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, allowCustom: false, formTitle: 'Release' }],
     }]);
     await client.questionReply({ sessionId: 'ses-1', requestId: 'form_1', answers: [['Yes']] });
     await client.questionReject({ sessionId: 'ses-1', requestId: 'form_1' });

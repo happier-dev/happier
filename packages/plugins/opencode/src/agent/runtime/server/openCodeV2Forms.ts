@@ -191,9 +191,7 @@ export function projectOpenCodeV2Form(rawForm: unknown): OpenCodeV2FormProjectio
     }
     // Released `custom: true` alongside options is the freeform escape hatch: any string is
     // accepted in addition to the listed values (`packages/core/src/form.ts` validateField).
-    // Happier's AskUserQuestion expresses exactly that as options plus `freeform`, so it stays
-    // representable here and the runtime preserves the incoming freeform marker.
-    const allowsCustomFreeform =
+    const allowCustom =
       field.custom === true && (type === 'string' || type === 'multiselect') && options.length > 0;
 
     const constraintHint = readConstraintHint(field, type);
@@ -212,9 +210,7 @@ export function projectOpenCodeV2Form(rawForm: unknown): OpenCodeV2FormProjectio
       })),
       multiple: type === 'multiselect',
       ...(title ? { formTitle: title } : {}),
-      // `custom` stays answerable: options plus an explicit freeform marker that the runtime
-      // preserves into AskUserQuestion (`allowsFreeform: freeform !== undefined`).
-      ...(allowsCustomFreeform ? { freeform: {} } : {}),
+      allowCustom,
     });
     bindings.push(binding);
   }

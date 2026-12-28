@@ -461,7 +461,7 @@ describe('normalizeOpenCodeV2InstanceEvent', () => {
       properties: {
         id: 'form_1',
         sessionID: 'ses_1',
-        questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false }],
+        questions: [{ question: 'Ship it?', header: 'Ship', options: [{ label: 'Yes' }], multiple: false, allowCustom: false }],
       },
     });
   });
