@@ -718,13 +718,13 @@ test('a test file whose own command fails is named with what that command said, 
   assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
 });
 
-test('ordinary tests of many packages share four runs', async t => {
+test('ordinary tests of many packages share six runs', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/b/package.json', JSON.stringify({ name: 'b' }));
   write('packages/b/vitest.config.ts', 'export default {};\n');
   write('packages/b/src/two.test.ts', "import { expect, it } from 'vitest';\nit('is two', () => expect(1).toBe(2));\n");
-  const others = ['c', 'd', 'e', 'f'].map(name => {
+  const others = ['c', 'd', 'e', 'f', 'g', 'h'].map(name => {
     write(`packages/${name}/package.json`, JSON.stringify({ name }));
     write(`packages/${name}/vitest.config.ts`, 'export default {};\n');
     write(`packages/${name}/src/other.test.ts`, "import { it } from 'vitest';\nit('is there', () => {});\n");
@@ -733,7 +733,7 @@ test('ordinary tests of many packages share four runs', async t => {
   commit('test: add one in each', 'TWO');
   const { failures, ran } = await tests();
   assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', ...others]]);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(4));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(6));
 });
 
 test('a round takes the tests of Runs, the last landed files and some of the oldest, the others keep their turn through a restart', async t => {

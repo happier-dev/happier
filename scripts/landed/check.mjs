@@ -47,7 +47,7 @@ const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
 export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
-const TEST_PLACES = 4; // runs at the same time with the ordinary tests of a round
+const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a round
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
