@@ -3,6 +3,7 @@ import { networkInterfaces } from "node:os";
 import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeConnectionDescriptorV1Schema, HomeConnectionEndpointV1Schema, type HomeConnectionDescriptorV1, type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { parseProviderIpAddress } from '@happier-dev/protocol/providers/safety/locality';
 import { IrohRelayUrlsV1Schema, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import {
     getHomeIrohEndpointState,
@@ -311,14 +312,18 @@ function withoutDirectAddresses(composed: HomeConnectionDescriptorV1): HomeConne
 const INTERNAL_NETWORK_NAME = /^(?:docker|podman|cni|veth|virbr|br-[0-9a-f]{12}$)/;
 
 function withoutInternalNetworkAddresses(descriptor: HomeConnectionDescriptorV1): HomeConnectionDescriptorV1 {
-    const internal = Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
-        INTERNAL_NETWORK_NAME.test(name) ? (addresses ?? []).map(({ address }) => address) : []);
+    const reachable = new Set(Object.entries(networkInterfaces()).flatMap(([name, addresses]) =>
+        INTERNAL_NETWORK_NAME.test(name) ? [] : (addresses ?? []).map(({ address }) => address)));
     return {
         ...descriptor,
         endpoints: descriptor.endpoints.map((endpoint) => {
             if (endpoint.kind !== "iroh" || !endpoint.directAddresses) return endpoint;
-            const directAddresses = endpoint.directAddresses.filter((direct) =>
-                !internal.some((address) => direct.startsWith(`${address}:`) || direct.startsWith(`[${address}]:`)));
+            // The system does not list a container network whose containers are stopped, so a private address counts
+            // only when a real network carries it. A public one may be the router's and stays.
+            const directAddresses = endpoint.directAddresses.filter((direct) => {
+                const address = direct.slice(0, direct.lastIndexOf(":")).replace(/^\[|(?:%[^\]]*)?\]$/g, "");
+                return reachable.has(address) || parseProviderIpAddress(address)?.locality === "public";
+            });
             return directAddresses.length > 0 ? { ...endpoint, directAddresses } : endpoint;
         }),
     };

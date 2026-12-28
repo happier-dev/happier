@@ -108,6 +108,9 @@ describe('resolveTeamJoinLinkTarget', () => {
   it.each([
     { name: 'a computer with containers', networks: { docker0: '172.17.0.1', 'br-29f082817686': '10.200.1.1', eth0: '192.168.1.20', br0: '192.168.7.1' },
       linked: ['192.168.1.20:41000', '192.168.7.1:41000'] },
+    { name: 'container networks whose containers are stopped, which the system no longer lists', networks: { eth0: '192.168.1.20' },
+      published: ['10.200.1.1:41000', '[fd00:29f0::1]:41000', '192.168.1.20:41000', '8.8.4.4:41000'],
+      linked: ['192.168.1.20:41000', '8.8.4.4:41000'] },
     { name: 'a computer with nothing but container networks', networks: { docker0: '172.17.0.1', 'br-29f082817686': '10.200.1.1', br0: '10.0.0.1' },
       published: ['10.200.1.1:41000', '172.17.0.1:41000'], linked: ['10.200.1.1:41000', '172.17.0.1:41000'] },
   ])('names only addresses another device can reach when a link has no other way in: $name', async ({ networks, published, linked }) => {
