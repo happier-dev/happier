@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { slackConnectedAccountRuntime } from './connectedAccountRuntime.js';
 
 const mode = slackConnectedAccountRuntime.authentication.modes['bot-tokens'];
@@ -43,6 +43,8 @@ function readContext(auth: Context): Parameters<typeof slackConnectedAccountRunt
   };
 }
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 describe('Slack Connected Account runtime', () => {
   it('stores both credentials only after bot identity and Socket Mode credential verification', async () => {
     const stored = new Map<string, string>();
@@ -54,6 +56,7 @@ describe('Slack Connected Account runtime', () => {
   });
 
   it('connects from a browser, which may not send Slack an Authorization header', async () => {
+    vi.stubGlobal('document', {});
     const stored = new Map<string, string>();
     const ctx = context(stored);
     const request = ctx.services.http.request;
@@ -67,13 +70,15 @@ describe('Slack Connected Account runtime', () => {
     expect(stored).toEqual(new Map([['botToken', 'xoxb-test'], ['appToken', 'xapp-test']]));
   });
 
-  it.each([401, 503])('does not save credentials when Slack answers the app-level token with %s', async (status) => {
+  it.each([401, 503, 'no answer'] as const)('does not save credentials on a computer when the app-level token gets %s', async (status) => {
     const stored = new Map<string, string>();
     const ctx = context(stored);
     const request = ctx.services.http.request;
-    ctx.services.http.request = async (input, options) => (input.url.includes('apps.connections.open')
-      ? { status, finalUrl: input.url, headers: {}, body: new Uint8Array() }
-      : await request(input, options));
+    ctx.services.http.request = async (input, options) => {
+      if (!input.url.includes('apps.connections.open')) return await request(input, options);
+      if (status === 'no answer') throw new TypeError('fetch failed');
+      return { status, finalUrl: input.url, headers: {}, body: new Uint8Array() };
+    };
     const rejected = status === 401;
     const diagnostic = { code: rejected ? 'slack_credentials_rejected' : 'slack_identity_unavailable' };
     await expect(complete({ fields: { botToken: 'xoxb-test', appToken: 'xapp-test' } }, ctx))

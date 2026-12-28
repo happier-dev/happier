@@ -258,11 +258,11 @@ export function createSlackApi(input: Readonly<{ credentials: SlackCredentials; 
       const url = slackUrl(result.body.url, 'wss:');
       return url ? { url: url.href } : INVALID_CONFIGURATION;
     },
-    /** What Slack says against the app-level token. A browser can't ask Slack about it (null); the computer that opens the socket does. */
+    /** What speaks against the app-level token. A browser can't ask Slack about it (null); the computer that opens the socket does. */
     async readAppTokenRefusal(options?: RequestOptions): Promise<SlackApiFailure | null> {
       const result = await read('apps.connections.open', {}, options);
       if (result.ok) return slackUrl(result.body.url, 'wss:') ? null : INVALID_CONFIGURATION;
-      return result.unanswered ? null : result.failure;
+      return result.unanswered && 'document' in globalThis ? null : result.failure;
     },
     async getChannel(id: string, options?: RequestOptions): Promise<SlackChannel | SlackApiFailure> {
       if (!slackId(id)) return INVALID_CONFIGURATION;
