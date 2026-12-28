@@ -110,7 +110,7 @@ import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorFieldDimension, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
-import { describeKeepCosts, describeRetentionConsequence, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
+import { describeKeepCosts, describeRetentionConsequence, describeRetainedWorkspaceComputer, isLeftToItsPerson, offeredRetentionEffects, withoutDeleteDefaults } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
 import { formatProviderAmount, formatPriceUnit, presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
@@ -1421,7 +1421,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, scope: props.creationScope ?? 'session', onChange: setArchiveEffect } } : {}),
             canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1({ kind: 'until-delete' }, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
-            consequence: retention => describeRetentionConsequence(retention, { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }), provider: title, leftToItsPerson }),
+            consequence: retention => describeRetentionConsequence(retention, {
+                ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }),
+                provider: title, leftToItsPerson, workspaceComputer: describeRetainedWorkspaceComputer(
+                    { controller: receiptController }, retentionCapabilities, () => knownControllerName),
+            }),
             onChange: policy => setDraft(current => current ? { ...current, override: policy } : current),
             onReset: () => setDraft(current => current ? { ...current, override: undefined,
                 preset: props.presetOnly && current.preset ? { id: current.preset.id, revision: current.preset.revision, name: current.preset.name } : current.preset } : current), disabled: !catalogPlacementAvailable || !catalogProvisioner || busy } : undefined,

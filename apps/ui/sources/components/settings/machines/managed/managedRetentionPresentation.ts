@@ -16,6 +16,8 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { type ProviderPrice } from './managedMachineDisplay';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
+import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames';
+import { managedMachineSandboxController } from './hostMachineSandboxes';
 
 /**
  * Words and choices for the one Keep it / wake control (plans 51/52). Policy resolution stays in the
@@ -37,6 +39,17 @@ const UNUSED_DURATIONS_MS: readonly number[] = [
 ];
 
 export type RetentionEffect = 'stop' | 'delete';
+
+export function describeRetainedWorkspaceComputer(
+  machine: Pick<ManagedMachineV1, 'controller' | 'acquisitionMode'>,
+  retention: RetentionCapabilitiesV1 | undefined,
+  readComputerName: (id: string) => string | null | undefined,
+): string | undefined {
+  // A Session's files are copied inside its sandbox and go with it.
+  if (retention?.deleteKeepsWorkspace !== true || !machine.controller || managedMachineSandboxController(machine)) return undefined;
+  const name = readComputerName(machine.controller.machineId);
+  return name ? keepHyphenatedNameTogether(name) : t('managedMachines.receipt.managingComputer');
+}
 
 export function managedControlRetentionIntents(machine: ManagedMachineV1, capabilities: RetentionCapabilitiesV1 | undefined) {
   const intents = capabilities?.supportedIntents ?? [];
@@ -151,6 +164,8 @@ export type RetentionConsequenceFacts = Readonly<{
   storageCharges?: readonly ProviderPrice[];
   /** {@link isLeftToItsPerson}: a Delete rule is said as what really happens. */
   leftToItsPerson?: boolean;
+  /** The computer that keeps the workspace after Delete, when the provider keeps it. */
+  workspaceComputer?: string;
 }>;
 
 /**
@@ -186,11 +201,15 @@ export function describeRetentionConsequence(
   if (retention.effect === 'delete') {
     if (retention.kind === 'unused') {
       const when = { duration: formatRetentionDuration(retention.afterMs) };
+      if (facts.workspaceComputer)
+        return t('managedRetention.consequence.deleteKeepsWorkspace', { ...when, computer: facts.workspaceComputer });
       return billed
         ? t('managedRetention.consequence.deleteBilled', when)
         : t('managedRetention.consequence.delete', when);
     }
     const when = { time: formatTime(retention.at) };
+    if (facts.workspaceComputer)
+      return t('managedRetention.consequence.deleteAtKeepsWorkspace', { ...when, computer: facts.workspaceComputer });
     return billed
       ? t('managedRetention.consequence.deleteAtBilled', when)
       : t('managedRetention.consequence.deleteAt', when);

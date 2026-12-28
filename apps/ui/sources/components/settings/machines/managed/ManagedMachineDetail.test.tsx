@@ -1249,32 +1249,38 @@ describe('managed Machine detail', () => {
     it.each([
         ['ended', true], ['not found with the current connection', true], ['ended and archived', true],
         ['on this computer', false], ['missing local container', true], ['member’s missing local container', true],
-        ['already deleted', false], ['left by its managing computer', false],
-    ] as const)('offers Delete in place of Archive on an ended computer only where Delete still has something to end (%s)', async (scenario, deletes) => {
+        ['already deleted', false], ['deleted dev container', false], ['dev container retention rule', false], ['other provider retention rule', false],
+        ['left by its managing computer', false],
+    ] as const)('explains what Delete does for the machine in its current state (%s)', async (scenario, deletes) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ended-delete.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_ended_delete');
         const member = scenario === 'member’s missing local container';
         const accountId = member ? 'member' : 'owner';
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests(accountId, { currentAccount: true }) });
-        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const missingLocal = scenario === 'missing local container' || member;
+        const alreadyDeleted = scenario === 'already deleted' || scenario === 'deleted dev container';
+        const active = scenario === 'dev container retention rule' || scenario === 'other provider retention rule';
+        const keepsWorkspace = scenario === 'missing local container' || scenario === 'deleted dev container' || scenario === 'dev container retention rule';
+        const provider = keepsWorkspace ? { pluginId: 'happier.devcontainer', localId: 'devcontainer' }
+            : { pluginId: 'custom.provisioner', localId: 'native' };
         const controller = { machineId: 'controller', installationId: 'installation' };
         const launch = { provider, schemaVersion: 1, name: 'Ended computer', choices: {} };
         const notFound = scenario === 'not found with the current connection';
-        const missingLocal = scenario === 'missing local container' || member;
         const machine: ManagedMachineFullV1 = { id: 'ended-delete', homeId: 'srv_managed_ended_delete', custodianAccountId: 'owner',
             ...(member ? { enrollmentAccountId: accountId } : {}),
-            launch, controller, ...(notFound || missingLocal ? { allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } } }
+            launch, controller, ...(notFound || missingLocal || active ? { allocation: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } } }
                 : { allocation: 'confirmed-absent' }), creationState: 'active', enrolledMachineId: 'ended-guest',
-            desired: scenario === 'already deleted' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 4,
+            desired: alreadyDeleted ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 4,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             ...(scenario === 'ended and archived' ? { archivedAt: 10 } : {}),
-            observation: { observedAt: 5, availability: 'absent', ...(missingLocal ? { reason: 'native_resource_absent' } : {}) },
-            reviewedFacts: { launch, controller, optionStatus: 'current', billing: scenario === 'on this computer' || missingLocal
+            observation: { observedAt: 5, availability: active ? 'present' : 'absent', ...(missingLocal ? { reason: 'native_resource_absent' } : {}) },
+            ...(!keepsWorkspace ? { reviewedFacts: { launch, controller, optionStatus: 'current', billing: scenario === 'on this computer' || missingLocal
                 ? { location: 'local', stoppedBilling: 'not-billed' } : { location: 'cloud', stoppedBilling: 'billed' },
                 prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
-                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } : {}) };
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         await publishMachineInventoryForTest({ serverId, accountId }, member ? [] : [createMachineFixture({ id: controller.machineId,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' },
             installationId: scenario === 'left by its managing computer' ? 'installed-again' : controller.installationId, updatedAt: Date.now(),
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
         setRuntimeFetch(async input => {
@@ -1298,6 +1304,18 @@ describe('managed Machine detail', () => {
             await flushHookEffects();
             expect(screen.findByTestId('managed-machine.progress')).not.toBeNull();
         });
+        if (active) {
+            const { consequence } = screen.findByType(ManagedMachinePolicySection).props.keep;
+            const effect = keepsWorkspace ? 'workspace files stay on Studio' : 'it and its disk are deleted';
+            expect(consequence!({ kind: 'unused', afterMs: 3_600_000, effect: 'delete' })).toContain(effect);
+            expect(consequence!({ kind: 'deadline', at: 1_800_000_000_000, effect: 'delete' })).toContain(effect);
+            await screen.unmount();
+            return;
+        }
+        if (alreadyDeleted) {
+            expect(screen.getTextContent(screen.findByTestId('managed-machine.ended-record')!)).toContain(keepsWorkspace
+                ? 'workspace files stay on Studio' : t('managedPower.endedRecord'));
+        }
         const press = (testID: string) => screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];
         if (notFound) {
             // It may run on in another account: no page says it ended, and its Delete is the ordinary one.
@@ -1317,7 +1335,8 @@ describe('managed Machine detail', () => {
             await act(async () => press('managed-machine.progress:deleteNow')!.props.onPress());
             await flushHookEffects({ cycles: 10 });
             // Nothing is deleted at the provider and nothing works there any more: the review says what Delete still ends.
-            expect(screen.getTextContent()).toContain(t('managedMachines.dependencies.helpEnded'));
+            expect(screen.getTextContent(screen.findByTestId('managed-machine.delete-decision.footnote')!)).toContain(keepsWorkspace
+                ? 'workspace files stay on Studio' : t('managedMachines.dependencies.helpEnded'));
             expect(screen.getTextContent()).not.toContain(t('managedMachines.dependencies.help', { name: machine.launch.name }));
             expect(screen.findByTestId('managed-machine.delete-work-warning')).toBeNull();
             await act(async () => press('managed-machine.delete-confirm')!.props.onPress());

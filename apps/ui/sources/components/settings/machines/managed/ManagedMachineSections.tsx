@@ -72,7 +72,7 @@ import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedCo
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
 import { cloudComputerSizeText } from './managedSizePresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
+import { describeKeepCosts, describeRetention, describeRetentionConsequence, describeRetainedWorkspaceComputer, describeStopDeletion, formatRetentionDuration, isDeleteNobodyCarriesOut,
     isManagedMachineLeftToItsPerson, managedControlRetentionIntents, offeredRetentionEffects, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -375,6 +375,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const attached = machine.workspaceAttachment !== undefined;
     // A provider that doesn't answer never takes controls off a computer it made: its own description still says what it can do.
     const capabilities = policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities ?? provisionerPresentation.descriptor?.retention;
+    const workspaceComputer = describeRetainedWorkspaceComputer(machine, capabilities, () => controllerName);
     const supportedIntents = managedControlRetentionIntents(machine, capabilities);
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const mayStart = canStartManagedMachine(props.binding?.accountId, machine, requiredController);
@@ -825,17 +826,18 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const offeredEffects = offeredRetentionEffects(supportedIntents, leftToItsPerson);
     // On included hours nothing is billed here: what a rule means is the hours it uses, or what it deletes.
     const consequence = (retention: MachineRetentionPolicyV1['retention']) => {
+        const localFacts = { location: 'local', stoppedBilling: 'unknown', provider: '', workspaceComputer } as const;
         const description = isDeleteNobodyCarriesOut(retention, leftToItsPerson)
             ? describeRetentionConsequence(retention, { location: billing?.location ?? 'unknown', stoppedBilling: billing?.stoppedBilling ?? 'unknown',
                 provider: providerName ?? '', leftToItsPerson }) : includedHours
             ? retention.kind !== 'until-delete' && retention.effect === 'delete'
-                ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
+                ? describeRetentionConsequence(retention, localFacts) : t('cloudComputers.hoursWhileOn')
             : billing && providerName
                 ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
                     ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
-                    parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
+                    parking, workspaceComputer, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
                 : retention.kind !== 'until-delete' && retention.effect === 'delete'
-                    ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' })
+                    ? describeRetentionConsequence(retention, localFacts)
                     : describeRetention(retention, undefined, parking);
         return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
             ? `${description} ${stopDeletion}` : description;
@@ -1027,7 +1029,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
             testID="managed-machine.delete-work-warning" /> : null}
         {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
-        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(props.serverId, machine, machineName, capabilities)}
+        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={describeManagedMachineDeleteEffect(machine, machineName, workspaceComputer)}
             onCancel={canDelete ? () => setDeleteReview(null) : undefined}
             confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
                 loading: pending === 'machines.managed.delete', onPress: () => fireAndForget(deleteReviewed(), { tag: 'ManagedMachineSections.delete' }) }} /></View> : null;
@@ -1112,7 +1114,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {failure?.placement === 'check' ? failureCard : null}
         {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
-            title={t('managedPower.endedRecordTitle')} description={t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
+            title={t('managedPower.endedRecordTitle')} description={workspaceComputer
+                ? t('managedPower.endedRecordKeepsWorkspace', { computer: workspaceComputer }) : t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
         {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
         {attached || isManagedCreationCanceledBeforeMade(machine) ? null
             : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
