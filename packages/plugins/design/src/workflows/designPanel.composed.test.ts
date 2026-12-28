@@ -91,7 +91,7 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 import { designPlacements, DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
 import { mountDesignPanelWidget } from '../ui/mountDesignPanelWidget.js';
 import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from './designPanel.js';
-import { DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, designPanelImproveEvaluationProjection, DesignPanelImproveEvaluationSchema, DesignPanelNoteSchema, DesignPanelSummarySchema, projectDesignImprovementRounds } from './designPanelResults.js';
+import { DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, designPanelImproveEvaluationProjection, DesignPanelImproveEvaluationSchema, DesignPanelNoteSchema, DesignPanelSummarySchema, designPanelPublishJudgeNoteBlockId, projectDesignImprovementRounds } from './designPanelResults.js';
 
 function loadPanelWidgetCandidates() {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === DESIGN_PLUGIN_ID);
@@ -111,6 +111,7 @@ it.each([
     { judge: 'setup_widths_changed', allFailed: false },
     { judge: 'arriving', allFailed: false },
     { judge: 'cancelled_while_followed', allFailed: false },
+    { judge: 'publication_stopped', allFailed: false },
     { judge: 'parts_oversize', allFailed: true },
     { judge: 'parts_near_limit', allFailed: false },
     { judge: 'large_seed', allFailed: false },
@@ -147,6 +148,7 @@ it.each([
     const runId = randomUUID();
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
+    const publicationStopped = judge === 'publication_stopped';
     const originalWidths = [400, 1100];
     const changedWidths = [500, 1250];
     let projectWidths = originalWidths;
@@ -183,6 +185,9 @@ it.each([
     const store = { ...journal, async commitFact(input: Parameters<typeof journal.commitFact>[0]) {
         const saved = await journal.commitFact(input);
         if (saved.blockId === 'variant' && saved.lifecycle === 'completed') await publishInvocations?.();
+        if (publicationStopped && saved.blockId === designPanelPublishJudgeNoteBlockId && saved.lifecycle === 'completed') {
+            lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
         return saved;
     } };
     const requests: unknown[] = [];
@@ -363,7 +368,7 @@ it.each([
                     async render(frames) {
                         expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
-                        if (structureReview || judge === 'retained' || twoStructuralCandidates) {
+                        if (structureReview || judge === 'retained' || publicationStopped || twoStructuralCandidates) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
                         if (judge === 'rendered') await observeBatch(captureBatch);
@@ -1055,7 +1060,7 @@ it.each([
                 }
                 expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
                 return { run: { id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
-                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : 'succeeded', revision: 1, machineId: workspace.machineId,
+                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : publicationStopped ? 'cancelled' : 'succeeded', revision: 1, machineId: workspace.machineId,
                     workflowCustodyState: following ? 'pending' : 'settled', originDeliveryAckRevision: null,
                     availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
                         inspectExecution: false, disabledReasons: [] }, attentionRequired: false, failureUnseen: false,
@@ -1508,6 +1513,19 @@ it.each([
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
     let outcome = await result;
+    if (publicationStopped) {
+        expect(outcome).toMatchObject({ state: 'cancelled' });
+        expect(outcome).not.toHaveProperty('finalOutput');
+        expect(noteThreads).toHaveLength(1);
+        const card = await openFinishedPanel();
+        expect(card.tabs()[0]?.textContent).toContain('Clearer hero 0');
+        await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual([
+            expect.stringContaining('Clearer contrast'),
+        ]));
+        expect(card.noteRunIds).toEqual([runId]);
+        expect(card.reads).toEqual([...saved.keys()]);
+        return;
+    }
     if (signedReplay) {
         expect(outcome).toMatchObject({ state: 'paused', reason: 'approval_required' });
         expect(signedHome!.signedWrites).toHaveLength(0);

@@ -16,7 +16,7 @@ import type { z } from 'zod/v4';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { projectDesignDiscussionMessage, readDesignCanvasDiscussions } from '../actions/designCommentActions.js';
 import { designPanelRegenerationInput, readDesignPanelAcceptedInput, readDesignPanelRunResult } from '../actions/designPanelActions.js';
-import { designPanelDirection } from '../workflows/designPanel.js';
+import { DESIGN_PANEL_WORKFLOW, designPanelDirection } from '../workflows/designPanel.js';
 import { DesignExploreAttachmentValueSchema, DesignPinnedFrameSchema, type DesignExploreAttachmentValue } from '../artifacts/designExplore.js';
 import {
     DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelCandidateSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema,
@@ -1031,7 +1031,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             return plain;
         }
 
-        async function receive(result: unknown) {
+        async function receive(result: unknown, reviewSummaryBlockId?: string) {
             if (lifetime.signal.aborted) return;
             const page = WorkflowInvocationListResultV1Schema.safeParse(result);
             if (!page.success) return;
@@ -1042,6 +1042,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             for (const { index: record, progress } of page.data.invocationDetails ?? []) {
                 if (record.runId !== runId) continue;
                 const { blockId, scope: [iteration] } = progress.invocationPath;
+                if (!iteration && blockId === reviewSummaryBlockId && record.lifecycle === 'completed') {
+                    const summary = DesignPanelSummarySchema.safeParse(progress.result);
+                    if (summary.success) {
+                        prepareReviews(summary.data);
+                        changed = true;
+                    }
+                }
                 if (iteration?.kind !== 'iteration' || iteration.blockId !== 'variants') continue;
                 const { index } = iteration;
                 if (blockId === 'variant' && record.lifecycle === 'completed') {
@@ -1224,8 +1231,11 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const summary = DesignPanelSummarySchema.safeParse(observation.result);
             if (!summary.success) {
                 if (input.readInvocations) {
-                    try { await receive(await input.readInvocations(runId, options)); }
-                    catch (error) { retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignVariantsCould', 'The saved Design variants could not be read.'))); }
+                    try {
+                        await receive(await input.readInvocations(runId, options), DESIGN_PANEL_WORKFLOW.definition.finalOutput?.producer.blockId);
+                    } catch (error) {
+                        retainCard(errorMessage(error, say('plugins.design.ui.theSavedDesignVariantsCould', 'The saved Design variants could not be read.')));
+                    }
                 }
                 const reason = observation.run.errorCode ?? (observation.run.state === 'cancelled'
                     ? say('plugins.design.ui.drawingStopped', 'Drawing stopped.') : say('plugins.design.ui.noDesignPanelResultIs', 'No Design panel result is available.'));
