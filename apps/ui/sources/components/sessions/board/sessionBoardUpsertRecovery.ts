@@ -1,5 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { SessionBoardItemUpsertInputV1Schema, type SessionBoardItemUpsertInputV1 } from '@happier-dev/protocol/sessions/board/actions';
+import { SessionBoardItemUpsertInputV1Schema, type SessionBoardActionRecoveryEvidenceV1, type SessionBoardItemUpsertInputV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 
 /**
@@ -10,13 +10,15 @@ import { SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type Sess
  */
 export function isSessionBoardUpsertIntentCommitted(input: Readonly<{
     intent: SessionBoardItemUpsertInputV1;
+    recovery?: SessionBoardActionRecoveryEvidenceV1 | null;
     revision: string | null;
     item: SessionSurfaceItemV1 | null;
 }>): boolean {
-    if (input.revision === null || input.revision === input.intent.expectedItemRevision || input.item === null) {
+    const submittedIntent = input.recovery?.actionId === 'session.board.item.upsert' ? input.recovery.intent : input.intent;
+    if (input.revision === null || input.revision === submittedIntent.expectedItemRevision || input.item === null) {
         return false;
     }
-    const intent = SessionBoardItemUpsertInputV1Schema.safeParse(input.intent);
+    const intent = SessionBoardItemUpsertInputV1Schema.safeParse(submittedIntent);
     const observed = SessionSurfaceItemV1StoredSchema.safeParse(input.item);
     if (!intent.success || !('item' in intent.data) || !observed.success) return false;
     const submitted = SessionSurfaceItemV1Schema.safeParse(intent.data.item);

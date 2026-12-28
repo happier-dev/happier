@@ -507,6 +507,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         const submittedItem = SessionSurfaceItemV1Schema.parse(intent.item);
         const committed = isSessionBoardUpsertIntentCommitted({
             intent,
+            recovery: status.recovery,
             revision: observation.revision,
             item: observation.item,
         });

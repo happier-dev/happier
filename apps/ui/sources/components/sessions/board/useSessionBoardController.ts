@@ -15,7 +15,6 @@ import {
     SESSION_BOARD_DEFAULT_ITEM_WIDTH_V1,
     SESSION_BOARD_DEFAULT_OVERVIEW_TITLE_V1,
     sessionBoardPlacedDestinationRetainsPlacementV1,
-    SessionSurfaceItemV1Schema,
     SessionBoardItemWidthSchema,
     type SessionBoardActionFailureV1,
     type SessionBoardActionRecoveryEvidenceV1,
@@ -44,9 +43,9 @@ import {
 } from '@/sync/domains/session/board';
 import {
     classifySessionBoardMutationApprovalFailure,
-    isSameSessionBoardItemContent,
     type SessionBoardMutationApprovalRequest,
 } from './sessionBoardMutationApproval';
+import { isSessionBoardUpsertIntentCommitted } from './sessionBoardUpsertRecovery';
 import { resolveSessionBoardFailurePresentation } from './sessionBoardFailurePresentation';
 import { resolveSessionBoardViewTitle } from './sessionBoardViewTitle';
 import { readSessionBoardHostedHtmlItemText } from './hostedHtml/sessionBoardHostedHtmlItem';
@@ -168,6 +167,7 @@ export type SessionBoardRetainedMutation = Readonly<{
     kind: 'conflict' | 'outcomeUnknown';
     command: SessionBoardCommand;
     submission: SessionBoardMutationSubmission;
+    recovery?: SessionBoardActionRecoveryEvidenceV1 | null;
     baselineSnapshot: SessionBoardSnapshot;
     /** A completed stale→fresh or refreshing→settled repository cycle was observed. */
     refreshObserved: boolean;
@@ -442,14 +442,6 @@ function isTabAnchoredAt(
     return anchorIndex >= 0 && index === anchorIndex + (anchor.side === 'after' ? 1 : -1);
 }
 
-function canonicalItemsEqual(left: SessionSurfaceItemV1, right: SessionSurfaceItemV1): boolean {
-    const leftParsed = SessionSurfaceItemV1Schema.safeParse(left);
-    const rightParsed = SessionSurfaceItemV1Schema.safeParse(right);
-    return leftParsed.success
-        && rightParsed.success
-        && isSameSessionBoardItemContent(leftParsed.data, rightParsed.data);
-}
-
 /**
  * Decide only from the canonical refreshed Board projection whether the exact
  * retained mutation's requested effect now exists. Revisions fence off a
@@ -463,13 +455,12 @@ function isRetainedSessionBoardMutationApplied(
     const submission = retained.submission;
     if (submission.actionId === 'session.board.item.upsert') {
         const current = snapshot.itemsById.get(submission.input.itemId);
-        if (
-            !current
-            || current.revision === null
-            || current.revision === submission.input.expectedItemRevision
-            || current.state.kind !== 'ready'
-            || !canonicalItemsEqual(current.state.item, submission.input.item)
-        ) return false;
+        if (current?.state.kind !== 'ready' || !isSessionBoardUpsertIntentCommitted({
+            intent: submission.input,
+            recovery: retained.recovery,
+            revision: current.revision,
+            item: current.state.item,
+        })) return false;
         const placement = submission.input.placement;
         if (!placement) return true;
         if (snapshot.layoutRevision === retained.baselineSnapshot.layoutRevision) return false;
@@ -851,6 +842,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                     kind,
                     command,
                     submission: captured,
+                    recovery: outcome.kind === 'outcomeUnknown' ? outcome.recovery : null,
                     baselineSnapshot,
                     refreshObserved: false,
                     ready: false,
@@ -893,6 +885,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                                 kind: approvalOutcome.kind,
                                 command,
                                 submission: captured,
+                                recovery: approvalOutcome.kind === 'outcomeUnknown' ? approvalOutcome.recovery : null,
                                 baselineSnapshot,
                                 refreshObserved: false,
                                 ready: false,

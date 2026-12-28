@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     createSessionSurfaceNoteDocumentV1,
     SessionBoardMutationV1Schema,
+    SessionBoardLayoutV1Schema,
+    SessionSurfaceItemV1Schema,
     type SessionBoardLayoutV1,
     type SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
@@ -284,6 +286,38 @@ describe('SessionBoardSurface', () => {
         expect(screen.findByTestId('session-board-freshness')).toBeNull();
         expect(screen.findHostByTestId('session-board-empty')).toBeNull();
         expect(screen.findHostByTestId('session-board-offline')).not.toBeNull();
+    });
+
+    it.each([true, false])('reconciles an Add with a lost reply when placement exists: %s', async (placed) => {
+        let written: Extract<ReturnType<typeof SessionBoardMutationV1Schema.parse>, { operation: 'upsert_item' }> | undefined;
+        const actions = realBoardActions(async (_path, init) => {
+            if (init?.method !== 'PUT') return Response.json({ record: null });
+            const mutation = SessionBoardMutationV1Schema.parse(JSON.parse(String(init.body)));
+            if (mutation.operation !== 'upsert_item') throw new Error('Expected item upsert');
+            written = mutation;
+            return new Response('acknowledgement lost');
+        }, undefined, ADDRESS);
+        const initial = snapshot({});
+        const refresh = vi.fn();
+        const screen = await renderScreen(<Harness snapshot={initial} actions={actions} refresh={refresh} />);
+        const popover = await openAddPopover(screen, 'session-board-add-trigger');
+        const walkthrough = popover.sections.flatMap(section => section.entries).find(entry => entry.id === 'walkthrough');
+        expect(walkthrough).toBeDefined();
+        await act(async () => { walkthrough?.onPick(); });
+        const mutation = written;
+        if (mutation?.itemContent.t !== 'plain' || mutation.placement?.layoutContent.t !== 'plain') {
+            throw new Error('Expected the Add to submit a card and placement');
+        }
+        const item = SessionSurfaceItemV1Schema.parse(mutation.itemContent.v);
+        expect(item.destination).toBe('board');
+        expect(refresh).toHaveBeenCalledOnce();
+        const observed = snapshot({
+            layout: placed ? SessionBoardLayoutV1Schema.parse(mutation.placement.layoutContent.v) : null,
+            items: [{ itemId: mutation.itemId, item }],
+        });
+        await screen.update(<Harness snapshot={{ ...initial, freshness: 'stale', loading: 'refreshing' }} actions={actions} refresh={refresh} />);
+        await screen.update(<Harness snapshot={observed} actions={actions} refresh={refresh} />);
+        expect(Boolean(screen.findByTestId('session-board-mutation-recovery'))).toBe(!placed);
     });
 
     it('keeps an ambiguous mutation visible and blocked until refresh enables a deliberate retry', async () => {

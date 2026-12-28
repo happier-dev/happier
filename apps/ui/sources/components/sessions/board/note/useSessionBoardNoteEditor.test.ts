@@ -620,8 +620,12 @@ describe('useSessionBoardNoteEditor', () => {
             revision: 'item-1',
             item: existing,
         };
+        const created = createUnknownCreateRecovery(existing);
+        const recovery = { ...created, intent: {
+            sessionId: 'session-1', itemId: 'item-1', expectedItemRevision: 'item-1', item: existing,
+        } } as SessionBoardActionRecoveryEvidenceV1;
         const port: SessionBoardActionsPort = {
-            upsertItem: async () => ({ status: 'outcome_unknown', recovery: createUnknownCreateRecovery(existing) }),
+            upsertItem: async () => ({ status: 'outcome_unknown', recovery }),
             removeItem: async () => ({ status: 'refused', error: { error: 'session_board_invalid' } }),
             updateLayout: async () => ({ status: 'refused', error: { error: 'session_board_invalid' } }),
         };
