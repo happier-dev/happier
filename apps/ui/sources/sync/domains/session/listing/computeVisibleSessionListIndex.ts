@@ -1752,15 +1752,26 @@ function projectWorkflowRunRows(
         // A step belongs to its Run: once the Run is in Needs you, the step is shown under it there, never also as a
         // Needs-you row of its own (fix 5, ruling 2026-11-19). Its count stays: the nested row replaces the dropped one.
         const runKeys = new Set(attentionRuns.rows.map(row => encodeSessionPairKey(row.serverId, row.runId)));
+        const stepReasons = new Map<string, NonNullable<Extract<SessionListIndexItem, { type: 'session' }>['attentionPlacementReason']>>();
         const unpromotedItems = sessionItems.filter(item => {
             if (item.type !== 'session' || item.occurrenceRole !== 'needsYou') return true;
             const origin = params.resolveSessionRow(item.serverId ?? null, item.sessionId)?.origin;
-            return origin?.kind !== 'run_step' || !origin.runId || !runKeys.has(encodeSessionPairKey(item.serverId ?? '', origin.runId));
+            if (origin?.kind !== 'run_step' || !origin.runId || !runKeys.has(encodeSessionPairKey(item.serverId ?? '', origin.runId))) return true;
+            if (item.attentionPlacementReason !== undefined) {
+                stepReasons.set(encodeSessionPairKey(item.serverId ?? '', item.sessionId), item.attentionPlacementReason);
+            }
+            return false;
         });
         const headerIndex = unpromotedItems.findIndex(item => item.type === 'header' && item.headerKind === 'attention');
         if (headerIndex < 0) mergeItems = [{ ...attentionRuns.header, eligibleCount: attentionRuns.rows.length }, ...unpromotedItems];
-        else mergeItems = unpromotedItems.map((item, index) => index === headerIndex && item.type === 'header'
-            ? { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length } : item);
+        else mergeItems = unpromotedItems.map((item, index) => {
+            if (index === headerIndex && item.type === 'header') {
+                return { ...item, eligibleCount: (item.eligibleCount ?? 0) + attentionRuns.rows.length };
+            }
+            if (stepReasons.size === 0 || item.type !== 'session' || isSessionListShortcutOccurrence(item)) return item;
+            const reason = stepReasons.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
+            return reason === undefined ? item : { ...item, attentionPlacementReason: reason };
+        });
     }
     const output = mergeWorkflowRunGroups(mergeItems, runGroups);
     let arranged = output;

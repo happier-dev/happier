@@ -24,7 +24,8 @@ export function projectSessionListNeedsYou(pane: Pick<VisibleSessionListPaneStat
     // Interaction may retain a slot after placement withdraws its earned reason;
     // that visible slot no longer belongs to the header's current count.
     const items = index.filter((item): item is SessionListNeedsYouProjection['items'][number] =>
-        item.type === 'session' && item.occurrenceRole === 'needsYou' && item.attentionPlacementReason !== undefined
+        item.type === 'session' && item.attentionPlacementReason !== undefined
+            && (item.occurrenceRole === 'needsYou' || item.groupKind === 'attention')
         || item.type === 'workflow_run' && item.groupKind === 'attention');
     return { count: header.eligibleCount, items,
         incomplete: pane.filterResult?.coverage !== 'complete' || header.eligibleCount > items.length };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates, buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
@@ -159,6 +159,60 @@ describe('Voice brief from the mounted Inbox', () => {
         expect(brief.items.filter(item => item.category === 'needs_you').map(item => item.destination)).toEqual(
             shelfItems.flatMap(item => item.type === 'session' ? [{ kind: 'session', address: { serverId: item.serverId, sessionId: item.sessionId } }] : []));
     });
+    it('speaks the counted Run and its nested approval, then drops the cleared approval while keeping its step', () => {
+        const base = source();
+        const summary = createWorkflowRunSummaryFixture({ id: 'release', ownerAccountId: 'owner', startedBy: 'user',
+            state: 'running', attentionRequired: true, invocationAttentionRequired: true });
+        const run = { ...workflowRunRowFromSummary(summary),
+            metadata: WorkflowRunPrivateMetadataV1Schema.parse({ kind: 'available', value: { title: 'Release Run' } }) };
+        const brief = (pending: boolean) => {
+            const step = createSessionFixture({ id: 'step', serverId: 'home-a', active: true,
+                origin: { kind: 'run_step', runId: summary.id },
+                metadata: { summary: { text: 'Verify Release', updatedAt: 1 } },
+                agentState: { requests: pending ? { check: { tool: 'Bash', kind: 'permission', arguments: { command: 'verify-release' } } } : {} },
+                viewer: createSessionViewerFixture({ attention: pending
+                    ? { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' }
+                    : { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }),
+            });
+            const index = computeVisibleSessionListIndex({
+                source: [{ type: 'session', serverId: 'home-a', sessionId: step.id }],
+                resolveSessionRow: () => buildSessionListRenderableFromSession(step),
+                hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+                presentation: { enabled: false, presentation: 'grouped' }, nowMs: 1_000,
+                sessionListAttentionPlacementV1: 'top', attentionPlacement: { mode: 'global' },
+                workFilter: normalizeSessionListFilterV1({ show: ['sessions', 'runs'], homeServerIds: ['home-a'] }),
+                workflowRuns: [{ serverId: 'home-a', summary }], viewerAccountIdByServerId: new Map([['home-a', 'owner']]),
+            });
+            expect(index?.filter(item => item.type === 'session')).toEqual([
+                expect.objectContaining({ sessionId: step.id, groupKind: 'attention', reportsDepth: 1 }),
+            ]);
+            const shelf = projectSessionListNeedsYou({ visibleSessionListIndex: index, showLoading: false,
+                filterResult: { matchedCount: 2, coverage: 'complete' } });
+            expect(shelf?.count).toBe(pending ? 2 : 1);
+            const candidate = buildSessionActivityAttention({ session: step, nowMs: 1_000 });
+            const sessionPresentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
+            const workGroups = buildInboxWorkGroups({ sessionEntries: sessionPresentation.sessionsNeedingAttention,
+                workflowRuns: [run], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [], landings: [], snoozed: [],
+                resolveSession: () => candidate.session, resolveOriginRunId: () => step.origin?.runId ?? null });
+            return buildBrief({ inbox: { ...base, sessionPresentation, workGroups, needsYouShelf: shelf,
+                workflowAttention: { ...base.workflowAttention, serverId: 'home-a', runIds: [summary.id] } },
+                settings: { voice: { privacy: { shareSessionSummary: true, sharePermissionRequests: true, shareToolArgs: true } } } });
+        };
+        const held = JSON.parse(brief(true).context);
+        expect(held).toMatchObject({ incomplete: false, counts: { needs_you: 2 }, remaining: { needs_you: 0 } });
+        const heldItems = held.items.filter((item: { category: string }) => item.category === 'needs_you');
+        expect(heldItems).toHaveLength(2);
+        expect(heldItems).toEqual(expect.arrayContaining([
+            expect.objectContaining({ title: 'Release Run', count: 1 }),
+            expect.objectContaining({ title: 'Verify Release', count: 1, requests: [expect.stringContaining('needs permission')] }),
+        ]));
+        const cleared = JSON.parse(brief(false).context);
+        expect(cleared).toMatchObject({ incomplete: false, counts: { needs_you: 1 }, remaining: { needs_you: 0 } });
+        expect(cleared.items.filter((item: { category: string }) => item.category === 'needs_you')).toEqual([
+            expect.objectContaining({ title: 'Release Run', count: 1 }),
+        ]);
+    });
+
     it('names Account Inbox blocked deliveries even when the Home shelf excludes them', () => {
         const base = source();
         const ready = base.sessionPresentation.readySessions[0]!;
