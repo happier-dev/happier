@@ -345,7 +345,7 @@ import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDr
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import {
-    resolveRunnerConnectedServiceReviewBindingsV1,
+    assertRunnerConnectedServiceSelectionsPortableV1,
 } from '@/sync/domains/ephemeralRunner/runnerConnectedServiceCustody';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
@@ -4693,7 +4693,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 if (context.accountId !== temporaryComputerTargetScope.accountId) {
                     throw new TemporaryComputerLaunchDependencyUnavailableError('review');
                 }
-                const connectedServiceReviewBindings = await resolveRunnerConnectedServiceReviewBindingsV1({
+                await assertRunnerConnectedServiceSelectionsPortableV1({
                     bindings: preparedAuthoring.authoring.connectedServices ?? { v: 2, bindingsByServiceId: {} },
                     signal,
                 });
@@ -4716,7 +4716,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
                                 identity: identity ?? { mode: accountMode }, encryption: context.encryption, serverId: context.serverId });
                         },
                     } : {}),
-                    connectedServiceReviewBindings,
                     readRetainedCustody: async () => {
                         try {
                             return await readReviewedRunnerCreatorLaunchCustody(

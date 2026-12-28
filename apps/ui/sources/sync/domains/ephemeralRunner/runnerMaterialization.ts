@@ -234,7 +234,6 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
     credentialSelectionBinding: RunnerCredentialSelectionBindingV1;
     reviewedProviderModel: RunnerLaunchManifestV1['reviewedProviderModel'];
     displayFacts: RunnerLaunchManifestV1['displayFacts'];
-    connectedServiceReviewBindings: RunnerLaunchManifestV1['connectedServiceReviewBindings'];
     credentials: AuthCredentials;
     encryption: Encryption | null;
     accountOwnerContent?: SessionOwnerWriteContent;
@@ -314,7 +313,7 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
         credentialSelectionBinding: input.credentialSelectionBinding,
         reviewedProviderModel: input.reviewedProviderModel,
         displayFacts: input.displayFacts,
-        connectedServiceReviewBindings: input.connectedServiceReviewBindings,
+        connectedServiceReviewBindings: { v: 1, bindings: [] },
     });
     const launchManifestCommitment = computeRunnerLaunchManifestCommitmentV1(launchManifest);
     const sealedLaunchManifest = await sealRunnerPacketV1({
@@ -353,7 +352,6 @@ export async function prepareAndStoreRunnerActivationReviewV1(input: Parameters<
         && exactJson(candidate.review.credentialSelectionBinding, input.credentialSelectionBinding)
         && exactJson(candidate.review.displayFacts, input.displayFacts)
         && exactJson(candidate.launchManifest.reviewedProviderModel, input.reviewedProviderModel)
-        && exactJson(candidate.launchManifest.connectedServiceReviewBindings, input.connectedServiceReviewBindings)
         && exactJson(candidate.review.endpointFactsProof, {
             activationSignature: projection.endpointFacts.facts.activationSignature,
             installationSignature: projection.endpointFacts.facts.installationSignature,

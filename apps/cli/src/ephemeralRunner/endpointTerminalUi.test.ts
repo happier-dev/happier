@@ -201,7 +201,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
     expect(valueOf('mcp_material')).not.toContain('mcp-sealed-secret');
     expect(valueOf('mcp_material')).not.toContain('mcp-argument-secret');
     expect(valueOf('connected_services')).toContain('dev.happier.github/github');
-    expect(valueOf('connected_service_bindings')).toContain('"bindings": []');
+    expect(facts.some(({ id }) => id === 'connected_service_bindings')).toBe(false);
     expect(valueOf('acp_mode')).toBe('review-mode');
     expect(valueOf('session_configuration')).toContain('careful');
     expect(valueOf('transcript_storage')).toBe('direct');

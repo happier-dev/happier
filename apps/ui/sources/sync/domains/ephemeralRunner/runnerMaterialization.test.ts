@@ -107,7 +107,6 @@ const displayFacts = {
     teamId: 'team-a',
     teamName: 'Platform 🌍',
 };
-const connectedServiceReviewBindings = { v: 1 as const, bindings: [] };
 
 const runnerXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
 
@@ -254,16 +253,17 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
         });
         expect(prepared.custody.launchManifest.endpointFacts).toEqual(endpointFactsContent);
+        expect(prepared.custody.launchManifest.connectedServiceReviewBindings).toEqual({ v: 1, bindings: [] });
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: { ...fixture.projection, endpointFacts: { ...fixture.projection.endpointFacts,
                 facts: { ...fixture.projection.endpointFacts.facts, activationSignature: 'A'.repeat(86) } } },
             expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
     });
@@ -279,7 +279,7 @@ describe('creator Runner review and materialization', () => {
             const scope = { serverId: 'srv_runner', accountId: 'creator' };
             const prepared = await prepareRunnerActivationReviewV1({
                 projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-                credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+                credentialSelectionBinding, reviewedProviderModel, displayFacts,
                 credentials: { token: 'token' }, encryption: null,
             });
             expect(prepared.review.endpointFactsProof).toEqual({
@@ -313,7 +313,7 @@ describe('creator Runner review and materialization', () => {
             await prepareRunnerActivationReviewV1({
                 projection: { ...fixture.projection, endpointFacts: null },
                 expectedBinding: fixture.binding, preparedAuthoring,
-                credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+                credentialSelectionBinding, reviewedProviderModel, displayFacts,
                 credentials: { token: 'token' }, encryption: null,
             });
         } catch (error) {
@@ -374,7 +374,7 @@ describe('creator Runner review and materialization', () => {
         const accountOwnerContent = { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 12 }) };
         const prepareInput = {
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption, accountOwnerContent,
         };
         await expect(prepareRunnerActivationReviewV1({
@@ -386,6 +386,7 @@ describe('creator Runner review and materialization', () => {
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
         const prepared = await prepareRunnerActivationReviewV1(prepareInput);
         expect(prepared.custody.launchManifest.endpointFacts).toEqual(endpointFactsContent);
+        expect(prepared.custody.launchManifest.connectedServiceReviewBindings).toEqual({ v: 1, bindings: [] });
         const binding = prepared.review.machineContentKeyBinding;
         expect(openRunnerMachineContentKeyVerifierFactV1({
             ciphertext: binding?.creatorVerifierFactCiphertext, material,
@@ -451,7 +452,7 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption,
         });
         expect(prepared.custody.machineContentKey).toHaveLength(32);
@@ -645,7 +646,7 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', credentials),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials, encryption,
         });
 
@@ -707,7 +708,7 @@ describe('creator Runner review and materialization', () => {
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') },
             encryption,
         })).rejects.toMatchObject({ code: 'runner_activation_signing_custody_unavailable' });
@@ -719,7 +720,7 @@ describe('creator Runner review and materialization', () => {
             projection: fixture.projection,
             expectedBinding: fixture.binding,
             preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' },
             encryption: null,
         });
@@ -776,7 +777,7 @@ describe('creator Runner review and materialization', () => {
             projection: fixture.projection,
             expectedBinding: fixture.binding,
             preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' },
             encryption: null,
         });
@@ -851,7 +852,7 @@ describe('creator Runner review and materialization', () => {
             projection: { ...fixture.projection, claim, endpointFacts: { status: 'available',
                 facts: { ...facts, payload: { ...facts.payload, claim: claim.payload } } } },
             expectedBinding: fixture.binding, preparedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' }, encryption: null,
         })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
         expect(storeReview).not.toHaveBeenCalled();
@@ -865,7 +866,7 @@ describe('creator Runner review and materialization', () => {
         const prepared = await prepareAndStoreRunnerActivationReviewV1({
             client: { storeReview } as never,
             projection: fixture.projection, expectedBinding: fixture.binding, preparedAuthoring: submittedAuthoring,
-            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token' }, encryption: null,
         });
         expect((prepared.review as unknown as Record<string, unknown>).agentTargetKey)
@@ -1053,7 +1054,6 @@ describe('creator Runner review and materialization', () => {
             credentialSelectionBinding,
             reviewedProviderModel,
             displayFacts,
-            connectedServiceReviewBindings,
             credentials: { token: 'token' },
             encryption: null,
             readRetainedCustody: async () => retained,
