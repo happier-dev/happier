@@ -202,6 +202,22 @@ describe('template Actions through the executor', () => {
       .toMatchObject({ ok: false, errorCode: 'invalid_request' });
     expect(f.boundary.rows.size).toBe(1);
   });
+  it('does not recreate a deleted default draft when saving a reviewed revision', async () => {
+    const f = fixture();
+    const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+    expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({
+      ok: true, result: { draftArtifactId: draftId, revision: expectedRevision },
+    });
+    await f.boundary.transport.delete(draftId);
+    const edited = { ...content, identity: { ...content.identity, name: 'Local edit' } };
+    expect(await f.run('template.draft', {
+      sourceSessionRef, draftArtifactId: draftId, expectedRevision, content: edited,
+    })).toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+    expect(await f.run('template.draft', { sourceSessionRef, expectedRevision, content: edited }))
+      .toMatchObject({ ok: false, errorCode: 'artifact_not_found' });
+    expect(await f.boundary.forAccount('author').read(draftId)).toBeNull();
+  });
+
   it('returns a typed admission failure when the signed-in release draft is missing', async () => {
     const f = fixture({ signedInLink: async () => {} });
     await expect(f.run('template.release', { draftArtifactId: draftId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },

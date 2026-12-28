@@ -230,7 +230,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         const isDefaultDraft = !input.copy && ref?.artifactId === draftArtifactId;
         if (!input.copy && ref && !isDefaultDraft && !addressedDraft) return failure('invalid_request');
         const existing = isDefaultDraft || addressedDraft ? await port.artifacts.read(draftArtifactId, { signal }) : null;
-        if (addressedDraft && !isDefaultDraft && !existing) return failure('invalid_request');
+        if (!existing && input.expectedRevision) return failure(addressedDraft && !isDefaultDraft ? 'invalid_request' : 'artifact_not_found');
         const previous = existing ? readBotTemplateAuthorDraftV1(existing) : null;
         if (previous && !sameStrictJsonValue(previous.sourceSessionRef, input.sourceSessionRef)) return failure('invalid_request');
         if (existing && input.owner && !sameStrictJsonValue(input.owner, existing.owner)) return failure('invalid_request');

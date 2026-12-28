@@ -99,6 +99,32 @@ describe("the owner's template page", () => {
         await screen.unmount();
     });
 
+    it('keeps unsaved editor text after another client deletes the default draft', async () => {
+        let draftId = '';
+        draftId = await seedDraft('owner', { readSource: () => Response.json(createPlainSessionByIdResponseFixture(
+            createSessionFixture({ id: 'source', metadata: { path: '/garden', host: 'author',
+                work: { templateDraftRef: { serverId: home!.home.id, artifactId: draftId } } } }))) });
+        const screen = await renderScreen(<BotTemplateEditor artifactId={draftId} serverId={home!.home.id} presentation="page" />);
+        const secondClient = await renderHook(() => useBotTemplateEditor(draftId, home!.home.id));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('bot-template-description')?.props.value).toBe('Plant care'));
+            await vi.waitFor(() => expect(secondClient.getCurrent().buffer).toBeTruthy());
+            const field = () => screen.find(node => node.props.testID === 'bot-template-description' && typeof node.props.onBlur === 'function');
+            await act(async () => { field().props.onFocus?.(); screen.changeTextByTestId('bot-template-description', 'My unsaved edit'); });
+            await act(async () => {
+                expect(await secondClient.getCurrent().execute('artifact.delete', { artifactId: draftId,
+                    expectedRevision: { headerVersion: 1, bodyVersion: 1 } }, { confirmed: true })).toMatchObject({ ok: true });
+            });
+            await act(async () => { field().props.onBlur(); });
+            await vi.waitFor(() => expect(screen.findByTestId('bot-template-save-failed')).not.toBeNull());
+            expect(screen.findByTestId('bot-template-description')?.props.value).toBe('My unsaved edit');
+            expect(home!.boundary.read(draftId)).toBeNull();
+        } finally {
+            await secondClient.unmount();
+            await screen.unmount();
+        }
+    });
+
     it('shows the new content of a template created again at its deleted address', async () => {
         const draftId = await seedDraft('owner');
         const row = home!.boundary.read(draftId)!;
