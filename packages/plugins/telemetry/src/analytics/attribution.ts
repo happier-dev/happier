@@ -83,7 +83,7 @@ export function projectReferralAttribution(input: ReferralQuery & { attribution:
 }
 
 export function referralAttributionSql(source: string, distinctActors: string,
-    selection: { predicate: string; timed?: true } | { maximumPosts: number }) {
+    selection: { predicate: string; timed?: true; join?: string } | { maximumPosts: number }) {
     // Every tagged landing starts a new attribution segment for its consented actor. An
     // unselected post still starts a segment, so an earlier selected post cannot claim its goals.
     const selectedPost = 'predicate' in selection ? selection.predicate : "attributedKey != ''";
@@ -101,6 +101,7 @@ export function referralAttributionSql(source: string, distinctActors: string,
         SELECT kind, CASE WHEN kind = 'channel' THEN ${referralChannelSql} ELSE '' END AS channel,
             CASE WHEN kind = 'post' THEN attributedKey ELSE '' END AS postKey, name AS event, actor, observedAt
         FROM attributed CROSS JOIN (SELECT 'channel' AS kind UNION ALL SELECT 'post' AS kind) AS projection
+        ${('join' in selection && selection.join) || ''}
         WHERE (kind = 'channel' AND name = '${pageview}') OR (kind = 'post' AND (${selectedPost}))
     ), grouped AS (
         SELECT kind, channel, postKey, event, COUNT(*) AS entries, ${distinctActors} AS actors,

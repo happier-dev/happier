@@ -272,9 +272,10 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 const selectionParam = postWindows ?? postKeys;
                 const rows = await database.query<ReferralAttributionRow>(referralAttributionSql(source,
                     "COUNT(DISTINCT NULLIF(actor, ''))", postWindows
-                        ? { timed: true, predicate: `EXISTS (SELECT 1 FROM json_each(?) AS post
-                            WHERE json_extract(post.value, '$.postKey') = attributedKey
-                                AND json_extract(post.value, '$.since') <= landingAt)` }
+                        // One join reads the windows once; a subquery would read them again for every event.
+                        ? { timed: true, predicate: 'selectedSince <= landingAt', join: `LEFT JOIN (
+                            SELECT json_extract(value, '$.postKey') AS selectedKey, MIN(json_extract(value, '$.since')) AS selectedSince
+                            FROM json_each(?) GROUP BY selectedKey) AS selected ON selectedKey = attributedKey` }
                         : postKeys ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
                             : discoveredReferralPostLimit(attribution)),
                 [...params, JSON.stringify(goalEvents), ...(selectionParam ? [JSON.stringify(selectionParam)] : [])]);
