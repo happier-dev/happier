@@ -386,6 +386,8 @@ it.each([
     })));
     expect(native.opens).toHaveLength(1);
     expect(new Set(native.inputs.map(input => input.delivery.turnId)).size).toBe(3);
+    expect(vi.mocked(createExecutionRunBridgeRuntime).mock.lastCall?.[0].connectedServices)
+      .toBe(encryptionMode === 'e2ee' ? null : undefined);
     const [run] = manager.listPublic();
     expect(run && manager.get(run.runId)?.nativeRequester).toEqual({
       kind: 'isolated', separationRequired: accountId !== 'owner', requester: { serverId: serverIdentityId, accountId, machineId, installationId },

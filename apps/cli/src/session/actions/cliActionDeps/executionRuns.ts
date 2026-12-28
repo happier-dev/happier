@@ -415,6 +415,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
    * are kept for the Session's Runs, and the default among the accounts is named here.
    */
   const withSignInsBroughtAlong = (sessionId: string, request: ExecutionRunStartRequest, opts: ExecutionRunActionTransportOptions | undefined): ExecutionRunStartRequest => {
+    const asksForAgentDefault = startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, request);
+    const heldWorkflow = params.credentials?.heldWorkflowRun;
+    if (heldWorkflow && heldWorkflow.runId === opts?.workflowRunId && request.intent === 'agent'
+      && request.connectedServices === undefined && !request.connectedServicesDefaultServiceIds?.length && !asksForAgentDefault) {
+      // An attached Workflow start without an account choice brings none in its launch facts.
+      return { ...request, connectedServices: null };
+    }
     const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
       ?? opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
     const { childSelection: _childSelection, ...start } = request;
@@ -422,10 +429,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!requester?.runSignIns || !agentTargetKey || !startsSessionRunOnPersonsAccountV1('execution.run.start', { ...request, sessionId })) return request;
     params.machineActionDirectTargetTransport?.keepRunSignIns?.(sessionId, requester.authorization.binding.accountId, requester.runSignIns);
     // An own Agent alone brings no account, so the request stays as it was asked.
-    if (start.connectedServices === undefined && !startsRunOnAgentDefaultAccountV1('execution.run.start', request)) return request;
+    if (start.connectedServices === undefined && !asksForAgentDefault) return request;
     const accounts = readBackgroundRunAccountsV1({ agentTargetKey,
       ...(start.connectedServices === undefined ? {} : { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(start.connectedServices) }) }, requester.runSignIns) ?? null;
-    return { ...start, ...(startsRunOnAgentDefaultAccountV1('execution.run.start', request) ? { modelSelection: null } : {}),
+    return { ...start, ...(asksForAgentDefault ? { modelSelection: null } : {}),
       connectedServices: accounts };
   };
 
