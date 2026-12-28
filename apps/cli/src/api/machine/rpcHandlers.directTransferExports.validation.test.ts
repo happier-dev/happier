@@ -61,7 +61,7 @@ describe('direct transfer export request validation', () => {
             // Without a signed request the copy is asked for with the Account's own sign-in.
             callWorkspaceSeedExport: async () => null, callMachineRpc: async () => response,
         });
-        const prepared = prepare({ operationId: 'seed', sourceMachineId: 'target', sourceWorkspaceRefId: 'source',
+        const prepared = prepare({ operationId: 'seed', sourceMachineId: 'target', sourceWorkspaceRefId: 'source', seedRequestKey: 'seed-request-key',
             contentPolicy: { v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [], policyDigest: computeWorkspaceSyncPolicyDigest({ v: 1, selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }) } });
         await expect(prepared).rejects.toMatchObject({ code, data: { failureCause } });
         const projected = await prepared.catch(error => projectWorkspaceSyncRpcError(error, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE));

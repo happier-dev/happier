@@ -10,8 +10,9 @@ import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/p
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import {
   createProviderBrokerRouteGrantSigningInputV2, providerBrokerAccountKeyProofRequestV2, PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
-  PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH, type SignedProviderBrokerRouteGrantV2,
+  type SignedProviderBrokerRouteGrantV2,
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from '@/providers/broker/providerBrokerPrivateProtocol';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -134,9 +135,9 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
           `${PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER}: resource_forbidden`);
         expect(consumerAdmissions).toBe(0);
         consumerAdmitted = true;
-        expect(await metadata(createRequesterAccountKeyProofV1(request, accountKeys))).toContain('HTTP/1.1 200');
+        expect(await metadata(createRequesterAccountKeyProofV1(request, accountKeys))).toContain('HTTP/1.1 204');
         mode = 'plain';
-        expect(await metadata()).toContain('HTTP/1.1 200');
+        expect(await metadata()).toContain('HTTP/1.1 204');
       } finally {
         await runtime.close();
       }

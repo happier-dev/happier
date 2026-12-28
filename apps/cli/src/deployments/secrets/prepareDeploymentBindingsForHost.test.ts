@@ -725,7 +725,7 @@ it.each([
                         installationId: installation.installationId, resourceId: 'credential', resourceRevision: 1 },
                     installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'), secretMark,
                     content: { kind: 'secret', value: 'earlier-saved-value' } });
-                grants = grants.map(grant => grant.kind === 'secret' && grant.resourceId === earlierGrant.resourceId ? earlierGrant : grant);
+                grants = grants.map(grant => grant.kind === 'secret' && grant.resourceId === 'credential' ? earlierGrant : grant);
                 expect(await deploy('pressed-with-earlier-grant', 'present_user')).toBe('earlier-saved-value');
                 await expect(deploy('unattended-with-earlier-grant')).rejects.toMatchObject({ errorCode: 'client_required',
                     details: { requiredFact: 'environmentVariablesSavedForContent' } });
