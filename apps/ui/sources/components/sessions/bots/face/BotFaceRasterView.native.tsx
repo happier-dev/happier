@@ -48,14 +48,20 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
   props: Readonly<{ image: BotFaceRasterImage; size: number; testID?: string }>,
 ) {
   const { image, size } = props;
-  const skImage = React.useMemo(() => makeBotFaceSkImage(image), [image]);
+  const [loaded, setLoaded] = React.useState<{
+    source: BotFaceRasterImage;
+    handle: ReturnType<typeof makeBotFaceSkImage>;
+  } | null>(null);
   const canvasStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
-  React.useEffect(
-    () => () => {
-      skImage?.dispose();
-    },
-    [skImage],
-  );
+  React.useLayoutEffect(() => {
+    const handle = makeBotFaceSkImage(image);
+    setLoaded({ source: image, handle });
+    return () => {
+      setLoaded(null);
+      handle?.dispose();
+    };
+  }, [image]);
+  const skImage = loaded?.source === image ? loaded.handle : null;
   return (
     <Canvas
       pointerEvents="none"
