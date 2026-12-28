@@ -455,8 +455,15 @@ describe('External Home-domain reads on an encrypted Account', () => {
         origin: 'https://api.devin.ai', refusal: undefined,
     } as const;
 
-    it('publishes Stop for a running Home cloud turn',
-        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'capability' }), 300_000);
+    it('publishes Stop for a running Home cloud turn with Broker deployment custody', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+        try {
+            await exerciseHomeCloudRuntime({ ...devinControl, control: 'capability' });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    }, 300_000);
     it('publishes that Stop is unavailable when an opened Home cloud adapter opts out',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'unsupported' }), 300_000);
     it('delivers abort to a running Home cloud turn and accepts the next message',

@@ -177,6 +177,9 @@ analytics Data Views.
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
    Use the private HTTPS origin without a path. Rotate service tokens
    separately from the broker wrapping key and client Account signer.
+   For deployments also set `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker` on
+   that Home. Without it, new deployments use a key the person allowed this Home
+   to use.
    To let the Broker make cloud computers, also set
    `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
    with the same entry ids as on the Home. All entries must belong to the same

@@ -27,7 +27,6 @@ import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHom
 import { reopenAdmittedHomeCloudSession, wakeIdleHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
 import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { startAdmittedHomeCloudSession } from '@/app/session/cloud/commitAdmittedHomeCloudStart';
 import { captureHomeCloudActionRequester, projectHomeCloudActionContext } from '@/app/session/cloud/homeCloudRequester';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
@@ -2002,9 +2001,6 @@ export function registerExternalActionRoutes(
                     return sendHomeRead({
                         ok: false, errorCode: modeRejection.code, error: modeRejection.code, effectAttempted: false,
                     }, envelope.requestId);
-                }
-                if (readDeploymentCredentialCustody() !== 'home') {
-                    return sendHomeRead({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, envelope.requestId);
                 }
                 const homeId = await getOrCreateServerIdentityId();
                 const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);

@@ -372,9 +372,10 @@ describe('hosted deployment admission', () => {
     });
 
     it.each(apiTargets.flatMap(target => (['plain', 'e2ee'] as const).map(mode => ({ target, mode }))))(
-        'deploys the checked $target.kind target from a Brokerless Home on a $mode Account', async ({ target, mode }) => {
-            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
-            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
+        'deploys the checked $target.kind target with Home custody on a $mode Account', async ({ target, mode }) => {
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-submit-token');
+            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
             await withHostedDeploymentFixture(async ({ account, source, createEnvironment, post, other }) => {
                 const saved = await post('/v1/account/saved-secrets/resources', {
                     resourceId: randomUUID(), displayName: 'Provider API token', kind: 'token', encryptionMode: 'plain',
@@ -1068,6 +1069,7 @@ describe('hosted deployment admission', () => {
 
     it('refuses a signed Session execution that cannot produce an installed broker proof', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         await withHostedDeploymentFixture(async ({ account, stranger, app, linkTarget, credential, provider }) => {
             const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
             expect(linked.statusCode, linked.body).toBe(200);
@@ -1143,7 +1145,8 @@ describe('hosted deployment admission', () => {
         target, mode, action: target.kind === 'vercel' ? 'Link' : 'Deploy',
     }))))(
         'refuses a legacy $target.kind Home $action on a $mode Account before metering or provider contact', async ({ target, mode }) => {
-            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+            vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
             vi.stubEnv('HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX', '1');
             await withHostedDeploymentFixture(async ({ account, other, foreignCredential, createEnvironment, post }) => {
                 const payload = { resourceId: randomUUID(), displayName: 'Provider API token',
@@ -1200,10 +1203,11 @@ describe('hosted deployment admission', () => {
     );
 
     it.each([
-        { mode: 'plain', removeVia: 'unlink' }, { mode: 'e2ee', removeVia: 'delete' },
-        { mode: 'plain', removeVia: 'second device' }, { mode: 'plain', removeVia: 'Account erasure' },
-        { mode: 'plain', removeVia: 'delete replay' },
-    ] as const)('deploys the provider-reviewed branch under an Environment grant on a $mode Account before $removeVia', async ({ mode, removeVia }) => {
+        { mode: 'plain', removeVia: 'unlink', custody: undefined }, { mode: 'e2ee', removeVia: 'delete', custody: 'broker' },
+        { mode: 'plain', removeVia: 'second device', custody: undefined }, { mode: 'plain', removeVia: 'Account erasure', custody: 'broker' },
+        { mode: 'plain', removeVia: 'delete replay', custody: undefined },
+    ] as const)('deploys the provider-reviewed branch under an Environment grant on a $mode Account before $removeVia', async ({ mode, removeVia, custody }) => {
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', custody);
         await withHostedDeploymentFixture(async ({ source, account, stranger, other, app, post, linkTarget }) => {
             const { createPrivateDeploymentBroker } = await import('./privateBroker/privateDeploymentBroker');
             const binding = { brokerId: 'private-broker', homeId: serverId, accountId: account.id,
@@ -2202,6 +2206,7 @@ describe('hosted deployment admission', () => {
 
     it('retains legacy Home inspection and link reads while refusing a provider mutation on a Broker Home', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {
             vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
                 const path = new URL(String(url)).pathname;
@@ -2462,6 +2467,7 @@ describe('hosted deployment admission', () => {
 
     it('keeps reviewed CLI and Agent access from opening a legacy Home deployment credential on a Broker Home', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         await withHostedDeploymentFixture(async ({
             account, stranger, foreignCredential, source, person, other, agent, foreignAgent, provider,
             app, post, environmentPayload, postEnvironment, linkTarget, prepare,

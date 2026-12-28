@@ -1,6 +1,10 @@
 # Deployment
 
-## Git-integrated Deploy from a Brokerless Home (0.3 development)
+## Git-integrated Deploy with Home custody (0.3 development)
+
+The Home opens consented deployment credentials by default. Operators can select
+Broker custody with `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker`. A target
+with a Broker grant continues to use that grant under either setting.
 
 Create a standard Environment for an existing Account-owned Git Project with
 `deployments.environments.create`. Set `controllerMachineId: null` and supply

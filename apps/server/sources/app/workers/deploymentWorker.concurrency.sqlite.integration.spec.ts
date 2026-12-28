@@ -163,6 +163,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         const { signEffect } = await createBrokerTestAccount({ homeId: serverId, accountId: account.id });
 
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', privateOrigin);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', randomBytes(32).toString('base64url'));
 
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
@@ -907,6 +908,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         const bearer = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
 
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
 
         await withAuthenticatedTestApp(app => {

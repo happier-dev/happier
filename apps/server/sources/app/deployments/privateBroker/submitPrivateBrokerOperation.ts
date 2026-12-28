@@ -21,16 +21,17 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
 import { PRIVATE_BROKER_GSC_EFFECT_PATH } from '@happier-dev/protocol/growth/privateGscOAuth';
 import { PRIVATE_BROKER_GSC_RUN_PATH } from '@/app/growth/privateGscScheduledContract';
 import type { DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import type { z } from 'zod/mini';
 
-/** Configured custody stays with the Broker when the transport is unavailable. */
 export function readPrivateDeploymentBrokerOrigin(env: NodeJS.ProcessEnv = process.env): string | undefined {
     return env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN?.trim() || undefined;
 }
 
 export function readDeploymentCredentialCustody(): DeploymentCredentialCustodyV1 {
-    return readPrivateDeploymentBrokerOrigin() ? 'broker' : 'home';
+    return readServerConfig(process.env, SERVER_CONFIG.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY);
 }
 
 const unavailable = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } as const;

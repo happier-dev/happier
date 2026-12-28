@@ -27,6 +27,15 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
         docs: 'self-hosting/env#google-search-console-web-oauth-client',
     },
+    HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: {
+        type: 'enum', bounds: { values: ['home', 'broker'] }, default: 'home',
+        sensitivity: 'plain', apply: 'restart', editable: 'bootstrap',
+        section: 'server', group: 'connectedServices',
+        description: 'Where this Home opens credentials for new hosted deployments. Broker custody requires a configured Private Broker.',
+        docs: 'self-hosting/env#deployment-credential-custody',
+        readOnlyReason: 'invariant',
+        reason: 'Deployment routing uses the custody configured for this Home when it starts.',
+    },
     HAPPIER_COMPUTE_PROVIDERS: {
         type: 'json', default: [], sensitivity: 'plain', apply: 'live', editable: 'home',
         section: 'server', group: 'connectedServices',
