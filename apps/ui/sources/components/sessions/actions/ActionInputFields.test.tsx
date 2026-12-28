@@ -107,6 +107,23 @@ const choiceRow = (screen: Awaited<ReturnType<typeof renderScreen>>, label: stri
 vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal as never) as never);
 describe('ActionInputFields', () => {
+    it('shows the default reading without writing an option into the draft', async () => {
+        const fields = [
+            effectiveField({ path: 'limit', title: 'Limit', widget: 'integer', unsetLabel: 'All items' }),
+            effectiveField({
+                path: 'mode', title: 'Mode', widget: 'select', unsetLabel: 'Automatic',
+                options: [{ label: 'Fast', value: 'fast' }, { label: 'Thorough', value: 'thorough' }],
+            }),
+        ];
+        const onPatch = vi.fn();
+        const screen = await renderScreen(<ActionInputFields fields={fields} input={{}} editable
+            resolveFieldOptions={() => [{ label: 'Fast', value: 'fast' }, { label: 'Thorough', value: 'thorough' }]}
+            onPatch={onPatch} />);
+        expect(screen.findAllByType('TextInput').some(node => node.props.placeholder === 'All items')).toBe(true);
+        expect(screen.getTextContent()).toContain('Automatic');
+        expect(onPatch).not.toHaveBeenCalled();
+    });
+
     it('keeps an absent choice distinct from an unavailable saved choice', async () => {
         const { formatActionInputFieldChoice } = await import('./ActionInputFields');
         const field = effectiveField({ path: 'profileId', title: 'Profile', widget: 'select', optionsSourceId: 'browser.profiles.available' });

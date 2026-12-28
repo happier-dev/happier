@@ -223,6 +223,8 @@ export function ActionInputFields(props: Readonly<{
                     : waitsOnHost === undefined && waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined;
                 const waitingReading = typeof waitsOnHost === 'object' ? waitsOnHost.reading
                     : waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
+                const unsetLabel = value === undefined && waitingReading === undefined ? field.unsetLabel : undefined;
+                const readsDefaultBesideControl = choices || widget === 'boolean' || widget === 'date_range' || widget === 'database_values';
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
                 const choiceAction = widget === 'select' && !field.allowCustomValue
@@ -251,7 +253,7 @@ export function ActionInputFields(props: Readonly<{
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} required={field.required} theme={presentationTheme} value={selection}
                         status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
                         footer={props.resolveChoiceFooter?.(field)}
-                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
+                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : unsetLabel)}
                         // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
                         options={choiceAction ? [...options, { label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: choiceAction.icon ?? 'add' }] : options}
                         disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
@@ -269,7 +271,13 @@ export function ActionInputFields(props: Readonly<{
                     <HappierInputField<ActionInputOptionValue>
                         key={path}
                         // A waiting field of any kind is the same closed box that says what comes first.
-                        field={{ ...field, title: label, ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}) }}
+                        field={{
+                            ...field,
+                            title: label,
+                            ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}),
+                            ...(unsetLabel !== undefined && !readsDefaultBesideControl ? { placeholder: unsetLabel } : {}),
+                        }}
+                        leading={readsDefaultBesideControl && unsetLabel !== undefined ? <Text variant="meta">{unsetLabel}</Text> : undefined}
                         value={value}
                         selection={selection}
                         // A field that waits on another has nothing to read yet: it says what to choose first, with no list
