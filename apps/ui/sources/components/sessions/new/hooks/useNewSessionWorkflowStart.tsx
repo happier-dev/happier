@@ -121,6 +121,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     // (A first press still in flight keeps the page's controls in place: only an unknown outcome swaps them.)
     const retained = runNow.retainedRequest?.unresolved === true && runNow.retainedRequest.input.runId === pendingRunId.current
         ? runNow.retainedRequest : null;
+    // An earlier choice's start may still be unsettled; its Stop belongs to that Run, not to this choice.
+    const ownStop = runNow.pendingStop?.runId === pendingRunId.current ? runNow.pendingStop : null;
     const fixedProject = retained ? retained.project : selection?.repositoryProject;
     const refusedProject = runNow.refusal?.startRecovery === 'choose_own_machine' ? submittedProject.current : null;
     const refusalAnswered = selection !== null && targetIsCurrent && retained === null
@@ -393,7 +395,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         startNeedsFolder={!selection.repositoryProject && !props.managedMachineDraft?.selection && Boolean(props.selectedMachineId) && !props.selectedPath}
         pending={managedBusy || runNow.isPending(pendingRunId.current ?? '')}
         pendingApproval={runNow.pendingApproval}
-        pendingStop={runNow.pendingStop}
+        pendingStop={ownStop}
         reconciling={runNow.stateFor(pendingRunId.current ?? '') === 'reconciling'}
         // A creation's failure is said once, by the run above the composer.
         startProblem={refusalAnswered ? null : runNow.refusal}

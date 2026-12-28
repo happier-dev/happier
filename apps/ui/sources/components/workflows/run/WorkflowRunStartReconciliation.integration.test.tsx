@@ -570,6 +570,20 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         expect(h.dispatchedInput()).toEqual(submitted);
     });
 
+    it('offers Stop in New Session only for the Workflow whose start is unconfirmed', async () => {
+        const h = await harness('unknown', false, false, false, true);
+        const start = 'workflow-run-inputs-run';
+        await h.selectNewSessionWorkflow();
+        await vi.waitFor(() => expect(h.screen.findByTestId(start)?.props.disabled).toBe(false));
+        await h.screen.pressByTestIdAsync(start);
+        await vi.waitFor(() => expect(h.screen.root.findByType(WorkflowRunComposer).props.retainedRequest?.unresolved).toBe(true));
+        const stop = `workflow-runs:now:starting-computer:${h.dispatchedInput()!.runId}:stop`;
+        expect(h.screen.findByTestId(stop)).not.toBeNull();
+        await h.selectNewSessionWorkflow({ id: 'another', name: 'Another Workflow', description: '', definition,
+            source: { kind: 'saved', definitionId: 'another', revision: { headerVersion: 1, bodyVersion: 1 } } });
+        expect(h.screen.findByTestId(stop)).toBeNull();
+    });
+
     it('retains typed Start diagnostics through the New Session workflow entry', async () => {
         const h = await harness('refused', false, false, false, true);
         await h.selectNewSessionWorkflow();
