@@ -246,6 +246,7 @@ vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
 }));
 vi.mock('@/components/appShell/workspace/DestinationInstanceHost', () => ({
     useDestinationPaneScopeId: (fallback: string) => fallback,
+    useDestinationParamsSelector: <T,>(select: (params: Readonly<Record<string, string>>) => T) => select({}),
 }));
 vi.mock('@/components/appShell/currentUiContext/CurrentUiContextCommands', () => ({
     useCurrentUiContextLocalCommands: () => {},
