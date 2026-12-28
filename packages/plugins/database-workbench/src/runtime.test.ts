@@ -38,6 +38,9 @@ import {
     type DatabaseConnectionTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { fitDatabaseOperationResult } from '@happier-dev/databases';
+import { databaseStatementRangesV1 } from '@happier-dev/databases/statements';
+import { createConsole, createConsoleSavedState } from './ui/console.js';
+import { createConsoleState } from './ui/consoleState.js';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from './actions.js';
 import { openDatabaseConnection } from './connection.js';
@@ -581,6 +584,66 @@ describe('semantic database Action runtime', () => {
                 message: expect.stringContaining('running and reachable'),
                 data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: 'ECONNREFUSED' } },
             });
+        } finally { await kit.dispose(); }
+    });
+
+    it.each([
+        { entry: 'Console', column: 'end', expression: '9' },
+        { entry: 'Console', column: 'begin', expression: 'CASE WHEN NEW.id = 7 THEN 9 ELSE 0 END' },
+        { entry: 'Action', column: 'end', expression: 'CASE WHEN NEW.id = 7 THEN 9 ELSE 0 END' },
+        { entry: 'Action', column: 'begin', expression: '9' },
+    ])('runs a SQLite trigger on $column before a separate write through the $entry', async ({ entry, column, expression }) => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-trigger-'));
+        directories.push(directory);
+        const path = join(directory, 'selected.sqlite');
+        const setup = openSqliteDatabaseSync(path);
+        try {
+            setup.exec('CREATE TABLE changes(id INTEGER); CREATE TABLE counter(begin INTEGER, end INTEGER); INSERT INTO counter VALUES(0, 0);');
+        } finally { setup.close(); }
+        const target = { kind: 'worktree', accountId: 'alice', installationId: 'installation',
+            projectKey: 'project', workspace: { ...workspace, rootPath: directory },
+            source: { kind: 'sqlite_file', path: 'selected.sqlite' } } as const;
+        const { storage } = createMemoryDaemonStorageFixture();
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin,
+            services: { databaseEngines: computerOwnerEngines, storage,
+                logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+                resources: { ...createTestResourceInvocationContext().resources, async notifyDemands() {} },
+                worktreeEnvironment: {
+                    async resolveExistingFile() { return path; },
+                    async readDotenv() { return undefined; },
+                    async listDotenv() { return undefined; },
+                } } });
+        const person = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+            agentCaller: false, authority: 'present_user' as const };
+        try {
+            const trigger = `CREATE TRIGGER mark AFTER INSERT ON changes BEGIN UPDATE counter SET ${column} = ${expression}; /* body end */ END`;
+            const insert = 'INSERT INTO changes VALUES (7)';
+            let input: JsonValue;
+            if (entry === 'Console') {
+                const state = createConsoleState({ read: async () => null, write: async () => {} });
+                const saved = createConsoleSavedState();
+                const console = createConsole({ consoleState: () => state, consoleSavedState: () => saved,
+                    target: () => ({ ...descriptor, target }), statementRanges: databaseStatementRangesV1, client: {
+                        presentDeviceStorageError(error) { throw error; },
+                        async readDemandSubscriptionId() { return undefined; },
+                    } }, 'selected');
+                await console.setText(`${trigger};
+${insert};`);
+                console.setMode('write');
+                const prepared = await console.run().controller.prepare({ signal: new AbortController().signal });
+                if (prepared?.input === undefined) throw new Error('Console did not prepare the trigger batch');
+                input = prepared.input;
+            } else {
+                input = { operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+                    statements: [trigger, insert].map(sql => ({ sql, parameters: [] })) };
+            }
+            expect(await kit.invokeAction(runId, input, person)).toMatchObject({ ok: true, results: [{}, {}] });
+            const observed = openSqliteDatabaseSync(path, { readOnly: true });
+            try {
+                expect(observed.prepare('SELECT id FROM changes').all()).toEqual([{ id: 7 }]);
+                expect(observed.prepare('SELECT begin, end FROM counter').all())
+                    .toEqual([{ begin: column === 'begin' ? 9 : 0, end: column === 'end' ? 9 : 0 }]);
+            } finally { observed.close(); }
         } finally { await kit.dispose(); }
     });
 

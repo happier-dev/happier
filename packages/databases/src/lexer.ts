@@ -38,20 +38,19 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
     let statementEnd = 0;
     let executableComment = false;
     let hasExecutableComments = false;
-    // A trigger, procedure, function or event keeps the semicolons between its BEGIN and END.
     let created: string | undefined;
     let programDepth = 0;
     let lastWord = '';
     const trackProgram = (word: string, qualified: boolean) => {
         if (created === undefined) created = word === 'CREATE' ? '' : 'OTHER';
         else if (created === '' && createdObjects.has(word)) created = word;
-        else if (storedPrograms.has(created) && !qualified) {
+        else if (engine === 'mysql' && storedPrograms.has(created) && !qualified) {
             // END IF, END LOOP, END WHILE and END REPEAT close a word that opened no depth here.
             if (lastWord === 'END' && ['IF', 'LOOP', 'WHILE', 'REPEAT'].includes(word)) programDepth++;
             else if (word === 'BEGIN' || (word === 'CASE' && lastWord !== 'END')) programDepth++;
             else if (word === 'END') programDepth--;
         }
-        lastWord = word;
+        lastWord = engine === 'sqlite' ? (lastWord === ';' && word === 'END' ? 'END' : '') : word;
     };
     const emit = (kind: DatabaseLexicalToken['kind'], start: number) => {
         if (kind === 'word') trackProgram(sql.slice(start, index).toUpperCase(), sql[start - 1] === '.');
@@ -91,7 +90,10 @@ export function scanSqlStatements(sql: string, engine: 'mysql' | 'sqlite', optio
             continue;
         }
         if (char === ';') {
-            if (programDepth > 0) lastWord = '';
+            // SQLite closes a trigger at a body-statement boundary: ; END ;
+            // BEGIN and END can also be identifiers, and CASE owns its own END.
+            if (engine === 'sqlite' && created === 'TRIGGER' && lastWord !== 'END') lastWord = ';';
+            else if (programDepth > 0) lastWord = '';
             else finish(index);
             index++; continue;
         }

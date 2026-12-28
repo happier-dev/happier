@@ -7,22 +7,30 @@ export function fingerprintDatabaseStatement(shape: string): NormalizedDatabaseS
     return { shape, fingerprint: computeSha256HexDigest(shape) };
 }
 
+/** The last token of a literal starting here, including an adjacent introducer. */
+export function databaseLiteralEnd(
+    sql: string, tokens: readonly DatabaseLexicalToken[], index: number, raw: string,
+): number | undefined {
+    const token = tokens[index]!;
+    if (token.kind === 'literal') return index;
+    if (token.kind !== 'word') return undefined;
+    if (/^(null|true|false)$/i.test(raw)) return index;
+    const next = tokens[index + 1];
+    if (!next || token.end !== next.start) return undefined;
+    if (next.kind === 'literal' && /^(?:[ebxn]|_[a-zA-Z0-9_]+)$/i.test(raw)) return index + 1;
+    if (next.kind === 'symbol' && /^u$/i.test(raw) && sql.slice(next.start, next.end) === '&'
+        && tokens[index + 2]?.kind === 'literal' && next.end === tokens[index + 2]!.start) return index + 2;
+    return undefined;
+}
+
 export function normalizeDatabaseTokens(sql: string, tokens: readonly DatabaseLexicalToken[]): NormalizedDatabaseStatement {
     const shape: string[] = [];
     for (let index = 0; index < tokens.length; index++) {
         const token = tokens[index]!;
         const raw = sql.slice(token.start, token.end);
-        const next = tokens[index + 1];
-        // PostgreSQL/MySQL literal introducers belong to the literal, not its
-        // shape. Identifiers with the same spelling remain ordinary tokens.
-        if (token.kind === 'word' && /^(?:[ebxn]|_[a-zA-Z0-9_]+)$/i.test(raw) && next?.kind === 'literal' && token.end === next.start) continue;
-        if (token.kind === 'word' && /^u$/i.test(raw) && next?.kind === 'symbol'
-            && sql.slice(next.start, next.end) === '&' && token.end === next.start
-            && tokens[index + 2]?.kind === 'literal' && next.end === tokens[index + 2]!.start) {
-            index++; continue;
-        }
-        shape.push(token.kind === 'literal' || token.kind === 'parameter' || (token.kind === 'word' && /^(null|true|false)$/i.test(raw))
-            ? '?' : token.kind === 'word' ? raw.toLowerCase() : raw);
+        const literalEnd = databaseLiteralEnd(sql, tokens, index, raw);
+        if (literalEnd !== undefined) index = literalEnd;
+        shape.push(literalEnd !== undefined || token.kind === 'parameter' ? '?' : token.kind === 'word' ? raw.toLowerCase() : raw);
     }
     return fingerprintDatabaseStatement(shape.join(' '));
 }

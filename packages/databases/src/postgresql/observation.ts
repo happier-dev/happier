@@ -1,6 +1,7 @@
 import { isBaseCredentialDiagnosticKey, isUnsafeTelemetryDataKey } from '@happier-dev/plugin-sdk';
 import { computeHttpHmacSha256 } from '@happier-dev/plugin-sdk/http';
 import { isLoopbackDatabaseHost, maskDatabaseConnectionUrl, parseDatabaseConnectionUrl } from '../connection.js';
+import { databaseLiteralEnd, projectDatabaseParameterSlots } from '../statement.js';
 import { PostgresqlInputError, type PostgresqlLexicalToken } from './input.js';
 import { normalizePostgresqlStatement, POSTGRESQL_TRANSACTION_CONTROL_COMMANDS } from './statement.js';
 import { postgresqlStatementWords } from './identifiers.js';
@@ -34,7 +35,7 @@ function mask(value: PostgresqlObservationValue, redact: boolean): PostgresqlObs
    && credentialUrl(Buffer.from(value.value, 'base64').toString('utf8'));
   return Object.fromEntries(Object.entries(value).map(([key, item]) => {
    // Exported OTLP operands carry no trusted database field name or wire metadata.
-   if (key.startsWith('db.query.parameter.')) return [key, item === null ? null : '[redacted]'];
+   if (key.startsWith(otlpParameterPrefix)) return [key, item === null ? null : '[redacted]'];
    return [key, typedParameter && key !== 'value' ? mask(item, sensitive(key)) : mask(item, redact || sensitive(key) || binaryCredential)];
   }));
  }
@@ -42,6 +43,40 @@ function mask(value: PostgresqlObservationValue, redact: boolean): PostgresqlObs
  if (typeof value === 'string' && credentialUrl(value)) return '[redacted]';
  return value;
 }
+const otlpParameterPrefix = 'db.query.parameter.';
+
+function observedOperands(
+ sql: string, tokens: readonly PostgresqlLexicalToken[], parameters: Readonly<Record<string, PostgresqlObservationValue>>,
+): PostgresqlObservationValue[] | undefined {
+ const values = new Map<number, PostgresqlObservationValue>();
+ for (const { index } of projectDatabaseParameterSlots(sql, 'postgresql', tokens)) {
+  const wireKey = String(index);
+  const otlpKey = otlpParameterPrefix + wireKey;
+  if (Object.hasOwn(parameters, wireKey)) values.set(index, parameters[wireKey]!);
+  else if (Object.hasOwn(parameters, otlpKey)) values.set(index, parameters[otlpKey]!);
+  else return undefined;
+ }
+ const operands: PostgresqlObservationValue[] = [];
+ for (let index = 0; index < tokens.length; index++) {
+  const token = tokens[index]!;
+  const raw = sql.slice(token.start, token.end);
+  if (token.kind === 'parameter') {
+   const value = values.get(Number(raw.slice(1)));
+   if (value === undefined) return undefined;
+   operands.push({ bind: value });
+  } else if (token.kind === 'symbol' && raw === '?') {
+   return undefined;
+  } else {
+   const literalEnd = databaseLiteralEnd(sql, tokens, index, raw);
+   if (literalEnd === undefined) continue;
+   operands.push({ literal: token.kind === 'word' && literalEnd === index ? raw.toLowerCase()
+    : sql.slice(token.start, tokens[literalEnd]!.end) });
+   index = literalEnd;
+  }
+ }
+ return operands;
+}
+
 /** Capture and analysis share the dialect's scanner and masking policy. The keyed
  * equality token permits comparison without persisting a guessable hash of a password. */
 export function createPostgresqlObservationNormalizer() {
@@ -67,13 +102,9 @@ export function createPostgresqlObservationNormalizer() {
    else if (['select','insert','update','delete','merge'].includes(value)) { command = value; break; }
   }
   const statementKind = command === 'select' ? 'select' : command && POSTGRESQL_TRANSACTION_CONTROL_COMMANDS.includes(command) ? 'control' : command ? 'other' : 'unknown';
-  const literalValues = tokens.filter(token => token.kind === 'literal').map(token => sql.slice(token.start,token.end));
-  const equality = { parameters: { ...parameters }, literals: literalValues } satisfies PostgresqlObservationValue;
-  // Absent when a bound value was not supplied: such executions can't be told apart, or called identical.
-  const valuesKnown = Object.keys(parameters).length > 0
-   || !tokens.some(token => token.kind === 'parameter' || token.kind === 'symbol' && sql.slice(token.start, token.end) === '?');
-  const parameterIdentity = valuesKnown
-   ? Array.from(computeHttpHmacSha256(equalityKey, canonical(equality)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
+  const operands = observedOperands(sql, tokens, parameters);
+  const parameterIdentity = operands
+   ? Array.from(computeHttpHmacSha256(equalityKey, canonical(operands)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
   // Comments are not copied into detail; they may contain tokens or credentials.
   const maskedSql = tokens.map(token => token.kind === 'literal' ? "'[redacted]'" : sql.slice(token.start, token.end)).join(' ');
   return { ...normalized, statementKind, maskedSql, maskedParameters: mask({ ...parameters }, hasSensitiveField), ...(parameterIdentity ? { parameterIdentity } : {}) };
