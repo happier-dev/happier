@@ -315,10 +315,13 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     throw new Error('Unexpected Home HTTP write: ' + path);
   });
   const trackedSessions = new Map([[legacyPidSessionTrackingKey(launcherPid), tracked]]);
-  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+  const rawSettings = {
+    ...(reviewsPermission ? { workDepthLimit: 4 } : {}),
     // Agents edit comments without asking; this person chose to be asked.
-    settings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
-      'reviews.comments.edit': { approvalRequiredSurfaces: ['agent', 'mcp'] } } } }), rawSettings: {}, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+    actionsSettingsV1: { v: 1, actions: { 'reviews.comments.edit': { approvalRequiredSurfaces: ['agent', 'mcp'] } } },
+  };
+  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+    settings: AccountSettingsSchema.parse(rawSettings), rawSettings, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: fixture.providerCatalog } });
   // Supply the prepared Account policy through registration's existing port.
   // Role preparation stays real: the canonical loader consumes empty HTTP rows.

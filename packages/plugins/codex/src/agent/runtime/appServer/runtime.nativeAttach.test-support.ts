@@ -448,7 +448,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     resolveCurrentPolicy: () => options.permissionMode
       ? resolveCodexTerminalPermissionPolicy(options.permissionMode)
       : ({ approvalPolicy: 'never', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly' } }),
-    host: { baseProcessEnv: {}, logger: options.logger ?? { debug() {}, warn() {} }, createClient, ui: options.interactions, ...options.runtimeAuthHost },
+    host: { baseProcessEnv: {}, logger: options.logger ?? { debug() {}, warn() {} }, createClient,
+      ui: options.interactions, ...(options.accountUsage ? { accountUsage: options.accountUsage } : {}), ...options.runtimeAuthHost },
   });
   const opened: { session: AgentSessionRuntime | null; run: AgentExecutionRunConversationRuntimeV1 | null } = {
     session: null, run: null,

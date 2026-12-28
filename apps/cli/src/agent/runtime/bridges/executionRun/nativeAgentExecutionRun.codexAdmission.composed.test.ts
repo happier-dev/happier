@@ -471,7 +471,11 @@ describe('native start admission through the retained Run owner', () => {
       try {
         const sending = session.send({ inputIds: ['quota-refused-input'], input: { text: 'Reply OK.' },
           delivery: { kind: 'newTurn', turnId: 'quota-refused-turn' } });
-        await quotaSnapshotRequested;
+        const first = await Promise.race([
+          quotaSnapshotRequested.then(() => 'quota-requested'),
+          sending.then(() => 'send-settled'),
+        ]);
+        expect(first).toBe('quota-requested');
         await new Promise<void>(resolve => setImmediate(resolve));
         releaseQuotaSnapshot();
         const result = await sending;
@@ -491,6 +495,13 @@ describe('native start admission through the retained Run owner', () => {
         await session.dispose();
       }
     }, {
+      accountUsage: {
+        resolveSourceContext: async () => null,
+        recordSnapshot: async () => ({ status: 'recorded' }),
+        adoptProvisionalRecord: async () => ({
+          status: 'adopted', fromRecordId: 'paug_v1_from', toRecordId: 'paug_v1_to',
+        }),
+      },
       turnStartFailure: { code: -32000, message: 'Usage limit exceeded', data: { codexErrorInfo: 'UsageLimitExceeded' } },
       beforeTurnStartResponse: async () => { deferQuotaSnapshot = true; },
       rateLimitsRead: async () => {
