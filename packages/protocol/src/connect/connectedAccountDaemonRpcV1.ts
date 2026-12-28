@@ -480,6 +480,7 @@ export const ConnectedAccountPendingAttemptsResponseSchema = lazyZodSchema(() =>
         kind: z.enum(['manual', 'oauth', 'device']),
         modeId: BoundedIdentitySchema,
         intent: z.enum(['connect', 'reconnect']),
+        reconnectAccountId: z.optional(BoundedIdentitySchema),
         phase: z.enum(['configurationRequired', 'awaitingManual', 'awaitingOAuth', 'awaitingDeviceAuthorization', 'outcomeUnknown']),
         createdAtMs: z.number().check(z.int(), z.nonnegative()),
         expiresAtMs: z.number().check(z.int(), z.positive()),

@@ -1015,7 +1015,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         let pending = true;
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: pending ? [{ attemptId: 'first-reconnect', kind: 'oauth', modeId: 'oauth',
-                intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] : [] }
+                intent: 'reconnect', reconnectAccountId: first.ref.accountId, phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] : [] }
             : description;
         handleAuthentication = () => ({ status: 'awaitingOAuth', attemptId: 'first-reconnect',
             authorizationUrl: 'https://provider.example/authorize', callbackUrl: 'http://127.0.0.1:4000/auth/callback' });
@@ -2363,6 +2363,156 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(authenticationCommands.filter(command => command.operation === 'beginConnect' && command.modeId === 'device')).toHaveLength(2));
     });
 
+    async function installDeviceAttemptJourney() {
+        const [{ captureLazyActionAccountContext }, { answerAttemptTransaction }, { createUiConnectedAccountAttemptTransactionApi },
+            { createUiConnectedAccountContent }, { getRandomBytes }, {
+                createConnectedAccountAttemptTransactionAdapters, createConnectedAccountAuthenticationAttemptOwner,
+                executeConnectedAccountAuthenticationCommand,
+            }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/dev/testkit/fixtures/connectedAccountAuthentication'),
+            import('@/sync/ops/connectedAccounts/connectedAccountAttemptTransactions'),
+            import('@/sync/ops/connectedAccounts/connectedAccountContent'),
+            import('@/platform/cryptoRandom'),
+            import('@happier-dev/cli-common/connectedAccounts'),
+        ]);
+        const descriptor = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
+        });
+        const saved = ['first', 'second'].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId }, status: 'needs_reauth', authenticationModeId: descriptor.id,
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+        }));
+        installDescription({ ...described, accounts: saved, descriptor: { ...described.descriptor,
+            authentication: { defaultModeId: descriptor.id, modes: [descriptor] } } });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: saved });
+
+        const captured = await captureLazyActionAccountContext(account.home.id);
+        const api = createUiConnectedAccountAttemptTransactionApi(captured);
+        const content = createUiConnectedAccountContent(captured);
+        const records: Parameters<typeof answerAttemptTransaction>[2] = new Map();
+        const previousHttp = handleHttp;
+        handleHttp = async (input, init) => await answerAttemptTransaction(new URL(String(input)), init, records)
+            ?? previousHttp(input, init);
+
+        const now = Date.now();
+        const firstExpiry = now + 60_000;
+        const transactions = createConnectedAccountAttemptTransactionAdapters({
+            api, randomBytes: getRandomBytes, now: () => now,
+            getMachineId: () => selection.selectedTarget!.machineId,
+            generatePkceCodes: async () => { throw new Error('Expected device authentication'); },
+            seal: payload => content.seal('attempt', undefined, payload),
+            open: async record => {
+                const opened = await content.openResult('attempt', undefined, record.content);
+                if (opened.status !== 'opened') throw new Error('Expected readable attempt contents');
+                return opened.value;
+            },
+        });
+        let attemptNumber = 0;
+        let challengeNumber = 0;
+        const createOwner = () => createConnectedAccountAuthenticationAttemptOwner({
+            now: () => now,
+            createAttemptId: () => `device-attempt-${++attemptNumber}`,
+            createAccountId: () => 'new-device-account',
+            oauth: transactions.oauth, attemptAddresses: transactions.address, deviceTransactions: transactions.device,
+            accounts: {
+                readExact: async ref => saved.some(item => item.ref.accountId === ref.accountId)
+                    ? { account: ref, authenticationModeId: descriptor.id, credentialRevision, configurationRevision: null }
+                    : null,
+            },
+            configuration: {
+                admit: async ({ target }) => ({ status: 'ready',
+                    snapshot: { target, revision: 'configuration-1', values: {}, getSecret: async () => null } }),
+                isCurrent: () => true,
+                destroyAttempt: () => {},
+            },
+            runtime: {
+                admit: async () => ({ service, descriptor, occurrenceId: 'generation-1',
+                    sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' } }),
+                isCurrent: () => true,
+                invoke: async ({ operation }) => {
+                    if (operation.kind !== 'beginDevice') throw new Error('Expected a new device challenge');
+                    const number = ++challengeNumber;
+                    return { status: 'awaitingDeviceAuthorization', userCode: `CODE-${number}`,
+                        verificationUri: 'https://provider.example/device', pollIntervalMs: 120_000,
+                        expiresAtMs: firstExpiry + (number - 1) * 60_000 };
+                },
+            },
+            settlement: { settle: async () => { throw new Error('Expected an unfinished sign-in'); } },
+        });
+        let attempts = createOwner();
+        onTestFinished(() => attempts.dispose());
+        handleControl = async command => command.operation === 'listPendingAttempts'
+            ? { status: 'pendingAttempts', attempts: await attempts.selectResumableAttempts(await transactions.listPending(command.service)) }
+            : description;
+        handleAuthentication = command => executeConnectedAccountAuthenticationCommand({ attempts, command });
+
+        async function open(accountId?: string) {
+            if (!accountId) return renderScreen(element());
+            platform.params = { ...service, accountId };
+            return renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
+        }
+
+        return { first: saved[0]!, second: saved[1]!, firstExpiry, records, open,
+            reopenOwner() {
+                attempts.dispose();
+                attempts = createOwner();
+            },
+        };
+    }
+
+    it('restores a pending reconnect on its saved account and keeps a second account independent', async () => {
+        const { first, second, records, open, reopenOwner } = await installDeviceAttemptJourney();
+        const firstScreen = await open(first.ref.accountId);
+        await pressReadyAction(firstScreen, 'qualified-account-detail:signed-out-banner:sign-in-again');
+        await vi.waitFor(() => expect(firstScreen.getTextContent()).toContain('CODE-1'));
+        await firstScreen.unmount();
+        reopenOwner();
+
+        const secondScreen = await open(second.ref.accountId);
+        await vi.waitFor(() => expect(secondScreen.findHostByTestId('qualified-account-detail:signed-out-banner:sign-in-again')).not.toBeNull());
+        expect(secondScreen.findHostByTestId('qualified-account-detail:sign-in-pending')).toBeNull();
+        await pressReadyAction(secondScreen, 'qualified-account-detail:signed-out-banner:sign-in-again');
+        await vi.waitFor(() => expect(secondScreen.getTextContent()).toContain('CODE-2'));
+        await secondScreen.unmount();
+
+        const reopened = await open(first.ref.accountId);
+        await vi.waitFor(() => expect(reopened.findHostByTestId('qualified-account-detail:sign-in-pending:cancel')).not.toBeNull());
+        await reopened.pressByTestIdAsync('qualified-account-detail:sign-in-pending:cancel');
+        await vi.waitFor(() => expect([...records.keys()]).toEqual(['device-attempt-2']));
+    });
+
+    it.each(['connect', 'reconnect'] as const)('reopens the original device code and gets a fresh code after expiry for %s', async intent => {
+        const { first, firstExpiry, records, open } = await installDeviceAttemptJourney();
+        const target = intent === 'reconnect' ? first.ref.accountId : undefined;
+        const screen = await open(target);
+        await pressReadyAction(screen, target
+            ? 'qualified-account-detail:signed-out-banner:sign-in-again' : 'connected-account-device:start');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('CODE-1'));
+        await screen.unmount();
+
+        const reopened = await open(target);
+        if (target) {
+            await vi.waitFor(() => expect(reopened.findHostByTestId('qualified-account-detail:sign-in-pending:continue')).not.toBeNull());
+            await reopened.pressByTestIdAsync('qualified-account-detail:sign-in-pending:continue');
+        }
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('CODE-1'));
+        const begin = target ? { operation: 'beginReconnect', account: first.ref } : { operation: 'beginConnect', service, modeId: 'device' };
+        expect(authenticationCommands.filter(command => command.operation === begin.operation)).toEqual([begin]);
+
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(firstExpiry + 1);
+        try {
+            await vi.waitFor(() => expect(reopened.findHostByTestId('connected-account-device:resume')).not.toBeNull(), { timeout: 2_500 });
+            await reopened.pressByTestIdAsync('connected-account-device:resume');
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('CODE-2'));
+            expect([...records.keys()]).toEqual(['device-attempt-2']);
+            expect(authenticationCommands.filter(command => command.operation === begin.operation)).toEqual([begin, begin]);
+        } finally {
+            clock.mockRestore();
+            await reopened.unmount();
+        }
+    });
+
     it('keeps a signed-out account page around its resumed reconnect and cancels only the flow', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'existing' },
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
@@ -2373,7 +2523,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [{ attemptId: 'persisted-reconnect', kind: 'oauth', modeId: 'oauth',
-                intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
+                intent: 'reconnect', reconnectAccountId: saved.ref.accountId, phase: 'awaitingOAuth', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
         handleAuthentication = command => command.operation === 'cancel'
             ? { status: 'cancelled', attemptId: command.attemptId }
@@ -2419,7 +2569,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         handleControl = command => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [{ attemptId: 'left-over', kind: 'manual', modeId: 'manual',
-                intent: 'connect', phase: 'awaitingManual', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
+                intent: 'reconnect', reconnectAccountId: saved.ref.accountId, phase: 'awaitingManual', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
         handleAuthentication = command => command.operation === 'cancel'
             ? { status: 'cancelled', attemptId: command.attemptId }

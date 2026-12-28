@@ -24,7 +24,7 @@ import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAcce
 import { areConnectedAccountManualFieldsValidV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { normalizeLegacyConnectedServiceUxDiagnosticCode } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
-import type { ConnectedAccountDaemonCommand, ConnectedAccountOAuthDenialDiagnostic } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import type { ConnectedAccountDaemonCommand, ConnectedAccountDaemonControlResponse, ConnectedAccountOAuthDenialDiagnostic } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 
 import { ConnectedAccountAuthenticationModeUnavailableError, ConnectedAccountRuntimeInvocationNotStartedError } from './runtimeInvocationError.js';
 import { projectConnectedAccountFailure } from './failureProjection.js';
@@ -622,7 +622,9 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         reconcile?(request: ConnectedAccountAttemptSettlementRequest): Promise<ConnectedAccountAttemptSettlementResult>;
     }>;
 }>): Readonly<{
-    selectResumableAttempts(attempts: readonly PendingConnectedAccountAttemptTransaction[]): Promise<readonly PendingConnectedAccountAttemptTransaction[]>;
+    selectResumableAttempts(attempts: readonly PendingConnectedAccountAttemptTransaction[]): Promise<
+        Extract<ConnectedAccountDaemonControlResponse, { status: 'pendingAttempts' }>['attempts']
+    >;
     ensureRestored(input: Readonly<{
         attemptId: string;
         record?: ConnectedAccountAttemptTransactionRecord;
@@ -3175,12 +3177,38 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
     const owner: ReturnType<typeof createConnectedAccountAuthenticationAttemptOwner> = Object.freeze({
         async selectResumableAttempts(pending) {
             const candidates = await Promise.all(pending.map(async candidate => {
-                if (attempts.has(candidate.attemptId)) return candidate;
-                if (candidate.kind === 'oauth' && candidate.phase === 'configurationRequired') {
-                    const transaction = await params.oauth.read?.(candidate.attemptId);
-                    return transaction?.snapshot.configurationFields ? candidate : null;
+                const local = attempts.get(candidate.attemptId);
+                if (local && 'admission' in local) {
+                    return local.account ? { ...candidate, reconnectAccountId: local.account.accountId } : candidate;
                 }
-                return hasRestorableTransaction(candidate) ? candidate : null;
+                if (!local && candidate.kind === 'oauth' && candidate.phase === 'configurationRequired') {
+                    const transaction = await params.oauth.read?.(candidate.attemptId);
+                    if (!transaction?.snapshot.configurationFields) return null;
+                    const account = transaction.snapshot.account;
+                    return account ? { ...candidate, reconnectAccountId: account.accountId } : candidate;
+                }
+                if (!local && !hasRestorableTransaction(candidate)) return null;
+                if (candidate.intent !== 'reconnect') return candidate;
+
+                // Only the attempt owner can read the saved target from the sealed transaction.
+                // Keep an unreadable target available to explicitly addressed recovery.
+                try {
+                    const { attemptId, kind } = candidate;
+                    let account: PluginConnectedAccountRef | null | undefined;
+                    if (kind === 'device') {
+                        account = (await params.deviceTransactions?.read(attemptId))?.account;
+                    } else if (kind === 'oauth') {
+                        account = (await params.oauth.read?.(attemptId))?.snapshot.account;
+                    } else {
+                        const record = await params.attemptAddresses?.read(attemptId);
+                        if (record?.kind === 'manual') {
+                            account = (await params.attemptAddresses?.readManualDraft?.(record))?.account;
+                        }
+                    }
+                    return account ? { ...candidate, reconnectAccountId: account.accountId } : candidate;
+                } catch {
+                    return candidate;
+                }
             }));
             return candidates.filter(candidate => candidate !== null);
         },
