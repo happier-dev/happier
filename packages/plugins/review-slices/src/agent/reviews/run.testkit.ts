@@ -115,15 +115,24 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
       return completed({ features: slices.length });
     }
     expect(args[0]).toBe('review');
-    if (args.includes('--since')) return completed({ next: 'no features touched by diff' });
+    const since = args.indexOf('--since');
+    const changed = since === -1 ? undefined : await git('diff', '--name-only', `${args[since + 1]}...HEAD`, '--')
+      .then(output => new Set(output.split('\n')), () => new Set<string>());
+    if (changed && args.includes('--include-dirty')) {
+      for (const entry of (await git('status', '--porcelain=v1', '-z', '--untracked-files=all')).split('\0')) {
+        changed.add(entry.slice(3));
+      }
+    }
     const featureList = args.indexOf('--feature-list');
     const limit = args.indexOf('--limit');
     selected = featureList !== -1
       ? (await readFile(args[featureList + 1]!, 'utf8')).trim().split('\n')
       : (await Promise.all(slices.map(async id => {
         const feature = JSON.parse(await readFile(join(state, 'features', `${id}.json`), 'utf8'));
+        if (changed) return changed.has(`${id}.ts`) ? [id] : [];
         return feature.status === 'pending' || feature.status === 'error' ? [id] : [];
       }))).flat().slice(0, limit === -1 ? 1 : Number(args[limit + 1]));
+    if (changed && !selected.length) return completed({ next: 'no features touched by diff' });
     if (pausedReview) {
       const started = pausedReview;
       pausedReview = undefined;

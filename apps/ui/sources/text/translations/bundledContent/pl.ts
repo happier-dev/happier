@@ -645,6 +645,8 @@ export const bundledContentPl = {
                 huntKindDescription: "Szukaj usterek albo powielonego i zbędnego kodu. Pozostaw puste, aby szukać usterek.",
                 findDefects: "Znajdź usterki",
                 simplify: "Uprość",
+                includeDirty: "Uwzględnij też zmiany bez commita",
+                includeDirtyDescription: "Uwzględnij pliki zmienione i nieśledzone oraz zmiany zatwierdzone od wybranego odwołania Git.",
                 slice: "Fragment",
                 parallelSlices: "Równoległe fragmenty",
                 folder: "Folder",

@@ -19,7 +19,7 @@ const CLAWPATCH_RUNNERS = [
 export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode'>;
+export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode' | 'includeDirty'>;
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
   return Array.isArray(value);

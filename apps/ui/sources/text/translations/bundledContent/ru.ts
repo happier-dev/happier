@@ -645,6 +645,8 @@ export const bundledContentRu = {
                 huntKindDescription: "Ищите дефекты или дублирующийся и лишний код. Оставьте поле пустым для поиска дефектов.",
                 findDefects: "Найти дефекты",
                 simplify: "Упростить",
+                includeDirty: "Включить изменения без коммита",
+                includeDirtyDescription: "Добавьте изменённые и неотслеживаемые файлы к изменениям, внесённым после выбранной ссылки Git.",
                 slice: "Сегмент",
                 parallelSlices: "Параллельные сегменты",
                 folder: "Папка",

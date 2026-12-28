@@ -645,6 +645,8 @@ export const bundledContentDe = {
                 huntKindDescription: "Suche nach Fehlern oder nach doppeltem und unnötigem Code. Lass das Feld leer, um nach Fehlern zu suchen.",
                 findDefects: "Fehler finden",
                 simplify: "Vereinfachen",
+                includeDirty: "Auch nicht committete Änderungen",
+                includeDirtyDescription: "Berücksichtige bearbeitete und unversionierte Dateien zusätzlich zu den Commits seit der gewählten Git-Referenz.",
                 slice: "Abschnitt",
                 parallelSlices: "Parallele Abschnitte",
                 folder: "Ordner",

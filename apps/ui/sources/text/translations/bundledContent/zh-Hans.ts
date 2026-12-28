@@ -645,6 +645,8 @@ export const bundledContentZhHans = {
                 huntKindDescription: "查找缺陷，或查找重复和不必要的代码。留空时查找缺陷。",
                 findDefects: "查找缺陷",
                 simplify: "简化",
+                includeDirty: "也包括未提交的更改",
+                includeDirtyDescription: "除了所选 Git 引用之后已提交的更改，也检查已编辑和未跟踪的文件。",
                 slice: "切片",
                 parallelSlices: "并行切片数",
                 folder: "文件夹",

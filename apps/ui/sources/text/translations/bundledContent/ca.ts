@@ -645,6 +645,8 @@ export const bundledContentCa = {
                 huntKindDescription: "Cerca defectes o codi duplicat i innecessari. Deixa-ho en blanc per cercar defectes.",
                 findDefects: "Cerca defectes",
                 simplify: "Simplifica",
+                includeDirty: "Inclou els canvis sense confirmar",
+                includeDirtyDescription: "Inclou els fitxers editats i sense seguiment, a més dels canvis confirmats des de la referència de Git seleccionada.",
                 slice: "Segment",
                 parallelSlices: "Segments en paral·lel",
                 folder: "Carpeta",

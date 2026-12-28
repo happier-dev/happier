@@ -645,6 +645,8 @@ export const bundledContentJa = {
                 huntKindDescription: "不具合、または重複したコードや不要なコードを探します。空欄の場合は不具合を探します。",
                 findDefects: "不具合を探す",
                 simplify: "簡素化",
+                includeDirty: "未コミットの変更も含める",
+                includeDirtyDescription: "選択した Git 参照以降のコミット済みの変更に加え、編集済みのファイルと未追跡のファイルも含めます。",
                 slice: "スライス",
                 parallelSlices: "並列スライス数",
                 folder: "フォルダー",

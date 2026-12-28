@@ -649,6 +649,8 @@ export const bundledContentEn = {
                 huntKindDescription: "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects.",
                 findDefects: "Find defects",
                 simplify: "Simplify",
+                includeDirty: "Also uncommitted changes",
+                includeDirtyDescription: "Include edited and untracked files along with committed changes since the selected Git ref.",
                 slice: "Slice",
                 parallelSlices: "Parallel slices",
                 folder: "Folder",

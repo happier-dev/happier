@@ -29,6 +29,7 @@ export type RunClawpatchReviewInput = Readonly<{
   jobs?: number;
   folder?: string;
   changedSince?: string;
+  includeDirty?: boolean;
   mode?: 'default' | 'deslopify';
   provider?: string;
   model?: string;
@@ -242,7 +243,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       ...(input.mode === 'deslopify' ? ['--mode', input.mode] : []),
       ...(input.jobs === undefined ? [] : ['--jobs', String(input.jobs)]),
       ...(input.folder ? ['--project', input.folder] : []),
-      ...(input.changedSince ? ['--since', input.changedSince] : []),
+      ...(input.changedSince ? ['--since', input.changedSince, ...(input.includeDirty ? ['--include-dirty'] : [])] : []),
       ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs]);
     // A failed native review still writes its run and full findings. Its start
     // diagnostic identifies that run; never discover it by scanning old history.

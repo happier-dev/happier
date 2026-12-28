@@ -645,6 +645,8 @@ export const bundledContentFr = {
                 huntKindDescription: "Recherchez des défauts ou du code dupliqué et superflu. Laissez vide pour rechercher des défauts.",
                 findDefects: "Rechercher des défauts",
                 simplify: "Simplifier",
+                includeDirty: "Inclure les modifications non validées",
+                includeDirtyDescription: "Incluez les fichiers modifiés et non suivis en plus des changements validés depuis la référence Git choisie.",
                 slice: "Tranche",
                 parallelSlices: "Tranches en parallèle",
                 folder: "Dossier",

@@ -197,6 +197,26 @@ describe('native clawpatch review', () => {
       code: 'clawpatch_scope_unsupported',
     });
   });
+  it('includes local changes only when requested with a Git ref', async () => {
+    const f = await fixture();
+    const options = { exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      signal: f.controller.signal };
+    await f.git('rm', '--cached', '--', 'slice-b.ts');
+    await f.git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Untrack second slice');
+    const base = await f.git('rev-parse', 'HEAD');
+    await writeFile(join(f.directory, 'slice-a.ts'), 'export const value = 2;');
+    await f.git('add', '--', 'slice-a.ts');
+    await f.git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Update first slice');
+    const changedSince = 'HEAD';
+    expect((await runClawpatchReview({ ...options, changedSince })).findings).toHaveLength(0);
+    expect(f.commands.at(-1)).not.toContain('--include-dirty');
+    expect((await runClawpatchReview({ ...options, changedSince, includeDirty: true })).findings).toHaveLength(1);
+    expect(f.selected()).toEqual(['slice-b']);
+    const { findings } = await runClawpatchReview({ ...options, changedSince: base, includeDirty: true });
+    expect(findings).toHaveLength(2);
+    await runClawpatchReview({ ...options, reviewAll: true, includeDirty: true });
+    expect(f.commands.at(-1)).not.toContain('--include-dirty');
+  });
   it('returns readable findings and identifies an unreadable native record', async () => {
     const f = await fixture();
     const result = await runClawpatchReview({ exec: f.exec, fs: { ...f.fs, readFile: async (path, options) => {
