@@ -831,6 +831,7 @@ function ExactWrite({
   titleKey,
   parseResult,
   onObserved,
+  onApplied,
   capabilities,
   operation,
   primaryWrite,
@@ -842,6 +843,7 @@ function ExactWrite({
   variant?: 'primary' | 'secondary';
   parseResult: (value: unknown) => GithubMutationResultV1 | null;
   onObserved: GithubObservedEntryHandlerV1;
+  onApplied?: () => void;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   operation: keyof GithubRepositoryCapabilitiesV1['operations'];
 } & (
@@ -856,7 +858,7 @@ function ExactWrite({
   }
   return (
     <Stack gap="small">
-      {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload)}
+      {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload, onApplied)}
         title={title} titleKey={titleKey} variant={variant} disabled={payload === null || write.pending} />
         : <Action.Control action={primaryWrite.actionRef!} controller={primaryWrite.controllerFor!()}
           signal={primaryWrite.signal} title={title} titleKey={titleKey} variant="secondary"
@@ -1088,22 +1090,26 @@ function GithubPullRequestContentEditor({ input, overview, onObserved, capabilit
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const currentTitle = overview?.title ?? input.observation.snapshot.title;
-  const currentBody = overview?.body ?? '';
-  const [title, setTitle] = React.useState(currentTitle);
-  const [body, setBody] = React.useState(currentBody);
+  const currentBody = overview?.body === null ? '' : overview?.body;
+  const [titleDraft, setTitleDraft] = React.useState<string | null>(null);
+  const [bodyDraft, setBodyDraft] = React.useState<string | null>(null);
   const payload = React.useMemo(() => {
     const edited = {
-      ...(title !== currentTitle ? { title } : {}),
-      ...(body !== currentBody ? { body } : {}),
+      ...(titleDraft !== null && titleDraft !== currentTitle ? { title: titleDraft } : {}),
+      ...(currentBody !== undefined && bodyDraft !== null && bodyDraft !== currentBody ? { body: bodyDraft } : {}),
     };
     return Object.keys(edited).length === 0 ? null : buildGithubPullRequestEditInputV1(input, edited);
-  }, [body, currentBody, currentTitle, input, title]);
+  }, [bodyDraft, currentBody, currentTitle, input, titleDraft]);
   return (
     <>
-      <Form.TextField label={text('plugins.github.ui.parity.title', 'Title')} value={title} onChange={setTitle} />
-      <Form.Field label={text('plugins.github.ui.parity.description', 'Description')}>
-        <MarkdownEditor accessibilityLabel={text('plugins.github.ui.parity.description', 'Description')} value={body} onChange={setBody} />
-      </Form.Field>
+      <Form.TextField label={text('plugins.github.ui.parity.title', 'Title')} value={titleDraft ?? currentTitle}
+        onChange={(title) => setTitleDraft(title === currentTitle ? null : title)} />
+      {currentBody === undefined ? null : (
+        <Form.Field label={text('plugins.github.ui.parity.description', 'Description')}>
+          <MarkdownEditor accessibilityLabel={text('plugins.github.ui.parity.description', 'Description')}
+            value={bodyDraft ?? currentBody} onChange={(body) => setBodyDraft(body === currentBody ? null : body)} />
+        </Form.Field>
+      )}
       <ExactWrite
         localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestEdit}
         payload={payload}
@@ -1111,6 +1117,10 @@ function GithubPullRequestContentEditor({ input, overview, onObserved, capabilit
         titleKey="plugins.github.ui.parity.saveChanges"
         parseResult={parseStateResult}
         onObserved={onObserved}
+        onApplied={() => {
+          if (payload?.title !== undefined) setTitleDraft((draft) => draft === titleDraft ? null : draft);
+          if (payload?.body !== undefined) setBodyDraft((draft) => draft === bodyDraft ? null : draft);
+        }}
         capabilities={capabilities}
         operation="pullRequestEdit"
       />

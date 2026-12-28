@@ -1973,6 +1973,56 @@ describe('the GitHub write-parity controls', () => {
     expect(actionHost(detail).presentation('Save changes')?.disabled).toBe(true);
   });
 
+  it('saves only edited pull request fields after reading the description', async () => {
+    const detail = await mountDetail({ presentation: 'active', nativeLabel: 'Open' });
+    await openRow(detail, 'Title and description');
+    const unreadDescription = await detail.queryByRole('textbox', { label: 'Description' });
+
+    const refresh = async () => {
+      await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Re-read this overview from GitHub' })); });
+    };
+    const overviewWithBody = nextOverview;
+    const { body: _body, ...overviewWithoutBody } = nextOverview as Record<string, JsonValue>;
+    nextOverview = overviewWithoutBody;
+    await refresh();
+    expect(await detail.queryByRole('textbox', { label: 'Description' })).toBeUndefined();
+    nextOverview = overviewWithBody;
+
+    await refresh();
+    const readDescription = await detail.getByRole('textbox', { label: 'Description' });
+    const saveDisabledBeforeEditing = actionHost(detail).presentation('Save changes')?.disabled;
+
+    const title = document.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+    expect(title).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Update the normalizer');
+      title!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await actionHost(detail).press('Save changes'); });
+    const edits = () => recorded.filter(({ action }) => typeof action === 'object' && action !== null && 'localId' in action
+      && action.localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestEdit).map(({ input }) => input);
+    expect(edits()).toEqual([expect.objectContaining({ title: 'Update the normalizer' })]);
+    expect(edits()[0]).not.toHaveProperty('body');
+    expect(unreadDescription).toBeUndefined();
+    expect(readDescription.value).toBe('Keeps one normalization owner.');
+    expect(saveDisabledBeforeEditing).toBe(true);
+
+    nextOverview = { ...(nextOverview as Record<string, JsonValue>), title: 'Normalize input', body: 'Keep one owner.' };
+    await refresh();
+    await expect(detail.getByRole('textbox', { label: 'Title' })).resolves.toMatchObject({ value: 'Normalize input' });
+    await expect(detail.getByRole('textbox', { label: 'Description' })).resolves.toMatchObject({ value: 'Keep one owner.' });
+    const body = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Description"]');
+    expect(body).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(body, '');
+      body!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await actionHost(detail).press('Save changes'); });
+    expect(edits()).toHaveLength(2);
+    expect(edits()[1]).toHaveProperty('body', '');
+    expect(edits()[1]).not.toHaveProperty('title');
+  });
+
   it('clears an issue milestone through the milestone row', async () => {
     nextOverview = {
       kind: 'overview', kindId: 'issue', observedAtMs: 1_760_000_800_000, title: 'Normalizer drops a field',
