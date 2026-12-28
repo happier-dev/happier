@@ -6,6 +6,7 @@ import type {
   ResourceSubscriptionEvent,
 } from '@happier-dev/plugin-sdk/ui';
 
+import { PLUGIN_UI_ACCESS_DENIED_CODES } from '../actionSettlement/accessDenied.js';
 import { settleResourceWatchTermination } from './watchTermination.js';
 
 type PluginDiagnosticData = Parameters<PluginUiHostApi['diagnostic']>[0];
@@ -311,18 +312,13 @@ function isRetryableResourceReadFailure(error: unknown): boolean {
 }
 
 const LOST_RESOURCE_READ_AUTHORITY_CODES: ReadonlySet<string> = new Set([
-  'denied',
-  'permission_denied',
-  'deployment_access_denied',
-  'credential_scope_denied',
+  ...PLUGIN_UI_ACCESS_DENIED_CODES,
   'action_disabled',
-  'action_forbidden',
   'action_home_signed_out',
   'stale_surface',
   'expired_resource',
   'plugin_resource_session_access_unavailable',
   'plugin_resource_context_unavailable',
-  'plugin_resource_path_denied',
   'plugin_generation_stale',
   'plugin_surface_retired',
   'plugin_resource_not_found',

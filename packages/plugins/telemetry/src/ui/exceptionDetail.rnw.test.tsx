@@ -474,6 +474,23 @@ describe('the Happier exception detail', () => {
     }]);
   });
 
+  it('keeps Issue facts and omits the collector trend after a denied read', async () => {
+    const collector = Promise.withResolvers<void>();
+    const { page } = await mount((await detailInput('environment', 'overview')) as JsonValue, async () => {
+      await collector.promise;
+      throw new PluginError({ code: 'deployment_access_denied' });
+    });
+    try {
+      await expect(page.getByRole('group', { name: 'Events every 2 hours', state: { busy: true } })).resolves.toBeDefined();
+    } finally {
+      await act(async () => collector.resolve());
+    }
+    await expect(page.queryByRole('group', { name: 'Events every 2 hours' })).resolves.toBeUndefined();
+    await expect(page.queryByRole('group', { name: 'Requests affected' })).resolves.toBeUndefined();
+    await expect(page.getByText('billing-api')).resolves.toBeDefined();
+    expect(document.body.textContent).not.toContain('The collector isn’t answering');
+  });
+
   it('loads the latest stack and request automatically for an admitted Environment member and opens the full log line', async () => {
     const { page, calls } = await mount((await detailInput('environment', 'stack-trace')) as JsonValue, collectorRead);
     await vi.waitFor(async () => {
@@ -810,6 +827,22 @@ describe('the Happier exception detail', () => {
       await expect(page.getByText('v1.43 · api-2')).resolves.toBeDefined();
     });
     expect(calls).toHaveLength(2);
+  });
+
+  it.each(['occurrences', 'stack-trace'] as const)('shows a denied collector read with Retry on %s', async (panel) => {
+    const { page } = await mount(
+      (await detailInput(false, panel)) as unknown as JsonValue,
+      async (input) => {
+        if (panel === 'occurrences' || input.occurrenceId !== undefined)
+          throw new PluginError({ code: 'deployment_access_denied' });
+        return await okRead(input);
+      },
+    );
+    await vi.waitFor(async () => {
+      await expect(page.getByText('This isn’t allowed here.')).resolves.toBeDefined();
+    });
+    await expect(page.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+    expect(document.body.textContent).not.toContain('The collector isn’t answering');
   });
 
   it('keeps the displayed occurrences and shows why the next page was refused', async () => {

@@ -41,6 +41,7 @@ import {
   useTabPanelActivity,
   type PropertyListItem,
 } from '@happier-dev/plugin-ui';
+import { isPluginUiAccessDeniedCode } from '@happier-dev/plugin-ui/actionSettlement';
 import {
   renderTriageAssigneeFace,
   TriageDetailInstance,
@@ -475,12 +476,13 @@ function ExceptionsOff(): React.ReactElement {
 }
 
 function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: ExceptionReadFailureV1; onRetry?: () => void }>): React.ReactElement {
+  const denied = isPluginUiAccessDeniedCode(failure.code);
   return (
     <ErrorState
-      kind="unavailable"
-      title="The collector isn’t answering"
-      titleKey="plugins.telemetry.exceptions.collectorUnavailable"
-      description={failure.message}
+      kind={denied ? 'denied' : 'unavailable'}
+      title={denied ? failure.message : 'The collector isn’t answering'}
+      titleKey={denied ? undefined : 'plugins.telemetry.exceptions.collectorUnavailable'}
+      description={denied ? undefined : failure.message}
       details={failure.code}
       onRetry={onRetry}
     />
