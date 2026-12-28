@@ -2938,6 +2938,8 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(readContentProps()?.computerStart)
             .toBe(t('workflows.run.waitsForMachineOnline', { machine: getMachineDisplayName(machine)! })));
         expect(readContentProps()?.machineStatus).toBeUndefined();
+        // And the one step that helps: Start for who may start it, else the computer's page.
+        expect(readContentProps()?.waitingMachine?.action?.label).toBe(t('runs.openMachine'));
     });
 
     it('names a claimed scheduled Run, offers Stop and shows no loading map while its Machine accepts custody', async () => {

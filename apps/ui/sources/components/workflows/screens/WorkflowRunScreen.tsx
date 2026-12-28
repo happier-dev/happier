@@ -1265,7 +1265,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const retryStarting = canEdit && retryWhenAwake !== null && retryWhenAwake.run === contentIdentity;
     const retryAsked = retryWhenAwake?.asked === true;
     const waitingMachine = useWaitingMachine(activeAccountScope?.serverId ?? null,
-        activelyViewed && (summary?.state === 'running' || summary?.state === 'claimed' || (interrupted && canEdit)) ? runMachineId : null,
+        activelyViewed && (summary?.state === 'queued' || summary?.state === 'running' || summary?.state === 'claimed' || (interrupted && canEdit)) ? runMachineId : null,
         interrupted && canEdit ? { label: t('workflows.recovery.retry'), onStart: () => setRetryWhenAwake({ run: contentIdentity }) } : undefined);
     // What a sleeping computer said before it slept can't be acted on; its choices come back with it.
     const interruptedComputerAway = interrupted && (runMachineStatus?.state === 'stopped' || runMachineStatus?.state === 'starting');
