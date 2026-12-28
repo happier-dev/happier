@@ -3010,7 +3010,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
             // An unchanged policy can use the same permission handling as the finite first input.
             if (admittedPermissionIntent === launchPermissionIntent && admittedPermissionIntent === currentPermissionIntent
-              && currentConfiguration?.mode.value == null) {
+              && (currentConfiguration?.mode.value ?? null) === (request.configuration?.mode.value ?? null)) {
               return { status: 'applied', changed: [] };
             }
             return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',

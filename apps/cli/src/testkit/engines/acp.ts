@@ -77,6 +77,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
   holdCancelledReply?: (reply: () => Promise<void>) => void,
+  replayModes: AcpWire['modes'] = wire.modes,
 ) =>
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
     const prompts: VendorPrompt[] = [];
@@ -173,9 +174,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const models = ['default-model', 'chosen-model'];
       const efforts = ['low', 'medium', 'high'];
       const nativeModel = () => `${choices.model}-${choices.effort}`;
-      let mode = wire.modes?.[0];
+      let mode = replayModes?.[0];
       const describe = () => ({
-        ...(wire.modes ? { modes: { currentModeId: mode, availableModes: wire.modes.map(id => ({ id, name: id })) } } : {}),
+        ...(replayModes ? { modes: { currentModeId: mode, availableModes: replayModes.map(id => ({ id, name: id })) } } : {}),
         ...(wire.models === 'suffix' ? { configOptions: [
           { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: nativeModel(),
             options: models.flatMap(model => efforts.map(effort => ({ value: `${model}-${effort}`, name: `${model} ${effort}` }))) },
@@ -247,7 +248,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             }
             write(socket, { id, result: describe() });
           }
-          else if (method === 'session/set_mode' && wire.modes?.includes(params.modeId)) {
+          else if (method === 'session/set_mode' && replayModes?.includes(params.modeId)) {
             mode = params.modeId;
             write(socket, { id, result: {} });
           }
