@@ -574,7 +574,7 @@ export const ScmCommitUndoLastResponseSchema = lazyZodSchema(() => z.object({
 }));
 export type ScmCommitUndoLastResponse = z.infer<typeof ScmCommitUndoLastResponseSchema>;
 
-function normalizeScmPatchPathToken(raw: string): string | null {
+function normalizeScmPatchPathToken(raw: string, hasDiffPrefix = true): string | null {
   let value = raw;
   if (!value || value === '/dev/null') return null;
 
@@ -584,7 +584,8 @@ function normalizeScmPatchPathToken(raw: string): string | null {
     value = decoded;
   }
 
-  value = value.replace(/^([ab])\//, '').replace(/^\.\/+/, '');
+  if (hasDiffPrefix) value = value.replace(/^[ab]\//, '');
+  value = value.replace(/^\.\/+/, '');
   if (!value || value === '/dev/null') return null;
   return value;
 }
@@ -675,6 +676,18 @@ export function parseScmPatchPaths(patch: string): string[] {
   if (!text.trim()) return [];
 
   const seen = new Set<string>();
+  let gitHeader: string | null = null;
+  let renameFrom: string | null = null;
+  let renameTo: string | null = null;
+  const collectGitPaths = () => {
+    if (gitHeader === null) return;
+    // Git's rename metadata gives the full, unprefixed names even when the diff header is ambiguous.
+    const paths = renameFrom && renameTo && renameFrom !== renameTo
+      ? [renameFrom, renameTo]
+      : parseScmGitDiffHeaderPath(gitHeader);
+    for (const path of paths) seen.add(path);
+    gitHeader = renameFrom = renameTo = null;
+  };
   // Lines the current hunk still declares. Only what `git apply` reads as content may be skipped,
   // with or without `--recount`, so a second file never hides inside a hunk.
   let oldRemaining = 0;
@@ -694,24 +707,30 @@ export function parseScmPatchPaths(patch: string): string[] {
     const line = rawLine.replace(/\r$/, '');
     const hunk = line.startsWith('@@ -') ? HUNK_HEADER.exec(line) : null;
     if (hunk) {
+      collectGitPaths();
       oldRemaining = Number(hunk[2] ?? 1);
       newRemaining = Number(hunk[4] ?? 1);
       continue;
     }
     if (line.startsWith('diff --git ')) {
-      for (const path of parseScmGitDiffHeaderPath(line)) {
-        seen.add(path);
-      }
+      collectGitPaths();
+      gitHeader = line;
       continue;
     }
 
-    if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+    if (gitHeader !== null && line.startsWith('rename from ')) {
+      renameFrom = normalizeScmPatchPathToken(line.slice('rename from '.length), false);
+    } else if (gitHeader !== null && line.startsWith('rename to ')) {
+      renameTo = normalizeScmPatchPathToken(line.slice('rename to '.length), false);
+    } else if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      collectGitPaths();
       // An unquoted filename ends at the timestamp separator, never at a space.
       const parsed = normalizeScmPatchPathToken(line.slice(4).split('\t')[0] ?? '');
       if (parsed) seen.add(parsed);
     }
   }
 
+  collectGitPaths();
   return Array.from(seen);
 }
 
