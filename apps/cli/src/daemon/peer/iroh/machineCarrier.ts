@@ -21,11 +21,14 @@ export class MachineCarrierError extends Error {
     }
 }
 
-export function machineCarrierUnavailableError(): MachineCarrierError {
-    return new MachineCarrierError(
+/** `reason` says which check failed; people and callers keep deciding by the one code. */
+export function machineCarrierUnavailableError(
+    reason?: 'source_machine_mismatch' | 'target_endpoint_unavailable' | 'local_runtime_unavailable' | 'target_endpoint_changed',
+): MachineCarrierError & Readonly<{ reason?: string }> {
+    return Object.assign(new MachineCarrierError(
         MACHINE_CARRIER_UNAVAILABLE_CODE,
-        'Authenticated Iroh machine carrier is unavailable',
-    );
+        `Authenticated Iroh machine carrier is unavailable${reason ? ` (${reason})` : ''}`,
+    ), reason ? { reason } : {});
 }
 
 /** Both Machines are up, but no connection between them came about. Only without a relay does asking for one help. */

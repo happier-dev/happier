@@ -103,7 +103,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       finally { trace(`${stage}.end`); }
     };
     if (request.sourceMachineId !== input.localMachineId) {
-      throw machineCarrierUnavailableError();
+      throw machineCarrierUnavailableError('source_machine_mismatch');
     }
     request.signal?.throwIfAborted();
     const runtime = input.runtime;
@@ -118,12 +118,12 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       if (!target || target.id !== targetMachineId || !endpoint) {
         throw request.flow === 'file_transfer'
           ? new MachineCarrierError('endpoint_unavailable', 'The remote Machine has no current endpoint authority.')
-          : machineCarrierUnavailableError();
+          : machineCarrierUnavailableError('target_endpoint_unavailable');
       }
       return endpoint;
     };
     const resolveOrdinaryCarrier = async (publicKey: string) => {
-      if (!runtime) throw machineCarrierUnavailableError();
+      if (!runtime) throw machineCarrierUnavailableError('local_runtime_unavailable');
       const targetEndpoint = await runStage('target_read', readEndpointAuthority);
       const grantRequest = DirectRouteGrantRequestV2Schema.parse({
         v: 2,
@@ -186,7 +186,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
         if (currentDescriptor.endpointId !== grant.payload.iroh?.target.endpointId) {
           throw request.flow === 'file_transfer'
             ? new MachineCarrierError('grant_endpoint_mismatch', 'The granted endpoint no longer matches the remote Machine.')
-            : machineCarrierUnavailableError();
+            : machineCarrierUnavailableError('target_endpoint_changed');
         }
         return IrohEndpointDescriptorV1Schema.parse(currentDescriptor);
       });
@@ -200,7 +200,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       const carrier = prepareAdmittedFiniteTransfer
         ? await runStage('grant_mint', () => prepareAdmittedFiniteTransfer(proofHandle.publicKeyBase64Url))
         : await resolveOrdinaryCarrier(proofHandle.publicKeyBase64Url);
-      if (!carrier || !runtime) throw machineCarrierUnavailableError();
+      if (!carrier || !runtime) throw machineCarrierUnavailableError(runtime ? undefined : 'local_runtime_unavailable');
       const { grant, endpoint } = carrier;
       const accountId = prepareAdmittedFiniteTransfer ? grant.payload.accountId : input.accountId;
       const { handshake, verified } = await runStage('handshake_verify', () => {

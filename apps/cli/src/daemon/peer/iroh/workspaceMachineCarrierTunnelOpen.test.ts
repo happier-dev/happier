@@ -653,8 +653,25 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       resolveVerifiedHomeId: async () => 'home-1',
     });
     await expect(open({ operationId: 'operation-1', sourceMachineId: 'machine-source', targetMachineId: 'missing', flow: 'workspace_sync' }))
-      .rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      .rejects.toMatchObject({ code: 'machine_carrier_unavailable', reason: 'target_endpoint_unavailable' });
     expect(openTunnel).not.toHaveBeenCalled();
+  });
+
+  it('names which computer or connection was missing when it cannot open', async () => {
+    const readTargetMachine = vi.fn(async () => null);
+    const withoutConnection = createWorkspaceMachineCarrierTunnelOpen({
+      accountId: 'account-1', localMachineId: 'machine-source', resolveTrustRoots: () => [],
+      readTargetMachine, mintGrant: vi.fn(), resolveVerifiedHomeId: async () => 'home-1',
+    });
+    const request = { operationId: 'operation-1', sourceMachineId: 'machine-source', targetMachineId: 'machine-target', flow: 'workspace_sync' } as const;
+    const withoutRuntime = await withoutConnection(request).catch((error: unknown) => error);
+    const otherSource = await withoutConnection({ ...request, sourceMachineId: 'machine-other' }).catch((error: unknown) => error);
+
+    expect(withoutRuntime).toMatchObject({ code: 'machine_carrier_unavailable', reason: 'local_runtime_unavailable' });
+    expect(otherSource).toMatchObject({ code: 'machine_carrier_unavailable', reason: 'source_machine_mismatch' });
+    // The daemon log prints the message, so the reason has to be readable there.
+    expect(String(withoutRuntime)).toContain('local_runtime_unavailable');
+    expect(readTargetMachine).not.toHaveBeenCalled();
   });
 
   it('refuses withdrawn capability authority even when diagnostic state advertises an endpoint', async () => {
@@ -674,7 +691,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     });
     await expect(open({
       operationId: 'operation-1', sourceMachineId: 'machine-source', targetMachineId: 'machine-target', flow: 'workspace_sync',
-    })).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+    })).rejects.toMatchObject({ code: 'machine_carrier_unavailable', reason: 'target_endpoint_unavailable' });
     expect(mintGrant).not.toHaveBeenCalled();
     expect(openTunnel).not.toHaveBeenCalled();
   });
@@ -733,7 +750,10 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         directAddresses: ['10.0.0.3:8888'],
       });
     } else {
-      await expect(opening).rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      await expect(opening).rejects.toMatchObject({
+        code: 'machine_carrier_unavailable',
+        reason: currentness === 'withdrawn' ? 'target_endpoint_unavailable' : 'target_endpoint_changed',
+      });
       expect(openTunnel).not.toHaveBeenCalled();
     }
   });
