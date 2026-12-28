@@ -1958,8 +1958,9 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(probeProviderConnection).not.toHaveBeenCalled();
     });
 
-    it('moves Get API key into the menu once a key is saved (P2-6)', async () => {
+    it('opens both projected links beside a saved API key', async () => {
         state.connection = connection({
+            websiteUrl: 'https://provider.example.test',
             credential: {
                 required: true,
                 accountBound: true,
@@ -1969,12 +1970,16 @@ describe('ProviderConnectionDetailScreen', () => {
         });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
-        const getKeyRow = screen.findAllByType(Item)
-            .find((item) => item.props.accessibilityLabel === 'settingsProviders.links.getApiKey');
-
-        expect(getKeyRow).toBeUndefined();
-        await pressAndFlush(findMenuAction(screen, 'getApiKey'));
-        expect(openUrl).toHaveBeenCalledWith('https://provider.example.test/keys');
+        const getKey = findProviderExternalLink(screen, 'settingsProviders.links.getApiKey');
+        const website = findProviderExternalLink(screen, 'settingsProviders.links.providerWebsite');
+        expect(getKey).toBeDefined();
+        expect(website).toBeDefined();
+        await pressAndFlush(getKey);
+        await pressAndFlush(website);
+        expect(openUrl.mock.calls).toEqual([
+            ['https://provider.example.test/keys'],
+            ['https://provider.example.test'],
+        ]);
         expect(run).not.toHaveBeenCalled();
     });
 

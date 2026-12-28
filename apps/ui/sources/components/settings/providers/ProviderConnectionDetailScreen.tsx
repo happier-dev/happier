@@ -1664,7 +1664,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 subtitleLines={0}
                             />
                         ) : null}
-                        {keyUrl && !keySaved ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
+                        {websiteUrl ? <ProviderExternalLinkItem kind="providerWebsite" url={websiteUrl} /> : null}
+                        {keyUrl ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
                     </>
                 ) : null}
                 {accountProbe ? connectionTestRow : null}

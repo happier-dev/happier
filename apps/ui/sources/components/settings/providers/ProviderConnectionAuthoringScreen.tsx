@@ -1015,6 +1015,7 @@ export function useProviderConnectionEditor(
                     ? null : configuredContribution?.provenance ?? null)}
 
                 keyUrl={contribution?.credential?.keyUrl}
+                websiteUrl={contribution?.websiteUrl}
                 previewCredential={previewCredential}
                 endpointTemplates={managed ? [] : contributionEndpointTemplates}
                 endpointValues={contributionEndpointValues}

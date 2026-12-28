@@ -1187,8 +1187,9 @@ describe('ProviderConnectionAuthoringScreen', () => {
         }
     });
 
-    it('keeps a draft free of the saved provider\'s `⋯` menu, website included (P2-7)', async () => {
+    it('opens the projected website from the Connect key field without a menu', async () => {
         state.websiteUrl = 'https://provider.example.test';
+        state.credential = { required: true, keyUrl: 'https://provider.example.test/keys' };
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(
             <ProviderConnectionAuthoringScreen contributionKey="acme.plugin/ollama" />,
@@ -1196,6 +1197,11 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-provider-authoring-built-in')).not.toBeNull());
 
         expect(findEditorMenuAction(screen, 'website')).toBeUndefined();
+        expect(findProviderExternalLink(screen, 'settingsProviders.links.getApiKey')).toBeDefined();
+        const website = findProviderExternalLink(screen, 'settingsProviders.links.providerWebsite');
+        expect(website).toBeDefined();
+        await React.act(async () => { await website?.props.onPress(); });
+        expect(openUrl).toHaveBeenCalledWith(state.websiteUrl);
         expect(run).not.toHaveBeenCalled();
     });
 

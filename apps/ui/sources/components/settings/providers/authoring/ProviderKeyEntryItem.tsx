@@ -11,14 +11,14 @@ import { ProviderSavedSecretControl } from '../ProviderPageParts';
 /**
  * The API key of a provider being added, asked for where it is needed (PA1): one row, "Add key" opening
  * the Connect sheet at the button (a new key or a saved one), then the chosen key's name and Replace.
- * Before a key is chosen the provider's "Get API key" link sits beside Add key. One row for catalog and
- * custom providers.
+ * Projected Provider links sit beside the key control.
  */
 export function ProviderKeyEntryItem(
   props: Readonly<{
     /** What the key is for, said while the Account can save one. */
     description: string;
     keyUrl?: string | null;
+    websiteUrl?: string | null;
     secretSelected: boolean;
     selectedSecretName?: string | null;
     savedSecretSelectionEnabled: boolean;
@@ -44,6 +44,7 @@ export function ProviderKeyEntryItem(
       rightElement={
         <View style={styles.control}>
           <View style={styles.trailing}>
+            {props.websiteUrl ? <ProviderExternalLink kind="providerWebsite" url={props.websiteUrl} /> : null}
             {getKey ? <ProviderExternalLink kind="getApiKey" url={getKey} /> : null}
             <ProviderSavedSecretControl
               testID="settings-provider-authoring-api-key"
@@ -70,6 +71,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     trailing: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'flex-end',
         alignItems: 'center',
         gap: theme.space.s16,
     },
