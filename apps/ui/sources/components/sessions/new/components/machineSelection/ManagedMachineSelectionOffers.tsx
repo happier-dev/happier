@@ -88,7 +88,7 @@ type OffersProps = Readonly<{
     allowPrewarm?: boolean;
 }>;
 
-type ManagedMachineConfigureOptions = Readonly<{ creationScope?: 'session' | 'task'; poolId?: string }>;
+type ManagedMachineConfigureOptions = Readonly<{ creationScope?: 'session' | 'task'; poolId?: string; startsSession?: boolean }>;
 
 /**
  * Opens the "New machine" configurator for a preset or a one-off. The modal owns its own lifetime:
@@ -133,7 +133,7 @@ export function useManagedMachineConfigurator(input: Readonly<{
             serverId, preset, initialConfiguration, accountId: binding.accountId,
             // The Pool chose this setup, so its creation says so and counts towards the Pool's own maximum.
             onUse: !poolId ? onUse : (draft, useOptions) => onUse(draft.selection.kind === 'preset' && draft.selection.id === preset?.id
-                ? { ...draft, selection: { ...draft.selection, poolId } } as ManagedMachineSelectionDraft : draft, useOptions), startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
+                ? { ...draft, selection: { ...draft.selection, poolId } } as ManagedMachineSelectionDraft : draft, useOptions), startsSession: options?.startsSession ?? (startsSession() === true), allowPrewarm: input.allowPrewarm,
             creationScope: options?.creationScope ?? hostScope,
         };
         if (hostPresents) presentInHost(request);

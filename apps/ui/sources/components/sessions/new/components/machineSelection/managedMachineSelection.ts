@@ -1,8 +1,11 @@
 import type { ReactNode } from 'react';
 import type { ManagedCreationSelectionV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
-import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { isDeferredManagedMachineAuthorPresetDraft, managedMachinePresetOrigin, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
@@ -46,6 +49,45 @@ export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraf
         ...(launch.credentials?.length ? { credentials: launch.credentials } : {}),
         ...(draft.enrollmentIdentity ? { enrollmentIdentity: draft.enrollmentIdentity } : {}),
         archiveEffect: draft.archiveEffect };
+}
+
+function presetReviewContent({ name: _name, controllerDisplayName: _label, enrollmentIdentity: _identity,
+    launch, ...content }: ManagedMachinePresetContentV1) {
+    if (!launch) return content;
+    const { name: _launchName, ...launchReview } = launch;
+    return { ...content, launch: launchReview };
+}
+
+/** Revise the staged choice only when the displayed preset still describes the same work. */
+export async function reviseManagedMachinePresetSelection(draft: ManagedMachineSelectionDraft,
+    preset: OpenedManagedMachinePresetV1, scope: ServerAccountScope): Promise<ManagedMachineSelectionDraft | null> {
+    if (draft.selection.kind !== 'preset' || !draft.presetContentOverride || !draft.presetOrigin || preset.archivedAt !== undefined) return null;
+    const { revision: _previousRevision, name: _previousName, homeFunding, ...previousOrigin } = draft.presetOrigin;
+    const { revision: _revision, ...currentOrigin } = managedMachinePresetOrigin(preset);
+    if (!sameStrictJsonValue(previousOrigin, currentOrigin, { omitUndefinedObjectMembers: true })) return null;
+
+    const client = createMachinePresetCollectionClient(scope, preset.homeId);
+    const [previous, current] = await client.readAcquireContents(preset, draft.presetContentOverride);
+    if (!previous || !current || !sameStrictJsonValue(presetReviewContent(previous), presetReviewContent(current))) return null;
+
+    const selection = { ...draft.selection, revision: preset.revision };
+    const presetOrigin = { ...currentOrigin, revision: preset.revision };
+    // A selected custom instance name is independent of the reusable preset's title.
+    const launchName = previous.launch?.name === previous.name ? current.launch?.name : previous.launch?.name;
+    if (isDeferredManagedMachineAuthorPresetDraft(draft)) {
+        const prepared = current.launch && launchName && launchName !== current.launch.name
+            ? await client.prepareAcquireOverride(preset, { launchName }) : null;
+        if (prepared?.kind === 'failed') return null;
+        return { ...draft, selection, presetContentOverride: prepared?.override ?? { content: preset.recipientProjection.content },
+            presetOrigin: { ...presetOrigin, name: launchName ?? preset.name, ...(homeFunding ? { homeFunding } : {}) } };
+    }
+
+    const enrollmentIdentity = draft.enrollmentIdentity ?? previous.enrollmentIdentity;
+    const prepared = enrollmentIdentity || launchName && launchName !== current.launch?.name
+        ? await client.prepareAcquireOverride(preset, { enrollmentIdentity, launchName }) : null;
+    if (prepared?.kind === 'failed') return null;
+    return { ...draft, selection, presetOrigin, presetContentOverride: prepared?.override ?? { content: preset.recipientProjection.content },
+        receipt: { ...draft.receipt, launch: { ...draft.receipt.launch, name: launchName ?? draft.receipt.launch.name } } };
 }
 
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */

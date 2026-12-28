@@ -197,6 +197,8 @@ export function presentNewSessionManagedRun(
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
       : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
+    const needsAnotherMachine = progress.kind === 'failed' && (progress.code === 'insufficient_credits'
+      || progress.code === 'request_conflict' && selection.selection.kind === 'preset' && !progress.managedId && !made);
     const cause = left ? [...new Set([...(stoppedByPerson || !run.failure.cause ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
     return {
       kind: 'run',
@@ -209,8 +211,7 @@ export function presentNewSessionManagedRun(
       busy: false,
       // What failed is the Delete, so that is what Retry repeats.
       ...(removalFailed ? { onRetry: draft.cancel, onChooseAnother: draft.changeMachine } : {
-        // New hours come next month, so another try can't start it: another machine can.
-        ...(progress.kind === 'failed' && progress.code === 'insufficient_credits' ? {} : retryOf(retry)),
+        ...(needsAnotherMachine ? {} : retryOf(retry)),
         ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
         ...forward,
       }),

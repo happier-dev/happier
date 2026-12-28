@@ -657,6 +657,17 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
 
+    /** Read the staged carrier in the displayed preset's existing recipient custody. */
+    async function readAcquireContents(preset: OpenedMachinePreset, override: ManagedMachinePresetLaunchNameOverrideV1) {
+        const mode = preset.contentEncryptionMode;
+        const custody = mode === 'e2ee' ? await resolveReaderKey(scope) : null;
+        const open = (projection: ManagedMachinePresetRecipientProjectionV1) =>
+            openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: preset.id, mode, projection, custody });
+        try {
+            return await Promise.all([open({ ...preset.recipientProjection, content: override.content }), open(preset.recipientProjection)]);
+        } finally { custody?.dispose(); }
+    }
+
     /**
      * Binds the selected Preset revision's private acquire choices into one
      * same-DEK carrier. The caller can persist/pass the opaque carrier, but
@@ -1018,5 +1029,5 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     }
 
     return Object.freeze({ execute, read, listPage, list, listConfigured, detail, saveDraft,
-        prepareLaunchNameOverride, prepareAcquireOverride, prepareSetupOverride, prepareResizeOverride });
+        prepareLaunchNameOverride, readAcquireContents, prepareAcquireOverride, prepareSetupOverride, prepareResizeOverride });
 }

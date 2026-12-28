@@ -414,6 +414,16 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     }
   });
 
+  it('offers Change machine when a preset acquire refuses the exact request', () => {
+    const changeMachine = vi.fn();
+    const run = presentNewSessionManagedRun(draft({ progress: { kind: 'failed', code: 'request_conflict' },
+      retryCreation: 'send', changeMachine }));
+    if (run?.kind !== 'run') throw new Error('Expected a failed run');
+    expect(run.retrySends).toBeUndefined();
+    expect(run.onRetry).toBeUndefined();
+    expect(run.onChooseAnother).toBe(changeMachine);
+  });
+
   it('says the cause once as a sentence; its code shows only under Technical details', () => {
     const operation: ActionOperationSnapshotV1 = {
       version: 1, operationId: 'creation', revision: 1, actionId: 'machines.managed.acquire', state: 'failed',

@@ -176,7 +176,9 @@ import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '@happier-dev/pro
 import { useNewSessionMachinePathState, type NewSessionPresetPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft, readManagedMachineSelectionName } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
-import { managedOneOffEditContinuation } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { hasOpenedManagedMachinePresetCreationV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { managedOneOffEditContinuation, reviseManagedMachinePresetSelection } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
@@ -1499,7 +1501,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draft: ManagedMachineSelectionDraft; accountId: string;
     }> | null>(null);
     const [managedMachineSubmission, setManagedMachineSubmission] = React.useState<Readonly<{
-        draft: ManagedMachineSelectionDraft; createOnly: boolean;
+        draft: ManagedMachineSelectionDraft; options?: HandleCreateSessionOptions;
     }> | null>(null);
     React.useEffect(() => {
         if (!tempSessionData?.managedMachineSelection) return;
@@ -1507,7 +1509,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setManagedMachinePrewarm(options?.prewarmAccountId
             ? { draft: tempSessionData.managedMachineSelection, accountId: options.prewarmAccountId } : null);
         setManagedMachineSubmission(options?.send === true || options?.create === true
-            ? { draft: tempSessionData.managedMachineSelection, createOnly: options.create === true } : null);
+            ? { draft: tempSessionData.managedMachineSelection, options: options.create ? { managedMachineOnly: true } : undefined } : null);
         managedDraftTouchedRef.current = true;
         setManagedMachineAcquisition(null);
     }, [dataId, tempSessionData?.managedMachineSelection, tempSessionData?.managedMachineUseOptions]);
@@ -3504,7 +3506,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         releaseFailedCreationThenRef.current(() => {
             setManagedMachinePrewarm(options?.prewarmAccountId ? { draft, accountId: options.prewarmAccountId } : null);
             setManagedMachineSubmission(options?.send === true || options?.create === true
-                ? { draft, createOnly: options.create === true } : null);
+                ? { draft, options: options.create ? { managedMachineOnly: true } : undefined } : null);
             managedDraftTouchedRef.current = true;
             setManagedMachineAcquisition(null);
             setManagedMachineTarget(draft, serverId);
@@ -5049,6 +5051,45 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return true;
     };
 
+    const changeManagedMachine = React.useCallback(() => {
+        setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
+    }, []);
+    // A failed one-off can also reopen its configuration with the reviewed values kept.
+    const managedOneOffConfiguration = React.useMemo(() => managedOneOffEditContinuation(managedMachineSelection, targetServerId),
+        [managedMachineSelection, targetServerId]);
+    const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',
+        binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
+        onUse: useManagedMachine, startsSession: managedMachineStartsSession });
+    const isCurrentPresetPreparation = useEventCallback((draft: ManagedMachineSelectionDraft,
+        preset: typeof managedPlacementPresetRecord.state.value, scope: ServerAccountScope) =>
+        newSessionComposerDocument.isCurrent() && temporaryComputerTargetBinding?.isCurrent()
+        && areServerAccountScopesEqual(scope, temporaryComputerTargetScope)
+        && managedMachineSelection === draft && managedPlacementPresetRecord.state.value === preset);
+    const prepareManagedMachinePresetForFirstStart = useEventCallback((draft: ManagedMachineSelectionDraft,
+        options?: HandleCreateSessionOptions) => {
+        const preset = managedPlacementPresetRecord.state.value;
+        const scope = temporaryComputerTargetScope;
+        if (draft.selection.kind !== 'preset' || !preset || !scope
+            || draft.selection.id !== preset.id || draft.selection.homeId !== preset.homeId
+            || draft.selection.revision === preset.revision) return;
+        const { poolId } = draft.selection;
+        return reviseManagedMachinePresetSelection(draft, preset, scope).catch(() => null).then(revised => () => {
+            if (!isCurrentPresetPreparation(draft, preset, scope)) return false;
+            if (revised) {
+                managedDraftTouchedRef.current = true;
+                setManagedMachineTarget(revised, scope.serverId);
+                setManagedMachineSubmission({ draft: revised, options });
+                return true;
+            }
+            if (hasOpenedManagedMachinePresetCreationV1(preset) && preset.archivedAt === undefined) {
+                configureManagedOneOff(preset, { poolId, startsSession: !options?.managedMachineOnly });
+            } else {
+                changeManagedMachine();
+            }
+            return false;
+        });
+    });
+
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -5089,6 +5130,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineId,
         selectedPath: cloudUsesManagedDirectory ? '' : rememberedPath,
         managedMachineSelection,
+        prepareManagedMachinePresetForFirstStart,
         managedMachineAcquisition,
         managedMachinePrewarm,
         onManagedMachineAcquisitionChange,
@@ -5319,7 +5361,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
         setManagedMachineSubmission(null);
-        void handleCreateSession(managedMachineSubmission.createOnly ? { managedMachineOnly: true } : undefined);
+        void handleCreateSession(managedMachineSubmission.options);
     }, [managedMachineSubmission, managedMachineSelection, handleCreateSession]);
     newSessionComposerCanSubmitRef.current = canSend;
     React.useEffect(() => {
@@ -5552,9 +5594,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             />
         );
     })();
-    const changeManagedMachine = React.useCallback(() => {
-        setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
-    }, []);
     const committedLaunch = isCreating && docked ? readNewSessionLaunchAttemptDestination(pendingLaunchAttempt) : null;
     const launchWaitingStatus = useNewSessionLaunchWaitingStatus(
         committedLaunch?.serverId, committedLaunch?.sessionId ?? '', committedLaunch?.href ?? null,
@@ -5695,12 +5734,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : input?.composerTopContent;
     const navigateToProjectOpen = useNavigateToProjectOpen();
 
-    // A failed one-off can also reopen its configuration with the reviewed values kept.
-    const managedOneOffConfiguration = React.useMemo(() => managedOneOffEditContinuation(managedMachineSelection, targetServerId),
-        [managedMachineSelection, targetServerId]);
-    const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',
-        binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
-        onUse: useManagedMachine, startsSession: managedMachineStartsSession });
     const editManagedMachineSettings = React.useMemo(() => managedOneOffConfiguration
         ? (creationScope?: 'session' | 'task') => configureManagedOneOff(null, { creationScope })
         : undefined, [configureManagedOneOff, managedOneOffConfiguration]);

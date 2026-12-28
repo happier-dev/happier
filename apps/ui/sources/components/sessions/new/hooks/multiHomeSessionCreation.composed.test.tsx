@@ -1053,13 +1053,15 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+    it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
-        const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment;
+        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened';
+        const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
+        const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited || replays;
         const cancelsBeforeAcquisition = intent === 'instructions-cancel';
         const secret = appStartsAfterEnrollment ? new Uint8Array(32).fill(17) : null;
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
@@ -1157,7 +1159,7 @@ describe('multi-Home Session creation composition', () => {
         const preset = { id: 'guest-preset', homeId: homeA.serverIdentityId!, revision: 1 };
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'FIX30 guest', choices: {} };
         const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
-        const savedPreset = presetStart ? createPlainManagedMachinePresetFixture({
+        let savedPreset = presetStart ? createPlainManagedMachinePresetFixture({
             ...preset, name: launch.name, launch, controller,
             owner: appStartsAfterEnrollment ? { kind: 'team', teamId: 'guest-team' } : { kind: 'account', accountId: scope.accountId },
             ...(appStartsAfterEnrollment ? { teamAcquireDelegated: true } : {}),
@@ -1378,8 +1380,38 @@ describe('multi-Home Session creation composition', () => {
                     approval: composer.simpleProps.launchApproval,
                 })).toEqual({ speaks: false });
             }
-            if (intent === 'manual-send' || handedBack || withInstructions) {
+            const updatePreset = async (changedLaunch = launch) => {
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                await vi.waitFor(() => {
+                    const current = hook.getCurrent();
+                    expect(current.variant === 'simple' && current.simpleProps.machineName).toBe(launch.name);
+                });
+                if (intent === 'preset-renamed-reopened') await hook.unmount();
+                savedPreset = createPlainManagedMachinePresetFixture({
+                    ...preset, revision: 2, name: 'Renamed guest', launch: changedLaunch, controller, owner: { kind: 'account', accountId: scope.accountId },
+                });
+                if (intent === 'preset-renamed-reopened') {
+                    hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+                } else {
+                    await act(async () => { publishHomeAccountChange(homeAScopeId, undefined, { source: 'socket' }); });
+                }
+                await vi.waitFor(() => {
+                    const current = hook.getCurrent();
+                    expect(current.variant === 'simple' && current.simpleProps.machineName).toBe('Renamed guest');
+                });
+            };
+            const changedLaunch = { ...launch, choices: { size: 'larger' } };
+            if (presetRenamed || presetEdited) await updatePreset(presetEdited ? changedLaunch : launch);
+            if (presetEdited) modalBoundary.show.mockClear();
+            if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || presetEdited) {
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            }
+            if (presetEdited) {
+                await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledWith(expect.objectContaining({
+                    props: expect.objectContaining({ preset: expect.objectContaining({ revision: 2, launch: changedLaunch }), startsSession: true }),
+                })));
+                expect(acquisitions).toEqual([]);
+                return;
             }
             if (intent === 'instructions-failure') {
                 await vi.waitFor(() => {
@@ -1412,6 +1444,10 @@ describe('multi-Home Session creation composition', () => {
                     requests: socketBoundary.fetches.mock.calls,
                 })).toBe(1);
             });
+            if (presetRenamed) {
+                expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
+                return;
+            }
             const instructionsStack = () => [{
                 id: 'session.instructions', ref: { kind: 'doc', serverId: homeAScopeId, artifactId: artifacts.list()[0]?.id },
                 enabled: true, required: true, placement: 'system_append',
@@ -1422,6 +1458,7 @@ describe('multi-Home Session creation composition', () => {
             }
             if (replays) {
                 await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'outcome_unknown' }));
+                await updatePreset(changedLaunch);
                 // Home already holds the first Start, so a newer unsaved edit must stay only in the form.
                 const edited = { title: 'Newer instructions', markdown: 'Keep this edit for another Start.' };
                 await act(async () => { hook.getCurrent().instructionsCreation?.onDraftChange(edited); });

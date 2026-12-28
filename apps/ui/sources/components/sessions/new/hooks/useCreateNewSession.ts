@@ -512,6 +512,7 @@ export function useCreateNewSession(params: Readonly<{
     getRequestedPath?: () => string;
     selectedMachine: any;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
+    prepareManagedMachinePresetForFirstStart?: (draft: ManagedMachineSelectionDraft, opts?: HandleCreateSessionOptions) => Promise<() => boolean> | undefined;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
@@ -903,6 +904,17 @@ export function useCreateNewSession(params: Readonly<{
         if (launchesSession && current.teamCredentialModelReady === false) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
+        }
+        // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
+        if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
+            && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
+            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, opts);
+            if (preparation) {
+                createInFlightRef.current = true;
+                const finish = await preparation.finally(() => { createInFlightRef.current = false; });
+                if (!mountedRef.current || !finish()) reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
         }
         // Launch progress is published only onto the draft this Send submitted (never a renewed host draft).
         const submittedLaunch = createSubmittedDraftLaunchPublication<NewSessionLaunchAttempt>({
