@@ -295,7 +295,7 @@ function readManagedDeletionWaiting(
     return {
         kind: doesManagingComputerFinishDeleteV1(machine) ? controller?.kind ?? 'manager' : 'person',
         name: controller?.name,
-        location,
+        location: location === 'unknown' ? undefined : location,
         canMove: context.offersMove === true && machine.allocation === 'bound',
     };
 }
