@@ -16,6 +16,8 @@ import { readArtifactWorkspaceFile, type ArtifactWorkspaceCaller } from '@/sessi
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveCliFeatureDecision, resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -221,12 +223,19 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const capabilities = rawSession.effectiveAccess?.capabilities;
     if (!capabilities?.readTranscript || (actionId !== 'session.board.get' && !capabilities.editSessionRecords)) return createSessionBoardFailureV1('session_board_forbidden');
     const transport = { token: options.credentials.token, serverUrl, sessionId, signal, resolveAuthorizationHeaders };
-    const crypto = await resolveExactSessionOrCredentialCryptoContext({
+    const cryptoOptions = {
       credentials: options.credentials,
       ...(options.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: options.resolveExactSessionEncryptionMaterial }
         : {}),
-    }, sessionId, rawSession);
+    };
+    const ownsSession = rawSession.effectiveAccess?.level === 'owner';
+    const crypto = actionId === 'session.board.get' && ownsSession && !boardContext.externalActionExecutionAuthorization
+      ? await withCliReadRecoveryHistory({ credentials: options.credentials, serverBaseUrl: serverUrl, signal,
+        usage: 'fresh-authority', allowUnavailableHistory: true,
+        resolveAuthorizationHeaders: () => resolveAuthorizationHeaders({ method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 }),
+      }, history => resolveExactSessionOrCredentialCryptoContext({ ...cryptoOptions, history }, sessionId, rawSession))
+      : await resolveExactSessionOrCredentialCryptoContext(cryptoOptions, sessionId, rawSession);
     if (!crypto) return createSessionBoardFailureV1('encryption_material_unavailable');
     const layoutAddress = { owner: 'host' as const, namespace: 'surface' as const, kind: 'layout.v1' as const, localId: 'layout' };
     const readLayout = async () => {
@@ -259,7 +268,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
           entries.push({ status: 'ready', itemId: record.address.localId, revision: record.revision, item });
         } catch { entries.push({ status: 'unavailable' }); }
       }
-      return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries, ownsSession: rawSession.effectiveAccess?.level === 'owner',
+      return projectSessionBoardGetResultV1({ serverId, sessionId, layout, entries, ownsSession,
         ...(args.itemIds !== undefined ? { requestedItemIds: args.itemIds } : {}),
         ...(includeWidgetItems ? { includeWidgetItems } : {}),
         incomplete: page?.hasNext === true,

@@ -376,6 +376,109 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
+  it.each(['remote hosts', 'prompt folders', 'Provider connections'] as const)(
+    'reads retained %s from Account Settings after recovery-key replacement', async target => {
+      await withTempDir('retained-settings-catalog-', async dir => {
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { REMOTE_HOST_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/remoteHosts/remoteHostRecordV1');
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } =
+          await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+        let remoteHostRow: unknown = { status: 'absent' };
+        const f = await pairedTerminal(dir, undefined, app => {
+          app.get(REMOTE_HOST_ROWS_ROUTE_V1, async () => remoteHostRow);
+          app.post(REMOTE_HOST_ROWS_ROUTE_V1, async request => {
+            const { mutation } = request.body as { mutation: { content: unknown } };
+            remoteHostRow = { status: 'present', revision: 1, content: mutation.content };
+            return { status: 'updated', revision: 1, cursor: 1 };
+          });
+          app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+          app.post(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({
+            status: 'updated', rows: [{ key: 'folders', revision: 1, cursor: 1 }],
+          }));
+          app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => ({ status: 'absent' }));
+          app.post(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => ({ status: 'updated', revision: 1, cursor: 1 }));
+        });
+        const host = { id: 'retained-host', name: 'Retained host', createdAt: 1, updatedAt: 1,
+          lastUsedAt: null, ssh: { target: 'user@example.test', authMode: 'agent' } };
+        const folder = { id: 'retained-folder', name: 'Retained folder' };
+        const connection = { v: 1, id: 'pc_retained', source: { kind: 'contribution', contributionKey: 'legacy.provider/source' },
+          role: 'named', displayName: 'Retained Provider', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 };
+        const source = {
+          'remote hosts': { remoteHostsV1: [host] },
+          'prompt folders': { promptFoldersV1: { v: 1, folders: [folder] } },
+          'Provider connections': { providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [connection], defaultsByAgentTargetKey: {} } },
+        };
+        f.home.state.settings = { version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          kind: 'account_settings', payload: source[target], randomBytes: getRandomBytes,
+          material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(f.account.original) },
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+        }) } };
+        const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+        const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+        const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: f.credentials,
+          serverHttpBaseUrl: f.home.origin, isCurrent: async () => true, snapshot: { source: 'network',
+            settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 0, loadedAtMs: 1,
+            scopeKey: resolveAccountSettingsScopeKey(f.credentials), settingsSecretsReadKeys: [] } });
+        if (target === 'remote hosts') {
+          const { createCliRemoteHostStoreForOperation } = await import('@/settings/remoteHosts/remoteHostStore');
+          await expect(createCliRemoteHostStoreForOperation({ operationContext }).readCatalogForOperation())
+            .resolves.toMatchObject({ status: 'ready', hosts: [host] });
+        } else if (target === 'prompt folders') {
+          const { createCliPromptLibraryStore } = await import('@/settings/prompts/promptLibraryStore');
+          const { readPromptLibraryCatalogRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+          const store = createCliPromptLibraryStore({ credentials: f.credentials, operationContext });
+          const projection = await store.readCatalog(undefined, 'folders');
+          expect(readPromptLibraryCatalogRecordV1({ ...projection, key: 'folders' }))
+            .toMatchObject({ status: 'ready', record: { value: { folders: [folder] } } });
+        } else {
+          const { createCliProviderConnectionsStoreForOperation } = await import('@/providers/settings/catalogStore');
+          await expect(createCliProviderConnectionsStoreForOperation({ operationContext }).readCatalog())
+            .resolves.toMatchObject({ status: 'ready', catalog: { connections: [connection] } });
+        }
+      });
+    });
+
+  it('reads a retained Session Board without refreshing the stored Session key', async () => {
+    await withTempDir('retained-session-board-', async dir => {
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.addHook('onSend', async (request, _reply, payload) => {
+          if (request.url !== '/v1/features' || typeof payload !== 'string') return payload;
+          const response = JSON.parse(payload);
+          const session = { ...response.capabilities.session, systemRecords: { protocolVersions: [1] } };
+          return JSON.stringify({ ...response, capabilities: { ...response.capabilities, session } });
+        });
+      });
+      f.home.state.features = { sessions: { enabled: true, board: { enabled: true } } };
+      const { createSessionBoardActionDeps } = await import('@/session/board/sessionBoardActionDeps');
+      const id = 'retained-board';
+      const retained = storeRetainedOwnerRow(f, f.sharedRow(id, f.appStarted), { v: 1 });
+      f.home.state.sessions.set(id, { ...retained, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+      const address = { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' };
+      const layout = { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'retained-note', width: 'full' }] }] };
+      f.home.state.sessionRecords.set(id, new Map([[address.localId, { id: 'layout-row', address,
+        revision: 'ssr1.AAAAAWkAAAAB', createdAt: '2026-10-28T00:00:00.000Z', updatedAt: '2026-10-28T00:00:00.000Z',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(f.appStarted.dataKey!, 'dataKey', layout)) },
+      }]]));
+      const { sessionBoardAction } = createSessionBoardActionDeps({ credentials: f.credentials });
+      const readBoard = () => sessionBoardAction!({ actionId: 'session.board.get', input: { sessionId: id, projection: 'count' },
+        context: { surface: 'cli', authority: 'present_user' } });
+      await expect(f.counted(readBoard)).resolves.toMatchObject({ result: { sessionId: id, count: 1 }, historyReads: 1 });
+      f.home.state.sessions.set(id, createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture(id),
+        ...f.sharedRow(id, f.appStarted), encryptionMode: 'e2ee', share: { accessLevel: 'view', canApprovePermissions: false },
+        effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'share' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
+      }));
+      await expect(f.counted(readBoard)).resolves.toMatchObject({
+        result: { errorCode: 'encryption_material_unavailable' }, historyReads: 0,
+      });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
   it('checks the retained owner key digest before sharing with a current key envelope', async () => {
     await withTempDir('retained-owner-key-name-', async dir => {
       const f = await pairedTerminal(dir);
