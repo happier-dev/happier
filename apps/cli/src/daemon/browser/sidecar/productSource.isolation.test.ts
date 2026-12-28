@@ -100,10 +100,14 @@ describe('product browser session isolation', () => {
             expect(result.ok).toBe(true);
             if (!result.ok) return;
             const unboundSessions: string[] = [];
+            const destroyedSources: string[] = [];
             const browserEvents: BrowserEventV1[] = [];
             result.contextCapture?.subscribeBrowserEvents?.(event => { browserEvents.push(event); });
             result.contextCapture?.subscribeViewLifecycle?.(event => {
-                if (event.type === 'unbound') unboundSessions.push(event.browserSessionId);
+                if (event.type === 'unbound') {
+                    if (event.sourceDestroyed) destroyedSources.push(event.browserSessionId);
+                    else unboundSessions.push(event.browserSessionId);
+                }
             });
             expect(result.adapter.supportsOpenView(open('happier_session_a'))).toBe(true);
             expect(spawnArgs).toHaveLength(0);
@@ -183,8 +187,10 @@ describe('product browser session isolation', () => {
             expect(spawnArgs[2]?.find(arg => arg.startsWith('--user-data-dir='))).toBe(directories[0]);
             expect(await readFile(markerA.profile, 'utf8')).toBe('happier_session_a');
             expect(await readFile(markerA.partition, 'utf8')).toBe('happier_session_a');
+            expect(destroyedSources).toEqual(['happier_session_a']);
             children.get('happier_session_a')!.emit('exit', 1, null);
             expect(await result.adapter.dispatchCommand(open('happier_session_a'))).toMatchObject({ status: 'dispatched' });
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a']);
             expect(spawnArgs).toHaveLength(4);
             expect(spawnArgs[3]?.find(arg => arg.startsWith('--user-data-dir='))).toBe(directories[0]);
             expect(await readFile(markerA.profile, 'utf8')).toBe('happier_session_a');
@@ -200,7 +206,8 @@ describe('product browser session isolation', () => {
             expect(purged.failedProfileIds).toEqual([]);
             expect(purged.purgedProfileIds).toHaveLength(1);
             expect(stopped).toEqual(['happier_session_a', 'happier_session_a']);
-            expect(unboundSessions).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a']);
+            expect(unboundSessions).toEqual(['happier_session_a']);
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a']);
             expect(removed).toHaveLength(1);
             await expect(stat(markerA.profile)).rejects.toMatchObject({ code: 'ENOENT' });
             await expect(stat(markerA.partition)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -221,7 +228,8 @@ describe('product browser session isolation', () => {
             const markerB = markers.get('happier_session_b')!;
             expect(await readFile(markerB.profile, 'utf8')).toBe('happier_session_b');
             await result.dispose?.();
-            expect(unboundSessions).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a', 'happier_session_b']);
+            expect(unboundSessions).toEqual(['happier_session_a']);
+            expect(destroyedSources).toEqual(['happier_session_a', 'happier_session_a', 'happier_session_a', 'happier_session_b']);
             // Adapter disposal ends a Chromium runtime, not its owning Session.
             expect(await readFile(markerB.profile, 'utf8')).toBe('happier_session_b');
             expect(await readFile(markerB.partition, 'utf8')).toBe('happier_session_b');
