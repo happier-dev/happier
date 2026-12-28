@@ -253,7 +253,8 @@ test('native UI source emission leaves test-only Protocol and SDK fixtures in th
     const config = join(fixtureDir, 'tsconfig.json');
     writeFileSync(config, JSON.stringify({
       extends: join(uiDir, 'tsconfig.test.json'),
-      compilerOptions: { tsBuildInfoFile: join(fixtureDir, 'types.tsbuildinfo') },
+      // `types` is looked up from this temporary folder, which has no packages of its own.
+      compilerOptions: { tsBuildInfoFile: join(fixtureDir, 'types.tsbuildinfo'), typeRoots: [join(uiDir, 'node_modules/@types')] },
       references: [], include: [], files: [verifiedEmail, ...ambientRoots],
     }));
     // Check the real reachable owner with the test project's canonical ambient roots,

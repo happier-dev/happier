@@ -450,6 +450,7 @@
     "src/testkit/runtimeDescriptorFixtures.ts",
     "src/testkit/scm/azureDevopsForgeCli.ts",
     "src/testkit/scm/bitbucketForgeHttp.ts",
+    "src/testkit/scm/gitScmBackendRegistry.ts",
     "src/testkit/scm/gitSmartHttpFixture.ts",
     "src/testkit/scm/githubForgeHttp.ts",
     "src/testkit/scm/localGitForgeTransport.ts",

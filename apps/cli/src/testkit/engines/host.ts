@@ -23,7 +23,7 @@ import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/session
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
-import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { StoredCredentials } from '@/persistence';
