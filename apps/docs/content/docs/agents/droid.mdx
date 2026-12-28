@@ -79,10 +79,18 @@ in that file. [Factory hooks](https://docs.factory.com/harness/hooks)
 Connect a Factory API key in **Settings → Credentials** and select it for
 Factory Cloud. In a new Droid Session, choose **Factory Cloud** in **Where**
 and enter the saved Factory environment ID or the ID of a Factory computer
-you own. With a plaintext Account you can start through Home without a paired
-Machine. Allow Home to use the saved credential for Cloud Sessions. Factory
-executes the work in that workspace and applies your organization’s permissions
-and billing.
+you own. Factory executes the work in that workspace and applies your
+organization’s permissions and billing. You can start through Home without a
+paired computer, even if your Happier Account uses end-to-end encryption. Your Home must allow
+unencrypted Sessions.
+
+If Happier asks to use your saved Factory key, choose **Allow and start**.
+This permission applies to that Connected Account. With an encrypted Account,
+this lets your Home read the key and the Sessions it starts with that key. Your
+Home can also use the key for workflows it runs for you. Factory can read what
+you send. The Session header shows **Not end-to-end encrypted**. If your own
+computer is available, choose **Use my computer** to keep the Session encrypted
+on your Home.
 
 In **Model**, choose **Default** to let Factory select the model, or enter a
 model ID your Factory organization supports. Factory keeps that model for later
