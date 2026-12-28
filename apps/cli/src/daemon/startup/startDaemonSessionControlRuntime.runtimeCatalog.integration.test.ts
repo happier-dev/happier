@@ -16338,6 +16338,12 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it('allows Resume after the tracked-runner stop path retires the cached exact host candidate', async () => {
         const sessionId = 'session-exact-live-terminal-tracked-stop';
+        // A real runner may still be exiting when the suite's zero-budget probe runs.
+        const { configuration: realConfiguration } = await vi.importActual<typeof import('@/configuration')>('@/configuration');
+        const { daemonStopSessionWaitForExitMs } = configuration;
+        Object.assign(configuration, { daemonStopSessionWaitForExitMs: realConfiguration.daemonStopSessionWaitForExitMs });
+        onTestFinished(() => { Object.assign(configuration, { daemonStopSessionWaitForExitMs }); });
+
         // A real process: the stop reads the process table before it signals and proves the exit afterwards.
         const { spawn } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const runner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1_000)'], { stdio: 'ignore' });
