@@ -4237,20 +4237,19 @@ describe('SessionView (direct sessions)', () => {
       presence: 'online',
       thinking: false,
       latestTurnStatus: null,
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+        occurredAt: now - 300, agentId: 'codex',
+        usageLimit: {
+          v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account',
+          recoverability: 'switch_account', recoveryDecision: 'switching',
+        },
+      },
     };
     const screen = await renderSessionViewAndSettle();
     const { t } = await import('@/text');
     const { buildUpdatedSessionFromSocketUpdate } = await import('@/sync/engine/sessions/syncSessions');
     const statusText = () => findAgentInput(screen).props.connectionStatus?.text;
-    await act(async () => {
-      storage.getState().applyMessages('s1', [{
-        id: 'account-switch', localId: null, seq: 1, createdAt: now - 300,
-        isSidechain: false, role: 'event', content: {
-          type: 'connected-service-account-switch', serviceId: 'openai-codex', groupId: 'primary',
-          fromProfileId: 'work', toProfileId: 'backup', reason: 'usage_limit', mode: 'restart_resume',
-        },
-      }]);
-    });
     expect(statusText()).toBe(t('connectedServices.authSwitch.status.restarting'));
 
     async function applyRuntimeUpdate(
@@ -4270,8 +4269,18 @@ describe('SessionView (direct sessions)', () => {
     // The Home publishes renewed reachability even though the Session stays online.
     await applyRuntimeUpdate(2, now - 200, { active: true, activeAt: now - 200, viewer: createSessionViewerFixture() });
     expect(storage.getState().sessions.s1.activeAt).toBe(now - 200);
+    // The computer writes the finished switch into the transcript after the replacement registered.
+    await act(async () => {
+      storage.getState().applyMessages('s1', [{
+        id: 'account-switch', localId: null, seq: 1, createdAt: now - 150,
+        isSidechain: false, role: 'event', content: {
+          type: 'connected-service-account-switch', serviceId: 'openai-codex', groupId: 'primary',
+          fromProfileId: 'work', toProfileId: 'backup', reason: 'usage_limit', mode: 'restart_resume',
+        },
+      }]);
+    });
     await applyRuntimeUpdate(3, now - 100, {
-      thinking: true, thinkingAt: now - 100, latestTurnStatus: 'in_progress',
+      thinking: true, thinkingAt: now - 100, latestTurnStatus: 'in_progress', lastRuntimeIssue: null,
       latestTurnStatusObservedAt: now - 100, viewer: createSessionViewerFixture(),
     });
     expect(statusText()).toBe(t('status.working'));

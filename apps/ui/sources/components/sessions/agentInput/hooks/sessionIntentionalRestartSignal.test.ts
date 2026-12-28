@@ -103,45 +103,17 @@ describe('sessionIntentionalRestartSignal', () => {
         }]);
     });
 
-    it.each([
-        ['usage_limit', 'usage_limit_account_switch'],
-        ['soft_threshold', 'usage_limit_account_switch'],
-        ['auth_expired', 'runtime_auth_recovery'],
-        ['account_changed', 'runtime_auth_recovery'],
-        ['refresh_failure', 'refresh_auth_update'],
-        ['manual', 'manual_auth_switch'],
-    ] as const)('projects restart-resume account-switch event reason %s', (eventReason, signalReason) => {
-        const event: AgentEvent = {
-            type: 'connected-service-account-switch',
-            serviceId: 'openai-codex',
-            groupId: 'primary',
-            fromProfileId: 'work',
-            toProfileId: 'backup',
-            reason: eventReason,
-            mode: 'restart_resume',
-        };
-
-        expect(deriveSessionIntentionalRestartSignals({
-            runtimeIssue: null,
-            events: [{ event, createdAtMs: 2_000 }],
-        })).toEqual([{
-            status: 'restarting',
-            attemptId: `connected-service-account-switch:${eventReason}:2000`,
-            reason: signalReason,
-            startedAtMs: 2_000,
-        }]);
-    });
-
-    it('retains restart intent through a scheduled retry instead of interpreting it as failure', () => {
-        expect(deriveSessionIntentionalRestartSignals({ runtimeIssue: null, events: [
-            { createdAtMs: 1_000, event: {
-                type: 'connected-service-account-switch', serviceId: 'openai-codex', groupId: null,
-                fromProfileId: null, toProfileId: 'backup', reason: 'manual', mode: 'restart_resume',
-            } },
-            { createdAtMs: 2_000, event: {
-                type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested', outcome: 'scheduled_retry',
-            } },
-        ] })).toEqual([expect.objectContaining({ status: 'restarting', startedAtMs: 1_000 })]);
+    it('treats a written account switch as finished, also over an older failed attempt', () => {
+        const failed = { createdAtMs: 1_000, event: {
+            type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested', outcome: 'failed',
+        } } as const;
+        const switched = { createdAtMs: 2_000, event: {
+            type: 'connected-service-account-switch', serviceId: 'openai-codex', groupId: 'primary',
+            fromProfileId: 'work', toProfileId: 'backup', reason: 'usage_limit', mode: 'restart_resume',
+        } } as const;
+        expect(deriveSessionIntentionalRestartSignals({ runtimeIssue: null, events: [failed, switched] })).toEqual([]);
+        expect(deriveSessionIntentionalRestartSignals({ runtimeIssue: null, events: [switched, { ...failed, createdAtMs: 3_000 }] }))
+            .toEqual([expect.objectContaining({ status: 'failed', startedAtMs: 3_000 })]);
     });
 
     it('does not turn a failed hot apply into a restart failure', () => {
@@ -156,25 +128,5 @@ describe('sessionIntentionalRestartSignal', () => {
         expect(resolveSessionIntentionalRestartState({ signals: [newerManual, {
             status: 'failed', attemptId: 'old:1', reason: 'runtime_auth_recovery', startedAtMs: 2_000,
         }] })).toBe(newerManual);
-    });
-
-    it('does not keep projecting a restart-resume switch event after newer recovery evidence', () => {
-        const switchEvent: AgentEvent = {
-            type: 'connected-service-account-switch',
-            serviceId: 'openai-codex',
-            groupId: 'primary',
-            fromProfileId: 'work',
-            toProfileId: 'backup',
-            reason: 'usage_limit',
-            mode: 'restart_resume',
-        };
-
-        expect(resolveSessionIntentionalRestartState({
-            signals: deriveSessionIntentionalRestartSignals({
-                runtimeIssue: null,
-                events: [{ event: switchEvent, createdAtMs: 2_000 }],
-            }),
-            recoveryEvidenceAtMs: 2_500,
-        })).toBeNull();
     });
 });

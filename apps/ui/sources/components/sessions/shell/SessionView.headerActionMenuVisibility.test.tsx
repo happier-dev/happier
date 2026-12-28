@@ -1684,31 +1684,28 @@ describe('SessionView header action menu visibility', () => {
     });
   });
 
-  it('passes restart-resume switch events to connected-services auth switching and supersedes them with newer session evidence', async () => {
+  it('passes a failed account-switch restart to connected-services auth switching and supersedes it with newer session evidence', async () => {
     sessionMessagesState.messages = [{
       id: 'event-1',
       kind: 'agent-event',
       createdAt: 2_000,
       event: {
-        type: 'connected-service-account-switch',
-        serviceId: 'openai-codex',
-        groupId: 'primary',
-        fromProfileId: 'work',
-        toProfileId: 'backup',
-        reason: 'usage_limit',
-        mode: 'restart_resume',
+        type: 'connected-service-account-switch-attempt',
+        ok: false,
+        action: 'restart_requested',
+        outcome: 'failed',
       },
     }];
 
     const screen = await renderSessionView();
 
     expect(connectedServicesAuthSwitchSpy.mock.calls.at(-1)?.[0]?.intentionalRestartSignals).toEqual([{
-      status: 'restarting',
-      attemptId: 'connected-service-account-switch:usage_limit:2000',
-      reason: 'usage_limit_account_switch',
+      status: 'failed',
+      attemptId: 'connected-service-account-switch-attempt:2000',
+      reason: 'runtime_auth_recovery',
       startedAtMs: 2_000,
     }]);
-    expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].restartState?.status).toBe('restarting');
+    expect(connectedServicesAuthSwitchResultSpy.mock.calls.at(-1)?.[0].restartState?.status).toBe('failed');
 
     await screen.update(<SessionView id="s1" routeServerId="server-1" jumpToSeq={1} />);
     await act(async () => {
