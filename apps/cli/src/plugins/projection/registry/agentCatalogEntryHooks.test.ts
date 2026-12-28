@@ -647,7 +647,7 @@ describe('Agent registration catalog projections', () => {
         finishNativeApply({ ok: true, appliedVia: 'native_rpc' });
         const result = await pending;
         if (superseded) {
-          expect(result).toMatchObject({ applied: false, reason: 'provider_account_auth_store_mismatch' });
+          expect(result).toMatchObject({ applied: true, status: 'failed', reason: 'provider_account_auth_store_mismatch' });
           expect(await readFile(authPath, 'utf8')).toBe(replacementAuth);
         } else {
           expect(result).toEqual(expect.objectContaining({ applied: true }));

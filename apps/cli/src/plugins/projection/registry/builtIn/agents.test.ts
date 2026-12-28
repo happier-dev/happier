@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import * as builtInAgentProjection from './agents';
 import { projectBuiltInAgents } from './agents';
 import type { ResolvedAgentContribution } from '../types';
+import { projectAgentCliSessionCommandCatalogEntry } from '../agentCliSessionCommandCatalogEntry';
 import { projectManifestAgentContribution } from '../projectManifestAgentContribution';
 import { PLUGIN_MANIFEST as CUSTOM_ACP_MANIFEST } from '../../../../../../../packages/plugins/custom-acp/src/manifest';
 import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../../../packages/plugins/qwen/src/manifest';
@@ -215,6 +216,10 @@ describe('built-in Agent projection overlays', () => {
                 ...first.catalogEntry!,
                 cliSubcommand: 'manifest-authored-command',
                 vendorResumeSupport: 'experimental' as const,
+                ...projectAgentCliSessionCommandCatalogEntry({
+                    agentId: first.id,
+                    cliSubcommand: 'manifest-authored-command',
+                }),
             },
         };
         const agents = projectBuiltInAgents({
