@@ -378,8 +378,17 @@ export function createExecutionRunBackend(opts: Readonly<{
     // Generic, pre-descriptor CS env merge (design pin: the isolation-bundle choke point). Provider env
     // keys (e.g. `CODEX_HOME`) come from the daemon materializer and take precedence over the base
     // isolation env so the run reads the materialized CS home instead of the runner's inherited account.
+    const connectedKeysLower = hasConnectedServicesEnv && connectedServicesEnv
+      ? new Set(Object.keys(connectedServicesEnv).map((key) => key.toLowerCase()))
+      : null;
     const baseBundle = resolvedBaseBundle && hasConnectedServicesEnv && connectedServicesEnv
-      ? { ...resolvedBaseBundle, env: { ...resolvedBaseBundle.env, ...connectedServicesEnv } }
+      ? {
+          ...resolvedBaseBundle,
+          env: { ...resolvedBaseBundle.env, ...connectedServicesEnv },
+          ...(resolvedBaseBundle.unsetEnv
+            ? { unsetEnv: resolvedBaseBundle.unsetEnv.filter((key) => !connectedKeysLower!.has(key.toLowerCase())) }
+            : {}),
+        }
       : resolvedBaseBundle;
 
     // The backend's contribution may add env and cleanup, or refuse an ephemeral run it cannot isolate.
@@ -402,7 +411,15 @@ export function createExecutionRunBackend(opts: Readonly<{
       permissionHandler,
       ...(opts.sendSessionEvent ? { sendSessionEvent: opts.sendSessionEvent } : {}),
       start: opts.start ?? null,
-      ...(bundle ? { isolation: { env: bundle.env, settingsPath: bundle.settingsPath } } : {}),
+      ...(bundle
+        ? {
+            isolation: {
+              env: bundle.env,
+              ...(bundle.unsetEnv?.length ? { unsetEnv: bundle.unsetEnv } : {}),
+              settingsPath: bundle.settingsPath,
+            },
+          }
+        : {}),
     });
 
     // The native sessions an ephemeral run opened, handed to its isolation cleanup to discard.

@@ -73,6 +73,13 @@ describe('resolveBackendIsolationBundle', () => {
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON).toBeUndefined();
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON).toBeUndefined();
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT).toBeUndefined();
+      expect(bundle.unsetEnv).toEqual(expect.arrayContaining([
+        'OPENAI_API_KEY',
+        'CODEX_HOME',
+        'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT',
+      ]));
     } finally {
       vi.resetModules();
       await rm(homeDir, { recursive: true, force: true });
@@ -96,6 +103,7 @@ describe('resolveBackendIsolationBundle', () => {
       });
       expect(bundle.env.CODEX_HOME).toBe('/session/connected/codex-home');
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON).toBe(JSON.stringify(['CODEX_HOME']));
+      expect(bundle.unsetEnv).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }

@@ -165,4 +165,59 @@ describe('createExecutionRunBackend connected-services env merge', () => {
       expect(connectedServicesCleanup).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('propagates stripped parent connected-service keys as unsetEnv and removes keys replaced by child connectedServicesEnv', async () => {
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON', JSON.stringify([{ kind: 'profile', serviceId: 'antigravity', profileId: 'parent' }]));
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['GEMINI_HOME']));
+    vi.stubEnv('GEMINI_HOME', '/tmp/parent-cs');
+    try {
+      const captured: { options?: ExecutionRunBackendFactoryOptions } = {};
+      getExecutionRunBackendDescriptorMock.mockReturnValue({
+        factory: (opts: ExecutionRunBackendFactoryOptions) => {
+          captured.options = opts;
+          return createStubBackend();
+        },
+      });
+
+      const { createExecutionRunBackend } = await import('./createExecutionRunBackend');
+      createExecutionRunBackend({
+        cwd: '/tmp/workspace',
+        runId: 'run_native_1',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'read_only',
+        connectedServicesEnv: null,
+      });
+
+      expect(captured.options?.isolation?.env?.GEMINI_HOME).toBeUndefined();
+      expect(captured.options?.isolation?.unsetEnv).toEqual(expect.arrayContaining([
+        'GEMINI_HOME',
+        'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT',
+      ]));
+
+      createExecutionRunBackend({
+        cwd: '/tmp/workspace',
+        runId: 'run_connected_b',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'read_only',
+        connectedServicesEnv: {
+          GEMINI_HOME: '/tmp/child-b',
+          HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{ kind: 'profile', serviceId: 'antigravity', profileId: 'child-b' }]),
+        },
+      });
+
+      expect(captured.options?.isolation?.env?.GEMINI_HOME).toBe('/tmp/child-b');
+      expect(captured.options?.isolation?.unsetEnv).not.toContain('GEMINI_HOME');
+      expect(captured.options?.isolation?.unsetEnv).not.toContain('HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON');
+      expect(captured.options?.isolation?.unsetEnv).toEqual(expect.arrayContaining([
+        'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT',
+      ]));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

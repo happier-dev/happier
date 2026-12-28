@@ -1,4 +1,5 @@
 import type { BackendIsolationBundle, BackendIsolationRequest } from '@/runtime/isolation/types';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { logger } from '@/ui/logger';
 
 import { resolveAgyLaunchProfileDir } from '../acp/agyAcpLaunch';
@@ -15,8 +16,10 @@ export function resolveAgyExecutionRunIsolation(
   baseBundle: BackendIsolationBundle,
 ): BackendIsolationBundle {
   if (!request.ephemeral) return baseBundle;
-  // The same profile the backend launches with: it merges the run's env over the host environment.
-  const profileDir = resolveAgyLaunchProfileDir({ ...process.env, ...baseBundle.env });
+  // Match AcpBackend.buildSpawnEnv: strip inherited unsetEnv keys before applying the run's env.
+  const profileDir = resolveAgyLaunchProfileDir(
+    buildEffectiveProcessEnv(process.env, baseBundle.env, baseBundle.unsetEnv),
+  );
   return {
     ...baseBundle,
     cleanup: async (context) => {

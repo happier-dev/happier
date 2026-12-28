@@ -1,5 +1,6 @@
 import type { AgentBackend } from '@/agent/core';
 import { createCatalogDefinedAcpBackend, type CatalogDefinedAcpBackendOptions } from '@/agent/acp/catalog/createCatalogDefinedAcpBackend';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { createAgyBackgroundContinuationSource } from './agyBackgroundContinuationSource';
 import { resolveAgyAcpLaunch, resolveAgyMachineProfileDir } from './agyAcpLaunch';
 import { importLegacyAgyConversation } from './agyConversationStore';
@@ -18,7 +19,7 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
     transportHandler: new AgyTransport(subagents),
     launch: async ({ loadSessionId, resolveDefaultLaunch }) => {
       const command = resolveDefaultLaunch();
-      const env = { ...process.env, ...options.env };
+      const env = buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv);
       const launch = resolveAgyAcpLaunch(env);
       const profileDir = launch.profileDir ?? resolveAgyMachineProfileDir(env);
       if (loadSessionId) await importLegacyAgyConversation(profileDir, loadSessionId);

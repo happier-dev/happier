@@ -11,6 +11,7 @@ export type ExecutionRunBackendStartContext = Readonly<{
 
 export type ExecutionRunBackendIsolation = Readonly<{
   env?: Record<string, string>;
+  unsetEnv?: readonly string[];
   settingsPath?: string;
 }>;
 

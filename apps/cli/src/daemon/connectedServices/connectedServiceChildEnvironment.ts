@@ -191,9 +191,9 @@ export function readConnectedServiceMaterializedEnvKeysFromEnv(
  * materialized overlay later. Native children keep unrelated ambient values,
  * including their genuine native credentials.
  */
-export function stripInheritedConnectedServiceEnvironment(
+export function stripInheritedConnectedServiceEnvironmentWithRemovedKeys(
   env: Pick<NodeJS.ProcessEnv, string>,
-): Record<string, string> {
+): Readonly<{ env: Record<string, string>; removedKeys: readonly string[] }> {
   const inheritedKeys = new Set<string>([
     ...readConnectedServiceMaterializedEnvKeysFromEnv(env),
     HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
@@ -206,7 +206,13 @@ export function stripInheritedConnectedServiceEnvironment(
       sanitized[key] = value;
     }
   }
-  return sanitized;
+  return { env: sanitized, removedKeys: Array.from(inheritedKeys) };
+}
+
+export function stripInheritedConnectedServiceEnvironment(
+  env: Pick<NodeJS.ProcessEnv, string>,
+): Record<string, string> {
+  return stripInheritedConnectedServiceEnvironmentWithRemovedKeys(env).env;
 }
 
 export function findConnectedServiceChildSelection(

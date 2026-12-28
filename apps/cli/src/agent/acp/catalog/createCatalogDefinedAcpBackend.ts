@@ -6,6 +6,7 @@ import type { PermissionMode } from '@/api/types';
 import { createAcpBackend } from '@/agent/acp/createAcpBackend';
 import type { AgentBackend, AgentFactoryOptions, AgentSessionOpenOptions, McpServerConfig, SessionId, StartSessionResult } from '@/agent/core';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { SessionControlApplyError } from '@/agent/runtime/sessionControlApplyError';
 import { resolveAcpCatalogTransportHandler } from './transport/resolveAcpCatalogTransportHandler';
 
@@ -49,7 +50,9 @@ export function createCatalogDefinedAcpBackend(
     throw new Error(`Agent '${agentId}' is not a built-in generic ACP agent`);
   }
   const resolveDefaultLaunch = (): CatalogLaunch => {
-    const launch = requireProviderCliLaunchSpec(agentId, { processEnv: { ...process.env, ...options.env } });
+    const launch = requireProviderCliLaunchSpec(agentId, {
+      processEnv: buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv),
+    });
     return { command: launch.command, args: [...launch.args, ...config.launcher.args] };
   };
   const prepareLaunch = typeof options.launch === 'function' ? options.launch : undefined;

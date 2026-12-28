@@ -38,6 +38,7 @@ function createLazyCatalogExecutionRunBackend(
       backendPromise = (async () => createCatalogAcpBackend(agentId, {
         cwd: options.cwd,
         env: options.isolation?.env,
+        ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
         permissionHandler: options.permissionHandler,
         permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
         accountSettings: options.accountSettings,
