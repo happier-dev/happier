@@ -13,7 +13,7 @@ import {
   type TriageSourceReadSessionLinksInputV1, type TriageSourceReadSessionLinksResultV1, type TriageSourceSessionLinksSliceV1,
 } from '@happier-dev/triage-protocol/v1';
 
-import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from './identity.js';
+import { INTERNAL_TASK_SOURCE_V1, INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_OWNERSHIP_SCOPE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from './identity.js';
 export { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from './identity.js';
 import { isInternalTaskConfiguredInstanceV1 } from './configuration.js';
 import type { InternalTaskDetailDataV1 } from './detailData.js';
@@ -139,7 +139,7 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
     kind: 'present', localRef: internalTaskLocalRefV1(task.id, ownerAccountId === list.scope.accountId ? undefined : ownerAccountId),
     locator: { v: 1, displayPath: title.value || task.id, routingToken: task.id },
     snapshot: { v: 1, title: title.value || task.id, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1,
-      scopeUnitId: ownerAccountId === list.scope.accountId ? 'mine' : 'shared',
+      scopeUnitId: ownerAccountId === list.scope.accountId ? INTERNAL_TASK_OWNERSHIP_SCOPE_V1.mine : INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
       state: internalTaskStateV1(task.state), createdAtMs: task.createdAt, facts: [],
       ...(task.labels === undefined ? {} : { labels: task.labels }),
       ...(task.labelColors === undefined ? {} : { labelColors: task.labelColors }),

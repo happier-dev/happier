@@ -15,6 +15,7 @@ import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
 import { planTriageFilterFacetsV1 } from '../ui/filters/plan.js';
 import { readTriageFilterConditionModelV1 } from '../ui/filters/rail.js';
+import { planTriageListItemsV1 } from '../ui/list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../ui/list/viewInventory.js';
 import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProtocol.js';
 import { TriageCreateTaskActionResultV1Schema } from '../actions/tasksProtocol.js';
@@ -203,7 +204,7 @@ describe('registered internal Happier task source', () => {
       { ...predecessor, id: 'mine', state: 'unstarted', ownerDisplayName: 'Mara' },
       { ...predecessor, id: 'mine-explicit', state: 'unstarted', ownerAccountId: scope.accountId, access: 'owner' },
       { ...predecessor, id: 'shared-view', state: 'unstarted', ownerAccountId: 'other', ownerDisplayName: 'Mara', access: 'view', sharedByName: true },
-      { ...predecessor, id: 'shared-edit', state: 'unstarted', ownerAccountId: 'third', owner: scope.accountId, access: 'edit' },
+      { ...predecessor, id: 'shared-edit', state: 'unstarted', ownerAccountId: 'third', access: 'edit' },
     ];
     await withSource(async (kit, calls) => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
@@ -233,7 +234,20 @@ describe('registered internal Happier task source', () => {
       expect(readTriageFilterConditionModelV1(facets).availableFields.find(field => field.id === 'scopes')?.valueOptions)
         .toContainEqual({ value: shared.key, label: 'Shared with you' });
       if (shared.selection.facet !== 'scopes') throw new Error('Expected Scope selection');
-      const filters = { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'everyone' as const, scopes: [shared.selection.value] };
+      const filters = { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' as const, scopes: [shared.selection.value] };
+      const inventory = planTriageTaskViewInventoryV1(() => INTERNAL_TASK_DESCRIPTOR_V1.kinds);
+      const displayedTaskIds = (selection: typeof TRIAGE_LIST_NO_FILTERS_V1) => {
+        const lens = { ...TRIAGE_LIST_DEFAULT_LENS_V1, filters: selection };
+        return planTriageListItemsV1({
+          rows: fold(selection).rows,
+          pins: [],
+          lens,
+          workflowSubjectOf: () => null,
+          tasks: { audience: 'mine', isTask: inventory.includesKind, hasSessions: () => false },
+        }).map(item => item.row.entryRef.entryId).sort();
+      };
+      expect(displayedTaskIds({ ...filters, scopes: [] })).not.toContain('shared-edit');
+      expect(displayedTaskIds(filters)).toEqual(['shared-edit', 'shared-view']);
       const filtered = fold(filters);
       expect(filtered.rows.map(row => row.entryRef.entryId).sort()).toEqual(['shared-edit', 'shared-view']);
       expect(filtered.facetCensus.scopes).toEqual(window.facetCensus.scopes);
@@ -246,7 +260,7 @@ describe('registered internal Happier task source', () => {
         order: 'newest', smartPolicy: TRIAGE_LIST_DEFAULT_LENS_V1.smartPolicy }] };
       expect(TriageSavedViewsCatalogValueV1Schema.parse(saved)).toEqual(saved);
       expect(calls).toEqual([{ id: 'tasks.internal.list', input: {} }]);
-    }, { status: 'ok', scope, todos, undoneOrder: todos.map(task => task.id), completedOrder: [] });
+    }, { status: 'ok', scope, todos, undoneOrder: ['mine', 'mine-explicit'], completedOrder: [] });
   });
   it('requests only owner-qualified children after one exact read at 1,000 Tasks', async () => {
     const parent = { ...predecessor, state: 'unstarted' };

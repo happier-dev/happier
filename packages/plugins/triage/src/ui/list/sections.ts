@@ -5,8 +5,9 @@ import type { TriageEntryLocatorV1, TriageEntryRelationsV1, TriageEntryStateV1, 
   TriageTaskTransitionRequiredFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { presentTriageStatusWordV1, projectTriageDetailFieldsV1, projectTriageDetailFieldTextV1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 
+import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { CORPUS_LANE } from '../../corpus/fold/lane.js';
-import { createTriageListLensMatcherV1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
+import { createTriageListLensMatcherV1, TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey, triageTaskCompletionMatchesWindowV1,
   type TriageListLensV1, type TriageListRowV1 } from '../../projection/listWindow.js';
 import type { TriagePinnedEntryV1 } from '../marks/pinCommand.js';
 import {
@@ -19,7 +20,7 @@ import {
 import type { TriageEntryDisplayTextV1 } from '../window/entryDisplay.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { readTriageEntryAgentStatusV1, type TriageAgentStateV1, type TriageAgentStatusV1 } from '../detail/agentState.js';
-import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { TRIAGE_PR_VIEW_INVENTORY_V1 } from './viewInventory.js';
 
 /**
@@ -226,6 +227,12 @@ export function planTriageListItemsV1(input: Readonly<{
 }>, previous: readonly TriageListItemV1[] = []): readonly TriageListItemV1[] {
   const pinIndex = indexTriagePinsByEntry(input.pins);
   const matchesLens = input.lens === undefined ? undefined : createTriageListLensMatcherV1(input.lens);
+  const sharedTaskScopes = input.tasks?.audience === 'mine' ? input.lens?.filters.scopes.filter(
+    scope => sameTriageSourceIdentity(scope.source, INTERNAL_TASK_SOURCE_V1) && scope.unitId === INTERNAL_TASK_OWNERSHIP_SCOPE_V1.shared,
+  ) : undefined;
+  const matchesSharedTaskScope = sharedTaskScopes?.length
+    ? createTriageListLensMatcherV1({ query: '', filters: { ...TRIAGE_LIST_NO_FILTERS_V1, scopes: sharedTaskScopes } })
+    : undefined;
   const agentStatesOf = (key: string) => input.agentStatesOf?.(key) ?? NO_AGENT_STATES;
   const projectedByKey = new Map<string, TriageListRowV1>();
   for (const row of input.readRows ?? []) projectedByKey.set(triageEntryRowKey(row.entryRef), row);
@@ -241,6 +248,8 @@ export function planTriageListItemsV1(input: Readonly<{
     if (snapshot !== undefined && !triageTaskCompletionMatchesWindowV1(snapshot, input.tasks.completedSinceMs)) return false;
     if (input.tasks.audience === 'everyone') return true;
     if (input.tasks.audience === 'agents') return input.tasks.hasSessions(triageEntryRowKey(ref));
+    // An explicit shared-task Scope includes Team shares even without personal involvement.
+    if (row !== null && matchesSharedTaskScope?.(row, [])) return true;
     return row?.observations.some((observation) => observation.outcome.kind === 'present'
       && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author' || role === 'shared')) ?? false;
   };
