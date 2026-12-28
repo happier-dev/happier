@@ -1,5 +1,5 @@
 import { createWorkspaceRefResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncTransferRoute } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { deriveWorkspaceSyncTopology, resolveWorkspaceSyncHandoffRoute, resolveWorkspaceSyncRelationshipTransferDirection } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { WorkspaceSyncRelationshipV1Schema, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -8,7 +8,7 @@ import {
     normalizeWorkspaceScopeBase,
     type WorkspaceScopeBase,
 } from '@/sync/domains/workspaces/workspaceScope';
-import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
+import { getPathRemainderWithinBase } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { resolveWorkspaceRefById, workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 
@@ -183,16 +183,13 @@ function endpointMatchesScope(
         && endpointScope.machineId === scope.machineId
         && (
             endpointRole === 'source'
-                ? resolvePathRelativeToRoot({ path: scope.rootPath, root: endpointScope.rootPath }) !== null
+                ? getPathRemainderWithinBase(scope.rootPath, endpointScope.rootPath) !== null
                 : endpointScope.rootPath === scope.rootPath
         );
 }
 
-/**
- * A Session may run below the source workspace root. The requested target must
- * match its workspace root exactly. One-way modes preserve their alpha-to-beta
- * direction; only the bidirectional mode can be selected with source and target reversed.
- */
+/** Describes explicit link choices for the selected folder. The Protocol
+ * handoff resolver validates the route when a choice is selected. */
 export function selectWorkspaceSyncRelationshipSummariesForHandoff(
     summaries: readonly WorkspaceSyncRelationshipSummary[],
     scopes: Readonly<{ source: WorkspaceScopeBase; target: WorkspaceScopeBase }>,
@@ -208,9 +205,13 @@ export function selectWorkspaceSyncRelationshipSummariesForHandoff(
             && endpointMatchesScope(summary.beta, target, 'target');
         if (forward) return true;
 
-        return summary.relationship.mode === 'keep_both_in_sync'
-            && endpointMatchesScope(summary.beta, source, 'source')
-            && endpointMatchesScope(summary.alpha, target, 'target');
+        return endpointMatchesScope(summary.beta, source, 'source')
+            && endpointMatchesScope(summary.alpha, target, 'target')
+            && resolveWorkspaceSyncRelationshipTransferDirection({
+                relationship: summary.relationship,
+                sourceWorkspaceRefId: summary.beta.workspaceRefId,
+                targetWorkspaceRefId: summary.alpha.workspaceRefId,
+            }) !== null;
     });
 }
 
@@ -231,43 +232,42 @@ export function isWorkspaceSyncHandoffAgainstOneWayLink(
         && endpointMatchesScope(summary.beta, source, 'source'));
 }
 
-/** Uses the Protocol topology owner for the linked route; this UI projection
- * only maps the selected Machine/path scopes to exact current WorkspaceRefs. */
-export function selectWorkspaceSyncLinkedHandoffChoice(
+export function resolveWorkspaceSyncHandoffChoice(
     summaries: readonly WorkspaceSyncRelationshipSummary[],
-    scopes: Readonly<{ source: WorkspaceScopeBase; target: WorkspaceScopeBase }>,
+    input: Pick<Parameters<typeof resolveWorkspaceSyncHandoffRoute>[0],
+        'serverId' | 'sourceMachineId' | 'sourceSessionPath' | 'targetMachineId' | 'targetRootPath' | 'relationshipId'
+    >,
+    workspaceRefs: readonly WorkspaceRefV1[] = workspaceRefsForSummaries(summaries),
+) {
+    if (summaries.length === 0) return null;
+    const result = resolveWorkspaceSyncHandoffRoute({
+        ...input,
+        context: workspaceRefResolutionContextV1(),
+        workspaceRefs,
+        relationships: summaries.map(summary => summary.relationship),
+    });
+    return result.ok ? result : null;
+}
+
+type WorkspaceSyncHandoffChoice = NonNullable<ReturnType<typeof resolveWorkspaceSyncHandoffChoice>>;
+
+export function projectWorkspaceSyncLinkedHandoffChoice(
+    summaries: readonly WorkspaceSyncRelationshipSummary[],
+    choice: WorkspaceSyncHandoffChoice | null,
 ): WorkspaceSyncLinkedHandoffChoice | null {
-    const source = normalizeWorkspaceScopeBase(scopes.source);
-    const target = normalizeWorkspaceScopeBase(scopes.target);
-    if (!source || !target || source.serverId !== target.serverId) return null;
-    const endpoints = [...new Map(summaries.flatMap((summary) => [summary.alpha, summary.beta])
-        .filter((endpoint) => endpoint.workspaceRef !== null
-            && normalizeWorkspaceScopeBase(endpoint.workspaceRef)?.serverId === source.serverId)
-        .map((endpoint) => [endpoint.workspaceRefId, endpoint] as const)).values()];
-    const sourceEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, source, 'source'));
-    const targetEndpoints = endpoints.filter((endpoint) => endpointMatchesScope(endpoint, target, 'target'));
-    const relationships = [...new Map(summaries.map((summary) => [summary.relationshipId, summary.relationship] as const)).values()];
-    const workspaceRefs = endpoints.flatMap((endpoint) => endpoint.workspaceRef ? [endpoint.workspaceRef] : []);
-    const choices = sourceEndpoints.flatMap((sourceEndpoint) => targetEndpoints.flatMap((targetEndpoint) => {
-        const route = resolveWorkspaceSyncTransferRoute({
-            context: workspaceRefResolutionContextV1(),
-            serverId: source.serverId,
-            workspaceRefs,
-            relationships,
-            sourceWorkspaceRefId: sourceEndpoint.workspaceRefId,
-            targetWorkspaceRefId: targetEndpoint.workspaceRefId,
-        });
-        if (!route.ok || route.kind !== 'via_hub') return [];
-        const hub = endpoints.find((endpoint) => endpoint.workspaceRefId === route.hubWorkspaceRefId);
-        return [{
-            sourceWorkspaceRefId: sourceEndpoint.workspaceRefId,
-            targetWorkspaceRefId: targetEndpoint.workspaceRefId,
-            hubMachineName: hub?.machineName ?? hub?.label ?? route.controllerMachineId,
-            routeLabel: [sourceEndpoint.label, hub?.label ?? route.hubWorkspaceRefId, targetEndpoint.label].join(' → '),
-            relationshipIds: route.relationships.map(({ relationshipId }) => relationshipId),
-        }];
-    }));
-    return choices.length === 1 ? choices[0]! : null;
+    if (choice?.route.kind !== 'via_hub') return null;
+    const { source, target, route } = choice;
+    const endpoints = summaries.flatMap(summary => [summary.alpha, summary.beta]);
+    const endpoint = (id: string) => endpoints.find(entry => entry.workspaceRef?.id === id);
+    const hub = endpoint(route.hubWorkspaceRefId);
+    return {
+        sourceWorkspaceRefId: source.id,
+        targetWorkspaceRefId: target.id,
+        hubMachineName: hub?.machineName ?? hub?.label ?? route.controllerMachineId,
+        routeLabel: [endpoint(source.id)?.label ?? source.rootPath, hub?.label ?? route.hubWorkspaceRefId,
+            endpoint(target.id)?.label ?? target.rootPath].join(' → '),
+        relationshipIds: route.relationships.map(({ relationshipId }) => relationshipId),
+    };
 }
 
 export type WorkspaceSyncSetAttention = Readonly<{

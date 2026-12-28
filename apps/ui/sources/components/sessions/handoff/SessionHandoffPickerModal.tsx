@@ -46,10 +46,12 @@ import { useSessionHandoffExistingStateAvailability } from '@/sync/domains/sessi
 import {
     isWorkspaceSyncHandoffAgainstOneWayLink,
     selectWorkspaceSyncRelationshipSummariesForHandoff,
-    selectWorkspaceSyncLinkedHandoffChoice,
+    projectWorkspaceSyncLinkedHandoffChoice,
+    resolveWorkspaceSyncHandoffChoice,
     type WorkspaceSyncRelationshipSummary,
 } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { resolveWorkspaceSyncModeTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { useWorkspaceSyncRelationshipTopology } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { useWorkspaceSyncEngineReadiness } from '@/sync/domains/sessionHandoff/useWorkspaceSyncEngineReadiness';
 import {
@@ -324,26 +326,15 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         cacheScopeKey: normalizeId(serverId) || null,
     });
     const targetMachineHomeDir = String(selectedMachine?.metadata?.homeDir ?? '').trim() || '/home';
-    const resolvedTargetPath = React.useMemo(
-        () => resolveAbsolutePath(readWorkspacePathSpellingV1(targetPath) ?? '', targetMachineHomeDir),
-        [targetMachineHomeDir, targetPath],
-    );
-    const workspaceTargetPathSafety = React.useMemo(
-        () => evaluateSessionHandoffWorkspaceTransferSourcePathSafety({
-            sourcePath: resolvedTargetPath,
-            sourceHomeDir: targetMachineHomeDir,
-        }),
-        [resolvedTargetPath, targetMachineHomeDir],
-    );
     const recentTargetPathOptions = React.useMemo(
         () => recentTargetPaths.map((path, index) => ({ path, lastUsedAt: index })),
         [recentTargetPaths],
     );
     const [selectedRelationshipId, setSelectedRelationshipId] = React.useState<string | null>(null);
     const [selectedLinkedWorkspace, setSelectedLinkedWorkspace] = React.useState(false);
-    const handleTargetPathChange = React.useCallback((path: string) => {
+    const handleTargetPathChange = React.useCallback((path: string | null) => {
         if (awaitingAdmission) return;
-        setTargetPath(path.trim() || null);
+        setTargetPath(path);
         setSelectedRelationshipId(null);
         setSelectedLinkedWorkspace(false);
     }, [awaitingAdmission]);
@@ -356,12 +347,41 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
     const transferHintKey = existingStateAvailability === 'checking'
         ? 'sessionHandoff.transferSessionData.checking'
         : 'sessionHandoff.transferSessionData.updateRequired';
-    const normalizedSourcePath = normalizeLocalPathForComparison(resolvedSourceRootPath);
-    const normalizedTargetPath = normalizeLocalPathForComparison(resolvedTargetPath);
-    const sameMachineDestinationAllowed = Boolean(normalizedSourcePath && normalizedTargetPath && normalizedTargetPath !== normalizedSourcePath);
     const [workspaceSyncModeOverride, setWorkspaceSyncMode] = React.useState<SessionHandoffWorkspaceMode | null>(null);
     const workspaceSyncMode = sourceWithoutFolder ? 'copy_once' : workspaceSyncModeOverride
         ?? (isSameMachine ? 'none' : managedTarget ? 'copy_once' : sessionHandoffDefaults.workspaceSyncMode);
+    const canResolveHandoffLink = !sourceWithoutFolder && !movesByRecap && !isSameMachine && Boolean(selectedMachineId)
+        && relationshipSummaries.length > 0;
+    const workspaceRefs = useProjectAccountWorkspaceRefs(canResolveHandoffLink);
+    const draftTargetPath = React.useMemo(
+        () => resolveAbsolutePath(readWorkspacePathSpellingV1(targetPath) ?? '', targetMachineHomeDir),
+        [targetMachineHomeDir, targetPath],
+    );
+    const linkChoice = React.useMemo(() => {
+        if (!canResolveHandoffLink || !workspaceRefs || targetPath === '') return null;
+        return resolveWorkspaceSyncHandoffChoice(relationshipSummaries, {
+            serverId: normalizeId(serverId),
+            sourceMachineId: resolvedSourceMachineId ?? '',
+            sourceSessionPath: resolvedSourceRootPath,
+            targetMachineId: normalizeId(selectedMachineId),
+            targetRootPath: targetPath === null ? undefined : draftTargetPath,
+            relationshipId: selectedRelationshipId ?? undefined,
+        }, workspaceRefs);
+    }, [canResolveHandoffLink, draftTargetPath, relationshipSummaries, resolvedSourceMachineId, resolvedSourceRootPath,
+        selectedMachineId, selectedRelationshipId, serverId, targetPath, workspaceRefs]);
+    const directLinkId = linkChoice?.route.kind === 'direct' ? linkChoice.route.relationships[0]?.relationshipId : undefined;
+    const suggestedTargetPath = directLinkId && workspaceSyncMode !== 'none' ? linkChoice?.targetRootPath : undefined;
+    const resolvedTargetPath = targetPath === null ? suggestedTargetPath ?? '' : draftTargetPath;
+    const workspaceTargetPathSafety = React.useMemo(
+        () => evaluateSessionHandoffWorkspaceTransferSourcePathSafety({
+            sourcePath: resolvedTargetPath,
+            sourceHomeDir: targetMachineHomeDir,
+        }),
+        [resolvedTargetPath, targetMachineHomeDir],
+    );
+    const normalizedSourcePath = normalizeLocalPathForComparison(resolvedSourceRootPath);
+    const normalizedTargetPath = normalizeLocalPathForComparison(resolvedTargetPath);
+    const sameMachineDestinationAllowed = Boolean(normalizedSourcePath && normalizedTargetPath && normalizedTargetPath !== normalizedSourcePath);
     const [advancedExpanded, setAdvancedExpanded] = React.useState(
         sessionHandoffDefaults.workspaceSyncMode === 'mirror_exactly' || sessionHandoffDefaults.workspaceSyncMode === 'keep_both_in_sync',
     );
@@ -394,24 +414,14 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         [relationshipSummaries, resolvedSourceMachineId, resolvedSourceRootPath, resolvedTargetPath, selectedMachineId, serverId],
     );
     const linkedWorkspaceChoice = React.useMemo(
-        () => selectWorkspaceSyncLinkedHandoffChoice(relationshipSummaries, {
-            source: {
-                serverId: normalizeId(serverId),
-                machineId: resolvedSourceMachineId ?? '',
-                rootPath: resolvedSourceRootPath,
-            },
-            target: {
-                serverId: normalizeId(serverId),
-                machineId: normalizeId(selectedMachineId),
-                rootPath: resolvedTargetPath,
-            },
-        }),
-        [relationshipSummaries, resolvedSourceMachineId, resolvedSourceRootPath, resolvedTargetPath, selectedMachineId, serverId],
+        () => resolvedTargetPath ? projectWorkspaceSyncLinkedHandoffChoice(relationshipSummaries, linkChoice) : null,
+        [linkChoice, relationshipSummaries, resolvedTargetPath],
     );
-    const selectedRelationshipSummary = React.useMemo(
-        () => matchingRelationshipSummaries.find((summary) => summary.relationshipId === selectedRelationshipId) ?? null,
-        [matchingRelationshipSummaries, selectedRelationshipId],
-    );
+    const activeRelationshipId = selectedRelationshipId
+        ?? (workspaceSyncModeOverride === null && workspaceSyncMode !== 'none' ? directLinkId : undefined);
+    const selectedRelationshipSummary = directLinkId && activeRelationshipId === directLinkId
+        ? relationshipSummaries.find(summary => summary.relationshipId === directLinkId) ?? null
+        : null;
     React.useEffect(() => {
         if (selectedRelationshipId && !selectedRelationshipSummary) {
             setSelectedRelationshipId(null);
@@ -430,8 +440,8 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         [matchingRelationshipSummaries],
     );
     const selectedRelationshipChoice = React.useMemo(
-        () => relationshipChoiceItems.find((item) => item.relationshipId === selectedRelationshipId) ?? null,
-        [relationshipChoiceItems, selectedRelationshipId],
+        () => relationshipChoiceItems.find((item) => item.relationshipId === selectedRelationshipSummary?.relationshipId) ?? null,
+        [relationshipChoiceItems, selectedRelationshipSummary],
     );
     const selectedWorkspaceSyncMode = React.useMemo(
         () => SESSION_HANDOFF_WORKSPACE_SYNC_MODE_OPTIONS.find((option) => option.id === workspaceSyncMode)
@@ -562,7 +572,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
         setManagedTarget(null);
         setTransferSessionData(true);
         setSelectedMachineId(normalizeId(machineId) || null);
-        handleTargetPathChange('');
+        handleTargetPathChange(null);
     };
     const toggleFavorite = (machine: NonNullable<typeof selectedMachine>) => {
         if (awaitingAdmission) return;
@@ -765,7 +775,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                             /></React.Suspense> : undefined,
                         }}
                         path={{
-                            machineHomeDir: targetMachineHomeDir, initialValue: targetPath ?? '',
+                            machineHomeDir: targetMachineHomeDir, initialValue: targetPath ?? suggestedTargetPath ?? '',
                             initialSuggestionMode: 'history', favorites: EMPTY_PATH_SELECTION_FAVORITES,
                             recents: recentTargetPathOptions, machineId: selectedMachineId,
                             serverId: normalizeId(serverId) || null,

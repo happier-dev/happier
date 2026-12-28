@@ -127,6 +127,18 @@ describe('resolveSessionHandoffWorkspaceContext', () => {
     })).toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
   });
 
+  it('refuses to suggest a linked target whose machine/root scope would be ambiguous on submission', () => {
+    expect(() => resolveSessionHandoffWorkspaceContext({
+      serverId: 'server-1',
+      action: { kind: 'relationship', relationshipId: 'relationship-1', flushBeforeCommit: true },
+      workspaceRefs: [...refs, { ...refs[1]!, id: 'duplicate-target' }],
+      relationships: [relationship],
+      sourceMachineId: 'source-machine',
+      sourceSessionPath: '/source/inner/task',
+      targetMachineId: 'target-machine',
+    })).toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
+  });
+
   it('fails closed when the source machine/root scope is ambiguous', () => {
     expect(() => resolveSessionHandoffWorkspaceContext({
       serverId: 'server-1',

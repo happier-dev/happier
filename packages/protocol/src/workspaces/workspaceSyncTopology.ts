@@ -5,6 +5,7 @@ import { isManagedDevcontainerChildProjectionCurrentV1,
   type DevcontainerChildProjectionV1 } from '../machines/managed/devcontainerV1.js';
 import type { ManagedMachineV1 } from '../machines/managed/managedMachineV1.js';
 import { RpcError } from '../rpc/errors.js';
+import { getPathRemainderWithinBase, normalizeSessionHandoffWorkspaceRootPath } from '../sessions/control/handoff/workspaceTransferSourcePathSafety.js';
 
 /** Native mapping from its current owner row or Home's authenticated relationship admission. */
 export type WorkspaceSyncChildMachineFacts = Readonly<{
@@ -494,5 +495,110 @@ export function resolveWorkspaceSyncTransferRoute(input: Readonly<{
     hubWorkspaceRefId: set.hubWorkspaceRefId,
     controllerMachineId: set.controllerMachineId,
     relationships: ordered,
+  };
+}
+
+/** Resolve the saved link and the Session's cwd beneath its source endpoint. */
+export function resolveWorkspaceSyncHandoffRoute(input: Readonly<{
+  serverId: string;
+  sourceMachineId: string;
+  sourceSessionPath: string;
+  targetMachineId: string;
+  targetRootPath?: string;
+  relationshipId?: string;
+  workspaceRefs: readonly WorkspaceRefV1[];
+  relationships: readonly WorkspaceSyncRelationshipV1[];
+  childMachines?: readonly WorkspaceSyncChildMachineFacts[];
+  context?: WorkspaceRefResolutionContextV1;
+}>): Readonly<
+  | {
+      ok: true;
+      source: WorkspaceRefV1;
+      target: WorkspaceRefV1;
+      targetRootPath: string;
+      sessionRelativeCwd: string;
+      controllerMachineId: string;
+      route: Extract<WorkspaceSyncTransferRoute, { ok: true }>;
+    }
+  | {
+      ok: false;
+      code: 'workspace_ref_not_ready' | 'relationship_source_mismatch' | 'relationship_target_mismatch'
+        | 'workspace_sync_child_unavailable' | 'workspace_root_unsafe';
+    }
+> {
+  const { context, relationships } = input;
+  const normalizeServerId = (id: string) => context?.normalizeServerId?.(id.trim()) ?? id.trim();
+  const serverId = normalizeServerId(input.serverId);
+  const sourceMachineId = input.sourceMachineId.trim();
+  const targetMachineId = input.targetMachineId.trim();
+  if (!serverId || !sourceMachineId || !targetMachineId) return { ok: false, code: 'workspace_ref_not_ready' };
+
+  const workspaceRefs = input.workspaceRefs.filter((ref) => normalizeServerId(ref.serverId) === serverId);
+  const endpointContext = { workspaceRefs, childMachines: input.childMachines, context };
+  const relationshipId = input.relationshipId?.trim();
+  const selectedRelationship = relationships.find((relationship) => relationship.relationshipId === relationshipId);
+  const sourceCandidates = [];
+  for (const source of workspaceRefs) {
+    if (source.machineId?.trim() !== sourceMachineId) continue;
+    const sessionRelativeCwd = getPathRemainderWithinBase(input.sourceSessionPath, source.rootPath);
+    if (sessionRelativeCwd === null) continue;
+    const endpoint = resolveWorkspaceSyncEndpoint({ ...endpointContext, workspace: source });
+    if (!endpoint.ok) return endpoint;
+    if (selectedRelationship && endpoint.endpoint.id !== selectedRelationship.alphaWorkspaceRefId
+      && endpoint.endpoint.id !== selectedRelationship.betaWorkspaceRefId) continue;
+    sourceCandidates.push({ source, endpoint: endpoint.endpoint, sessionRelativeCwd });
+  }
+  if (sourceCandidates.length === 0) return { ok: false, code: 'relationship_source_mismatch' };
+
+  const requestedRoot = normalizeSessionHandoffWorkspaceRootPath(input.targetRootPath);
+  if (input.targetRootPath !== undefined && requestedRoot === null) return { ok: false, code: 'workspace_root_unsafe' };
+  const targetResolution = requestedRoot === null ? null : resolveWorkspaceRefV1(
+    workspaceRefs, { serverId, machineId: targetMachineId, rootPath: requestedRoot }, context,
+  );
+  const targetCandidates = targetResolution === null
+    ? workspaceRefs.filter((ref) => ref.machineId?.trim() === targetMachineId)
+    : targetResolution.kind === 'resolved' ? [targetResolution.ref] : [];
+  const topology = deriveWorkspaceSyncTopology({ serverId, workspaceRefs, relationships, context });
+  const routeCandidates = [];
+  for (const candidate of sourceCandidates) {
+    for (const target of targetCandidates) {
+      const route = resolveWorkspaceSyncTransferRoute({
+        ...endpointContext,
+        serverId,
+        relationships,
+        sourceWorkspaceRefId: candidate.source.id,
+        targetWorkspaceRefId: target.id,
+      }, topology);
+      if (!route.ok) {
+        if (route.code === 'workspace_sync_child_unavailable') return { ok: false, code: route.code };
+        continue;
+      }
+      if (relationshipId !== undefined && (route.kind !== 'direct' || route.relationships[0]?.relationshipId !== relationshipId)) continue;
+      routeCandidates.push({ ...candidate, target, route });
+    }
+  }
+  const firstRoute = routeCandidates[0];
+  const source = firstRoute?.source ?? sourceCandidates[0]!.source;
+  if ((!firstRoute && sourceCandidates.length > 1)
+    || routeCandidates.some((candidate) => candidate.source.id !== source.id)) {
+    return { ok: false, code: 'relationship_source_mismatch' };
+  }
+  const sourceRoot = normalizeSessionHandoffWorkspaceRootPath(source.rootPath);
+  if (sourceRoot === null) return { ok: false, code: 'workspace_root_unsafe' };
+  if (resolveWorkspaceRefV1(workspaceRefs, { serverId, machineId: sourceMachineId, rootPath: sourceRoot }, context).kind !== 'resolved') {
+    return { ok: false, code: 'relationship_source_mismatch' };
+  }
+  if (!firstRoute || routeCandidates.length !== 1) return { ok: false, code: 'relationship_target_mismatch' };
+
+  const { target, route, endpoint, sessionRelativeCwd } = firstRoute;
+  const targetRootPath = normalizeSessionHandoffWorkspaceRootPath(target.rootPath);
+  if (targetRootPath === null) return { ok: false, code: 'workspace_root_unsafe' };
+  // An inferred folder must still identify this endpoint when the picker submits it.
+  if (!targetResolution && resolveWorkspaceRefV1(
+    workspaceRefs, { serverId, machineId: targetMachineId, rootPath: targetRootPath }, context,
+  ).kind !== 'resolved') return { ok: false, code: 'relationship_target_mismatch' };
+  return {
+    ok: true, source, target, route, sessionRelativeCwd, targetRootPath,
+    controllerMachineId: route.kind === 'same_workspace' ? resolveWorkspaceSyncExecutionMachineIdV1(endpoint) : route.controllerMachineId,
   };
 }

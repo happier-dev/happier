@@ -1039,7 +1039,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     });
   });
 
-  it('keeps a nested Session directory when an existing all-files relationship is selected', async () => {
+  it('hands off inner/task through its outer Project link when the inner Project has no link', async () => {
     ordinaryMachineHttpBoundary();
     const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const policy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
@@ -1069,12 +1069,13 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       readCredentials: async () => ({ token: 'token', encryption: null }),
       resolveSource: async () => ({
         ok: true, sourceMachineId: 'machine-source',
-        sourceRootPath: '/source/packages/app', sessionStorageMode: 'persisted',
+        sourceRootPath: '/source/inner/task', sessionStorageMode: 'persisted',
       }),
       refreshProjectSnapshot: async () => ({
         source: 'network', accountMode: 'plain', loadedAtMs: 1, scopeKey: 'account-1', rows: [], organizations: [], graphRevision: 1,
         workspaceRefs: [
           { id: 'source', serverId: 'server-1', machineId: 'machine-source', rootPath: '/source', createdAtMs: 1 },
+          { id: 'inner', serverId: 'server-1', machineId: 'machine-source', rootPath: '/source/inner', createdAtMs: 1 },
           { id: 'target', serverId: 'server-1', machineId: 'machine-target', rootPath: '/target', createdAtMs: 1 },
         ],
         relationships: [{
@@ -1107,7 +1108,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     expect(flush).toHaveBeenCalledTimes(2);
     expect(callMachine).toHaveBeenCalledWith(expect.objectContaining({
       method: RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3,
-      request: expect.objectContaining({ targetPath: '/target/packages/app' }),
+      request: expect.objectContaining({ targetPath: '/target/inner/task' }),
     }));
   });
   it.each([

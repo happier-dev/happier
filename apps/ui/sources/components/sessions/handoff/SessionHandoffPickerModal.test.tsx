@@ -1064,7 +1064,7 @@ describe('SessionHandoffPickerModal', () => {
         });
 
         let modeMenu = screen.tree.findAllByType(DropdownMenu)
-            .find((node: any) => node.props?.itemTrigger?.title === 'settingsSession.handoff.workspaceMode.title');
+            .find((node: any) => node.props?.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
         const existingChoice = modeMenu?.props.items.find((item: any) => item.title === 'Source project → Destination project');
         expect(existingChoice).toMatchObject({
             title: 'Source project → Destination project',
@@ -1100,6 +1100,60 @@ describe('SessionHandoffPickerModal', () => {
                 relationshipId: 'relationship-secret',
                 flushBeforeCommit: true,
             },
+        }));
+    });
+
+    it.each([
+        { name: 'outer link fills the destination', links: ['outer'], filled: 'outer', typed: null, action: 'outer' },
+        { name: 'outer link is used for its explicitly chosen folder', links: ['outer'], filled: null, typed: 'outer', action: 'outer' },
+        { name: 'inner link fills the destination', links: ['inner'], filled: 'inner', typed: null, action: 'inner' },
+        { name: 'two links leave the destination choice to the person', links: ['outer', 'inner'], filled: null, typed: null, action: null },
+        { name: 'choosing a folder disambiguates two links', links: ['outer', 'inner'], filled: null, typed: 'inner', action: 'inner' },
+        { name: 'no link keeps the copy choice', links: [], filled: null, typed: 'outer', action: 'copy_once' },
+    ])('resolves a nested Session handoff when $name', async ({ links, filled, typed, action }) => {
+        const outer = '/Users/tester/projects/happier';
+        const target = (name: string) => `/home/target/${name}`;
+        sessionsByIdState.sess_1.metadata.path = `${outer}/inner/task`;
+        const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const contentPolicy = { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) };
+        settingsState.workspaceRefsV1 = [
+            { id: 'outer', serverId: homeA.id, machineId: 'machine_source', rootPath: outer, createdAtMs: 1 },
+            { id: 'inner', serverId: homeA.id, machineId: 'machine_source', rootPath: `${outer}/inner`, createdAtMs: 1 },
+            ...['outer', 'inner'].map((name) => ({
+                id: `target-${name}`, serverId: homeA.id, machineId: 'machine_target', rootPath: target(name), createdAtMs: 1,
+            })),
+        ];
+        settingsState.workspaceSyncRelationshipsV1 = links.map((name) => ({
+            v: 1, relationshipId: `link-${name}`, controllerMachineId: 'machine_source',
+            alphaWorkspaceRefId: name, betaWorkspaceRefId: `target-${name}`,
+            mode: 'keep_synced', enabled: true, contentPolicy, createdAtMs: 1, updatedAtMs: 1,
+        }));
+
+        const onResolve = vi.fn();
+        let chrome: CustomModalChromeConfig | null = null;
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreen(<SessionHandoffPickerModal
+            onClose={vi.fn()} setChrome={(next) => { chrome = next; }} onResolve={onResolve}
+            sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
+        />);
+        await act(async () => {
+            invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', {
+                id: 'machine_target', active: true, metadata: { displayName: 'Target machine', homeDir: '/home/target' },
+            });
+        });
+
+        const inputId = 'path-selection-list:header:input';
+        if (typed) await act(async () => { screen.changeTextByTestId(inputId, target(typed)); });
+        const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start')!;
+        expect(screen.findByTestId(inputId)?.props.value).toBe(filled ? target(filled) : typed ? target(typed) : '');
+        expect(start().props.disabled).toBe(action === null);
+        if (!action) return;
+        await act(async () => { await (start().props as { onPress: () => unknown }).onPress(); });
+        expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({
+            targetMachineId: 'machine_target',
+            targetPath: target((filled ?? typed)!),
+            workspaceAction: action === 'copy_once' ? expect.objectContaining({ kind: 'copy_once' })
+                : { kind: 'relationship', relationshipId: `link-${action}`, flushBeforeCommit: true },
         }));
     });
 
