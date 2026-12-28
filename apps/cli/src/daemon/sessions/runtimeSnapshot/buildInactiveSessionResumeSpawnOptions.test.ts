@@ -13,6 +13,8 @@ import {
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 import { buildInactiveSessionResumeSpawnOptions, resolveSessionPersistedRuntimeIdentity } from './buildInactiveSessionResumeSpawnOptions';
 import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
@@ -140,6 +142,20 @@ describe('buildInactiveSessionResumeSpawnOptions', () => {
         request: { directory: { kind: 'path', path: options!.directory } }, approvedNewDirectoryCreation: false,
       })).toMatchObject({ ok: true, directory });
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('uses the saved workspace of a stopped Session attached from another directory', () => {
+    const current = createTestMetadata({ path: '/saved/project', machineId: 'machine-1' });
+    const launcherPath = '/launcher/project';
+    const next = createTestMetadata({ path: launcherPath, machineId: 'machine-1',
+      sessionWorkspaceLocationV1: { v: 1, machineId: 'machine-1',
+        agentPath: launcherPath, machinePath: launcherPath },
+    });
+    const metadata = mergeSessionMetadataForStartup({ current, next, mode: 'attach', nowMs: 1 });
+    const options = buildInactiveSessionResumeSpawnOptions({
+      sessionId: 'stopped-codex', rawSession: { id: 'stopped-codex', active: false }, metadata,
+    });
+    expect(options).toMatchObject({ directory: current.path, existingSessionId: 'stopped-codex' });
   });
 
   it('refuses directory carriers that disagree after mapping to Machine paths', () => {
