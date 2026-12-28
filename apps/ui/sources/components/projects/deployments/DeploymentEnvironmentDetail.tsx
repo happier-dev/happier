@@ -889,6 +889,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const offline = ready && machineOnline === false;
     const environmentAgentActions = detail.environment.capabilities.manage ? (
       <DeploymentEnvironmentAgentActions serverId={props.serverId} environmentId={detail.environment.id}
+        accountLifetime={props.lifetime ?? undefined}
         controllerMachineId={controllerMachineId ?? undefined}
         preparation={!props.preparationInList && props.lifetime && detail.content.definition.kind === 'repository'
           ? { lifetime: props.lifetime, projectSourceId: detail.environment.projectSourceId,
@@ -1421,6 +1422,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       <DeploymentLiveAddressActions url={url} serverId={props.serverId} accountId={props.accountId}
         testIDPrefix="project-deployments.environment.live" openEmphasis={firstServing ? 'primary' : 'secondary'}
         checkAgain={liveDomain && checkDomainHealth ? { review: props.review, onSettled: () => { void environment.refresh(); },
+          renderOutcome: controller => <DeployOutcomeBanner controller={controller} machine={machineLabel} copy="domainDns" placement="inline" />,
           run: () => checkDomainHealth({ environmentId, domainId: liveDomain.id, targetLinkId: liveDomain.targetLinkId,
             expectedRevision: detail.environment.revision, expectedDomainRevision: liveDomain.revision,
             preferCertificate: liveDomain.preferCertificate }) } : null} />
@@ -2106,7 +2108,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       title={t('projects.deployments.overviewStatus.manage')}
                       onPress={async () => {
                         const { showDeploymentCiTokenSheet } = await import('./DeploymentCiToken');
-                        showDeploymentCiTokenSheet(ciInput);
+                        await showDeploymentCiTokenSheet(ciInput);
                       }} />} />
                 </ItemGroup>
               ) : null}
@@ -2162,6 +2164,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           ) : tab === 'domains' ? (
             <React.Suspense fallback={<PageLoadingRows testID="project-deployments.environment.domains.loading" />}>
             <DeploymentDomainsPanel
+              accountLifetime={props.lifetime}
               environment={detail.environment}
               onChooseController={detail.environment.capabilities.manage ? () => openTab('settings', 'controller') : undefined}
               builtInUrls={detail.builtInUrls ?? undefined}

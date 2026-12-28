@@ -192,6 +192,17 @@ function getAddressedAvailability(credential: ServerAccountScopeLifetime) {
     return availability;
 }
 
+/** Read the same Account census as an addressed page for an imperative catalog operation. */
+export async function readAddressedPluginAccountUiProjection(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    if (!lifetime.isCurrent() || signal?.aborted) return null;
+    const credential = readAddressedCredential(lifetime.scope);
+    if (!credential) return null;
+    const availability = getAddressedAvailability(credential);
+    const reader = availability.store.bind(lifetime.scope);
+    if (!reader.readUiProjectionInputs()) await availability.ensure();
+    return lifetime.isCurrent() && !signal?.aborted ? reader.readAccountUiProjection() : null;
+}
+
 /** An imperative destination joins the exact same named read as its mounted catalog. */
 export async function ensureAddressedPluginAccountAvailability(lifetime: ServerAccountScopeLifetime, pluginId: string,
     options?: Readonly<{ refresh?: boolean; signal?: AbortSignal }>): Promise<void> {

@@ -162,6 +162,7 @@ export type DeploymentDomainEditing = Readonly<{
 export function DeploymentDomainsPanel(
   props: Readonly<{
     controller: DeploymentReadControllerV1;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     environmentId: string;
     environment: Pick<DeploymentEnvironmentHeaderV1, 'capabilities' | 'runtimeTargetLinkId' | 'ingress' | 'controllerMachineId'>;
     demand: DeploymentReadDemandV1;
@@ -422,6 +423,7 @@ export function DeploymentDomainsPanel(
       ) : null}
       {adding && editing?.targetLink ? (
         <DomainAddForm
+          accountLifetime={props.accountLifetime}
           draftKey={draftKey}
           phone={props.phone === true}
           busy={running}
@@ -488,6 +490,7 @@ export function DeploymentDomainsPanel(
       /> : null}
       {canWriteDns && dnsFor?.content.hostname && editing?.actions.createDomainDns && editing.actions.inspectPlatformTarget ? (
         <DomainDnsRecordsForm
+          accountLifetime={props.accountLifetime}
           key={dnsFor.domain.id}
           hostname={dnsFor.content.hostname}
           busy={running}
@@ -596,6 +599,7 @@ function domainOperands(environmentId: string, editing: DeploymentDomainEditing,
  */
 function DomainAddForm(
   props: Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
     /** Where this form keeps what was typed while it is open (`useInlineAddDraftField`). */
     draftKey: string | null;
     phone: boolean;
@@ -714,7 +718,7 @@ function DomainAddForm(
     && props.provider?.providerIdentity ? { credentialRef: principal.target.account, accountId: props.provider.providerIdentity.providerAccountId } : null : undefined;
   const needsSelection = chosen === 'own' && !provider && (props.recordedIngress?.kind === 'cloudflareTunnel' || ingressMode === 'cloudflare');
   const { selection: ingress, zone, fields: ingressFields, advancedFields: ingressAdvanced, prerequisite: ingressPrerequisite } = useDeploymentDomainIngressFields({
-    hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
+    accountLifetime: props.accountLifetime, hostname: host, committedHostname, busy: props.busy, inspect: props.inspect, enabled: needsSelection || needsZone, linkedZone,
   });
   const containerPort = Number(port);
   const portValid = /^\d+$/.test(port) && containerPort >= 1 && containerPort <= 65535;
@@ -1070,6 +1074,7 @@ type DomainDnsPlacement = NonNullable<ReturnType<typeof useDeploymentDomainIngre
  * `deployments.domains.dns.create` press. The records themselves come from the provider; nothing is typed here.
  */
 function DomainDnsRecordsForm(props: Readonly<{
+  accountLifetime?: ServerAccountScopeLifetime | null;
   hostname: string;
   busy: boolean;
   inspect: DomainIngressInspection;
@@ -1077,7 +1082,8 @@ function DomainDnsRecordsForm(props: Readonly<{
   onCancel: () => void;
   onCreate: (dns: DomainDnsPlacement) => void | Promise<void>;
 }>) {
-  const { dns, fields } = useDeploymentDomainIngressFields({ hostname: props.hostname, busy: props.busy,
+  const { dns, fields } = useDeploymentDomainIngressFields({
+    accountLifetime: props.accountLifetime, hostname: props.hostname, busy: props.busy,
     inspect: props.inspect, enabled: true, dnsRecordsOnly: true });
   return (
     <View testID="project-deployments.environment.domains.dns.form">

@@ -7,13 +7,27 @@ import {
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
+import { readAddressedPluginAccountUiProjection } from '@/sync/domains/plugins/availability/projection';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
+import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type FailureActionsBinding = PluginUiFailureActionsBindingV1 & Readonly<{ pluginId: string }>;
 
 /** An ambiguous contribution never silently chooses one plugin's investigation flow. */
 export function readFailureActionsBinding(scope: ServerAccountScope | null): FailureActionsBinding | null {
   if (!scope) return null;
-  const model = readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
+  return selectFailureActionsBinding(readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }));
+}
+
+export async function readAddressedFailureActionsBinding(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+  if (!lifetime.isCurrent() || signal?.aborted || !await isRuntimeFeatureEnabled({
+    featureId: 'plugins.ui.reactNativeBundles', scope: { scopeKind: 'spawn', serverId: lifetime.scope.serverId }, signal,
+  })) return null;
+  return selectFailureActionsBinding(await readAddressedPluginAccountUiProjection(lifetime, signal));
+}
+
+function selectFailureActionsBinding(model: PluginUiProjectionModel | null): FailureActionsBinding | null {
   const declarations = Object.values(model?.surfacePlacementsById ?? {}).filter(view => view.failureActions !== undefined);
   if (declarations.length !== 1) return null;
   const view = declarations[0];

@@ -7,7 +7,8 @@ import {
 } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { failureInvestigationSubjectKey, type FailureInvestigationSubject,
     type FailureAgentActionsReadResult, type FailureInvestigationExecutionOptions } from './accountNoticeInvestigation';
-import { useAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
+import { useAccountNoticeInvestigation, useScopedAccountNoticeInvestigation } from './AccountNoticeInvestigationProvider';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const MACHINE_UNREACHABLE = { kind: 'unavailable', code: 'machine_unreachable' } as const;
@@ -20,6 +21,7 @@ const samePresence = (left: readonly MachinePresenceSummary[], right: readonly M
 export type InvestigateFailureOptions = Readonly<{
     /** Read the page's records for its agent-action buttons: the task default and this subject's own, or only its own. */
     agentActions?: 'withDefault' | 'subjectOnly';
+    accountLifetime?: ServerAccountScopeLifetime | null;
     externalActionTarget?: FailureInvestigationExecutionOptions['externalActionTarget'];
 }>;
 
@@ -40,7 +42,7 @@ export function useFailureInvestigationBinding(owner: ReturnType<typeof useAccou
 
 /** Every app-shell failure surface borrows the same Account owner without mounting Inbox. */
 export function useInvestigateFailure(subject: FailureInvestigationSubject | null, options?: InvestigateFailureOptions) {
-    const owner = useAccountNoticeInvestigation();
+    const owner = useScopedAccountNoticeInvestigation(options?.accountLifetime);
     const key = subject ? failureInvestigationSubjectKey(subject) : null;
     const externalActionTarget = options?.externalActionTarget;
     const catalogMachineId = options?.agentActions && externalActionTarget?.kind === 'machine'
@@ -48,7 +50,7 @@ export function useInvestigateFailure(subject: FailureInvestigationSubject | nul
     const [catalogMachine] = useMachinePresenceSummaries(owner.scope?.serverId,
         catalogMachineId ? [catalogMachineId] : [], undefined, samePresence);
     const investigation = useFailureInvestigationBinding(owner, subject, externalActionTarget);
-    return useBoundFailureInvestigation(investigation, options, catalogMachine?.presenceOnline === false);
+    return { ...useBoundFailureInvestigation(investigation, options, catalogMachine?.presenceOnline === false), owner };
 }
 
 /** Native failures and Inbox's already-bound notice share the same launch and recovery flow. */

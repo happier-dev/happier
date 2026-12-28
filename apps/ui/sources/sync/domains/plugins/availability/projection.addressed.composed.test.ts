@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { PluginAvailabilityActionHttpPathsV1, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { PluginAvailabilityActionHttpPathsV1, PluginPortableReleaseManifestV1Schema, PluginReleaseFactsV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { openEnvironmentWorkbenchPage } from '@happier-dev/plugins-database-workbench/navigation';
@@ -131,6 +131,7 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
     expect(lifetime.isCurrent()).toBe(true);
     return {
         lifetime, focusedScope, namedReads, readPluginAccountAvailability, usePluginAccountUiProjectionInputs, usePluginSettingsAvailability, getHomeAccountChangeDemandedServerIds,
+        replacePluginAccountAvailabilityProjection,
         setAddressedEnabled(enabled: boolean, push = false) {
             addressedEnabled = enabled;
             cursor++;
@@ -142,6 +143,79 @@ async function restoreTwoHomes(initialAddressedEnabled: boolean) {
 }
 
 describe('Availability outside the focused Home', () => {
+    it('registers client Actions only for plugins asked to run a client Action on that Home', async () => {
+        const fixture = await restoreTwoHomes(true);
+        const { ensureAccountActionExecutable } = await import('@/components/plugins/reactNative/addressedAccountExecutables');
+        const { resolvePluginUiClientActionRegistration } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        const { lifetime } = fixture;
+        const pluginA = 'acme.alpha';
+        const pluginB = 'acme.beta';
+        const intentReads = [pluginA, pluginB].map((pluginId, index) => {
+            const digest = `sha256:${String(index + 1).repeat(64)}`;
+            const client = { target: 'client', client: { artifactId: 'executable', exportName: 'activate' }, platforms: ['web'] };
+            const account = { target: 'account', account: { artifactId: 'executable', exportName: 'activateAccount' } };
+            const actions = (pluginId === pluginA ? [['account-run', account], ['client-run', client]] : [['client-run', client]])
+                .map(([id, execution]) => ({ id, title: 'Run', scopes: ['global'], surfaces: ['ui'],
+                    placementBindings: [], dangerLevel: 'safe', execution }));
+            const manifest = PluginPortableReleaseManifestV1Schema.parse({
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: pluginId,
+                runtime: { apiVersion: 1 }, contributes: { actions },
+            });
+            const entry = 'react-native/executable/entry.cjs.bundle';
+            const graph = PluginUiArtifactsManifestEntryV2Schema.parse({
+                artifactId: 'executable', tier: 'reactNative', entry, digest,
+                files: [{ relativePath: entry, digest, byteSize: 1 }],
+                builtWith: { bundler: 'esbuild', version: '1.0.0' },
+                executable: { exports: pluginId === pluginA ? ['activate', 'activateAccount'] : ['activate'] },
+                hostUiApiRange: '^1.0.0',
+            });
+            const release = PluginReleaseFactsV1Schema.parse({
+                ref: { pluginId, version: manifest.version }, archiveDigestSha256: digest,
+                normalizedManifest: manifest, collectionContracts: [],
+                packageAssetArchive: { archiveDigestSha256: digest, resources: [] },
+                uiSlots: manifest.contributes.actions.map(action => ({
+                    contributionId: action.id, artifactId: graph.artifactId, tier: 'reactNative', platform: 'web',
+                    artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph,
+                })),
+            });
+            return { pluginId, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false },
+                intent: { pluginId, enabled: true, desiredVersion: manifest.version, offlineUiHosting: 'disabled' as const,
+                    writableCollections: [], revision: '1' },
+                release, uiArtifacts: [], packageAssets: [],
+            } };
+        });
+        fixture.replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+            availabilityCursor: 1, inventoryComplete: true, intentReads, materializations: [], snapshots: [],
+        } });
+        const projection = fixture.readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const actionFor = (pluginId: string, localId: string) => {
+            const action = Object.values(projection?.actionsById ?? {}).find(entry => entry.pluginId === pluginId && entry.id === localId);
+            if (!action) throw new Error(`Expected projected Action ${pluginId}/${localId}`);
+            return action;
+        };
+        const ask = (action: ReturnType<typeof actionFor>) => ensureAccountActionExecutable({
+            action, identity: { pluginId: action.pluginId, localId: action.id }, accountLifetime: lifetime,
+            platform: 'web', isCurrent: lifetime.isCurrent,
+        });
+        const registration = (action: ReturnType<typeof actionFor>) =>
+            resolvePluginUiClientActionRegistration({ action, platform: 'web' });
+        const aAccount = actionFor(pluginA, 'account-run');
+        const aClient = actionFor(pluginA, 'client-run');
+        const bClient = actionFor(pluginB, 'client-run');
+
+        await ask(aAccount);
+        expect(registration(aAccount)).not.toBeNull();
+        expect(registration(bClient)).toBeNull();
+
+        await ask(bClient);
+        expect(registration(bClient)).not.toBeNull();
+        expect(registration(aClient)).toBeNull();
+
+        await ask(aClient);
+        expect(registration(aClient)).not.toBeNull();
+        expect(registration(bClient)).not.toBeNull();
+    });
     it('re-reads Workbench enablement on retry while its Environment page is unmounted', async () => {
         const fixture = await restoreTwoHomes(false);
         const { createDeploymentDatabaseWorkbenchDestinationHandler } =

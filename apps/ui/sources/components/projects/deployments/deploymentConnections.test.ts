@@ -22,8 +22,11 @@ describe('declared Environment connections', () => {
   const template: NonNullable<typeof detail.content.template> = { templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: 'sha256:' + 'a'.repeat(64) } }, definition: templateDefinition,
     services: ['app', 'db'], data: [{ engine: 'postgres' as const, service: 'db', variables: {} }],
     volumes: [{ id: 'storage', service: 'app', target: '/data', persistent: true, backup: true }] };
-  const result = projectDeploymentConnections({ ...detail, content: { ...detail.content, template } },
-    { status: 'ready', items: [{ domain: { id: 'domain-a' }, title: 'example.test', content: { hostname: 'example.test', target: { service: 'app', containerPort: 3000 } } }] });
+  const result = projectDeploymentConnections({ ...detail, environment: { ...detail.environment, runtimeTargetLinkId: 'current-runtime' }, content: { ...detail.content, template } },
+    { status: 'ready', items: [
+      { domain: { id: 'domain-old', targetLinkId: 'old-runtime' }, title: 'old.example.test', content: { hostname: 'old.example.test', target: { service: 'app', containerPort: 3000 } } },
+      { domain: { id: 'domain-a', targetLinkId: 'current-runtime' }, title: 'example.test', content: { hostname: 'example.test', target: { service: 'app', containerPort: 3000 } } },
+    ] });
   expect(result.status).toBe('ready');
   expect(projectDeploymentConnections({ ...detail, content: { ...detail.content, template: { ...template, data: [], volumes: [] } } }, { status: 'empty', items: [] }).status).toBe('empty');
   expect(projectDeploymentConnections({ ...detail, content: { ...detail.content, template } }, { status: 'ready', items: [], hasNextPage: true }).status).toBe('partial');

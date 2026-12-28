@@ -25,7 +25,9 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 export type DeploymentCiInput = Readonly<{
@@ -41,15 +43,23 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 /** The token owner mints, reveals once, lists and revokes; this entry supplies only its exact preset. */
-export function showDeploymentCiTokenSheet(input: DeploymentCiInput): void {
-  const controller = createApiTokenSettingsController(undefined, input.lifetime);
-  controller.setCreateDraft({ ...controller.getState().createDraft, label: `${input.name} CI`, access: 'limited',
-    grant: resolveApiTokenDeploymentGrantV1({ ...API_TOKEN_FULL_GRANT_V1,
-      actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
-      targets: { sessions: [], machines: [], environments: [input.environmentId] },
-    }, { environmentId: input.environmentId, deployApproval: 'automatic' }) });
-  Modal.show({ component: DeploymentCiSheet, props: { input, controller }, closeOnBackdrop: true,
-    ...createApiTokenModalLifecycle(controller, Modal, controller.retire) });
+export async function showDeploymentCiTokenSheet(input: DeploymentCiInput): Promise<void> {
+  if (!input.lifetime.isCurrent()) return;
+  await openAccountSettingsRoute(input.scope.serverId, () => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime?.isCurrent() || !areServerAccountScopesEqual(lifetime.scope, input.scope)) {
+      Modal.alert(t('common.error'), t('common.unavailable'));
+      return;
+    }
+    const controller = createApiTokenSettingsController(undefined, lifetime);
+    controller.setCreateDraft({ ...controller.getState().createDraft, label: `${input.name} CI`, access: 'limited',
+      grant: resolveApiTokenDeploymentGrantV1({ ...API_TOKEN_FULL_GRANT_V1,
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
+        targets: { sessions: [], machines: [], environments: [input.environmentId] },
+      }, { environmentId: input.environmentId, deployApproval: 'automatic' }) });
+    Modal.show({ component: DeploymentCiSheet, props: { input, controller }, closeOnBackdrop: true,
+      ...createApiTokenModalLifecycle(controller, Modal, controller.retire) });
+  });
 }
 
 export function DeploymentCiSheet(props: Readonly<{ input: DeploymentCiInput; controller: ApiTokenSettingsController }> & CustomModalInjectedProps) {

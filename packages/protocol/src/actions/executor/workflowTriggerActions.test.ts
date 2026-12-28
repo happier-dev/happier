@@ -2712,6 +2712,13 @@ describe('trigger source display provenance', () => {
       expect.objectContaining({ automationId: 'health-0', enabled: false, templateVersion: 2 }),
       expect.objectContaining({ automationId: 'health-1', enabled: true }),
     ]);
+    const batch = await f.executor(host).execute(
+      'workflow.trigger.list', { healthSource: { environmentIds: ['production', 'staging'] } }, ownCaller);
+    expect(batch).toMatchObject({ ok: true, result: { sets: [], healthSources: [
+      { automationId: 'health-0', enabled: false, source: { subject: { environmentId: 'production' } } },
+      { automationId: 'health-1', enabled: true, source: { subject: { environmentId: 'production' } } },
+      { automationId: 'health-2', enabled: true, source: { subject: { environmentId: 'staging' } } },
+    ] } });
     const exactSource = await host.list({ healthSource: { sourceInstanceIds: ['shared-source'] } });
     expect(exactSource.healthSources).toEqual([expect.objectContaining({ automationId: 'health-1', enabled: true, templateVersion: 1 })]);
   });

@@ -142,6 +142,21 @@ it('lets a refused backup press request a fresh review from its failure banner',
   expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
 });
 
+it('shows the refused DNS check beside the Overview address', async () => {
+  const { DeploymentLiveAddressActions } = await import('./deploymentLiveAddress');
+  const screen = await renderScreen(<DeploymentLiveAddressActions
+    url="https://shop.example.test" serverId={scope.serverId} accountId={scope.accountId}
+    testIDPrefix="overview.live" openEmphasis="primary"
+    checkAgain={{
+      review: noReview,
+      onSettled: () => {},
+      run: async () => { throw new HappyError('Domain access denied', false, { code: 'deployment_access_denied' }); },
+      renderOutcome: banner => <DeployOutcomeBanner controller={banner} machine="Deploy machine" copy="domainDns" placement="inline" />,
+    }} />);
+  await screen.pressByTestIdAsync('overview.live.checkAgain');
+  expect(screen.findByTestId('project-deployments.outcome.refused.permission')).not.toBeNull();
+});
+
 it('says where a settings change that saved sent secrets', async () => {
   const answers = [
     async () => ({ ok: true as const, secretRecipients: [{ machineId: 'team-server', owner: { accountId: 'ada', displayName: 'Ada' } }] }),
@@ -1203,21 +1218,32 @@ it.each(['repository', 'stored'] as const)('opens CI token setup only for a %s E
       : { kind, document: 'services: {app: {image: nginx:1}}', composeDigest: `sha256:${'a'.repeat(64)}`,
         contentRevision: 1, profiles: [], services: ['app'] },
   } });
-  const { controller } = controllerFor({ detail });
-  const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  const routeUrl = 'https://deployment-ci-route.test';
+  const routeHome = await homes.addHome({ name: 'CI route Home', serverUrl: routeUrl,
+    serverIdentityId: 'srv_deployment_ci_route', accountId: 'ci-route-account' });
+  await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation', [routeUrl]);
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const addressed = await captureLazyActionAccountContext(routeHome);
+  const lifetime = addressed.accountLifetime;
+  const { scope: routeScope } = lifetime;
+  const { controller } = controllerFor({ detail: { ...detail, environment: { ...detail.environment, serverId: routeScope.serverId } },
+    accountScope: routeScope });
   try {
     const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
-      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      demand={shown} accountId={routeScope.accountId} serverId={routeScope.serverId} phone={false} deploy={null}
       review={noReview} onOpenReceipt={() => {}} lifetime={lifetime} /></ModalProvider>);
     await waitForContent(screen, 'project-deployments.environment.services');
+    expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).not.toBe(routeScope.serverId);
     if (kind === 'stored') {
       expect(screen.findByTestId('project-deployments.environment.ci')).toBeNull();
     } else {
       expect(screen.findByTestId('project-deployments.environment.ci')).not.toBeNull();
       await screen.pressByTestIdAsync('project-deployments.environment.ci');
       await waitForContent(screen, 'project-deployments.environment.ci.sheet');
+      expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual(routeScope);
     }
-  } finally { await act(async () => { controller.retire(); }); }
+  } finally { await act(async () => { controller.retire(); }); addressed.dispose(); }
 });
 
 it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPLOY #37)', async () => {

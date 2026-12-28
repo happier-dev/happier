@@ -141,6 +141,21 @@ describe('Monitoring for a member of a shared Environment', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('shows separate results for two checks saved on the same trigger', async () => {
+        const { screen } = await openMember({ watcher: () => ({ items: [
+            createSharedHealthItemFixture({ id: 'receipt', name: 'Receipt page', triggerId: DOWN, now: NOW, state: 'down' }),
+            createSharedHealthItemFixture({ id: 'checkout', name: 'Checkout', kind: 'keyFlow', triggerId: DOWN, now: NOW, state: 'up' }),
+        ] }) });
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId(rowOf('receipt', DOWN))).not.toBeNull();
+                expect(screen.findHostByTestId(rowOf('checkout', DOWN))).not.toBeNull();
+            }, SETTLES);
+            expect(screen.getTextContent()).toContain('1 down');
+            expect(screen.getTextContent()).toContain('1 passing');
+        } finally { await screen.unmount(); }
+    });
+
     it('says why checks can’t be read and reads them again on Retry', async () => {
         let reachable = false;
         const { screen } = await openMember({ watcher: () => reachable ? undefined : { errorCode: 'target_unavailable' } });

@@ -22,7 +22,7 @@ import { readServiceCheckRouteParams, type ServiceCheckAddress } from './deploym
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { SharedServiceCheckState } from './SharedServiceCheckState';
-import { serviceCheckRowForCheck, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
+import { useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
 import { serviceCheckListFacts } from './serviceCheckPresentation';
 
 const CHECK_KINDS = ['configuredCheck'] as const;
@@ -61,8 +61,8 @@ function SharedServiceCheckPage(props: Readonly<{
   const { address, environmentId, lifetime } = props;
   const presented = useLayoutPresentationActive();
   const shared = useSharedServiceChecks(lifetime, environmentId, presented);
-  const source = shared.rows.find((row) => row.automationId === address.automationId && row.triggerId === address.triggerId);
-  const row = source && address.checkId !== undefined ? serviceCheckRowForCheck(source, address.checkId) : source ?? null;
+  const row = shared.rows.find((row) => row.automationId === address.automationId && row.triggerId === address.triggerId
+    && (address.checkId === undefined || row.checkId === address.checkId));
   const reading = !lifetime || shared.pending;
   if (!row && !reading && shared.issues.length === 0) return <SavedServiceCheckPage address={address} lifetime={lifetime} />;
   return (

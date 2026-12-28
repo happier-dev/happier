@@ -266,6 +266,7 @@ export const WorkflowTriggerListRequestV1Schema = lazyZodSchema(() => z.union([
   }) }),
   z.strictObject({ healthSource: z.union([
     z.strictObject({ sourceInstanceIds: z.array(AutomationEventSourceInstanceIdV1Schema) }),
+    z.strictObject({ environmentIds: z.array(AutomationEnvironmentHealthCheckSelectionV1Schema.shape.environmentId) }),
     AutomationEnvironmentHealthCheckSelectionV1Schema,
   ]) }),
   z.strictObject({ scope: z.enum(['account_inline', 'account_all', 'account_source_unavailable']) }),

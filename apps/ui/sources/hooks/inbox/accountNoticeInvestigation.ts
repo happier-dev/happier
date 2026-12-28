@@ -40,6 +40,7 @@ export function createAccountNoticeInvestigation(input: Readonly<{
     captureCurrent?(): () => boolean;
     execute: FrontDoorActionExecute;
     binding?: FailureActionsBinding | null;
+    readBinding?(signal?: AbortSignal): Promise<FailureActionsBinding | null>;
 }>) {
     const read = (entry: FailureInvestigationSubject) => {
         if (!input.scope || !input.isCurrent()) return null;
@@ -77,7 +78,8 @@ export function createAccountNoticeInvestigation(input: Readonly<{
         if (!input.scope || !input.isCurrent() || options?.signal?.aborted) return unavailable();
         const execution = context(options);
         const contribution = input.binding !== undefined ? input.binding
-            : command.kind === 'readAgentActions' ? await waitForFailureActionsBinding(input.scope, options?.signal)
+            : input.readBinding ? await input.readBinding(options?.signal)
+                : command.kind === 'readAgentActions' ? await waitForFailureActionsBinding(input.scope, options?.signal)
                 : readFailureActionsBinding(input.scope);
         if (options?.signal?.aborted || !await execution.verifyMachineAdmissionCurrent()) return unavailable();
         if (!contribution) return { ok: false, errorCode: 'failure_actions_unavailable', error: 'failure_actions_unavailable' } as const;

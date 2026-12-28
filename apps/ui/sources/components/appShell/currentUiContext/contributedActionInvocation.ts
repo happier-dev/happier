@@ -8,7 +8,11 @@ import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactN
 import { dispatchPluginSurfaceAction, isPluginSurfaceClientActionOccurrencePinned, type PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { createPluginUiProjectedActionResolver, type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { ensureAccountActionExecutable } from '@/components/plugins/reactNative/addressedAccountExecutables';
+import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 import type { CurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
@@ -31,7 +35,11 @@ export async function executeCapturedScopeContributedAction(
     const refused = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode,
         details: { actionHandlerInvocation: 'notStarted' } });
     const scope = accountLifetime.scope;
-    const readProjection = () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
+    const focusedScope = getActiveServerAccountScope();
+    const addressed = focusedScope !== null && !areServerAccountScopesEqual(focusedScope, scope);
+    const readProjection = () => addressed
+        ? readPluginAccountAvailability(scope).readAccountUiProjection()
+        : readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
     const target = request.context.externalActionTarget;
     const machineId = target?.kind === 'machine' ? target.machineId : undefined;
     const declaration = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(request.action);
@@ -58,18 +66,24 @@ export async function executeCapturedScopeContributedAction(
                 return refused('plugin_action_generation_retired');
             }
             expectedOccurrenceId = declaration.occurrenceId;
-            if (mounted) return mounted.invoke(expectedOccurrenceId);
+            if (mounted && !addressed) return mounted.invoke(expectedOccurrenceId);
             // The declaration can commit before the executable and presentation
             // port. Borrow the same AppShell readiness in the captured entry.
             capturedClientDeclaration = declaration;
-            resolved = await acquireCurrentContributedAction({
-                readProjection, identity: request.action, expectedAction: declaration,
-                admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, scope, signal: request.signal,
-                isCurrent: () => accountLifetime.isCurrent(),
-            });
+            if (addressed) {
+                await ensureAccountActionExecutable({ identity: request.action, action: declaration, accountLifetime,
+                    platform: resolvePluginUiClientExecutablePlatform(), signal: request.signal, isCurrent: () => accountLifetime.isCurrent() });
+                resolved = resolveDeclaredContributedAction(declaration);
+            } else {
+                resolved = await acquireCurrentContributedAction({
+                    readProjection, identity: request.action, expectedAction: declaration,
+                    admission: readCommittedAppShellClientActionAdmission(), callerLifetime: accountLifetime, scope, signal: request.signal,
+                    isCurrent: () => accountLifetime.isCurrent(),
+                });
+            }
         }
     }
-    if (resolved && mounted) return mounted.invoke();
+    if (resolved && mounted && !addressed) return mounted.invoke();
     const followsAccountPublication = resolved?.action.execution.target === 'client'
         && !isPluginSurfaceClientActionOccurrencePinned({ hostAction,
             expectedContributorOccurrenceId: expectedOccurrenceId });

@@ -2082,17 +2082,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           return { sets: [], healthSources: [...ids].flatMap(id => incumbents.get(id) ?? []),
             homeHealthChecks: readHomeHealthChecks(rows).filter(check => ids.has(createHealthCheckSourceInstanceIdV1(check.source.subject))) };
         }
-        const { environmentId } = selection;
-        const rows = await readSavedHealthCheckRows(deps, selection);
-        // A Home check's own Automation can also watch something else; only the Environment's Automations hold its sources.
-        const own = rows.filter(row => (row.deploymentEnvironment ?? row.observationOnly?.deploymentEnvironment)?.environmentId === environmentId);
+        const environmentIds = new Set('environmentId' in selection ? [selection.environmentId] : selection.environmentIds);
+        if (environmentIds.size === 0) return { sets: [], healthSources: [] };
+        const rows = await readSavedHealthCheckRows(deps, 'environmentId' in selection ? selection : { includeHomeMonitors: true });
+        // A Home check's own Automation can also watch something else; only the Environments' Automations hold their sources.
+        const own = rows.filter(row => {
+          const environmentId = (row.deploymentEnvironment ?? row.observationOnly?.deploymentEnvironment)?.environmentId;
+          return environmentId !== undefined && environmentIds.has(environmentId);
+        });
         // Environment inventory retains every removal target, including paused sources.
         const healthSources = new Map<string, WorkflowTriggerHealthSourceV1>();
         for await (const { saved } of openSavedHealthCheckCandidates(deps, own)) {
           healthSources.set(JSON.stringify([saved.automationId, saved.triggerId]), saved);
         }
         return { sets: [], healthSources: [...healthSources.values()], homeHealthChecks: readHomeHealthChecks(rows)
-          .filter(({ source: { subject } }) => subject.kind === 'environment' && subject.environmentId === environmentId) };
+          .filter(({ source: { subject } }) => subject.kind === 'environment' && environmentIds.has(subject.environmentId)) };
       }
       if ('triggerId' in input) {
         const row = await read(input.automationId);

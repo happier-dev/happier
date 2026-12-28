@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { AccountProfile } from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   holdsConnectedAccountForService,
@@ -28,6 +29,7 @@ export function useFirstConnection(
   onConnected: (account: QualifiedConnectedAccountRef) => void,
   initialMachineTarget?: ConnectSheetAccountRequest['initialMachineTarget'],
   teamCredentialCatalog?: Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'current' | 'condition'>,
+  addressed?: Readonly<{ accounts: AccountProfile['connectedAccountsV4'] | undefined; retry: () => void }>,
 ) {
   const hasEntitledTeamResource = Boolean(
     service && teamCredentialCatalog
@@ -48,8 +50,10 @@ export function useFirstConnection(
     ? acknowledged.account : null;
   const inventory = useStorage((state) => {
     const accountId = lifetime?.scope.accountId ?? state.profileScope?.accountId ?? null;
-    if (!service || accountId === null || state.profile.id !== accountId) return awaiting ? 'settling' : 'unknown';
-    const accounts = state.profile.connectedAccountsV4 ?? [];
+    const accounts = addressed ? addressed.accounts
+      : (!lifetime || areServerAccountScopesEqual(state.profileScope, lifetime.scope)) && state.profile.id === accountId
+        ? state.profile.connectedAccountsV4 ?? [] : undefined;
+    if (!service || !accounts) return awaiting ? 'settling' : 'unknown';
     if (awaiting && !accounts.some(candidate => sameQualifiedConnectedAccountRef(candidate.ref, awaiting))) return 'settling';
     return holdsConnectedAccountForService(accounts, service) ? 'available' : 'missing';
   }, inventoryKeys);
@@ -96,7 +100,7 @@ export function useFirstConnection(
   const retry = React.useCallback(() => setAcknowledged(current =>
     current && current.status !== 'checking' ? { ...current, status: 'checking' } : current), []);
   const connect = async () => {
-    if (!service) return;
+    if (!service || (addressed && !lifetime?.isCurrent())) return;
     const scope = lifetime ?? captureActiveServerAccountScopeLifetime();
     const result = await presentConnectSheet({
       ...(lifetime ? { scope: lifetime.scope } : {}),
@@ -105,7 +109,8 @@ export function useFirstConnection(
       ...(initialMachineTarget ? { initialMachineTarget } : {}),
     });
     if (result.kind === 'dismissed' || scope && !scope.isCurrent()) return;
-    setAcknowledged({ account: result.account, lifetime, scope, status: 'awaitingPublication' });
+    if (addressed) addressed.retry();
+    else setAcknowledged({ account: result.account, lifetime, scope, status: 'awaitingPublication' });
     onConnected(result.account);
   };
   return {

@@ -41,7 +41,7 @@ import { serviceCheckEnabled, serviceCheckListFacts, serviceCheckStale, serviceC
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
 import { SharedServiceCheckIssues } from './SharedServiceCheckState';
-import { serviceCheckRowForCheck, serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
+import { serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { StatusDot } from '@/components/ui/status/StatusDot';
@@ -751,8 +751,7 @@ function EnvironmentCheckRows(props: SectionProps & Readonly<{ onAddCheck?: () =
   return (
     <>
       <SavedCheckRows saved={saved} scope={props.lifetime?.scope ?? null} testID={props.testID} />
-      {shared.rows.flatMap(row => row.definitionFacts.kind !== 'available' ? [] : row.definitionFacts.checks.map(({ checkId }) =>
-        <SharedCheckRow key={`${row.key}:${checkId}`} row={row} checkId={checkId} testID={props.testID} />))}
+      {shared.rows.map(row => <SharedCheckRow key={row.key} row={row} testID={props.testID} />)}
       {Array.from({ length: shared.expected }, (_, index) => <SkeletonItem key={`pending:${index}`} testID={`${props.testID}.shared.pending`} />)}
       <SharedServiceCheckIssues checks={shared} testID={`${props.testID}.shared`} />
       {/* Health says what the one Health owner says, deployed or not ("Not checked" until something reads it). */}
@@ -799,12 +798,11 @@ function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; st
 }
 
 /** A colleague's check: the same row, with when it was last observed and who set it up. */
-function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; checkId: string; testID: string }>) {
-  const { checkId } = props;
-  const row = React.useMemo(() => serviceCheckRowForCheck(props.row, checkId) ?? props.row, [props.row, checkId]);
+function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; testID: string }>) {
+  const { row } = props;
   const facts = React.useMemo(() => serviceCheckListFacts(row), [row]);
   return (
-    <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${checkId}`} title={facts.title} href={serviceCheckRowHref(row, checkId)}
+    <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${row.checkId}`} title={facts.title} href={serviceCheckRowHref(row)}
       row={row} scope={row.scope} status={facts.status} observedAt={facts.recent.bars.at(-1)?.observedAt ?? null}
       detail={row.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: row.setUpBy }) : null} />
   );

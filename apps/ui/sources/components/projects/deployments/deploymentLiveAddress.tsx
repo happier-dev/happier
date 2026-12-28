@@ -15,6 +15,7 @@ export type DeploymentLiveAddressCheck = Readonly<{
   run: Parameters<ChangePress['press']>[0];
   review: Parameters<typeof useDeploymentChangePress>[0];
   onSettled: () => void;
+  renderOutcome: (banner: ChangePress['banner']) => React.ReactNode;
 }>;
 
 /** Copy, Share where the platform has it, and Open: the live address's own actions. */
@@ -33,9 +34,8 @@ export const DeploymentLiveAddressActions = React.memo(
   ) {
     const { theme } = useUnistyles();
     const { url } = props;
-    return (
-      <View style={styles.actions}>
-        {props.checkAgain ? <CheckAgain check={props.checkAgain} testID={`${props.testIDPrefix}.checkAgain`} /> : null}
+    const actions = (
+      <>
         <CopyIconButton text={url} testID={`${props.testIDPrefix}.copy`} />
         {isTextSharingAvailable() ? (
           <RoundButton
@@ -69,17 +69,27 @@ export const DeploymentLiveAddressActions = React.memo(
             });
           }}
         />
-      </View>
+      </>
     );
+    return props.checkAgain ? <CheckAgain check={props.checkAgain} testID={`${props.testIDPrefix}.checkAgain`}>
+      {actions}
+    </CheckAgain> : <View style={styles.actions}>{actions}</View>;
   },
 );
 
-function CheckAgain(props: Readonly<{ check: DeploymentLiveAddressCheck; testID: string }>) {
-  const { running, press } = useDeploymentChangePress(props.check.review, props.check.onSettled);
-  return <RoundButton testID={props.testID} size="small" display="secondary" loading={running} disabled={running}
-    title={t('projects.deployments.domainCheckAgain')} onPress={() => { void press(props.check.run); }} />;
+function CheckAgain(props: Readonly<{ check: DeploymentLiveAddressCheck; testID: string; children: React.ReactNode }>) {
+  const { running, press, banner, outcome } = useDeploymentChangePress(props.check.review, props.check.onSettled);
+  return <View style={styles.checkSection}>
+    <View style={styles.actions}>
+      <RoundButton testID={props.testID} size="small" display="secondary" loading={running} disabled={running}
+        title={t('projects.deployments.domainCheckAgain')} onPress={() => { void press(props.check.run); }} />
+      {props.children}
+    </View>
+    {outcome ? props.check.renderOutcome(banner) : null}
+  </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
+  checkSection: { gap: theme.space.s8 },
   actions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));

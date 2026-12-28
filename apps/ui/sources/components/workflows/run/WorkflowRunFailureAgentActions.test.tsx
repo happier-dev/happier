@@ -71,6 +71,11 @@ async function mountRun() {
 }
 
 const catalog = (actions: readonly unknown[]) => ({ ok: true, result: { kind: 'actions', actions } });
+/** Every command has its own answer: the page also reads an investigation started earlier. */
+const answer = (actions: readonly unknown[]) => execute.mockImplementation(async (_id: string, call: { input: { kind: string } }) =>
+    call.input.kind === 'readAgentActions' ? catalog(actions)
+        : call.input.kind === 'readLinkedSession' ? { ok: true, result: { kind: 'linkedSession', session: null } } : refusal);
+const pressed = (kind: string) => execute.mock.calls.filter(([, call]) => call.input.kind === kind).map(call => call.slice(0, 2));
 const record = { actionId, label: 'Investigate this Run', launchMode: 'review', startable: true };
 
 it('uses the settled catalog refusal to suppress the Investigate menu', async () => {
@@ -85,7 +90,7 @@ it('uses the settled catalog refusal to suppress the Investigate menu', async ()
 
 it.each([['start', 'send'], ['review', 'compose']] as const)(
     'shows the localized refusal for %s through the selected investigation Action', async (mode, delivery) => {
-        execute.mockResolvedValueOnce(catalog([record])).mockResolvedValueOnce(refusal);
+        answer([record]);
         const run = await mountRun();
         try {
             const button = await vi.waitFor(() => {
@@ -94,10 +99,10 @@ it.each([['start', 'send'], ['review', 'compose']] as const)(
                 return button!;
             });
             await act(async () => { button.props.onLaunch(mode); });
-            expect(execute.mock.calls.at(-1)?.slice(0, 2)).toEqual(['action.invoke', {
+            expect(pressed('launch')).toEqual([['action.invoke', {
                 action: { pluginId, localId },
                 input: { kind: 'launch', context: { kind: 'failure', subject: run.subject }, actionId, delivery },
-            }]);
+            }]]);
             expect(run.screen.findByTestId('failed-run-investigate.unavailable')).not.toBeNull();
             expect(run.screen.getTextContent()).toContain(t('pluginRuntime.actionUnavailable'));
             expect(run.screen.getTextContent()).not.toContain('Nothing was started.');
@@ -107,14 +112,14 @@ it.each([['start', 'send'], ['review', 'compose']] as const)(
 );
 
 it('offers Edit only for a named investigation and presents a failed editor open', async () => {
-    execute.mockResolvedValueOnce(catalog([]));
+    answer([]);
     const unnamed = await mountRun();
     try {
         await vi.waitFor(() => expect(unnamed.screen.findAllByType(AgentActionButton)).toHaveLength(1));
         expect(unnamed.screen.findAllByType(AgentActionButton)[0]!.props.onEdit).toBeUndefined();
     } finally { await unnamed.dispose(); }
 
-    execute.mockResolvedValueOnce(catalog([record])).mockResolvedValueOnce(refusal);
+    answer([record]);
     const named = await mountRun();
     try {
         const button = await vi.waitFor(() => {
@@ -123,9 +128,9 @@ it('offers Edit only for a named investigation and presents a failed editor open
             return button!;
         });
         await act(async () => { button.props.onEdit!(); });
-        expect(execute.mock.calls.at(-1)?.slice(0, 2)).toEqual(['action.invoke', {
+        expect(pressed('edit')).toEqual([['action.invoke', {
             action: { pluginId, localId }, input: { kind: 'edit', actionId },
-        }]);
+        }]]);
         expect(named.screen.findByTestId('failed-run-investigate.unavailable')).not.toBeNull();
     } finally { await named.dispose(); }
 });

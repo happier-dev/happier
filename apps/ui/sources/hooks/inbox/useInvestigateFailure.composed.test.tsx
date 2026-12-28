@@ -100,6 +100,30 @@ it('settles a guest receipt catalog after its Account census while passive Machi
     } finally { await hook.unmount(); publication.dispose(); }
 });
 
+it.each([
+    { kind: 'deploymentEnvironment', environmentId: 'environment-b' },
+    { kind: 'workflowRun', runId: 'run-b' },
+] as const)('reads $kind on its addressed Home and refuses a subject from the focused Home', async (entry) => {
+    await account.restore({ machines: [] });
+    const focused = storage.getState().profileScope!;
+    const serverId = await account.addHome({ name: 'Investigation Home', serverUrl: 'https://investigation-home.test',
+        accountId: 'investigation-b', serverIdentityId: 'srv_investigation_home', currentAccount: true });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const context = await captureLazyActionAccountContext(serverId);
+    expect(context?.accountLifetime.scope.accountId).toBe('investigation-b');
+    const options = { agentActions: 'subjectOnly', accountLifetime: context!.accountLifetime } as const;
+    const hook = await renderHook((home: string) => useInvestigateFailure({ ...entry, serverId: home }, options),
+        { initialProps: serverId, wrapper: FailurePageRoot });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().catalogOutcome).toEqual({ kind: 'unavailable', code: 'failure_actions_unavailable' }));
+        await act(async () => { await hook.getCurrent().investigate(); });
+        expect(hook.getCurrent().outcome).toEqual({ kind: 'unavailable', code: 'failure_actions_unavailable' });
+        await hook.rerender(focused.serverId);
+        await vi.waitFor(() => expect(hook.getCurrent().catalogOutcome).toEqual({ kind: 'unavailable', code: 'action_account_scope_changed' }));
+        expect(storage.getState().profileScope).toEqual(focused);
+    } finally { await hook.unmount(); }
+});
+
 it('demands the Guest Account census when a receipt is the first plugin reader', async () => {
     await account.restore({ accountId: 'receipt-first-reader-guest', machines: [] });
     const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');

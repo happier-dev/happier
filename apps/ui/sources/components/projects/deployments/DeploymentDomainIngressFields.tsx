@@ -24,6 +24,11 @@ import { Text } from '@/components/ui/text/Text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
+import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storageStore';
+
 import type { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError } from './deploymentActionOutcome';
 
@@ -56,6 +61,7 @@ const dnsProviderItems = (Object.keys(dnsProviders) as DnsProviderId[]).map(prov
 
 /** The sole automatic account choice can start the first read after the hostname is entered. Edits retire old results. */
 export function useDeploymentDomainIngressFields(props: Readonly<{
+  accountLifetime?: ServerAccountScopeLifetime | null;
   hostname: string;
   committedHostname?: string;
   busy: boolean;
@@ -85,7 +91,23 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
   const flight = React.useRef<AbortController | null>(null);
   const [stopped, setStopped] = React.useState<Readonly<{ kind: 'zones' | 'tunnels'; key: string }> | null>(null);
   // A fresh Account has no account at this provider yet: the one shared Connect flow adds the first (as platform-link).
-  const firstConnection = useFirstConnection(null, props.linkedZone === undefined ? provider.service : null, setCredentialRef);
+  const lifetime = props.accountLifetime;
+  const scope = lifetime?.scope ?? null;
+  const addressed = useStorage(state => lifetime !== undefined && state.profileScope !== null
+    && !areServerAccountScopesEqual(state.profileScope, scope),
+    { profileScope: true });
+  const needsInventory = addressed && props.enabled && props.linkedZone === undefined;
+  const { accounts, status, retry } = useScopedConnectedAccounts(scope, needsInventory);
+  React.useEffect(() => {
+    if (!needsInventory || !scope || !lifetime) return;
+    return subscribeHomeAccountChange(event => {
+      if (event.connectedAccountProfileAffects && lifetime.isCurrent()) retry();
+    }, { serverIds: [scope.serverId] });
+  }, [lifetime, needsInventory, retry, scope]);
+  const addressedAccounts = addressed
+    ? { lifetime: lifetime ?? null, accounts: status === 'ready' ? accounts : undefined, retry } : undefined;
+  const firstConnection = useFirstConnection(lifetime ?? null, props.linkedZone === undefined ? provider.service : null,
+    setCredentialRef, undefined, undefined, addressedAccounts);
   const needsConnect = credentialRef === null && firstConnection.missing;
   const zonesOnly = props.linkedZone !== undefined || props.dnsRecordsOnly === true;
   const selectedCredential = props.linkedZone !== undefined ? props.linkedZone?.credentialRef ?? null : credentialRef;
@@ -281,6 +303,9 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
           testID: `${id}.connect.add` }} /> : <ConnectedAccountPurposeTargetChooser
         testID={`${id}.account`}
         localizedTextPluginId={provider.service.pluginId}
+        addressedAccounts={addressedAccounts}
+        onReload={addressedAccounts ? retry : undefined}
+        disabledReason={needsInventory && status === 'failed' ? t('common.unavailable') : undefined}
         declaration={{ purpose: props.dnsRecordsOnly ? 'deploy.manage' : binding.purpose, service: provider.service, required: true }}
         value={credentialRef ? { kind: 'account', account: credentialRef } : null}
         onChange={target => {

@@ -465,12 +465,12 @@ describe('Environment service row ⋯ (P1 §3)', () => {
   it('names the domains a service serves and the volumes it stores data in, on that service\'s row only (#23)', async () => {
     const receipt = createDeploymentReceiptDetailV1();
     const service = receipt.content.ownServer?.approvedInputBasis.services[0] ?? receipt.content.images[0]!.service;
+    const base = createDeploymentEnvironmentDetailV1();
     const domain = (id: string, hostname: string, target: Record<string, unknown>) => ({
-      domain: { v: 1, id, environmentId: 'environment-staging', targetLinkId: 'target-a', revision: 1, state: 'active',
+      domain: { v: 1, id, environmentId: 'environment-staging', targetLinkId: base.environment.runtimeTargetLinkId, revision: 1, state: 'active',
         contentArtifactId: `content-${id}`, contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: accountId,
         createdAtMs: 1, updatedAtMs: 1 },
       title: hostname, content: { hostname, target: { containerPort: 3000, ...target }, healthCheck: { path: '/', expectStatus: 200 } } });
-    const base = createDeploymentEnvironmentDetailV1();
     const { detail, controller } = environment({
       // The Environment-level domain names no service: it is not attached to a row by inference.
       domains: [domain('served', 'app.example.test', { service }), domain('loose', 'loose.example.test', {})],
@@ -543,6 +543,29 @@ describe('Environment service row ⋯ (P1 §3)', () => {
       expect(screen.root.findAll(node => node.props.testID === row && typeof node.props.accessibilityLabel === 'string'
         && node.props.accessibilityLabel.includes(t('machineServices.expectedDown.stopped'))).length).toBeGreaterThan(0);
     } finally { await act(async () => { controller.retire(); }); }
+  });
+
+  it('retries an unavailable service search before showing the empty runtime log', async () => {
+    const { EnvironmentLogsCompanion } = await import('./EnvironmentLogsCompanion');
+    const { detail, controller } = environment();
+    const unavailable = MachineServicesListResultV1Schema.parse({ kind: 'unavailable', reason: 'unavailable' });
+    const empty = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] });
+    let result: typeof unavailable | typeof empty = unavailable;
+    answerServices(unavailable, () => result);
+    const screen = await renderScreen(<EnvironmentLogsCompanion open onClose={() => {}}
+      service="app" services={[{ name: 'app' }]} serverId={serverId} environmentId={detail.environment.id}
+      machineId={machineId} machineName="Test machine" machineNames={{}} controller={controller}
+      deploymentId={null} demand={{ mounted: true, visible: true, focused: true }} readLogs={null}
+      controllerMachineId={machineId} />);
+    try {
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('environment-logs.empty')).toBeNull();
+        expect(screen.findByTestId('environment-logs-unavailable-unavailable')).not.toBeNull();
+      });
+      result = empty;
+      await screen.pressByTestIdAsync('environment-logs-retry');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('environment-logs.empty')).not.toBeNull());
+    } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
   });
 
   it('shows Runtime logs for the row the Environment list knows, the same list the rows read (PAGE-ACCEPT-100 D6b)', async () => {

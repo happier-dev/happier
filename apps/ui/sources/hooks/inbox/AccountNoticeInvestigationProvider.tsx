@@ -2,7 +2,9 @@ import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { storage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
+import { readAddressedFailureActionsBinding } from './failureActionsBinding';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createAccountNoticeInvestigation } from './accountNoticeInvestigation';
 
@@ -39,4 +41,20 @@ export function useAccountNoticeInvestigation() {
     const owner = useOptionalAccountNoticeInvestigation();
     if (!owner) throw new Error('Investigate requires AccountNoticeInvestigationBoundary');
     return owner;
+}
+
+/** A page opened on another Home borrows its admitted lifetime and the same Account Availability census. */
+export function useScopedAccountNoticeInvestigation(lifetime: ServerAccountScopeLifetime | null | undefined) {
+    const focused = useAccountNoticeInvestigation();
+    const usesFocused = lifetime === undefined || lifetime !== null && areServerAccountScopesEqual(focused.scope, lifetime.scope);
+    const addressed = usesFocused ? null : lifetime ?? null;
+    const owner = React.useMemo(() => createAccountNoticeInvestigation({
+        scope: addressed?.scope ?? null,
+        execute,
+        isCurrent: () => addressed?.isCurrent() === true,
+        readBinding: addressed ? signal => readAddressedFailureActionsBinding(addressed, signal) : undefined,
+    }), [addressed]);
+    usePluginAccountUiProjectionInputs(addressed?.scope ?? null, { enabled: addressed !== null, addressedCensus: true });
+    React.useEffect(() => () => owner.dispose(), [owner]);
+    return usesFocused ? focused : owner;
 }
