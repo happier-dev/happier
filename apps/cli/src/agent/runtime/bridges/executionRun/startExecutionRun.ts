@@ -1854,6 +1854,7 @@ async function startAdmittedExecutionRunInWorkspace(
           }
         }
 
+        if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
         const existing = args.runs.get(runId);
         const providerSessionId = readBackendResumableRuntimeId(ctrl, existing?.resumeHandle);
         if (existing && args.params.retentionPolicy === 'resumable' && backendSupportsResume && providerSessionId) {
@@ -1867,6 +1868,7 @@ async function startAdmittedExecutionRunInWorkspace(
           });
           await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
         }
+        if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
         args.onPublicStateUpdated?.(runId);
 
         if (initialInstructions.trim().length > 0 && !usesRetainedSessionInput) {
@@ -1898,6 +1900,8 @@ async function startAdmittedExecutionRunInWorkspace(
               : {}),
             ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
           });
+          // The first answer can finish and the bridge can release this Run while send drains its checkpoint.
+          if (!isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })) return;
           if (!result.ok) {
             if (result.errorCode === 'execution_run_send_outcome_unknown') {
               // The provider effect may already have happened. The long-lived

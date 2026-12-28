@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+
 import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
 
@@ -16,6 +18,15 @@ it.each([
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
 
     const nativeSessionId = engine.vendor.prompts[0]!.conversation;
+    if ('reopenAfterHostExit' in conversation) {
+      const runId = conversation.readRun()!.runId;
+      await conversation.dispose();
+      expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({
+        ownerPid: null,
+        state: { resumeHandle: { providerSessionId: nativeSessionId } },
+      });
+    }
+
     engine.vendor.refuseStart(`No session found matching '${nativeSessionId}'`);
     const reopen = 'reopenAfterHostExit' in conversation ? conversation.reopenAfterHostExit : conversation.reopen;
     const message = readSessionStartupFailurePreview('AGENT_RESUME_PROVIDER_STATE_MISSING');
