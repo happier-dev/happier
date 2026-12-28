@@ -92,6 +92,7 @@ export type SessionActionTarget = Readonly<{
     /** Owner-private field edits require a readable same-Home owner projection. */
     canWriteOwnerMetadata: boolean;
     canClearStatus?: boolean;
+    answersWorkerQuestions: boolean;
     /** The Session's own choice. Absent follows the default. */
     toolCallsOverride?: TranscriptToolCalls | null;
     canResume: boolean;

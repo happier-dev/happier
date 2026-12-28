@@ -1,6 +1,5 @@
 import { resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import { roleActions } from '@/sync/ops/roles/roleActions';
-import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { showPutUnderSessionModal } from '@/components/sessions/work/PutUnderSessionModal';
 import { showMakeCoordinatorDialog } from '@/components/sessions/coordinator/MakeCoordinatorDialog';
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
@@ -507,7 +506,7 @@ export async function executeSessionAction(params: Readonly<{
         case SESSION_ACTION_COORDINATOR_ANSWERS_ID: {
             if (!targetAddress) throwUnsupportedSingleTargetAction();
             const setAnswers = params.context?.operations?.setSessionAnswersWorkerQuestions ?? roleActions.setSessionAnswersWorkerQuestions;
-            const enabled = !readSessionAnswersWorkerQuestionsV1(params.target.session.metadata);
+            const enabled = !params.target.answersWorkerQuestions;
             const result = await setAnswers(targetAddress.sessionId, enabled, { serverId: targetAddress.serverId });
             if (!result.ok) throw new HappyError(t('errors.unknownError'), false);
             return;

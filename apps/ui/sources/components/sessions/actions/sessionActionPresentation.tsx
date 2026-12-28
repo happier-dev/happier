@@ -26,7 +26,6 @@ import { resolveSessionCoordinatorMenuControls } from './sessionActionAvailabili
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
 import type { SessionActionId, SessionActionTarget } from './sessionActionTypes';
 import { Icon } from '@/components/ui/icons/Icon';
-import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 /** Shared delete copy: deleting an offline managed session cannot remove its computer's folder yet. */
 export function resolveSessionDeleteWarning(input: Readonly<{
@@ -79,7 +78,7 @@ export function createSessionActionDropdownItem(params: Readonly<{
         }
     }
     if (params.target && params.actionId === SESSION_ACTION_COORDINATOR_ANSWERS_ID) {
-        return { ...item, checked: readSessionAnswersWorkerQuestionsV1(params.target.session.metadata) };
+        return { ...item, checked: params.target.answersWorkerQuestions };
     }
     if (params.target && params.actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) {
         const state = resolveSessionToolCallsMenuState({ target: params.target, accountToolCalls: params.accountToolCalls });

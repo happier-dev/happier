@@ -1,3 +1,4 @@
+import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionExplicitStopRefusal } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { resolveSessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
@@ -121,6 +122,9 @@ export function createSessionActionTarget(params: Readonly<{
             && contentAvailability === 'ready'
             && session.access?.capabilities.renameSession === true
             && Boolean(authoredStatus?.statusReason || authoredStatus?.statusProgress),
+        answersWorkerQuestions: ('workerQuestionHandling' in session
+            ? session.workerQuestionHandling?.answersWorkerQuestions
+            : undefined) ?? readSessionAnswersWorkerQuestionsV1(ownerMetadata),
         toolCallsOverride: viewPreferences?.toolCalls ?? null,
         canResume,
         canStopAndDelete: serverId !== null
