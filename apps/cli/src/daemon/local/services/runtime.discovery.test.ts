@@ -481,7 +481,7 @@ describe('Services declaration discovery demand', () => {
             await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root });
             const readsBeforeMount = observations.directories.filter(path => path === root).length;
             pending = mount();
-            await vi.waitFor(() => expect(observations.attachments.has(packageFile)).toBe(true));
+            await vi.waitFor(() => expect(observations.attachments.has(hidden)).toBe(true));
             await vi.waitFor(() => expect(observations.directories.filter(path => path === root).length).toBeGreaterThan(readsBeforeMount));
             await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root });
             observations.directories.length = 0;
@@ -491,18 +491,44 @@ describe('Services declaration discovery demand', () => {
             await expect(pending).resolves.toMatchObject({ changed: true });
             expect(scripts(await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' }))).toEqual(['alias:preview']);
             pending = mount();
-            await vi.waitFor(() => expect(observations.attachments.has(packageFile)).toBe(true));
+            await vi.waitFor(() => expect(observations.attachments.has(hidden)).toBe(true));
             await writeScript(replacementTarget, 'start');
             const replacement = join(root, 'replacement');
             await symlink(replacementTarget, replacement);
             await rename(replacement, packageFile);
             await expect(pending).resolves.toMatchObject({ changed: true });
             pending = mount();
-            await vi.waitFor(() => expect(observations.attachments.has(packageFile)).toBe(true));
+            await vi.waitFor(() => expect(observations.attachments.has(hidden)).toBe(true));
             await writeScript(replacementTarget, 'serve');
             await expect(pending).resolves.toMatchObject({ changed: true });
             expect(scripts(await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' }))).toEqual(['alias:serve']);
         } finally { cancellation.abort(); await pending; await runtime.stop(); await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('restores a declaration after its symlink target is recreated while the launcher stays mounted', async () => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-recreated-declaration-')));
+        const hidden = join(root, 'node_modules', 'templates');
+        const target = join(hidden, 'source.json');
+        await mkdir(hidden, { recursive: true });
+        const writeScript = (name: string) => writeFile(target, JSON.stringify({
+            name: 'recreated', packageManager: 'npm@10', scripts: { [name]: 'serve' },
+        }));
+        await writeScript('dev');
+        await symlink(join('node_modules', 'templates', 'source.json'), join(root, 'package.json'), 'file');
+        const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine', startLoop: false, inventoryEnabled: () => true,
+            workspaceFacts: () => declaredWorkspaces([root]),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }) });
+        const cancellation = new AbortController();
+        const mounted = runtime.inventoryRoutes.watchSnapshot({ observationOnly: true, signal: cancellation.signal,
+            launcherScopes: [{ workspaceRoot: root }] });
+        const readScripts = async () => scripts(await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' }));
+        try {
+            await vi.waitFor(async () => expect(await readScripts()).toEqual(['recreated:dev']));
+            await rm(target);
+            await vi.waitFor(async () => expect(await readScripts()).toEqual([]));
+            await writeScript('preview');
+            await vi.waitFor(async () => expect(await readScripts()).toEqual(['recreated:preview']));
+        } finally { cancellation.abort(); await mounted; await runtime.stop(); await rm(root, { recursive: true, force: true }); }
     });
 
     it('retires a held declaration read with the last viewer and reconciles for a new viewer', async () => {

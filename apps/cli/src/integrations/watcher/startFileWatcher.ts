@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { statSync, watch } from 'node:fs';
-import { lstat, stat } from 'node:fs/promises';
+import { lstat, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 
 import { logger } from '@/ui/logger';
@@ -66,11 +66,11 @@ function identity(fileVersion: string | null): string | null {
     return fileVersion?.split(':', 2).join(':') ?? null;
 }
 
-async function isFileSymlink(file: string): Promise<boolean> {
+async function readFileSymlink(file: string): Promise<string | null> {
     try {
-        return (await lstat(file)).isSymbolicLink();
+        return (await lstat(file)).isSymbolicLink() ? await readlink(file) : null;
     } catch (error) {
-        if (hasErrorCode(error, 'ENOENT')) return false;
+        if (hasErrorCode(error, 'ENOENT') || hasErrorCode(error, 'EINVAL')) return null;
         throw error;
     }
 }
@@ -258,7 +258,7 @@ export function startFileWatcher(
             try {
                 const currentEntry = await readEntry(file);
                 if (currentEntry) isDirectory = currentEntry.isDirectory();
-                const isSymlink = !isDirectory && await isFileSymlink(file);
+                const symlink = isDirectory ? null : await readFileSymlink(file);
                 const watchedDirectory = isDirectory ? file : dirname(file);
                 const directoryVersion = await readVersion(watchedDirectory);
                 if (directoryVersion === null) {
@@ -299,23 +299,34 @@ export function startFileWatcher(
                 const watcher = parent.events;
                 closeWatcher = () => parent.close();
                 const events = fileWatcherEvents(watcher, abortController.signal);
-                // Parent events cover the logical entry. A symlink's content
-                // can change outside that directory, so retain native target
-                // observation within this same attachment and recovery owner.
-                const targetWatcher = isSymlink ? watch(file, { persistent: true }) : null;
+                // Keep the symlink's logical entry and its target name under
+                // directory observation, including while the target file is absent.
+                let targetWatcher: ReturnType<typeof observeDirectory> | undefined;
+                if (symlink !== null) {
+                    const target = await realpath(file).catch(error => {
+                        if (hasErrorCode(error, 'ENOENT')) return resolve(watchedDirectory, symlink);
+                        throw error;
+                    });
+                    const targetDirectory = dirname(target);
+                    const targetDirectoryVersion = await readVersion(targetDirectory);
+                    if (abortController.signal.aborted) return;
+                    if (targetDirectoryVersion !== null) {
+                        targetWatcher = observeDirectory(targetDirectory, targetDirectoryVersion, basename(target));
+                    }
+                }
                 let closing = false;
                 closeWatcher = () => {
                     closing = true;
                     targetWatcher?.close();
                     parent.close();
                 };
-                targetWatcher?.on('change', (eventType) => {
-                    if (!closing) watcher.emit('change', eventType, targetName);
+                targetWatcher?.events.on('change', (eventType: string, _name: unknown, directoryReplaced: boolean | undefined) => {
+                    if (!closing) watcher.emit('change', eventType, targetName, directoryReplaced ?? false);
                 });
-                targetWatcher?.on('error', (error) => {
+                targetWatcher?.events.on('error', (error) => {
                     if (!closing) watcher.emit('error', error);
                 });
-                targetWatcher?.on('close', () => {
+                targetWatcher?.events.on('close', () => {
                     if (!closing) watcher.emit('close');
                 });
                 abortController.signal.addEventListener('abort', closeWatcher, { once: true });
@@ -339,7 +350,7 @@ export function startFileWatcher(
                     reportUnavailable(new Error('File watcher directory appeared'));
                     continue;
                 }
-                if (!isDirectory && await isFileSymlink(file) !== isSymlink) {
+                if (!isDirectory && await readFileSymlink(file) !== symlink) {
                     reportUnavailable(new Error('File watcher symlink changed during attachment'));
                     continue;
                 }
@@ -382,10 +393,7 @@ export function startFileWatcher(
                         reattachFromEvent = true;
                         break;
                     }
-                    if (!isDirectory && (
-                        (isSymlink && (event[0] === 'rename' || identity(await readVersion(file)) !== identity(currentVersion)))
-                        || (event[0] === 'rename' && await isFileSymlink(file) !== isSymlink)
-                    )) {
+                    if (!isDirectory && eventType === 'rename' && await readFileSymlink(file) !== symlink) {
                         reportUnavailable(new Error('File watcher symlink target changed'));
                         reattachFromEvent = true;
                         break;
