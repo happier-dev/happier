@@ -11,14 +11,17 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // D412 accepts the SQLite directive and MySQL backfill splits and PostgreSQL enum boundaries.
-const INITIAL_CONSOLIDATION_LIMITS = new Map([
-  ['apps/server/prisma/migrations', 8],
-  ['apps/server/prisma/sqlite/migrations', 3],
-  ['apps/server/prisma/mysql/migrations', 2],
+const MIGRATION_POLICIES = new Map([
+  ['apps/server/prisma/migrations', { provider: 'postgres', limit: 8 }],
+  ['apps/server/prisma/sqlite/migrations', { provider: 'sqlite', limit: 3 }],
+  ['apps/server/prisma/mysql/migrations', { provider: 'mysql', limit: 2 }],
 ]);
-export const SERVER_MIGRATION_DIRECTORIES = Object.freeze([...INITIAL_CONSOLIDATION_LIMITS.keys()]);
+export const SERVER_MIGRATION_DIRECTORIES = Object.freeze([...MIGRATION_POLICIES.keys()]);
 
 const SERVER_PACKAGE_JSON = 'apps/server/package.json';
+const RELEASED_MIGRATIONS_FIXTURE = 'apps/server/scripts/migrationsConsistency.released.json';
+const FIXTURE_REGENERATION =
+  'regenerate it following the Git procedure in apps/server/scripts/migrationsConsistency.spec.ts';
 const BASELINE_TAG = /^server-v0\.2\.(0|[1-9]\d*)$/u;
 const RULE =
   'releases from 0.3 on must fit the approved consolidation limits after the 0.2 release baseline, ' +
@@ -75,7 +78,7 @@ function readMigrationFolders(repoRoot, ref, directory) {
 export function evaluateServerMigrationConsolidation({ baselineTag, folders }) {
   const violations = [];
   const added = {};
-  for (const directory of SERVER_MIGRATION_DIRECTORIES) {
+  for (const [directory, { limit }] of MIGRATION_POLICIES) {
     const baseline = folders.baseline.get(directory) ?? new Map();
     const candidate = folders.candidate.get(directory) ?? new Map();
     const changed = [...baseline].filter(([name, tree]) => candidate.get(name) !== tree).map(([name]) => name);
@@ -86,7 +89,6 @@ export function evaluateServerMigrationConsolidation({ baselineTag, folders }) {
         `${directory}: ${changed.length} migration(s) released in ${baselineTag} changed or removed: ${changed.join(', ')}`,
       );
     }
-    const limit = INITIAL_CONSOLIDATION_LIMITS.get(directory);
     if (newFolders.length > limit) {
       violations.push(
         `${directory}: ${newFolders.length} migrations added after ${baselineTag} (maximum ${limit}): ${newFolders.join(', ')}`,
@@ -128,9 +130,27 @@ export async function runServerMigrationConsolidationAdmission(argv = process.ar
   }
 
   const baselineTag = resolveBaselineTag(git(repoRoot, ['tag', '--list', 'server-v0.2.*']).split('\n'));
+  const fixture = JSON.parse(git(repoRoot, ['show', `${candidateRef}:${RELEASED_MIGRATIONS_FIXTURE}`]));
+  if (fixture?.tag !== baselineTag) {
+    throw new Error(
+      `[server-migration-consolidation] refused: ${RELEASED_MIGRATIONS_FIXTURE} at ${candidateRef} records ` +
+      `${JSON.stringify(fixture?.tag) ?? '(no tag)'}, but the newest stable tag is ${baselineTag}, so ${FIXTURE_REGENERATION}.`,
+    );
+  }
+
   const folders = { baseline: new Map(), candidate: new Map() };
-  for (const directory of SERVER_MIGRATION_DIRECTORIES) {
-    folders.baseline.set(directory, readMigrationFolders(repoRoot, baselineTag, directory));
+  for (const [directory, { provider }] of MIGRATION_POLICIES) {
+    const baseline = readMigrationFolders(repoRoot, baselineTag, directory);
+    const entries = fixture.providers?.[provider];
+    const recordedNames = Object.keys(entries ?? {});
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries) ||
+        recordedNames.length !== baseline.size || recordedNames.some((name) => !baseline.has(name))) {
+      throw new Error(
+        `[server-migration-consolidation] refused: ${provider} migration folders in ${RELEASED_MIGRATIONS_FIXTURE} ` +
+        `at ${candidateRef} differ from ${baselineTag}, so ${FIXTURE_REGENERATION}.`,
+      );
+    }
+    folders.baseline.set(directory, baseline);
     folders.candidate.set(directory, readMigrationFolders(repoRoot, candidateRef, directory));
   }
   const result = evaluateServerMigrationConsolidation({ baselineTag, folders });
