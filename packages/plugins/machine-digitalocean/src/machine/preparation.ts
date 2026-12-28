@@ -243,15 +243,12 @@ export function createDigitalOceanPreparationClient(options: DigitalOceanTranspo
         // or a newly materialized image could escape this cleanup operation.
         if (actions.some(action => action.type === 'snapshot' && action.status === 'in-progress')) return { kind: 'pending', nativeOperationRef: reference(operation) };
       }
-      const [snapshotRemoved, sourceRemoved] = await Promise.all([
-        (async () => {
-          if (!found.snapshot) return true;
-          await http('/snapshots/' + encodeURIComponent(found.snapshot.id), 'DELETE', undefined, true);
-          return await snapshotFor(found.snapshot.id) === null;
-        })(),
-        (async () => !found.source || await removeSource(found.source, operation))(),
-      ]);
-      if (!snapshotRemoved || !sourceRemoved) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      // The tagged source can be the only proof of ownership of an untagged snapshot.
+      if (found.snapshot) {
+        await http('/snapshots/' + encodeURIComponent(found.snapshot.id), 'DELETE', undefined, true);
+        if (await snapshotFor(found.snapshot.id) !== null) return { kind: 'pending', nativeOperationRef: reference(operation) };
+      }
+      if (found.source && !await removeSource(found.source, operation)) return { kind: 'pending', nativeOperationRef: reference(operation) };
       return { kind: 'confirmed' };
     } catch (error) { return failure(error, operation, true); }
   }

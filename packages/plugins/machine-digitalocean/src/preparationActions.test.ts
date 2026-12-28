@@ -24,8 +24,9 @@ function services(request: (request: Request) => Promise<ReturnType<typeof respo
   } as unknown as PluginTestServicesFixture;
 }
 function fixture(options: { lostCreate?: boolean; lostSnapshot?: boolean; mismatch?: boolean; delayedDelete?: boolean;
-  sourceStatus?: string; snapshotInProgress?: boolean } = {}) {
+  sourceStatus?: string; snapshotInProgress?: boolean; firstSnapshotDelete?: 'failed' | 'pending' } = {}) {
   let present = false, snapshotPresent = false, tagged = false, deletionAccepted = false;
+  let firstSnapshotDelete = options.firstSnapshotDelete;
   const calls: Request[] = [];
   const droplet = () => ({ id: 42, name: 'builder', status: options.sourceStatus ?? 'off', tags: [operationTag], volume_ids: [],
     region: { slug: launch.regionSlug }, size_slug: launch.sizeSlug, image: { id: launch.imageId }, snapshot_ids: snapshotPresent ? [91] : [] });
@@ -56,7 +57,13 @@ function fixture(options: { lostCreate?: boolean; lostSnapshot?: boolean; mismat
         return present ? response(200, { droplet: droplet() }) : response(404, { id: 'not_found' });
       }
       if (path === '/v2/snapshots/91') {
-        if (request.method === 'DELETE') { snapshotPresent = false; return response(204); }
+        if (request.method === 'DELETE') {
+          const outcome = firstSnapshotDelete;
+          firstSnapshotDelete = undefined;
+          if (outcome === 'failed') return response(503, { id: 'service_unavailable' });
+          if (outcome !== 'pending') snapshotPresent = false;
+          return response(204);
+        }
         return snapshotPresent ? response(200, { snapshot: snapshot() }) : response(404, { id: 'not_found' });
       }
       if (path.endsWith('/resources') && request.method === 'POST') { tagged = true; return response(204); }
@@ -127,6 +134,24 @@ describe('DigitalOcean preparation through public Actions', () => {
       expect(native.isPresent()).toBe(false);
       expect(native.isSnapshotPresent()).toBe(false);
       expect(native.calls.filter(call => call.method === 'POST' && new URL(call.url).pathname === '/v2/droplets')).toHaveLength(1);
+    } finally { await kit.dispose(); }
+  });
+
+  it.each(['failed', 'pending'] as const)('retries cleanup of an untagged snapshot after %s image deletion', async firstSnapshotDelete => {
+    const native = fixture({ lostSnapshot: true, firstSnapshotDelete }), kit = await kitFor(native);
+    try {
+      const build = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
+      if (build.kind !== 'unknown') throw new Error('Expected the lost snapshot response to leave a cleanup reference');
+      const cleanup = await kit.invokeAction('prepare-destroy', { nativeOperation: build.nativeOperationRef }, { surface: 'plugin' });
+      expect(cleanup).toMatchObject({ kind: firstSnapshotDelete === 'failed' ? 'unknown' : 'pending',
+        nativeOperationRef: { value: { dropletId: 42, snapshotId: '91' } } });
+      expect(native.isSnapshotPresent()).toBe(true);
+      expect(native.isPresent()).toBe(true);
+      if (cleanup.kind !== 'unknown' && cleanup.kind !== 'pending') throw new Error('Expected retryable cleanup');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: cleanup.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(native.isSnapshotPresent()).toBe(false);
+      expect(native.isPresent()).toBe(false);
     } finally { await kit.dispose(); }
   });
 

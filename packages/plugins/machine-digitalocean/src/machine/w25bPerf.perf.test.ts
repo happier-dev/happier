@@ -12,21 +12,13 @@ const json = (status: number, value?: unknown) =>
     : new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 
 describe('machine-digitalocean preparation W25-B cost contracts', () => {
-  it('fetches snapshot candidates in locate() with bounded(6) concurrency and overlaps snapshot+droplet deletes in destroy()', async () => {
+  it('fetches snapshot candidates in locate() with bounded concurrency during preparation recovery', async () => {
     let inFlightSnapshotGets = 0;
     let peakSnapshotGets = 0;
     const snapGates: Array<() => void> = [];
     const waitSnapWave = () => new Promise<void>(resolve => {
       snapGates.push(resolve);
       if (snapGates.length >= 6) for (const release of snapGates.splice(0)) release();
-    });
-
-    let inFlightDeletes = 0;
-    let peakDeletes = 0;
-    const deleteGates: Array<() => void> = [];
-    const waitDeletePair = () => new Promise<void>(resolve => {
-      deleteGates.push(resolve);
-      if (deleteGates.length >= 2) for (const release of deleteGates.splice(0)) release();
     });
 
     const snapshotIds = Array.from({ length: 10 }, (_, idx) => 100 + idx);
@@ -93,16 +85,9 @@ describe('machine-digitalocean preparation W25-B cost contracts', () => {
           }
         }
         if ((path === '/v2/snapshots/109' || path === '/v2/droplets/42') && method === 'DELETE') {
-          inFlightDeletes++;
-          peakDeletes = Math.max(peakDeletes, inFlightDeletes);
-          try {
-            await Promise.race([waitDeletePair(), new Promise<void>(resolve => setTimeout(resolve, 40))]);
-            if (path === '/v2/snapshots/109') ownedSnapshotPresent = false;
-            else dropletPresent = false;
-            return json(204);
-          } finally {
-            inFlightDeletes--;
-          }
+          if (path === '/v2/snapshots/109') ownedSnapshotPresent = false;
+          else dropletPresent = false;
+          return json(204);
         }
         throw new Error(`Unexpected DigitalOcean request: ${method} ${path}`);
       },
@@ -115,6 +100,5 @@ describe('machine-digitalocean preparation W25-B cost contracts', () => {
 
     const destroyed = await client.destroy({ nativeOperation: { operationTag, launch, dropletId: 42, snapshotId: '109' } });
     expect(destroyed).toEqual({ kind: 'confirmed' });
-    expect(peakDeletes).toBe(2);
   });
 });
