@@ -1256,13 +1256,24 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       providerName: agentId ? resolveAgentDisplayTitle(agentId) ?? '' : '' });
   }
 
-  /** A message the Agent refused while it works says why in the Run's conversation. Without a working turn the Run itself ends with the reason. */
+  /** A refusal that leaves the conversation open is explained in its transcript. */
   private async commitRunInputRefusal(runId: string, controller: ExecutionRunBackendController,
     outcome: Parameters<NonNullable<Parameters<typeof createExecutionRunPendingInputConsumer>[0]['onInputRefused']>>[0]): Promise<void> {
-    if (outcome.reason !== 'provider_rejected_before_acceptance' || !controller.currentInputTurn) return;
-    const session = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
-    if (!session) return;
-    await this.createRunFailureProjector(runId, session)({ kind: 'input-rejected', sessionId: session.sessionId,
+    if (outcome.reason !== 'provider_rejected_before_acceptance') return;
+    const run = this.runs.get(runId);
+    const parent = this.sessionInteractionHost?.session;
+    if (!run?.sessionId || !parent) return;
+    if (!controller.currentInputTurn && !hasRestingExecutionRunInputTurn(this.projectInputTurns(run, controller))) return;
+    await this.createRunFailureProjector(runId, {
+      sessionId: parent.sessionId,
+      // The host's refusal explains an input the Agent never accepted.
+      enqueueAgentMessageCommitted: (provider, body, options) => runWithExecutionRunTranscriptCustody({
+        controller,
+        isCurrent: () => isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }),
+        requiresAcceptedInput: false,
+        write: () => parent.enqueueAgentMessageCommitted(provider, { ...body, sidechainId: run.sidechainId }, options),
+      }),
+    })({ kind: 'input-rejected', sessionId: parent.sessionId,
       emittedAtMs: this.getNowMs(), inputIds: [outcome.localId], diagnostic: outcome.diagnostic, retryable: false });
   }
 
@@ -1532,30 +1543,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           || (reason === 'provider_rejected_before_acceptance' && diagnostic.code === 'provider_endpoint_unauthorized'))
         && await this.reopenRunWithCurrentAccounts(runId, controller, localId, release),
       onInputRejectedBeforeEffect: async (outcome) => {
-        // A one-shot Run's loop settles its own turns.
+        // The one-shot loop settles its own turns.
         if (bounded) return;
-        // Refusal during an accepted turn cannot settle that incumbent. Its
-        // completion can append a later publication barrier before turning idle.
-        if (controller.turnInFlight) return;
-        let error = projectExecutionRunError(createExecutionRunDiagnosticError(
+        const error = projectExecutionRunError(createExecutionRunDiagnosticError(
           outcome.diagnostic, this.getNowMs(), this.runs.get(runId)?.backendId,
         ), { runId });
-        // Prior accepted output must finish publication before terminal profile
-        // settlement can mark the remaining saved outputs failed. A rejected
-        // publication is settled too; preserve that failure at the same owner.
-        try {
-          await controller.pendingHostBarrier;
-        } catch (publicationError) {
-          error = isExecutionRunTranscriptCustodyError(publicationError)
-            ? projectExecutionRunError(createExecutionRunTranscriptCustodyError(), { runId })
-            : projectExecutionRunError(publicationError, { runId });
-        }
-        const run = this.runs.get(runId);
-        if (!run || !isCurrent() || controller.turnInFlight
-          || resolveExecutionRunLifecycle(run, controller, 'input').projection.state !== 'current') return;
-        // A refused intervention cannot settle a different, still-active native
-        // turn. Idle retained Runs have no native turn-failed event to own this edge.
-        await this.endFailedRun(run, error, controller);
+        await this.settleRetainedRunInputRefusal(runId, controller, error);
       },
       delivery: runInput.delivery,
     });
@@ -1578,6 +1571,34 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     void (this.sessionInteractionHost?.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, giveBack) ?? giveBack()).catch(() => {
       logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
     });
+  }
+
+  private async settleRetainedRunInputRefusal(
+    runId: string,
+    controller: ExecutionRunBackendController,
+    refusal: ReturnType<typeof projectExecutionRunError>,
+    direct?: Readonly<{ priorStatus: ExecutionRunState['status']; retryable: boolean }>,
+  ): Promise<void> {
+    // A refused intervention cannot settle another input's accepted turn.
+    if (controller.turnInFlight) return;
+    // Settle prior output before deciding whether the conversation is resting.
+    let publicationError: ReturnType<typeof projectExecutionRunError> | undefined;
+    try {
+      await controller.pendingHostBarrier;
+    } catch (cause) {
+      publicationError = isExecutionRunTranscriptCustodyError(cause)
+        ? projectExecutionRunError(createExecutionRunTranscriptCustodyError(), { runId })
+        : projectExecutionRunError(cause, { runId });
+    }
+    const run = this.runs.get(runId);
+    if (!run || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers }) || controller.turnInFlight
+      || resolveExecutionRunLifecycle(run, controller, 'input').projection.state !== 'current') return;
+    if (!publicationError) {
+      if (hasRestingExecutionRunInputTurn(this.projectInputTurns(run, controller))) return;
+      // Direct input can leave an open conversation alone, or retry a refusal while resuming.
+      if (direct && (direct.priorStatus === 'running' || direct.retryable)) return;
+    }
+    await this.endFailedRun(run, publicationError ?? refusal, controller);
   }
 
   /** The Run fails with this error, and its Agent ends with it. */
@@ -1614,10 +1635,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     if (!run || controller.turnInFlight || !isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })
       || resolveExecutionRunLifecycle(run, null, 'input').projection.state !== 'recoverable') return false;
+    const admittedRun = { ...run, inputTurns: this.projectInputTurns(run, controller) };
+    this.runs.set(runId, admittedRun);
     releaseInput();
     controller.cancelled = true;
     await settleExecutionRunController({ runId, controller, controllers: this.controllers });
-    const reopened = await this.ensure(runId, { resume: 'if_running', reopenedForInput: localId, pendingReturn: 'caller' });
+    const reopened = await this.ensure(runId, { resume: 'if_running', admittedRun, reopenedForInput: localId, pendingReturn: 'caller' });
     if (reopened.ok) return true;
     const left = this.runs.get(runId);
     const holder = this.controllers.get(runId);
@@ -4811,6 +4834,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } : {}),
       maxTurns: this.maxTurns,
       getNowMs: this.getNowMs,
+      settleInputRefusal: (controller, error, retryable) => this.settleRetainedRunInputRefusal(
+        runId, controller, error, { priorStatus: run.status, retryable },
+      ),
       finishRun: this.finishRun.bind(this),
       sendAcp: this.sendAcp,
       parentProvider: this.parentProvider,

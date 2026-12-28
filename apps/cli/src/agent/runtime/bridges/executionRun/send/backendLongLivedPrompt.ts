@@ -11,7 +11,7 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { ExecutionRunState } from '../executionRunTypes';
-import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import {
   appendExecutionRunControllerHostBarrier,
   readExecutionRunControllerHostBarrier,
@@ -64,6 +64,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   ensureForInput?: () => Promise<ExecutionRunEnsureResult>;
+  settleInputRefusal?: (
+    controller: ExecutionRunBackendController,
+    error: ReturnType<typeof projectExecutionRunError>,
+    retryable: boolean,
+  ) => Promise<void>;
   maxTurns: number | null;
   getNowMs: () => number;
   finishRun: FinishExecutionRun;
@@ -141,12 +146,13 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     if (!ctrl2.inputTurnOccurrenceId) return;
     const currentRun = args.runs.get(args.runId);
     if (!currentRun) return;
+    const activeTurn = ctrl2.detachedReport?.turn ?? ctrl2.currentInputTurn;
     args.runs.set(args.runId, {
       ...currentRun,
       ...(error ? { error } : {}),
       inputTurns: {
         occurrenceId: ctrl2.inputTurnOccurrenceId,
-        ...(ctrl2.currentInputTurn ? { current: projectExecutionRunInputTurn(ctrl2.currentInputTurn) } : {}),
+        ...(activeTurn ? { current: projectExecutionRunInputTurn(activeTurn) } : {}),
         ...(ctrl2.lastInputTurn ? { last: projectExecutionRunInputTurn(ctrl2.lastInputTurn) } : {}),
       },
     });
@@ -305,6 +311,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
   const localInputId = submittedInputId || (arrivedDuringTurn ? nativeInputId : null);
   const previousTurnId = ctrl2.lastInputTurn?.turnId;
+  const previousInputTurns = args.runs.get(args.runId)?.inputTurns;
   const releaseTurnInteraction = (): void => {
     const binding = ctrl2.currentInputPermissionRequestStore;
     if (binding?.turnId !== turnId) return;
@@ -647,29 +654,28 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   const rejectInput = async (cause: Error, retryable: boolean) => {
     releaseInputObservation();
     const error = projectExecutionRunError(cause, { ...failureContext, inputRejected: true });
-    if (ctrl2.turnEpoch === thisEpoch) {
+    if (ctrl2.turnEpoch === thisEpoch
+      && isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
       ctrl2.turnInFlight = false;
       ctrl2.turnCount -= 1;
       releaseTurnInteraction();
       if (localInputId) {
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();
-        publishInputTurns();
       }
       const currentRun = args.runs.get(args.runId);
-      if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount });
-      if (reopeningForInput && !retryable
-        && isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
-        try {
-          await finishFailedRun(error);
-        } catch (finishError) {
-          logger.warn('[Execution RUN] Could not publish reopened input refusal', {
-            runId: args.runId, errorCode: projectExecutionRunError(finishError, failureContext).code,
-          });
-        } finally {
-          await retireController();
-        }
-      } else if (!localInputId) args.onPublicStateUpdated?.(args.runId);
+      const restorePreviousTurns = localInputId && ctrl2.lastInputTurn?.turnId === previousTurnId && !ctrl2.detachedReport;
+      if (currentRun) args.runs.set(args.runId, { ...currentRun, turnCount: ctrl2.turnCount,
+        ...(restorePreviousTurns ? { inputTurns: previousInputTurns } : {}) });
+      if (localInputId && !restorePreviousTurns) publishInputTurns();
+      else args.onPublicStateUpdated?.(args.runId);
+      try {
+        await args.settleInputRefusal?.(ctrl2, error, retryable);
+      } catch (finishError) {
+        logger.warn('[Execution RUN] Could not publish input refusal', {
+          runId: args.runId, errorCode: projectExecutionRunError(finishError, failureContext).code,
+        });
+      }
     }
     return { ok: false as const, errorCode: error.code, error: error.message,
       ...(error.failureCause ? { failureCause: error.failureCause } : {}),

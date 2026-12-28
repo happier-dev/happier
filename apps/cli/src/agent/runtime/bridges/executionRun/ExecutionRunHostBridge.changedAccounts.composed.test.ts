@@ -157,19 +157,44 @@ it('keeps a message added to the working turn for the next one when the pool cha
     });
 });
 
-it('ends with that reason when the pool changed again before the message got through', { timeout: 90_000 }, async () => {
+it('answers the next message on the newest account when the pool changes during reopening', { timeout: 90_000 }, async () => {
     const pool = createPool();
-    let changing = false;
-    await withIdleRun({ open: pool.open, isCurrent: () => !changing && pool.isCurrent() }, async ({ native, write, rows, read }) => {
+    await withIdleRun({
+        isCurrent: pool.isCurrent,
+        open() {
+            const result = pool.open();
+            if (pool.used.length === 2) pool.change('newest account');
+            return result;
+        },
+    }, async ({ native, write, rows, read }) => {
         await answerFirst(native, rows);
-        changing = true;
+        const firstTurn = { state: 'completed', inputIds: ['before the change'] };
+        await vi.waitFor(async () => expect(await read()).toMatchObject({
+            turnInFlight: false, inputTurns: { last: firstTurn },
+        }), { timeout: 10_000 });
+        pool.change('second account');
         await write('second question');
-        await vi.waitFor(async () => expect(await read()).toMatchObject({ status: 'failed',
-            error: { code: 'execution_run_connected_service_generation_refresh_required' } }), { timeout: 10_000 });
-        await vi.waitFor(async () => expect(await rows()).toMatchObject([
-            { localId: 'second question', deliveryStatus: { status: 'blocked' } }]), { timeout: 10_000 });
-        expect(native.opens).toHaveLength(2);
+        const blocked = [{
+            localId: 'second question', deliveryStatus: { status: 'blocked',
+                runtimeIssueV1: { code: 'execution_run_connected_service_generation_refresh_required' } },
+        }];
+        await vi.waitFor(async () => expect(await rows()).toMatchObject(blocked), { timeout: 10_000 });
+        expect(await read()).toMatchObject({ status: 'running', turnInFlight: false, inputTurns: { last: firstTurn } });
         expect(handedOver(native)).toEqual([['before the change']]);
+        expect(pool.used).toEqual(['first account', 'second account']);
+
+        await write('third question');
+        await native.waitForInputs(2);
+        expect(handedOver(native)).toEqual([['before the change'], ['third question']]);
+        expect(pool.used).toEqual(['first account', 'second account', 'newest account']);
+        expect(native.opens).toMatchObject([1, 2, 3].map(() => ({ kind: 'resume', providerSessionId: CONVERSATION })));
+        native.complete('Answer from newest account');
+        await vi.waitFor(async () => expect(await read()).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: {
+                state: 'completed', inputIds: ['third question'], result: { kind: 'text', value: 'Answer from newest account' },
+            } },
+        }), { timeout: 10_000 });
+        await vi.waitFor(async () => expect(await rows()).toMatchObject(blocked), { timeout: 10_000 });
     });
 });
 

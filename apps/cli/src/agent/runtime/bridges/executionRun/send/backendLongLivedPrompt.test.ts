@@ -1086,26 +1086,20 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(deliverInput).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    { status: 'rejected', event: 'input-rejected', code: 'provider_request_rejected', providerErrorCode: -32602,
-      outcome: 'provider_request_rejected' },
-    { status: 'unavailable', event: 'input-custody-unknown', code: 'codex_send_outcome_unknown', providerErrorCode: 'CODEX_APP_SERVER_CLOSED',
-      outcome: 'execution_run_send_outcome_unknown' },
-  ] as const)('settles native $event with its original typed cause and input custody', async scenario => {
+  it('settles native input-custody-unknown with its original typed cause and input custody', async () => {
     const localInputId = 'retained-native-input';
     const actionRequestId = 'retained-native-send';
-    const diagnostic = { code: scenario.code, severity: 'error' as const, details: { failureCause: {
-      phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: scenario.providerErrorCode,
+    const diagnostic = { code: 'codex_send_outcome_unknown', severity: 'error' as const, details: { failureCause: {
+      phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: 'CODEX_APP_SERVER_CLOSED',
       providerErrorMessage: 'PRIVATE_NATIVE_DIAGNOSTIC_BODY',
     } } };
     const events = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
     const deliverInput = vi.fn(async () => {
       for (const receive of events) {
         const base = { sessionId: 'native-conversation', sequence: 1, emittedAtMs: 1, inputIds: [localInputId] as [string] };
-        receive(scenario.event === 'input-rejected' ? { ...base, kind: scenario.event, diagnostic, retryable: false }
-          : { ...base, kind: scenario.event, issue: diagnostic });
+        receive({ ...base, kind: 'input-custody-unknown', issue: diagnostic });
       }
-      return { status: scenario.status, diagnostic, retryable: scenario.status === 'unavailable' };
+      return { status: 'unavailable' as const, diagnostic, retryable: true };
     });
     const boundary = createTestExecutionRunHostRuntime({ deliverInput });
     const runtime: ExecutionRunHostRuntime = { ...boundary.runtime, subscribeRuntimeEvents: receive => {
@@ -1120,22 +1114,12 @@ describe('sendBackendLongLivedRun (resume)', () => {
       maxTurns: null, getNowMs: () => 1, finishRun, sendAcp: async () => {}, parentProvider: 'codex' as const,
       streamedTranscriptSession: null, writeActivityMarker: async () => {}, };
     const result = await sendBackendLongLivedRun(send);
-    expect(result).toMatchObject({ ok: false, errorCode: scenario.outcome, failureCause: { phase: 'agent.turn_start',
-      errorCode: scenario.code, nativeErrorCode: String(scenario.providerErrorCode), httpStatus: null, requestId: actionRequestId } });
-    // The sender reads why the Agent refused; an unknown outcome names no refusal.
-    if (scenario.event === 'input-rejected') {
-      expect(result).toMatchObject({ error: 'This message was not accepted: PRIVATE_NATIVE_DIAGNOSTIC_BODY. Change it, then send again.' });
-    } else expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC_BODY');
-    if (scenario.event === 'input-rejected') {
-      expect(finishRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({
-        status: 'failed', error: expect.objectContaining({ code: result.errorCode, message: result.error }),
-      }), expect.anything());
-      expect(controllers.has(run.runId)).toBe(false);
-    } else {
-      expect(finishRun).not.toHaveBeenCalled();
-      expect(controllers.get(run.runId)?.turnInFlight).toBe(true);
-      await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
-    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown', failureCause: { phase: 'agent.turn_start',
+      errorCode: 'codex_send_outcome_unknown', nativeErrorCode: 'CODEX_APP_SERVER_CLOSED', httpStatus: null, requestId: actionRequestId } });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_DIAGNOSTIC_BODY');
+    expect(finishRun).not.toHaveBeenCalled();
+    expect(controllers.get(run.runId)?.turnInFlight).toBe(true);
+    await expect(sendBackendLongLivedRun(send)).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
     expect(deliverInput).toHaveBeenCalledOnce();
   });
 

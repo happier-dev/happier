@@ -1247,6 +1247,87 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { try { await backend.dispose(); } finally { await provider.dispose(); } }
     });
 
+    it.each(['after admission', 'during an Agent report'] as const)('settles a detached Run refusal %s', async scenario => {
+        const runId = 'detached-input-refusal';
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const { manager, rpc, read, resume } = composeDetachedCustodyRun({
+            runId, cwd: '/repo', backendId: 'opencode', providerSessionId: 'provider-session', requester,
+        });
+        const firstTurn = createDeferred<string>();
+        const secondInput = createDeferred<string>();
+        const releaseRefusal = createDeferred();
+        const diagnostic = { code: 'provider_input_refused', severity: 'error' as const, message: 'This image format is not supported.' };
+        let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+        const openRun = createFixtureConversationOpener(() => ({
+            watch(listener) { emit = listener; return { dispose() {} }; },
+            async send(input) {
+                if (input.input.text === 'Refused input') {
+                    secondInput.resolve(input.inputIds[0]!);
+                    if (scenario === 'during an Agent report') {
+                        await releaseRefusal.promise;
+                        emit({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });
+                        return { status: 'rejected', diagnostic };
+                    }
+                    return { status: 'admitted' };
+                } else {
+                    firstTurn.resolve(input.delivery.turnId);
+                }
+                emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                return { status: 'admitted' };
+            },
+            dispose() {},
+        }));
+        const backend = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: openRun } }, openRun,
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'refusal-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            retainedSessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            supportsResume: true,
+        });
+        const send = (localInputId: string, message: string) => rpc.detachedExecutionRunSend!(
+            null, { runId, localInputId, message }, { requesterWorkAttributionV1: requester },
+        );
+        const getRun = async () => ExecutionRunGetResponseSchema.parse(await read()).run;
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(send('first-input', 'First input')).resolves.toMatchObject({ ok: true });
+            emit({ kind: 'turn-complete', turnId: await firstTurn.promise });
+            await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                turnInFlight: false, inputTurns: { last: { state: 'completed', inputIds: ['first-input'] } },
+            }));
+
+            const sent = send('refused-input', 'Refused input');
+            const inputId = await secondInput.promise;
+            if (scenario === 'after admission') {
+                await expect(sent).resolves.toMatchObject({ ok: true });
+                emit({ kind: 'input-rejected', inputIds: [inputId], diagnostic, retryable: false });
+                await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                    status: 'failed', error: { code: diagnostic.code },
+                    inputTurns: { last: { state: 'failed', inputIds: [inputId] } },
+                }));
+            } else {
+                emit({ kind: 'turn-start', turnId: 'own-report', startedBy: 'provider' });
+                emit({ kind: 'turn-complete', turnId: 'own-report' });
+                await vi.waitFor(async () => expect(await getRun()).toMatchObject({
+                    inputTurns: { last: { turnId: 'own-report', state: 'completed' } },
+                }));
+                releaseRefusal.resolve();
+                await expect(sent).resolves.toMatchObject({ ok: false, errorCode: diagnostic.code });
+                const settled = await getRun();
+                expect(settled).toMatchObject({ status: 'running', turnInFlight: false,
+                    inputTurns: { last: { turnId: 'own-report', state: 'completed', inputIds: [] } } });
+                expect(settled.inputTurns?.current).toBeUndefined();
+                expect(manager.get(runId)?.inputTurns?.last).toMatchObject({ turnId: 'own-report', state: 'completed' });
+            }
+        } finally {
+            releaseRefusal.resolve();
+            await backend.dispose();
+        }
+    });
+
     it('settles OpenCode Session Send without inventory when its managed process exits after HTTP 204', async () => {
         const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
             machineId: 'machine-1', installationId: 'installation-1' });

@@ -4022,9 +4022,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
             inputTurns: { last: { state: 'completed', inputIds: [inputId] } },
           });
         });
-        expect(await Promise.all(observed)).toEqual(replies.slice(0, index + 1).map(reply => ({
+        await vi.waitFor(async () => expect(await Promise.all(observed)).toEqual(replies.slice(0, index + 1).map(reply => ({
           body: { sessionId: null, executionRunId: started.runId }, result: reply,
-        })));
+        }))));
       }
     } finally {
       post.mockRestore();

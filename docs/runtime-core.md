@@ -6561,12 +6561,16 @@ these owner APIs; this source seam does not itself certify their integration.
 
 ## Retained SCM output publication
 
-In 0.3 development source, a proven input refusal before any provider effect
-settles an idle retained Run through the execution bridge's existing terminal
-owner. The profile's terminal hook publishes failed saved outputs while retaining
-usable earlier content. Pending keeps the refused input blocked; recovery admits
-a separate input rather than replaying that refused row. A refused intervention cannot end
-another active turn, and uncertain provider effects retain their existing custody.
+In 0.3 development source, the execution bridge settles an input refusal before
+any provider effect. A retained Run with a settled answer stays open and can
+accept another input, including after its Agent reopens the conversation. The
+refused message keeps its own reason. Pending keeps that message blocked, and
+the Run transcript carries the provider's reason when available. First-input
+failures and refusals received after Send admits the input still settle through
+the terminal path and preserve usable saved outputs. If the Agent reports on
+its own while a Send is refused, its report remains in the Run history.
+A refused intervention cannot end another active turn, and uncertain provider
+effects retain their existing custody.
 Host pre-effect checks do not replace an incumbent turn's accepted input anchor.
 Native dispatch installs its custody fence before effects are possible; only a
 positive durable refusal can retain the active incumbent anchor. An unknown

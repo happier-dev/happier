@@ -119,6 +119,9 @@ export function createNativeAgentRunConversation(params: Readonly<{
     return {
         readActiveTurnAdmissionWitness: operations.readActiveTurnAdmissionWitness,
         readActiveTurnId: operations.readActiveTurnId,
+        isSendPendingForInput(inputId: string): boolean {
+            return dispatch !== null && dispatch.options.localInputId === inputId && dispatch.result?.status !== 'admitted';
+        },
         async send(input: AgentSessionInput, meta: RuntimeTurnPromptMeta, options: AgentExecutionRunConversationSendOptionsV1,
             delivery: 'newTurn' | 'steer' = 'newTurn'): Promise<AgentSessionSendResult> {
             if (dispatch) return {

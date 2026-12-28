@@ -1678,10 +1678,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
             for (const listener of runtimeEventListeners) listener(evidence);
             if (event.kind === 'input-accepted') return;
+            // The caller of this pending Send settles its own refusal.
+            if (event.kind === 'input-rejected' && !bounded && !openingInitialInput
+                && event.inputIds.length === 1 && event.inputIds[0] !== undefined
+                && nativeRuntime?.kind === 'conversation'
+                && nativeRuntime.conversation?.isSendPendingForInput(event.inputIds[0])) return;
         }
         if (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
-            // Typed non-admission/custody facts prohibit continuation regardless
-            // of the provider diagnostic's vocabulary or retryability.
             emitRunEvent({ kind: 'run-failed', diagnostic: event.kind === 'input-rejected' ? event.diagnostic : event.issue }, false);
             return;
         }

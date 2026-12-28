@@ -18,11 +18,11 @@ import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessi
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkers, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
@@ -44,6 +44,7 @@ import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
   AgentExecutionRunConversationEventV1,
+  AgentExecutionRunConversationRuntimeV1,
   AgentSessionRuntimeEvent,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -70,6 +71,64 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it('settles a native input rejection on Resume through the Run host with its original cause and custody', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const runId = 'retained-native-run';
+        const providerSessionId = 'retained-provider-session';
+        const localInputId = 'retained-native-input';
+        const actionRequestId = 'retained-native-send';
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+        const backendTarget = { kind: 'builtInAgent' as const, agentId };
+        await retainExecutionRunState({
+          runId, callId: 'retained-call', sidechainId: 'retained-sidechain', sessionId: null,
+          depth: 0, intent: 'agent', backendTarget, backendId: agentId, instructions: '',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+          status: 'cancelled', startedAtMs: 1, finishedAtMs: 2, launch: { cwd: fixture.directory },
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+          resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId },
+        });
+        const diagnostic = { code: 'provider_request_rejected', severity: 'error' as const, details: { failureCause: {
+          phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32602,
+          providerErrorMessage: 'The request contains an invalid input parameter',
+        } } };
+        const dispose = vi.fn(async () => {});
+        let emit: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        const send = vi.fn<AgentExecutionRunConversationRuntimeV1['send']>(async input => {
+          emit?.({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });
+          return { status: 'rejected', diagnostic };
+        });
+        fixture.nativeDetachedOpen.mockImplementation(async () => ({
+          watch(listener) { emit = listener; return { dispose() {} }; },
+          send, dispose,
+        }));
+        const rpc = createExecutionRunRpcActionDeps({ manager: bridge, context: { sessionId: null, cwd: fixture.directory },
+          isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+            reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+        const caller = { requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, actionRequestId };
+        const result = await rpc.detachedExecutionRunSend!(null, { runId, resume: true, localInputId, message: 'Submit this input once' }, caller);
+        const error = 'This message was not accepted: The request contains an invalid input parameter. Change it, then send again.';
+        expect(result).toMatchObject({ ok: false, errorCode: diagnostic.code, error, failureCause: {
+          phase: 'agent.turn_start', errorCode: diagnostic.code, nativeErrorCode: '-32602', httpStatus: null, requestId: actionRequestId,
+        } });
+        expect(ExecutionRunGetResponseSchema.parse(await rpc.executionRunGet!(null, { runId }, caller)).run)
+          .toMatchObject({ status: 'failed', error: { code: diagnostic.code, message: error,
+            failureCause: { phase: 'agent.turn_start', nativeErrorCode: '-32602', requestId: actionRequestId } } });
+        await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+        expect(fixture.nativeDetachedOpen).toHaveBeenCalledOnce();
+        expect(fixture.nativeDetachedOpen.mock.calls[0]?.[0]).toMatchObject({ kind: 'resume', checkpointId: providerSessionId });
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].inputIds).toEqual([localInputId]);
+      },
+    });
+  });
+
   it('starts another round and sends a follow-up on the kept Review after the daemon is replaced', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'kept-review' });
     const records = createInMemoryReviewRecordPortV1();
