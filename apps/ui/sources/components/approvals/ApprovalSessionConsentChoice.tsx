@@ -4,6 +4,7 @@ import { allowsBrowserStepsV1, isBrowserStepActionIdV1 } from '@happier-dev/prot
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import type { ApprovalExecutionV1, ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { projectEffectiveEnvironmentApprovalScopeV1, type ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
@@ -104,7 +105,7 @@ export function useApprovalRequestSessionConsentChoice(input: Readonly<{
   const answersChecks = Boolean(readApprovalAutomaticChecksDecision(checks));
   const address = React.useMemo(() => serverId && askingSessionId && viewerOwnsSession && !answersChecks
     ? { serverId, sessionId: askingSessionId } : null, [answersChecks, askingSessionId, serverId, viewerOwnsSession]);
-  const environment = request && 'kind' in request ? request.environmentApprovalScope : null;
+  const environment = request && isTargetApproval(request) ? request.environmentApprovalScope : null;
   const scope = React.useMemo(() => environment ? projectEffectiveEnvironmentApprovalScopeV1(environment)
     : builtInV2?.approvalScope ?? null, [builtInV2?.approvalScope, environment]);
   return useApprovalSessionConsentChoice({

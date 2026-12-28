@@ -61,10 +61,10 @@ export function usePhoneDestinationBackActions(testID: string, fallbackHref: Hre
     const pinned = usePhoneLauncherDestinationPinned(mainScreen);
     const canReturnToRetained = useOptionalWorkspaceNavigation(workspace =>
         Boolean(workspace && mainScreen && router.canReturnToRetained?.()));
-    const onBack = React.useCallback(() => {
+    const onBack = () => {
         if (canReturnToRetained) router.returnToRetained?.();
         else safeRouterBack({ router, fallbackHref });
-    }, [canReturnToRetained, router, fallbackHref]);
+    };
     const control = usePageBackControl(testID, onBack);
     // Wider hosted pages inherit their header, but their body actions still use the tab's router.
     if (!phone) return hosted ? { control: null, onBack } : null;
