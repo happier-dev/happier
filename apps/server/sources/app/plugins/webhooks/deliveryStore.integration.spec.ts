@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { ConversationNormalizedIngressV1Schema } from '@happier-dev/channels-protocol/v1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -341,7 +342,7 @@ describe("plugin webhook durable delivery admission", () => {
         return { promise, resolve };
     }
 
-    it("admits and replies in an allowed Discord thread once, preserving sender, installation epoch, and tenant quota", async () => {
+    it("admits and replies after a Discord channel refusal, preserving sender, installation epoch, and tenant quota", async () => {
         const { account } = await seedCurrentTarget();
         const { managed } = await seedStoppedWakeTarget(account.id);
         const route = (await ensureDiscordGatewayWebhookRouteV1(DISCORD_HOME_GATEWAY_CONTRIBUTION))!;
@@ -354,6 +355,9 @@ describe("plugin webhook durable delivery admission", () => {
         const wrongChannelId = "144000000000000003";
         const threadId = "144000000000000017";
         const unrelatedThreadId = "144000000000000018";
+        const refusedGuildId = "144000000000000021";
+        const refusedChannelId = "144000000000000022";
+        const refusedMessageId = "144000000000000023";
         const providerMessageId = "144000000000000004";
         const botUserId = "144000000000000005";
         const authorId = "144000000000000006";
@@ -380,9 +384,9 @@ describe("plugin webhook durable delivery admission", () => {
         await seedAdditionalTarget("machine-direct", "installation-direct", "materialization-direct", {
             accountId: directAccount.id, pluginId, version,
         });
-        const message = (s: number, id: string, targetChannelId: string, senderId = authorId) => ({
+        const message = (s: number, id: string, targetChannelId: string, senderId = authorId, targetGuildId = guildId) => ({
             op: 0, s, t: "MESSAGE_CREATE",
-            d: { id, channel_id: targetChannelId, guild_id: guildId, timestamp: "2026-08-10T00:00:00.000Z",
+            d: { id, channel_id: targetChannelId, guild_id: targetGuildId, timestamp: "2026-08-10T00:00:00.000Z",
                 type: 0, content: `<@${botUserId}> hello`, author: { id: senderId, bot: false }, mentions: [{ id: botUserId }] },
         });
         const routingPolicy = { kind: "discordSenderAllowListV1", allowedSenderIds: [authorId] };
@@ -394,17 +398,19 @@ describe("plugin webhook durable delivery admission", () => {
         const frames = [
             { op: 10, d: { heartbeat_interval: 60_000 } },
             { op: 0, s: 1, t: "READY", d: { session_id: "discord-fixture", resume_gateway_url: "wss://gateway.discord.gg" } },
-            { op: 0, s: 2, t: "GUILD_CREATE", d: { id: guildId, joined_at: joinedAt } },
-            message(3, "144000000000000007", unrelatedThreadId),
-            message(4, "144000000000000020", unrelatedThreadId),
-            message(5, "144000000000000012", threadId, "144000000000000013"),
-            message(6, "144000000000000014", threadId, "144000000000000013"),
-            message(7, providerMessageId, threadId), message(8, providerMessageId, threadId),
-            message(9, overQuotaMessageId, threadId),
-            { op: 0, s: 10, t: "GUILD_DELETE", d: { id: guildId } },
-            { op: 0, s: 11, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
-            message(12, "144000000000000008", threadId), message(13, "144000000000000009", threadId),
-            { op: 0, s: 14, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
+            { op: 0, s: 2, t: "GUILD_CREATE", d: { id: refusedGuildId, joined_at: joinedAt } },
+            message(3, refusedMessageId, refusedChannelId, authorId, refusedGuildId),
+            { op: 0, s: 4, t: "GUILD_CREATE", d: { id: guildId, joined_at: joinedAt } },
+            message(5, "144000000000000007", unrelatedThreadId),
+            message(6, "144000000000000020", unrelatedThreadId),
+            message(7, "144000000000000012", threadId, "144000000000000013"),
+            message(8, "144000000000000014", threadId, "144000000000000013"),
+            message(9, providerMessageId, threadId), message(10, providerMessageId, threadId),
+            message(11, overQuotaMessageId, threadId),
+            { op: 0, s: 12, t: "GUILD_DELETE", d: { id: guildId } },
+            { op: 0, s: 13, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
+            message(14, "144000000000000008", threadId), message(15, "144000000000000009", threadId),
+            { op: 0, s: 16, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
                 timestamp: "2026-08-10T00:00:00.000Z", type: 0, content: "hello in DM", author: { id: authorId, bot: false }, mentions: [] } },
         ];
         const close = { kind: "local", code: 4_000, wasClean: true } as const;
@@ -416,6 +422,8 @@ describe("plugin webhook durable delivery admission", () => {
             send: vi.fn(async () => undefined),
             async receive() {
                 const frame = frames.shift();
+                // Deliver the next guild only after the refused channel lookup has settled.
+                if (frame?.s === 4) await setImmediate();
                 if (frame) return { kind: "text", text: JSON.stringify(frame) };
                 draining = true;
                 return { kind: "closed", close: await closed };
@@ -427,6 +435,10 @@ describe("plugin webhook durable delivery admission", () => {
         let unrelatedThreadLookups = 0;
         const request = vi.fn<HttpService["request"]>(async ({ url }) => {
             const path = new URL(url).pathname.replace("/api/v10", "");
+            if (path === `/channels/${refusedChannelId}`) {
+                return { status: 403, finalUrl: url, headers: { "content-type": "application/json" },
+                    body: new TextEncoder().encode(JSON.stringify({ code: 50001, message: "Missing Access" })) };
+            }
             // The second lookup means the first unrelated mention has already passed through admission.
             if (path === `/channels/${unrelatedThreadId}`) {
                 await configured.promise;
@@ -456,7 +468,7 @@ describe("plugin webhook durable delivery admission", () => {
                 [`/channels/${channelId}`]: { id: channelId, guild_id: guildId, type: 0 },
                 [`/channels/${threadId}`]: { id: threadId, guild_id: guildId, type: 11, parent_id: channelId },
                 [`/channels/${unrelatedThreadId}`]: { id: unrelatedThreadId, guild_id: guildId, type: 11, parent_id: wrongChannelId },
-                [`/channels/${directChannelId}`]: { id: directChannelId, type: 1 },
+                [`/channels/${directChannelId}`]: { id: directChannelId, type: 1, recipients: [{ id: authorId }] },
                 [`/guilds/${guildId}/members/${botUserId}`]: { user: { id: botUserId }, roles: [], joined_at: joinedAt },
             };
             return { status: path in responses ? 200 : 404, finalUrl: url, headers: { "content-type": "application/json" },
@@ -583,7 +595,14 @@ describe("plugin webhook durable delivery admission", () => {
         request.mockClear();
         const worker = startHomeDiscordGateway({ env, role: "worker", http })!;
         try {
-            await beforeConfiguredRefusal.promise;
+            const firstOutcome = await Promise.race([
+                closed.then(() => "socket closed"),
+                beforeConfiguredRefusal.promise.then(() => "next server reached"),
+            ]);
+            expect(firstOutcome).toBe("next server reached");
+            expect(request).toHaveBeenCalledWith(
+                expect.objectContaining({ url: expect.stringContaining(`/channels/${refusedChannelId}`) }), expect.anything(),
+            );
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
             await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy } });
             configured.resolve();
@@ -629,20 +648,24 @@ describe("plugin webhook durable delivery admission", () => {
             } });
             expect(claim).toMatchObject({ kind: "delivery", deliveryId: (await deliveries())[0]?.id });
             if (claim.kind !== "delivery") throw new Error("Expected the enrolled installation to claim the thread mention");
-            const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(claim.envelope);
-            if (envelope.t !== "plain") throw new Error("Expected the plaintext Account's delivery");
-            const normalized = ConversationNormalizedIngressV1Schema.parse(
-                JSON.parse(new TextDecoder().decode(decodeBase64(envelope.v.rawBodyBase64, "base64"))),
-            );
-            expect(normalized).toMatchObject({ kind: "fullText", observation: { endpoint: {
+            function readObservation(storedEnvelope: typeof claim.envelope) {
+                const envelope = StoredPluginWebhookDeliveryContentV1Schema.parse(storedEnvelope);
+                if (envelope.t !== "plain") throw new Error("Expected the plaintext Account's delivery");
+                const normalized = ConversationNormalizedIngressV1Schema.parse(
+                    JSON.parse(new TextDecoder().decode(decodeBase64(envelope.v.rawBodyBase64, "base64"))),
+                );
+                if (normalized.kind !== "fullText") throw new Error("Expected the admitted message text");
+                return normalized.observation;
+            }
+            const observation = readObservation(claim.envelope);
+            expect(observation.endpoint).toMatchObject({
                 kind: "thread", id: `discord:channel:${threadId}`, parentId: `discord:channel:${channelId}`,
-            } } });
-            if (normalized.kind !== "fullText") throw new Error("Expected the admitted mention text");
-            const destination = readDiscordChannelEndpointId(normalized.observation.endpoint.id);
+            });
+            const destination = readDiscordChannelEndpointId(observation.endpoint.id);
             if (destination === null) throw new Error("Expected a Discord reply destination");
             const reply: Extract<PluginWebhookDiscordRequestV1, { name: "sendMessage" }>["message"] = {
                 content: "Thread reply", allowed_mentions: { parse: [] },
-                message_reference: { message_id: normalized.observation.message.id, fail_if_not_exists: false },
+                message_reference: { message_id: observation.message.id, fail_if_not_exists: false },
             };
             const posts: { path: string; body: unknown }[] = [];
             const discordFetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -651,7 +674,7 @@ describe("plugin webhook durable delivery admission", () => {
                 expect(new Headers(init?.headers).get("authorization")).toBe("Bot fixture-token");
                 if (init?.method === "POST") {
                     posts.push({ path: url.pathname, body: await new Response(init.body).json() });
-                    return Response.json({ id: "144000000000000019", channel_id: destination });
+                    return Response.json({ id: "144000000000000019", channel_id: url.pathname.split("/").at(-2) });
                 }
                 const result = await request({ url: url.href, method: "GET", redirect: "error" });
                 return new Response(Uint8Array.from(result.body), { status: result.status, headers: result.headers });
@@ -661,8 +684,25 @@ describe("plugin webhook durable delivery admission", () => {
                     input: { applicationId, scope: authorizedScope, sourceInstanceId: claim.endpoint.sourceInstanceId,
                         request: { name: "sendMessage", channelId: destination, message: reply } },
                 })).resolves.toMatchObject({ kind: "answered", status: 200 });
-                expect(posts).toEqual([{ path: `/api/v10/channels/${threadId}/messages`,
-                    body: reply }]);
+                const directClaim = await claimPluginWebhookDeliveryV1({ accountId: directAccount.id, machine: {
+                    machineId: "machine-direct", machineInstallationId: "installation-direct",
+                } });
+                if (directClaim.kind !== "delivery") throw new Error("Expected a direct-message delivery");
+                const direct = readObservation(directClaim.envelope);
+                const directDestination = readDiscordChannelEndpointId(direct.endpoint.id);
+                if (directDestination === null) throw new Error("Expected a Discord direct-message destination");
+                const directReply = { ...reply, content: "Direct reply",
+                    message_reference: { ...reply.message_reference, message_id: direct.message.id, fail_if_not_exists: false } };
+                await expect(answerHomeDiscordRequestV1({ accountId: directAccount.id,
+                    callerPluginId: directClaim.endpoint.webhookContribution.pluginId,
+                    input: { applicationId, scope: { kind: "directMessage", userId: authorId },
+                        sourceInstanceId: directClaim.endpoint.sourceInstanceId,
+                        request: { name: "sendMessage", channelId: directDestination, message: directReply } },
+                })).resolves.toMatchObject({ kind: "answered", status: 200 });
+                expect(posts).toEqual([
+                    { path: `/api/v10/channels/${threadId}/messages`, body: reply },
+                    { path: `/api/v10/channels/${directChannelId}/messages`, body: directReply },
+                ]);
             } finally { discordFetch.mockRestore(); }
         } finally {
             configured.resolve();

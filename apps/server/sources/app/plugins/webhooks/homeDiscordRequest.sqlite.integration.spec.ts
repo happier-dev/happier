@@ -251,6 +251,9 @@ describe('requests through the Home Discord bot', () => {
 
     it('stops at the next request once access is withdrawn', async () => {
         const send = { name: 'sendMessage', channelId: alice.channelId, message } as const;
+        provider.answerOnce(403, { code: 50001, message: 'Missing Access' });
+        expect((await ask(a, { name: 'readChannel', channelId: alice.channelId })).json()).toEqual(refused);
+
         // Removed from the server and added again for someone else: the old approval no longer counts.
         provider.joined.set(alice.guildId, '2026-12-20T10:00:00.000Z');
         expect((await ask(a, send)).json()).toEqual(refused);

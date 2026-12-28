@@ -427,13 +427,13 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
         async run(taskSignal) {
           const admissionSignal = taskSignal ?? signal;
           const channel = await readForAdmission(() => input.api.getChannel({ channelId }, { signal: admissionSignal }), admissionSignal);
-          // A deleted or non-message channel refuses this dispatch, not the connection.
+          // Missing or unreadable message channels refuse only this dispatch.
           if (channel === null || channel.kind === 'permissionParent') return {
             kind: 'notReady', reason: 'unsupported',
             diagnostic: 'Discord Gateway message channel is unavailable or unsupported.',
           } satisfies DiscordApiFailure;
           if (channel.kind === 'notReady') {
-            if (channel.reason === 'unsupported') return channel;
+            if (channel.reason === 'unsupported' || channel.reason === 'permissionMissing') return channel;
             throw new DiscordGatewayLookupFailure(channel);
           }
           const roleMentionGuildId = messageGuildId && hasRoleMention(effect.payload)
@@ -446,13 +446,14 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
             }, { signal: admissionSignal }), admissionSignal)
             : null;
           if (member === null && roleMentionGuildId !== null) {
-            throw new DiscordGatewayLookupFailure({
+            return {
               kind: 'notReady',
               reason: 'permissionMissing',
               diagnostic: 'Discord did not confirm the current bot as a member of the guild for role mention evidence.',
-            });
+            } satisfies DiscordApiFailure;
           }
           if (member !== null && !hasGuildMemberRoleEvidence(member)) {
+            if (member.reason === 'permissionMissing') return member;
             throw new DiscordGatewayLookupFailure(member);
           }
           // `GUILD_MEMBER_UPDATE` requires Discord's separate privileged
