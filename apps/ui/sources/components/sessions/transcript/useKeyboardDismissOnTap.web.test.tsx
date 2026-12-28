@@ -11,7 +11,11 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardController: { dismi
 const { useKeyboardDismissOnTap } = await import('./useKeyboardDismissOnTap');
 
 function TranscriptTapTarget() {
-    return <View testID="transcript-tap-target" {...useKeyboardDismissOnTap()} />;
+    return (
+        <View {...useKeyboardDismissOnTap()}>
+            <View testID="transcript-tap-target" onTouchMove={(event) => event.stopPropagation()} />
+        </View>
+    );
 }
 
 it('dismisses the directly focused editor after a transcript tap and keeps focus during a scroll gesture', async () => {
@@ -37,7 +41,7 @@ it('dismisses the directly focused editor after a transcript tap and keeps focus
 
         touch('touchstart', 12);
         touch('touchmove', 60);
-        touch('touchend', 60);
+        touch('touchend', 12);
         expect(document.activeElement).toBe(editor);
 
         touch('touchstart', 12);
