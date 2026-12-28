@@ -1701,6 +1701,21 @@ describe('observed native occurrence question settlement', () => {
     }
   });
 
+  it('leaves an ordinary permission request to the person when its owner reports a decision', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[ordinary permission]' });
+    const pending = handler.handleToolCall('ordinary-A', 'Bash', { command: 'touch marker' }, { owner, source }).catch(() => null);
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['ordinary-A']).toBeDefined());
+      await expect(handler.settleObservedDecision({ requestId: 'ordinary-A', source, owner, decision: 'approved' })).resolves.toBe(false);
+      expect(session.agentState.requests['ordinary-A']).toBeDefined();
+      expect(await settledState(pending)).toBe('pending');
+    } finally {
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+      await pending;
+    }
+  });
+
   it('retires a rich native occurrence question after its waiter expires and rejects a late app answer', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[native expiry]' });

@@ -4498,7 +4498,8 @@ export abstract class BasePermissionHandler {
             && context !== null && isAgentStructuredQuestionRequest(context);
         const nativeApproval = context !== null
             && (context.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE
-                || context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE)
+                || context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE
+                || context.nativeChoices !== undefined)
             && resolveAgentRequestKind(context.toolName, context.kind, context.questionV1) === 'permission';
         if (!pending || !context || !outstanding
             || (!occurrenceQuestion && !nativeApproval)

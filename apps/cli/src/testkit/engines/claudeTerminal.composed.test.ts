@@ -45,18 +45,24 @@ type TerminalVendor = SimulatedVendor & {
   failNextSettingSubmit(): void;
   showQuestion(screen: string, input: { questions: readonly unknown[] }, observedAnswers: Record<string, string>): Promise<string>;
   readQuestionSubmissions(): number;
+  showBashPermission(screen: string, command: string): Promise<{
+    requestId: string;
+    complete(approved: boolean): Promise<void>;
+  }>;
+  readTerminalKeys(): readonly string[];
 };
 
 const withTerminal = (
   run: (engine: SimulatedEngine & { vendor: TerminalVendor }) => Promise<void>,
   liveControls = false,
+  permissionResponseLocation: 'app_only' | 'app_and_terminal' = 'app_only',
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
   const transcript = createManualTranscriptFollowFixture();
   const { settings } = createPluginContextFixture(terminal.service, createEventsFixture().service, {
     settingsValues: {
       [CLAUDE_UNIFIED_TERMINAL_SETTING_KEY]: true,
-      claudeUnifiedTerminalPermissionResponseLocation: 'app_only',
+      claudeUnifiedTerminalPermissionResponseLocation: permissionResponseLocation,
     },
   });
   const owners = createSessionHostServiceOwners();
@@ -76,6 +82,7 @@ const withTerminal = (
   let permissionMode = 'default';
   const modeChanges: string[] = [];
   let questionScreen: string | undefined;
+  let permissionScreen: string | undefined;
   let submitQuestion: (() => Promise<void>) | undefined;
   let questionSubmissions = 0;
   const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
@@ -113,12 +120,12 @@ const withTerminal = (
       const result = await control.captureScreen();
       if (result.status !== 'captured') return result;
       const text = appliedEffort === null ? captureComposer() : `Set effort level to ${appliedEffort}\n${captureComposer()}`;
-      return { ...result, capture: { ...result.capture, text: questionScreen ?? text } };
+      return { ...result, capture: { ...result.capture, text: permissionScreen ?? questionScreen ?? text } };
     },
   } : null);
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
     stable: true,
-    currentInput: captureComposer(),
+    currentInput: permissionScreen ?? captureComposer(),
     observedAt: ++draftCaptures,
   }));
   let startup = Promise.resolve();
@@ -256,6 +263,27 @@ const withTerminal = (
       readAppliedEffort: () => appliedEffort,
       failNextSettingSubmit() { failSettingSubmit = true; },
       readQuestionSubmissions: () => questionSubmissions,
+      readTerminalKeys: () => control.sentKeys.slice(),
+      async showBashPermission(screen, command) {
+        await input;
+        const requestId = randomUUID();
+        const tool = { ...scope(), tool_name: 'Bash', tool_input: { command }, permission_mode: permissionMode };
+        await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: requestId });
+        permissionScreen = screen;
+        await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool },
+          { signal: new AbortController().signal });
+        return {
+          requestId,
+          async complete(approved) {
+            permissionScreen = undefined;
+            if (approved) {
+              await hook({ hook_event_name: 'PostToolUse', ...tool, tool_use_id: requestId, tool_response: { stdout: 'SOURCE_PERMISSION_REPROMPT_671' } });
+            } else {
+              await hook({ hook_event_name: 'Stop', stop_hook_active: false });
+            }
+          },
+        };
+      },
       async showQuestion(screen, toolInput, observedAnswers) {
         await input;
         const tool = { ...scope(), tool_name: 'AskUserQuestion', tool_input: toolInput,
@@ -677,3 +705,37 @@ it.each(['Amber', 'Blue'])('settles an App answer while Claude reports %s from i
       else await dispose;
     }
   }, true));
+
+it.each([true, false])('records a Bash permission resolved in Claude (approved: %s)', approved =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.309-permission-no-focused.txt',
+      import.meta.url,
+    ), 'utf8');
+    const session = await openSession(engine, 'Print a marker with Bash');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const { requestId, complete } = await vendor.showBashPermission(screen, `ruby -e 'puts "SOURCE_PERMISSION_REPROMPT_671"'`);
+      const [publishedId] = await vi.waitFor(() => {
+        const ids = Object.keys(session.pendingAsks);
+        expect(ids).toHaveLength(1);
+        expect(session.pendingAsks[ids[0]!]?.nativeChoices?.requirementId).toBe(requestId);
+        return ids;
+      });
+      const keysBeforeDecision = vendor.readTerminalKeys();
+
+      await complete(approved);
+
+      await vi.waitFor(() => {
+        const { requests, completedRequests } = session.readAppTranscriptSources().agentState;
+        expect(requests?.[publishedId!]).toBeUndefined();
+        expect(Object.keys(completedRequests ?? {})).toEqual([publishedId]);
+        expect(completedRequests?.[publishedId!]).toMatchObject({
+          status: approved ? 'approved' : 'canceled',
+          decision: approved ? 'approved' : 'abort',
+        });
+      });
+      expect(vendor.readTerminalKeys()).toEqual(keysBeforeDecision);
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal'));
