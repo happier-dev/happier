@@ -39,10 +39,11 @@ export function readTurnChangesFromDiffTool(tool: Readonly<{ name?: string; inpu
                 oldLine: range.side === 'old' ? range.startLine : null });
         } else anchorsByPath.delete(evidence.filePath);
     }
+    const filesDestination = metadata.repositoryCheckpoint?.unavailableReason === 'not_repo' ? 'workspace' : 'turn';
     return {
         turnId: metadata.turnId,
-        filesDestination: metadata.repositoryCheckpoint?.unavailableReason === 'not_repo' ? 'workspace' : 'turn',
-        repositoryRelative: metadata.repositoryCheckpoint !== undefined,
+        filesDestination,
+        repositoryRelative: filesDestination === 'turn' && metadata.repositoryCheckpoint !== undefined,
         ...(metadata.repositoryCheckpoint ? { repositoryCheckpoint: metadata.repositoryCheckpoint } : {}),
         files: Array.from(byPath.values()),
         firstHunkAnchors: Object.fromEntries(anchorsByPath),
