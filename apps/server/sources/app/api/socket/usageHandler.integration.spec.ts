@@ -90,6 +90,33 @@ describe("usageHandler", () => {
         expect(parseCount).toBe(1);
     });
 
+    it("lets other work run between the reports of a long conversation sent at once", async () => {
+        const account = await db.account.create({ data: { publicKey: "pk-usage-socket-many" }, select: { id: true } });
+        const session = await createSession(account.id, "usage-socket-many");
+        const socket = createFakeSocket({ data: { clientType: "session-scoped",
+            sessionScopedBinding: { sessionId: session.id, machineId: null, proof: "owner-session" } } });
+        registerUsageHandler(account.id, socket as any, {
+            connectionType: "session-scoped", socket: socket as any, userId: account.id, sessionId: session.id,
+        });
+        const handler = getSocketHandler(socket, "usage-event");
+        let acknowledged = 0;
+        let sinceTurn = 0;
+        let mostWithoutTurn = 0;
+        let watching = true;
+        const watch = () => { sinceTurn = 0; if (watching) setImmediate(watch); };
+        setImmediate(watch);
+
+        await Promise.all(Array.from({ length: 60 }, (_, index) => handler(usageEvent(session.id, `reply-${index}`), () => {
+            acknowledged += 1;
+            mostWithoutTurn = Math.max(mostWithoutTurn, ++sinceTurn);
+        })));
+        watching = false;
+
+        expect(acknowledged).toBe(60);
+        expect(await db.usageEvent.count()).toBe(60);
+        expect(mostWithoutTurn).toBe(1);
+    });
+
     it("refuses a Session-socket usage event naming another Session", async () => {
         const account = await db.account.create({ data: { publicKey: "pk-usage-socket-session-guard" }, select: { id: true } });
         const targetSession = await createSession(account.id, "usage-socket-session-guard-target");

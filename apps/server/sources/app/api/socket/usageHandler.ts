@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { Socket } from "socket.io";
 import { UsageEventIngestRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
@@ -51,6 +52,9 @@ export function usageHandler(
                 log({ module: 'websocket', level: 'error' }, `Error in usage-event handler: ${error}`);
                 callback?.({ success: false, error: 'Internal error' });
             }
+            // A reopened long conversation reports thousands of replies at once, and SQLite answers without
+            // leaving the main thread: everybody else gets a turn after each report.
+            await yieldToEventLoop();
         });
     });
 }
