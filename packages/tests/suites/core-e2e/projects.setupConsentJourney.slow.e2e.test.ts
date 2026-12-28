@@ -110,7 +110,7 @@ async function observe(operationId: string, waitForTerminal = false) {
 
 async function expectSetupSucceeded(operationId: string, context: string) {
   const operation = await observe(operationId, true);
-  expect(operation.state, `${context}: ${operation.error?.errorCode ?? operation.state}`).toBe('succeeded');
+  expect(operation.state, `${context}: ${JSON.stringify(operation.error ?? operation.state)}`).toBe('succeeded');
 }
 
 async function settledOrReview(operationId: string) {
@@ -214,17 +214,18 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
   expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
   expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: digest } }]);
 
+  // A new explicit Setup runs again, once, and the remembered consent answers for the person.
   const remembered = await settledOrReview((await prepare()).operationId);
   expect(remembered.state).toBe('succeeded');
   expect(remembered.setupReview).toBeUndefined();
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
+  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginal');
 
   await writeFile(join(root, scenario.changedFile), scenario.changedBytes);
   const changed = await settledOrReview((await prepare()).operationId);
   expect(changed.setupReview?.reviewedEffectDigest).toBeTruthy();
   expect(changed.setupReview?.reviewedEffectDigest).not.toBe(digest);
   expect(changed.state).not.toBe('succeeded');
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
+  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginal');
   // A stale approval must not execute the new bytes. The next explicit person
   // decision uses the current review, so the journey proves recovery too.
   const staleApproval = await executeAction('projects.prepare', { workspace, phase: 'setup', heldOperationId: changed.operationId,
@@ -233,12 +234,12 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
   const refused = await observe(changed.operationId);
   expect(refused.state).not.toBe('succeeded');
   expect(refused.setupReview?.reviewedEffectDigest).toBe(changed.setupReview!.reviewedEffectDigest);
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('original');
+  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginal');
   expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: digest } }]);
   await action('projects.prepare', { workspace, phase: 'setup', heldOperationId: changed.operationId,
     expectedEffectDigest: refused.setupReview!.reviewedEffectDigest, consentScope: 'untilChanged' });
   await expectSetupSucceeded(changed.operationId, 'changed setup succeeds after fresh consent');
-  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originalchanged');
+  expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginalchanged');
   expect(await trust()).toMatchObject([{ value: { reviewedEffectDigest: refused.setupReview!.reviewedEffectDigest } }]);
   if (scenario.name === 'literal script') {
     await expect(readFile(join(root, 'teardown-effects'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -247,6 +248,6 @@ it.skipIf(process.platform === 'win32').each(cases)('remembers setup consent the
     expect(rememberedTeardown.state).toBe('succeeded');
     expect(rememberedTeardown.setupReview).toBeUndefined();
     expect(await readFile(join(root, 'teardown-effects'), 'utf8')).toBe('removed');
-    expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originalchanged');
+    expect(await readFile(join(root, 'effects'), 'utf8')).toBe('originaloriginalchanged');
   }
 });
