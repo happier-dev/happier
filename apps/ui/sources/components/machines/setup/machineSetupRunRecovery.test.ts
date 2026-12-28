@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+import { MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+
 import { readMachineSetupRunRecovery } from './machineSetupRunRecovery';
 
 const ripgrep = {
@@ -80,6 +82,11 @@ describe('a stopped Setup run offers its own proposal again', () => {
       retry: { kind: 'sources', sources, removeItemKeys: ['old'] },
       edit: { ref: ripgrep, inputs: { packages: ['ripgrep', 'fd-find'] } },
     });
+  });
+
+  it('leaves a standalone Remove to the recipe row', () => {
+    expect(readMachineSetupRunRecovery({ ...failedRun(), actionId: MACHINE_SETUP_REMOVE_ACTION_ID_V1 }, current))
+      .toEqual({ retry: null, edit: null });
   });
 
   it("keeps re-planning the Machine's own setup for a run that captured no proposal", () => {

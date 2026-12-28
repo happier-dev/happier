@@ -619,13 +619,12 @@ function MachineSetupAttention(
   if (setup.operationId && (!setup.failure || setup.failure.during === 'check')) {
     // A stopped run offers its own proposal again (the native child carries it for a combined Apply).
     const snapshot = setup.progressOperation?.snapshot ?? setup.operation?.snapshot;
-    const recovery = readMachineSetupRunRecovery(snapshot, setup.plan);
-    const { removeItemKeys, ...retry } = recovery.retry;
-    const edit = recovery.edit;
+    const { retry, edit } = readMachineSetupRunRecovery(snapshot, setup.plan);
     return (
       <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup} machineName={props.machineName} localize={localize}
-        onRetry={props.editable && setup.operation ? () => {
-          void setup.prepare({ ...retry, ...(snapshot?.state === 'failed' ? { previousRunFailed: true } : {}) }, removeItemKeys);
+        onRetry={props.editable && setup.operation && retry ? () => {
+          const { removeItemKeys, ...intent } = retry;
+          void setup.prepare({ ...intent, ...(snapshot?.state === 'failed' ? { previousRunFailed: true } : {}) }, removeItemKeys);
         } : null}
         onEdit={props.editable && edit && binding && homeId ? () => router.push(buildStoreListingRoute({ type: 'software',
           value: edit.ref, target: { scope: binding.scope, machine: { serverIdentityId: homeId, machineId: props.machineId } },

@@ -19,6 +19,7 @@ import {
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineSetupAppChildV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, type MachineSetupPlanInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachinePresetItemV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { openManagedMachinePresetRecipientProjectionV1, projectManagedMachinePresetForRecipientV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -1374,6 +1375,47 @@ describe('Machine → Setup tab (P-M1)', () => {
     await screen.pressByTestIdAsync('store.software.review.cancel');
     await screen.unmount();
   });
+  it('reopens a stopped standalone removal and still offers Remove on its recipe', async () => {
+    const home = await harness.addHome({ name: 'Build', serverUrl: 'https://stopped-removal.example',
+      serverIdentityId: 'srv_stopped_removal', accountId: 'owner', currentAccount: true });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    const { DOCKER_ENGINE_RECIPE_REF_V1: ref } = await import('@happier-dev/protocol/machines/setup/machineRecipeReferenceV1');
+    const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 1, exclusions: [],
+      sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } }],
+      support: [{ sourceIndex: 0, itemIndex: 0, status: 'unsupported', reason: 'private_scope_unenforceable' }],
+    });
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true, result: plan } } };
+    } });
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const stopped = ActionOperationSnapshotV1Schema.parse({
+      version: 1, revision: 3, operationId: 'stopped-removal', actionId: MACHINE_SETUP_REMOVE_ACTION_ID_V1,
+      title: 'Remove recipe', cancellation: 'unsupported', scope: { accountId: 'owner', machineId: 'devbox' },
+      createdAt: 1, startedAt: 2, settledAt: 3, state: 'failed',
+      error: { errorCode: 'native_step_failed', error: 'Native step failed' },
+      domainRef: { kind: 'machineSetup', serverId, machineId: 'devbox', steps: [
+        { planIndex: 0, stepId: 'remove-recipe', label: { key: 'remove', fallback: 'Remove recipe' }, state: 'failed' },
+      ] },
+    });
+    nativeRpc.operations = async request => request.method === ACTION_OPERATION_RPC_METHODS_V2.list
+      ? { items: [projectActionOperationListSnapshotV1(stopped)], nextCursor: null }
+      : { kind: 'found', operation: stopped };
+    actionOperationStore.mergeSnapshots({ serverId, snapshots: [stopped] });
+    onTestFinished(() => actionOperationStore.reset());
+    const { MachineSetupTab } = await import('./MachineSetupTab');
+    const screen = await renderScreen(<MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online
+      params={{ id: 'setup' }} setParams={vi.fn()} />);
+    onTestFinished(() => screen.unmount());
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('machine-setup-stopped')).not.toBeNull();
+      expect(screen.findByTestId('machine-setup-recipe-remove:0.0')).not.toBeNull();
+    });
+    expect(screen.findByTestId('machine-setup-stopped.action')).toBeNull();
+  });
+
   it.each(['unverifiable', 'unavailable', 'unsupported'] as const)('names %s recipes and offers the owner’s recovery action', async (status) => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
