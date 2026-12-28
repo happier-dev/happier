@@ -129,9 +129,12 @@ function readLocalCliFailure(value: unknown) {
     ? error as { code?: unknown; message?: unknown }
     : null;
   const code = typeof error === 'string' ? error : detail?.code;
+  const message = typeof envelope.message === 'string' ? envelope.message : detail?.message;
+  if (code === 'present_user_required' && typeof message === 'string' && message.trim()) {
+    return { code, message: message.trim() };
+  }
   if (code !== 'service_manager_unavailable' && code !== 'ssh_approval_sign_in_required'
     && code !== 'ssh_approval_account_mismatch') return null;
-  const message = typeof envelope.message === 'string' ? envelope.message : detail?.message;
   return {
     code,
     message: typeof message === 'string' && message.trim()

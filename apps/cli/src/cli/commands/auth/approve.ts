@@ -12,7 +12,7 @@ import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type Ephe
 import { parseHomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithIroh } from '@/server/homeTarget';
-import { inspectHomeQrPairLink } from '@happier-dev/cli-common/homeEnrollment';
+import { inspectHomeQrPairLink, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 
@@ -227,8 +227,12 @@ export async function handleAuthApprove(
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
-    if (error instanceof SshApprovalAccountError) {
-      await writeJsonStdout({ ok: false, error: { code: error.code, message: error.message } });
+    if (error instanceof SshApprovalAccountError
+      || (expectedAccountId && error instanceof PresentUserApprovalRequiredError)) {
+      const message = error instanceof PresentUserApprovalRequiredError
+        ? 'This computer has limited access. To add other computers from here, pair it again as Full, then retry.'
+        : error.message;
+      await writeJsonStdout({ ok: false, error: { code: error.code, message } });
       process.exit(1);
     }
     if (error instanceof TerminalPairingContextRequiredError) {

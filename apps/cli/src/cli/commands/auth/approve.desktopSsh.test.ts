@@ -54,13 +54,20 @@ describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (
         vi.unstubAllGlobals();
     });
 
-    it.each(['same Account', 'terminal requester', 'missing CLI sign-in', 'other CLI Account', 'CLI Account changes after preflight', 'older CLI'] as const)(
+    it.each([
+        'same Account', 'terminal requester', 'missing CLI sign-in', 'other CLI Account',
+        'CLI Account changes after preflight', 'older CLI', 'unregistered CLI', 'Restricted CLI',
+    ] as const)(
         'uses the admitted Account with %s', async (scenario) => {
             const homeDir = await createTempDir('desktop-ssh-approval-');
-            const database = await createLightSqliteHarness({ tempDirPrefix: 'desktop-ssh-test-home-', initAuth: true, initEncrypt: true });
+            const database = await createLightSqliteHarness({
+                tempDirPrefix: 'desktop-ssh-test-home-', initAuth: true, initEncrypt: true,
+                env: { HAPPIER_SERVER_IDENTITY_ID: homeServerIdentityId },
+            });
             const server = createAuthenticatedTestApp({ authentication: 'real' });
             const approvals: Array<string | undefined> = [];
             const diagnostics: string[] = [];
+            const approvalRefusals: number[] = [];
             const restoreNetwork = installAxiosFastifyAdapter({ app: server, origin });
             vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
             vi.stubEnv('HAPPIER_HOME_CARRIER_POLICY', 'standard_only');
@@ -84,12 +91,25 @@ describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (
                     } });
                     return { id, encryption };
                 }
-                async function signInTerminal(account: Awaited<ReturnType<typeof createAccount>>) {
+                async function signInTerminal(
+                    account: Awaited<ReturnType<typeof createAccount>>,
+                    accessClass: 'full' | 'restricted' | 'unregistered' = 'full',
+                ) {
                     const token = await auth.createToken(account.id, undefined,
                         { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
                     const signInId = (await auth.verifyToken(token))?.signIn?.id;
                     if (!signInId) throw new Error('Expected a real CLI sign-in');
-                    await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId, accessClass: 'full', metadata: 'test' } });
+                    if (accessClass === 'unregistered') return { token, encryption: account.encryption };
+                    const machineId = randomUUID();
+                    const installationId = randomUUID();
+                    await db.machine.create({ data: { id: machineId, accountId: account.id, signInId, accessClass, installationId, metadata: 'test' } });
+                    if (accessClass === 'restricted') {
+                        const restrictedToken = await auth.createToken(account.id, {
+                            restrictedMachine: { v: 1, homeId: homeServerIdentityId, machineId, installationId },
+                        }, { signIn: { existing: signInId }, kind: 'restricted_machine', authority: 'account_automation' });
+                        if (!await auth.verifyToken(restrictedToken)) throw new Error('Expected a real Restricted CLI sign-in');
+                        return { token: restrictedToken, encryption: null };
+                    }
                     return { token, encryption: account.encryption };
                 }
                 const accountA = await createAccount();
@@ -98,8 +118,10 @@ describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (
                 const appToken = await auth.createToken(accountA.id, undefined,
                     { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
                 const changesAccount = scenario === 'CLI Account changes after preflight';
-                const localAccount = scenario === 'same Account' || changesAccount ? accountA : accountB;
-                const credentials = await signInTerminal(localAccount);
+                const unregistered = scenario === 'unregistered CLI';
+                const restricted = scenario === 'Restricted CLI';
+                const localAccount = scenario === 'same Account' || changesAccount || unregistered || restricted ? accountA : accountB;
+                const credentials = await signInTerminal(localAccount, unregistered ? 'unregistered' : restricted ? 'restricted' : 'full');
                 const replacement = changesAccount ? await signInTerminal(accountB) : null;
                 if (scenario !== 'missing CLI sign-in') {
                     await writeStoredCredentialsForServerId(profile.id, credentials);
@@ -109,7 +131,9 @@ describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (
                 server.get('/v1/features', async () => features);
                 server.get('/v1/features/authenticated', async () => features);
                 server.addHook('onResponse', async (request, reply) => {
-                    if (request.url === '/v1/auth/response' && reply.statusCode === 200) approvals.push(request.headers.authorization);
+                    if (request.url !== '/v1/auth/response') return;
+                    if (reply.statusCode === 200) approvals.push(request.headers.authorization);
+                    else approvalRefusals.push(reply.statusCode);
                 });
                 authRoutes(server);
                 registerAccountEncryptionRoutes(server);
@@ -241,15 +265,23 @@ describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (
                     expect(enrolledAccount).toBe(localAccount.id);
                 } else {
                     expect(approvals).toHaveLength(0);
-                    const expectedError = scenario === 'older CLI'
-                        ? { code: 'ssh_approval_check_unavailable',
-                            message: 'Update the Happier CLI on this computer and retry SSH setup.' }
-                        : { code: scenario === 'missing CLI sign-in' ? 'ssh_approval_sign_in_required' : 'ssh_approval_account_mismatch',
-                            message: 'Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.' };
+                    if (unregistered) expect(approvalRefusals).toEqual([403]);
+                    if (restricted) expect(approvalRefusals).toEqual([]);
+                    const expectedError = unregistered || restricted
+                        ? { code: 'present_user_required', message: expect.stringContaining('pair it again as Full') }
+                        : scenario === 'older CLI'
+                            ? { code: 'ssh_approval_check_unavailable',
+                                message: 'Update the Happier CLI on this computer and retry SSH setup.' }
+                            : { code: scenario === 'missing CLI sign-in' ? 'ssh_approval_sign_in_required' : 'ssh_approval_account_mismatch',
+                                message: 'Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.' };
+                    const startedSsh = changesAccount || unregistered;
                     expect({ result, enrolledAccount, remoteInstallations: ssh.install.mock.calls.length,
                         remoteCommands: ssh.command.mock.calls.length, hostTrustChecks: ssh.hostTrust.mock.calls.length })
-                        .toMatchObject({ enrolledAccount: null, remoteInstallations: changesAccount ? 1 : 0,
-                            remoteCommands: 0, hostTrustChecks: changesAccount ? 1 : 0, result: { ok: false, error: expectedError } });
+                        .toMatchObject({ enrolledAccount: null, remoteInstallations: startedSsh ? 1 : 0,
+                            remoteCommands: 0, hostTrustChecks: startedSsh ? 1 : 0, result: { ok: false, error: expectedError } });
+                    if (unregistered || restricted) {
+                        expect(output).not.toMatch(/Open the link|scan the code/i);
+                    }
                     if (scenario === 'older CLI') {
                         expect(diagnostics).toContain('Missing required flag: --public-key <base64>');
                         expect(JSON.stringify({ result, lines, stderr })).not.toContain('Missing required flag');

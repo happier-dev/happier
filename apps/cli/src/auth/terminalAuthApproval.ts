@@ -24,6 +24,7 @@ import { readTerminalAuthHomeIdentity, readTerminalAuthRequestStatus, verifyTerm
 import { readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { retryHomeOperation, TERMINAL_AUTH_POLL_INTERVAL_MS } from '@/api/client/retryHomeOperation';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';
@@ -275,8 +276,10 @@ export class SshApprovalAccountError extends Error {
 
 function assertSshApprovalAccount(credentials: StoredCredentials | null, expectedAccountId: string): void {
   const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
-  if (!accountId) throw new SshApprovalAccountError('ssh_approval_sign_in_required');
+  if (!credentials || !accountId) throw new SshApprovalAccountError('ssh_approval_sign_in_required');
   if (accountId !== expectedAccountId) throw new SshApprovalAccountError('ssh_approval_account_mismatch');
+  // A Restricted sign-in is recognizable locally. The Home checks current Full Machine binding.
+  if (readRestrictedMachineCredentialScope(credentials.token) !== undefined) throw new PresentUserApprovalRequiredError();
 }
 
 export async function checkSshApprovalAccount(target: ResolvedHomeTarget, expectedAccountId: string, signal?: AbortSignal): Promise<void> {
