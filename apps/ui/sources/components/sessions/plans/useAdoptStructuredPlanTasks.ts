@@ -22,7 +22,7 @@ export function useAdoptStructuredPlanTasks(sessionId: string, serverId?: string
         const approvalProfileId = metadata && resolveSessionApprovalProfileReferenceV1(metadata);
         const result = InternalTaskCreateOutputSchema.parse(await executeValue('tasks.internal.create', {
             plan: { source, sessionId, tasks, ...(approvalProfileId ? { approvalProfileId } : {}) },
-        }, { confirmed: true }));
+        }, { confirmed: true, retainEffectResult: true }));
         if (result.status !== 'plan_applied') throw new Error('reason' in result ? result.reason : 'task_plan_unavailable');
         return result.tasks;
     }, [binding, executeValue, sessionId]);

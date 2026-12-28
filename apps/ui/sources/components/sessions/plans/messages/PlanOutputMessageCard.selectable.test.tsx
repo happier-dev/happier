@@ -1,7 +1,7 @@
 import renderer from 'react-test-renderer';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -149,7 +149,7 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.getTextContent()).not.toContain('opencode');
   });
 
-  it('sends the lead the committed Task addresses when adopting a structured plan', async () => {
+  it('sends the lead the committed Task addresses after leaving the plan during adoption', async () => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://plan-adopt-tasks.test';
     const serverId = await homes.addHome({ name: 'Plan Home', serverUrl, accountId: 'owner', currentAccount: true });
@@ -170,7 +170,13 @@ describe('PlanOutputMessageCard (selection)', () => {
       header: { title: 'Session consent', ...buildSessionApprovalConsentsHeaderV1('s1') },
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
     }, 'owner'));
-    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const readStarted = createDeferred<void>();
+    const finishRead = createDeferred<void>();
+    homes.answer(serverId, 'POST /v1/kv/bulk', { select: async () => {
+      readStarted.resolve();
+      await finishRead.promise;
+      return { body: { values: [] } };
+    } });
     homes.answer(serverId, 'POST /v1/kv', { select: input => {
       const { mutations } = input as { mutations: { key: string; version: number; value: string }[] };
       return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
@@ -198,6 +204,13 @@ describe('PlanOutputMessageCard (selection)', () => {
       await pressTestInstanceAsync(screen.findByTestId('adopt-plan-button')!);
     });
 
+    try {
+      await waitForHomeGovernance(() => expect(homes.requests.some(request => request.path === '/v1/kv/bulk')).toBe(true));
+      await readStarted.promise;
+      await screen.update(<></>);
+    } finally {
+      finishRead.resolve();
+    }
     await waitForHomeGovernance(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));
     expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
     const submitted = String(submitMessageSpy.mock.calls[0]?.[1] ?? '');
