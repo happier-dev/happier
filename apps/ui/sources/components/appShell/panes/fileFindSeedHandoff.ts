@@ -6,6 +6,7 @@ import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protoco
 import type { WorkspaceChatFindSeedSchema } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import type { z } from 'zod/mini';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 /** A travelling query is launch input for one file, never a tab resource or URL parameter. */
@@ -141,21 +142,20 @@ export async function openChatWithFindSeed(input: Readonly<{
     authority?: ServerAccountScopeLifetime | null;
     open(): void | Promise<void>;
 }>) {
-    // Workspace routers return void while a departure guard can still be pending.
-    // Await that owner's verdict before opening; its existing reentry contract
-    // lets the nested router consume the same admitted departure without asking again.
-    let opened = false;
-    let completion: void | Promise<void> = undefined;
-    const admitted = await runGuardedNavigation(() => {
-        if (input.authority?.isCurrent() === false) return;
-        completion = input.open();
-        opened = true;
-        return completion;
-    });
-    if (admitted !== true || !opened) return;
-    await completion;
-    // Only the destination chosen by successful navigation may take this launch.
-    if (input.seed && input.authority?.isCurrent()) {
-        input.handoff?.stageChat({ ...input.destination, accountId: input.authority.scope.accountId }, input.seed, input.authority);
-    }
+    const { handoff, destination, seed, authority, open } = input;
+    const openChat = async () => {
+        if (authority?.isCurrent() === false) return;
+        const cancel = seed && authority?.isCurrent()
+            ? handoff?.stageChat({ ...destination, accountId: authority.scope.accountId }, seed, authority)
+            : undefined;
+        try {
+            await open();
+        } catch (error) {
+            cancel?.();
+            throw error;
+        }
+    };
+    // Navigation inside a Home asks for itself. A Home switch does not, and it retires the page that holds a draft.
+    if (areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, destination.serverId)) await openChat();
+    else await runGuardedNavigation(openChat);
 }

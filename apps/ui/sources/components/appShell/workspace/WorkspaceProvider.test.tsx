@@ -3481,6 +3481,46 @@ describe('consumed workspace navigation owner', () => {
             await screen.unmount();
         }
     });
+    it('opens a Search result beside a retained draft without asking to discard it', async () => {
+        const { openChatWithFindSeed } = await import('../panes/fileFindSeedHandoff');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const href = '/session/A2?serverId=home-a';
+        const dirty = { current: true };
+        const requestDecision = vi.fn(async () => 'discard' as const);
+        const guard: ActiveUnsavedChangesGuard = {
+            isDirtyRef: dirty, requestDecision, onDiscard: () => { dirty.current = false; }, tag: 'search-draft',
+        };
+        function SearchResult() {
+            const router = useDestinationRouter();
+            return React.createElement('SearchResult', { open: () => openChatWithFindSeed({
+                destination: { sessionId: 'A2', serverId: 'home-a' },
+                open: () => router.navigate(href),
+            }) });
+        }
+        let editorTabId: string | null = null;
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            editorTabId ??= group.activeTabId;
+            return <>
+                {React.createElement('WorkspaceOwner', { navigation })}
+                <SearchResult />
+                <RetainedDirtyEditor tabId={editorTabId} guard={guard} focused={group.activeTabId === editorTabId} />
+            </>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const target = navigation().state.tabs[editorTabId!].target;
+        await act(async () => { openInWorkspace(navigation(), href, 'newTab'); });
+        const resultTabId = group().activeTabId;
+        expect(resultTabId).not.toBe(editorTabId);
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        await act(async () => { await screen.root.findByType('SearchResult').props.open(); });
+        expect(requestDecision).not.toHaveBeenCalled();
+        expect(group().activeTabId).toBe(resultTabId);
+        expect(navigation().state.tabs[editorTabId!].target).toBe(target);
+        expect(dirty.current).toBe(true);
+    });
+
     it('asks about a draft only when its page would go away, never for a tab opened or selected beside it', async () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
         let editorTabId: string | null = null;
