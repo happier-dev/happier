@@ -50,7 +50,9 @@ export function AccountServiceContinuation(props: Readonly<{
     input: AccountPostAuthInput;
     result: AccountPostAuthResult;
     onResult: (result: AccountPostAuthResult, input?: AccountPostAuthInput) => void | Promise<void>;
-    onBack: () => void;
+    onBack: () => void | Promise<void>;
+    openHomeOption?: React.ReactNode;
+    onHomeOpened?: () => Promise<void>;
     onReauthenticate?: (input: AccountPostAuthInput) => void | Promise<void>;
     onOpenHomeAuthentication?: (
         input: AccountPostAuthInput,
@@ -106,7 +108,7 @@ export function AccountServiceContinuation(props: Readonly<{
 
     const back = async () => {
         if (ownsPending && pending) await cancelPendingDirectoryHomeEnrollment(pending);
-        props.onBack();
+        await props.onBack();
     };
     const shellBack = useStepBackOverride(props.result.kind === 'choose_home' && recoveryView === 'key' ? () => { void back(); } : undefined);
     const retry = async (input = props.input) => { await props.onResult(await resumeAccountServicePostAuth(input, props.result)); };
@@ -199,7 +201,8 @@ export function AccountServiceContinuation(props: Readonly<{
         // Original input cancellation and actual unmount still withdraw interest.
         if (generation !== openHomeGenerationRef.current || props.input.signal?.aborted) return 'cancelled';
         // Welcome's root gate applies its protected destination after the exact Home signs in.
-        if (!signInEntry) resolvePostAuthLanding({ replace: router.replace });
+        if (props.onHomeOpened) await props.onHomeOpened();
+        else if (!signInEntry) resolvePostAuthLanding({ replace: router.replace });
         return 'opened';
     };
     const scanOrPaste: SurfaceStateAction = { label: t('connect.scanExistingHomeQrTitle'), onPress: () => setRecoveryView('scan') };
@@ -257,7 +260,7 @@ export function AccountServiceContinuation(props: Readonly<{
         if (failure?.recovery === 'relink_home') add(t('settingsAccount.accountServiceLinkThisHome'), { operation: 'relink' });
         if (canOpenEnrolledHome) add(t('settingsAccount.accountServiceOAuth.actions.openHome', { homeName }), { operation: 'open' });
         return { entity: { kind: 'account.home_continuation', label: serviceDisplayName }, commands };
-    }, [hasAuthenticatedHomeAccount, mountedAction.binding, mountedAction.ready, recoveryView, props.input, props.result, props.onResult,
+    }, [hasAuthenticatedHomeAccount, mountedAction.binding, mountedAction.ready, recoveryView, props.input, props.result, props.onResult, props.onHomeOpened,
         auth.refreshFromActiveServer, restartable, noHomes, canRetry, approvalStopped,
         failure?.recovery, canOpenEnrolledHome, homeName, serviceDisplayName]);
     const currentPublication = usePublishCurrentUiContext(enrichment);
@@ -373,7 +376,7 @@ export function AccountServiceContinuation(props: Readonly<{
             : noHomes ? [refresh, scanOrPaste]
             : explicitTargetNotLinked ? (signInToHome ? [signInToHome, scanOrPaste] : [scanOrPaste])
             : [backAction];
-        content = <View><SurfaceStateCard testID={`account-service-continuation-${props.result.kind}`}
+        content = <View>{canOpenEnrolledHome ? props.openHomeOption : null}<SurfaceStateCard testID={`account-service-continuation-${props.result.kind}`}
             kind={failure ? 'error' : successful ? 'success' : 'warning'}
             iconName={explicitTargetNotLinked && props.input.signInProvider
                 ? oauthProviderIconName(props.input.signInProvider.id, props.input.signInProvider.presentation)

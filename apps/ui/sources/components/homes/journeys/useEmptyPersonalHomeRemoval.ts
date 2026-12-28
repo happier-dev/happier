@@ -9,7 +9,7 @@ import { getHomeEmptiness } from '@/sync/ops/home/homeGovernanceOperations';
 
 export type EmptyPersonalHomeRemoval = Readonly<{
     /** Removes the Personal Home after re-reading that it is still empty. */
-    remove: () => Promise<'removed' | 'not_empty' | 'unavailable'>;
+    remove: (isCurrent?: () => boolean) => Promise<'removed' | 'not_empty' | 'unavailable'>;
 }>;
 
 async function readEmpty(serverId: string): Promise<boolean | null> {
@@ -43,10 +43,10 @@ export function useEmptyPersonalHomeRemoval(profile: ServerProfile | null): Empt
         return () => { cancelled = true; };
     }, [bound, serverId]);
 
-    const remove = React.useCallback(async () => {
-        if (!profile || !serverId) return 'unavailable' as const;
+    const remove = React.useCallback(async (isCurrent?: () => boolean) => {
+        if (!profile || !serverId || isCurrent?.() === false) return 'unavailable' as const;
         const stillEmpty = await readEmpty(serverId);
-        if (stillEmpty === null) return 'unavailable' as const;
+        if (stillEmpty === null || isCurrent?.() === false) return 'unavailable' as const;
         if (!stillEmpty) {
             setEmpty({ serverId, isEmpty: false });
             return 'not_empty' as const;

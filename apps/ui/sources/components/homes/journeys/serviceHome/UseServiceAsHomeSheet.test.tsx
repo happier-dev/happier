@@ -2,6 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { t } from '@/text';
+import { AuthenticatedAccountEntryRouteSurface } from '@/components/navigation/accountEntry/AuthenticatedAccountEntryRouteSurface';
+import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE, buildAuthenticatedAccountEntryHref } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -70,14 +73,14 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-function installUninstallRecorder() {
+function installUninstallRecorder(uninstallConfirmed: boolean) {
     const finished = createDeferred<void>();
     const runner = createSystemTaskRunner({
         bridge: {
             start: async () => 'uninstall-task',
             subscribe: async (taskId, listeners) => {
                 void finished.promise.then(() => listeners.onResult({
-                    protocolVersion: 1, taskId, ok: true, data: { uninstalled: true },
+                    protocolVersion: 1, taskId, ok: true, data: { uninstalled: uninstallConfirmed },
                 }));
                 return () => {};
             },
@@ -90,7 +93,7 @@ function installUninstallRecorder() {
     return finished;
 }
 
-async function openRemovalJourney(journey: 'reconcile' | 'service') {
+async function openRemovalJourney(journey: 'reconcile' | 'service' | 'service-open' | 'oauth', uninstallConfirmed = true) {
     restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
     const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     resetServerFeaturesClientForTests();
@@ -114,7 +117,7 @@ async function openRemovalJourney(journey: 'reconcile' | 'service') {
     await TokenStorage.setCredentialsForServerUrl(personalUrl, personalScope, { token: personalToken });
     await TokenStorage.setCredentialsForServerUrl(work.serverUrl, { serverId: resolveServerProfileScopeId(work) },
         { token: createServedHomeAccountToken(fixture.state.me.accountId) });
-    await setActiveServerId(journey === 'reconcile' ? personal.id : work.id, { scope: 'device' });
+    await setActiveServerId(journey === 'service' ? work.id : personal.id, { scope: 'device' });
     await setAccountServiceEndpoint({ url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId, source: 'user' });
 
     const freshRead = createDeferred<Response>();
@@ -159,20 +162,69 @@ async function openRemovalJourney(journey: 'reconcile' | 'service') {
             : fixture.request(endpoint, path, init).catch(() => new Response(null, { status: 404 }));
     });
     const onClose = vi.fn();
+    const entry = {
+        service: fixture.service,
+        intent: { kind: 'enroll' as const, homeServerIdentityId: fixture.home.homeServerIdentityId },
+        returnTo: '/',
+    };
+    if (journey === 'oauth') {
+        const target = { endpoint: entry.service.endpointUrl, serverIdentityId: entry.service.serverIdentityId };
+        await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: fixture.directoryToken })).resolves.toBe(true);
+        await expect(TokenStorage.recordAccountDirectoryOAuthReturn({
+            ...target,
+            canonicalServerUrl: target.endpoint,
+            entryIntent: entry.intent,
+            returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
+            accountEntryReturnTo: entry.returnTo,
+        }, { expectedCredentialToken: fixture.directoryToken })).resolves.toBe(true);
+    }
     const Sheet = journey === 'reconcile' ? ReconcileHomesSheet : UseServiceAsHomeSheet;
     function Host() {
         const [open, setOpen] = React.useState(true);
-        return open ? <Sheet onClose={() => {
+        const close = () => {
             onClose();
             setOpen(false);
-        }} /> : null;
+        };
+        if (!open) return null;
+        return journey === 'oauth'
+            ? <AuthenticatedAccountEntryRouteSurface request={entry}
+                routeParams={{ ...buildAuthenticatedAccountEntryHref(entry).params, accountServiceReturn: '1' }} onExit={close} />
+            : <Sheet onClose={close} />;
     }
-    const finished = installUninstallRecorder();
+    const finished = installUninstallRecorder(uninstallConfirmed);
     screen = await renderScreen(<AuthProvider initialCredentials={null}><Host /></AuthProvider>);
-    await vi.waitFor(() => expect(screen?.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    if (journey === 'reconcile') {
+        await vi.waitFor(() => expect(screen?.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    }
     return { personal, personalScope, personalToken, work, onClose, freshRead, switchReady, switchRequests, emptinessAuth,
         finished, delaySwitch: () => { holdSwitch = true; } };
 }
+
+it('shows a rejected Home switch and keeps the offer available for a successful retry', async () => {
+    const flow = await openRemovalJourney('reconcile');
+    const setItem = window.Storage.prototype.setItem;
+    const selectionWrite = vi.spyOn(window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key === 'activeServerId' && value === flow.work.id) throw new Error('Home focus storage unavailable');
+        setItem.call(this, key, value);
+    });
+    try {
+        await screen!.pressByTestIdAsync('reconcile-homes.use');
+        await vi.waitFor(() => expect(selectionWrite).toHaveBeenCalledWith('activeServerId', flow.work.id));
+        await vi.waitFor(() => expect(screen!.getTextContent()).toContain(t('connect.homeSavedOpenFailedBody')));
+        expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.personal));
+        expect(flow.onClose).not.toHaveBeenCalled();
+        expect(boundary.push).not.toHaveBeenCalled();
+        expect(boundary.startSystemTask).not.toHaveBeenCalled();
+    } finally {
+        selectionWrite.mockRestore();
+    }
+
+    flow.freshRead.resolve(Response.json({ isEmpty: false }));
+    await screen!.pressByTestIdAsync('reconcile-homes.use');
+    await vi.waitFor(() => expect(boundary.push).toHaveBeenCalledWith('/settings/machines/add?path=thisComputer'));
+    expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.work));
+    expect(flow.onClose).toHaveBeenCalledOnce();
+});
 
 it.each(['empty', 'nonempty', 'unavailable'] as const)('switches Homes before handling a fresh %s Personal Home read', async (fresh) => {
     const flow = await openRemovalJourney('reconcile');
@@ -206,16 +258,118 @@ it.each(['empty', 'nonempty', 'unavailable'] as const)('switches Homes before ha
     if (fresh !== 'empty') expect(boundary.startSystemTask).not.toHaveBeenCalled();
 });
 
-it('keeps the service sheet open until the Personal Home uninstall and profile removal finish', async () => {
+it('opens the enrolled service Home before acting on the selected Personal Home removal', async () => {
+    const flow = await openRemovalJourney('service-open');
+    const signIn = 'account-service-auth-key_challenge-login-keyed';
+    await vi.waitFor(() => expect(screen!.findByTestId(signIn)).not.toBeNull());
+    await screen!.pressByTestIdAsync(signIn);
+    await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
+    await screen!.pressByTestIdAsync('restore-manual-submit');
+    const open = 'account-service-continuation-home_enrolled-action';
+    await vi.waitFor(() => expect(screen!.findByTestId(open), screen!.getTextContent()).not.toBeNull());
+    await vi.waitFor(() => expect(screen!.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    const option = screen!.findAll((node) => node.props.accessibilityLabel === t('homesJourneys.removeEmptyPersonalHome')
+        && typeof node.props.onValueChange === 'function')[0];
+    expect(option.props.value).toBe(false);
+    await act(async () => { option.props.onValueChange(true); });
+    await screen!.pressByTestIdAsync(open);
+    await vi.waitFor(() => expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.work)));
+    await vi.waitFor(() => expect(flow.emptinessAuth).toHaveLength(2));
+    expect(boundary.startSystemTask).not.toHaveBeenCalled();
+    flow.freshRead.resolve(Response.json({ isEmpty: true }));
+    await vi.waitFor(() => expect(boundary.startSystemTask).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ kind: 'relay.runtime.uninstall.v1' }), undefined, { accountScope: flow.personalScope },
+    ));
+    flow.finished.resolve();
+    await vi.waitFor(() => expect(flow.onClose).toHaveBeenCalledOnce());
+});
+
+it.each(['empty', 'declined', 'newly-nonempty', 'unconfirmed-uninstall'] as const)(
+    'opens the enrolled Home from an OAuth return with Personal Home outcome %s', async (scenario) => {
+    const flow = await openRemovalJourney('oauth', scenario !== 'unconfirmed-uninstall');
+    const consent = scenario !== 'declined';
+    const open = 'account-service-continuation-home_enrolled-action';
+    await vi.waitFor(() => expect(screen!.findByTestId(open), screen!.getTextContent()).not.toBeNull());
+    await vi.waitFor(() => expect(screen!.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    const option = screen!.findAll((node) => node.props.accessibilityLabel === t('homesJourneys.removeEmptyPersonalHome')
+        && typeof node.props.onValueChange === 'function')[0];
+    expect(option.props.value).toBe(false);
+    if (consent) await act(async () => { option.props.onValueChange(true); });
+    await screen!.pressByTestIdAsync(open);
+    await vi.waitFor(() => expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.work)));
+    if (consent) {
+        await vi.waitFor(() => expect(flow.emptinessAuth).toEqual(Array(2).fill(`Bearer ${flow.personalToken}`)));
+        expect(boundary.startSystemTask).not.toHaveBeenCalled();
+        flow.freshRead.resolve(Response.json({ isEmpty: scenario !== 'newly-nonempty' }));
+        if (scenario !== 'newly-nonempty') {
+            await vi.waitFor(() => expect(boundary.startSystemTask).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ kind: 'relay.runtime.uninstall.v1' }), undefined, { accountScope: flow.personalScope },
+            ));
+            expect(getServerProfileById(flow.personal.id)).not.toBeNull();
+            expect(flow.onClose).not.toHaveBeenCalled();
+            flow.finished.resolve();
+        }
+    }
+    await vi.waitFor(() => expect(flow.onClose).toHaveBeenCalledOnce());
+    expect(getServerProfileById(flow.personal.id) === null).toBe(scenario === 'empty');
+    if (!consent) expect(flow.emptinessAuth).toHaveLength(1);
+    if (!consent || scenario === 'newly-nonempty') expect(boundary.startSystemTask).not.toHaveBeenCalled();
+});
+
+it('preserves the Personal Home when the OAuth continuation cannot open the enrolled Home', async () => {
+    const flow = await openRemovalJourney('oauth');
+    const open = 'account-service-continuation-home_enrolled-action';
+    await vi.waitFor(() => expect(screen!.findByTestId(open), screen!.getTextContent()).not.toBeNull());
+    await vi.waitFor(() => expect(screen!.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    const option = screen!.findAll((node) => node.props.accessibilityLabel === t('homesJourneys.removeEmptyPersonalHome')
+        && typeof node.props.onValueChange === 'function')[0];
+    await act(async () => { option.props.onValueChange(true); });
+    const setItem = window.Storage.prototype.setItem;
+    const selectionWrite = vi.spyOn(window.Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+        if (key.endsWith(':server-state-v1') && JSON.parse(value).activeServerId === flow.work.id) {
+            throw new Error('Home focus storage unavailable');
+        }
+        setItem.call(this, key, value);
+    });
+    try {
+        expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.personal));
+        await screen!.pressByTestIdAsync(open);
+        await vi.waitFor(() => expect(selectionWrite).toHaveBeenCalledWith(
+            expect.stringMatching(/:server-state-v1$/), expect.stringContaining(`"activeServerId":"${flow.work.id}"`),
+        ));
+        expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.personal));
+        expect(getServerProfileById(flow.personal.id)).not.toBeNull();
+        expect(flow.emptinessAuth).toHaveLength(1);
+        expect(boundary.startSystemTask).not.toHaveBeenCalled();
+        expect(flow.onClose).not.toHaveBeenCalled();
+    } finally {
+        selectionWrite.mockRestore();
+    }
+});
+
+it.each(['back', 'open'] as const)('uses the enrolled Home continuation with %s when that Home is already focused', async (action) => {
     const flow = await openRemovalJourney('service');
     const signIn = 'account-service-auth-key_challenge-login-keyed';
     await vi.waitFor(() => expect(screen!.findByTestId(signIn)).not.toBeNull());
     await screen!.pressByTestIdAsync(signIn);
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
     await screen!.pressByTestIdAsync('restore-manual-submit');
-    const done = 'account-service-continuation-home_enrolled-secondary-action';
-    await vi.waitFor(() => expect(screen!.findByTestId(done), screen!.getTextContent()).not.toBeNull());
-    await screen!.pressByTestIdAsync(done);
+    const button = action === 'back' ? 'account-service-continuation-home_enrolled-secondary-action'
+        : 'account-service-continuation-home_enrolled-action';
+    await vi.waitFor(() => expect(screen!.findByTestId(button), screen!.getTextContent()).not.toBeNull());
+    await vi.waitFor(() => expect(screen!.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
+    const option = screen!.findAll((node) => node.props.accessibilityLabel === t('homesJourneys.removeEmptyPersonalHome')
+        && typeof node.props.onValueChange === 'function')[0];
+    expect(option.props.value).toBe(false);
+    await act(async () => { option.props.onValueChange(true); });
+    await screen!.pressByTestIdAsync(button);
+    if (action === 'back') {
+        await vi.waitFor(() => expect(flow.onClose).toHaveBeenCalledOnce());
+        expect(flow.emptinessAuth).toHaveLength(1);
+        expect(boundary.startSystemTask).not.toHaveBeenCalled();
+        expect(getServerProfileById(flow.personal.id)).not.toBeNull();
+        return;
+    }
     await vi.waitFor(() => expect(flow.emptinessAuth).toEqual(Array(2).fill(`Bearer ${flow.personalToken}`)));
     expect(flow.onClose).not.toHaveBeenCalled();
     flow.freshRead.resolve(Response.json({ isEmpty: true }));
@@ -230,7 +384,7 @@ it('keeps the service sheet open until the Personal Home uninstall and profile r
     expect(getActiveServerId()).toBe(resolveServerProfileScopeId(flow.work));
 });
 
-it('Back before service authentication preserves an offered empty Personal Home while another Home is focused', async () => {
+it('Back before service authentication preserves an empty Personal Home while another Home is focused', async () => {
     restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
     boundary.request.mockReset();
     boundary.startSystemTask.mockReset();
@@ -278,8 +432,8 @@ it('Back before service authentication preserves an offered empty Personal Home 
     const onDone = vi.fn();
     screen = await renderScreen(<AuthProvider initialCredentials={null}><UseServiceAsHomeSheet onClose={onDone} /></AuthProvider>);
 
-    await vi.waitFor(() => expect(screen?.findByTestId('homes-journeys.remove-empty-personal-home')).not.toBeNull());
     await vi.waitFor(() => expect(screen?.findByTestId('account-service-auth-back')).not.toBeNull());
+    expect(screen?.findByTestId('homes-journeys.remove-empty-personal-home')).toBeNull();
     await screen.pressByTestIdAsync('account-service-auth-back');
 
     expect(onDone).toHaveBeenCalledOnce();

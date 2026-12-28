@@ -8,6 +8,15 @@ import { AccountServiceContinuation } from '@/components/account/auth/AccountSer
 import { useAccountServiceDisplayName } from '@/components/account/auth/accountServiceDisplayName';
 import { AccountServiceHomeAuthenticationAdapter } from '@/components/account/auth/AccountServiceHomeAuthenticationAdapter';
 import { describeHomeAuthEntryRefusal } from '@/components/account/auth/homeAuthenticationActionPresentation';
+import { EmptyPersonalHomeOption, useEmptyPersonalHomeChoice } from '@/components/homes/journeys/reconcile/EmptyPersonalHomeOption';
+import {
+    areServerProfileIdentifiersEquivalent,
+    findPersonalHomeBootstrapCompletedProfile,
+    getActiveServerSnapshot,
+    listServerProfiles,
+    resolveServerProfileForPortableIdentity,
+    resolveServerProfileScopeId,
+} from '@/sync/domains/server/serverProfiles';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { consumeAccountServiceOAuthReturn } from '@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn';
@@ -197,6 +206,23 @@ export function useAccountEntryFlow(props: Readonly<{
         advertisedName: discovery?.accountServiceDisplayName,
     }) ?? t('welcome.yourSignInService');
 
+    const serviceEnrollment = state.kind === 'continuation' && state.result.kind === 'home_enrolled'
+        && state.input.intent.kind === 'enroll'
+        && state.input.intent.homeServerIdentityId === state.input.service.serverIdentityId
+        && state.result.homeServerIdentityId === state.input.service.serverIdentityId
+        ? state.result : null;
+    const serviceHomeIdentity = serviceEnrollment?.homeServerIdentityId;
+    const personal = React.useMemo(() => {
+        if (!serviceHomeIdentity) return null;
+        const profile = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
+        return profile?.serverIdentityId === serviceHomeIdentity ? null : profile;
+    }, [serviceHomeIdentity]);
+    const removePersonal = useEmptyPersonalHomeChoice(personal, false);
+    const setRemovePersonal = removePersonal.setRemove;
+    React.useLayoutEffect(() => {
+        setRemovePersonal(false);
+    }, [serviceEnrollment, setRemovePersonal]);
+
     let content: React.ReactNode;
     if (state.kind === 'loading') {
         // Directory discovery, adoption, assertion mint and approval polling all
@@ -236,7 +262,21 @@ export function useAccountEntryFlow(props: Readonly<{
         />;
     } else if (state.kind === 'continuation') {
         const currentResult = state.result;
+        const finishServiceEnrollment = serviceEnrollment ? async () => {
+            const signal = recoveryAbortRef.current?.signal;
+            const target = resolveServerProfileForPortableIdentity(serviceEnrollment.homeServerIdentityId);
+            const isCurrent = () => signal?.aborted !== true && target.kind === 'resolved'
+                && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, resolveServerProfileScopeId(target.profile));
+            try {
+                await removePersonal.commit(isCurrent);
+            } finally {
+                if (!signal?.aborted) completeAndExit(serviceEnrollment);
+            }
+        } : undefined;
         content = <AccountServiceContinuation input={state.input} result={state.result}
+            openHomeOption={serviceEnrollment ? <EmptyPersonalHomeOption choice={removePersonal}
+                detail={t('homesJourneys.removeEmptyOfferedDetail')} /> : undefined}
+            onHomeOpened={finishServiceEnrollment}
             onResult={async (result, input) => {
                 if (isTerminalResult(result)) {
                     completeAndExit(result);
