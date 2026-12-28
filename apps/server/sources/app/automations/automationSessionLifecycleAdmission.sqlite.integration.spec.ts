@@ -2193,6 +2193,36 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
     });
 
+    it("shows a spent exact-turn trigger as finished after clearing its Run history", async () => {
+        const current = await source();
+        const attached = await trigger({ ...current, events: ["userActionRequired"] });
+        const session = await db.session.findUniqueOrThrow({ where: { id: current.sessionId } });
+        await expect(updateSessionAgentState({
+            actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion: session.agentStateVersion,
+            agentStateCiphertext: "{}", userActionRequiredOccurrences: [{
+                requestId: `approval-${current.suffix}`, sourceTurnId: current.turnId,
+                requestKind: "permission", occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        })).resolves.toMatchObject({ ok: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { triggerId: attached.id } });
+        await db.automationRun.update({ where: { id: run.id }, data: { state: "succeeded" } });
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": current.accountId };
+            const url = `/v3/automations/${attached.automationId}`;
+            const status = async () => {
+                const response = await app.inject({ method: "GET", url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().triggers.find((item: { id: string }) => item.id === attached.id).status;
+            };
+            expect(await status()).toEqual({ state: "finished", runId: run.id });
+            const clear = await app.inject({ method: "POST", url: `${url}/runs/clear-history`, headers });
+            expect(clear.statusCode, clear.body).toBe(200);
+            expect(await status()).toEqual({ state: "finished", runId: null });
+        });
+    });
+
     it("keeps filtered attention quiet and refreshes the admitted trigger without writes", async () => {
         const current = await source();
         const attached = await trigger({ ...current, events: ["userActionRequired"],

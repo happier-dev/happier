@@ -253,7 +253,7 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
             const turnStatus = turnByKey.get(key);
             if (turnStatus === "failed") perTrigger.set(trigger.id, { state: "sourceFailed", runId: null });
             else if (turnStatus === "cancelled") perTrigger.set(trigger.id, { state: "sourceCancelled", runId: null });
-            else if (turnStatus === "completed") {
+            else if (turnStatus === "completed" || (turnStatus === "in_progress" && stored.remainingOccurrences === 0)) {
                 // Any Run this registration produced was already reported
                 // above, so a completed turn reaching here finished without
                 // one: the trigger was inert, disabled, or its Event
