@@ -41,3 +41,7 @@ export type MenuTriggerKeyDownEvent = Readonly<{
     key: MenuTriggerKey;
     trigger: MenuTriggerState;
 }>;
+
+export function menuTriggerKey(trigger: MenuTriggerState): string {
+    return `${trigger.from}:${trigger.to}:${trigger.query}`;
+}

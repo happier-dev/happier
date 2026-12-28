@@ -159,3 +159,58 @@ describe('Rich WebView fenced examples', () => {
         }
     });
 });
+
+describe('Rich WebView slash keys', () => {
+    it.each(['Escape', 'Enter', 'Tab'])('returns Enter to the editor after %s before the host replies', (lastMenuKey) => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        // jsdom provides the selection and key events but no caret geometry.
+        const rangeRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+        const rangeBounds = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
+        const rect = new DOMRect(0, 0, 1, 16);
+        Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [rect] });
+        Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => rect });
+        const runtime = generatedApi.createRuntime({
+            root,
+            postEnvelope: (message) => messages.push(message),
+            config: { readOnly: false, changeDebounceMs: 0 },
+        });
+        const press = (key: string) => {
+            const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+            root.querySelector('.ProseMirror')!.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: '/zzzzzz' } });
+            expect(messages.filter((message) => message.type === 'menuTriggerChanged').at(-1)?.payload)
+                .toMatchObject({ query: 'zzzzzz' });
+            for (const key of ['ArrowDown', 'ArrowUp', 'Escape', 'Tab']) expect(press(key)).toBe(false);
+            press('Enter');
+            expect(root.querySelectorAll('.ProseMirror p')).toHaveLength(2);
+            expect(messages.filter((message) => message.type === 'menuTriggerKeyDown')).toEqual([]);
+
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: '/h1' } });
+            runtime.onEnvelope({ v: 1, type: 'menu.actionable', payload: { triggerKey: '1:8:zzzzzz' } });
+            expect(press('ArrowDown')).toBe(false);
+            runtime.onEnvelope({ v: 1, type: 'menu.actionable', payload: { triggerKey: '1:4:h1' } });
+            expect(press('ArrowDown')).toBe(true);
+            expect(press(lastMenuKey)).toBe(true);
+
+            // Deliver the host's dismissal only after the next key reaches the editor.
+            press('Enter');
+            expect(Array.from(root.querySelectorAll('.ProseMirror p')).map((paragraph) => paragraph.textContent))
+                .toEqual(['/h1', '']);
+            expect(messages.filter((message) => message.type === 'menuTriggerKeyDown').map((message) => message.payload))
+                .toMatchObject([{ key: 'ArrowDown' }, { key: lastMenuKey }]);
+            runtime.onEnvelope({ v: 1, type: 'menu.actionable', payload: { triggerKey: null } });
+        } finally {
+            runtime.destroy();
+            root.remove();
+            if (rangeRects) Object.defineProperty(Range.prototype, 'getClientRects', rangeRects);
+            else Reflect.deleteProperty(Range.prototype, 'getClientRects');
+            if (rangeBounds) Object.defineProperty(Range.prototype, 'getBoundingClientRect', rangeBounds);
+            else Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+        }
+    });
+});

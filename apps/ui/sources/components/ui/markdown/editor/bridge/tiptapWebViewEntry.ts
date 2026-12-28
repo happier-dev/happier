@@ -28,6 +28,7 @@ import {
 } from '../core/tiptap/markdownEditorCommands';
 import { seedMarkdown } from '../core/tiptap/seedMarkdown';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
+import { menuTriggerKey } from '../core/tiptap/menuTriggerExtensionTypes';
 import type { MenuTriggerKeyDownEvent, MenuTriggerState } from '../core/tiptap/menuTriggerExtensionTypes';
 import type {
     LinkBubbleState,
@@ -140,6 +141,7 @@ function createRuntime(params: Readonly<{
     let docChangeTimer: ReturnType<typeof setTimeout> | null = null;
     let selectionTimer: ReturnType<typeof setTimeout> | null = null;
     let lastSelectionState: MarkdownSelectionState | null = null;
+    let actionableMenuTriggerKey: string | null = null;
     let lastMenuTriggerState: MenuTriggerState | null = null;
     let lastLinkBubbleState: LinkBubbleState | null = null;
 
@@ -261,6 +263,10 @@ function createRuntime(params: Readonly<{
             sharedHistory,
             onMenuTriggerChange: emitMenuTriggerChanged,
             onMenuTriggerKeyDown: (event: MenuTriggerKeyDownEvent) => {
+                if (menuTriggerKey(event.trigger) !== actionableMenuTriggerKey) return false;
+                if (event.key === 'Escape' || event.key === 'Enter' || event.key === 'Tab') {
+                    actionableMenuTriggerKey = null;
+                }
                 postEnvelope({ v: 1, type: 'menuTriggerKeyDown', payload: event });
                 return true;
             },
@@ -346,6 +352,8 @@ function createRuntime(params: Readonly<{
         const payload = (envelope.payload ?? {}) as Record<string, unknown>;
 
         if (envelope.type === 'init') {
+            actionableMenuTriggerKey = null;
+            emitMenuTriggerChanged(null);
             const doc = typeof payload.doc === 'string' ? payload.doc : '';
             const readOnly = payload.readOnly === true;
             cancelPendingDocChange();
@@ -360,6 +368,11 @@ function createRuntime(params: Readonly<{
                 applyingRemote = false;
             }
             seeded = true;
+            return;
+        }
+
+        if (envelope.type === 'menu.actionable') {
+            actionableMenuTriggerKey = typeof payload.triggerKey === 'string' ? payload.triggerKey : null;
             return;
         }
 

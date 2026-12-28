@@ -9,6 +9,7 @@ import type {
     MarkdownEditorCommand,
     MarkdownEditorController,
 } from '../markdownEditorTypes';
+import { menuTriggerKey } from '../core/tiptap/menuTriggerExtensionTypes';
 import type { MenuTriggerKeyDownEvent, MenuTriggerState } from '../core/tiptap/menuTriggerExtensionTypes';
 import { buildMarkdownSlashCommands } from './buildMarkdownSlashCommands';
 import { resolveMarkdownSlashCommand } from './resolveMarkdownSlashCommand';
@@ -47,10 +48,6 @@ const CLOSED_ANCHOR: CommandMenuAnchor = {
     rect: { left: 0, top: 0, height: 0 },
 };
 
-function menuTriggerDismissKey(trigger: MenuTriggerState): string {
-    return `${trigger.from}:${trigger.to}:${trigger.query}`;
-}
-
 // ---------------------------------------------------------------------------
 // Hook
 // ---------------------------------------------------------------------------
@@ -87,7 +84,7 @@ export function useMarkdownSlashMenu(
                 return;
             }
 
-            const key = menuTriggerDismissKey(next);
+            const key = menuTriggerKey(next);
             if (dismissedTriggerKeyRef.current === key) {
                 setTrigger(null);
                 return;
@@ -142,6 +139,14 @@ export function useMarkdownSlashMenu(
         () => filterCommandMenuItemsBySubstring(allItems, query),
         [allItems, query],
     );
+    const actionableTriggerKey = trigger && filteredItems.length > 0 ? menuTriggerKey(trigger) : null;
+    const actionableTriggerKeyRef = React.useRef(actionableTriggerKey);
+    actionableTriggerKeyRef.current = actionableTriggerKey;
+
+    React.useEffect(() => {
+        controller?.setActionableMenuTriggerKey?.(actionableTriggerKey);
+    }, [controller, actionableTriggerKey]);
+
     const triggerRef = React.useRef<MenuTriggerState | null>(trigger);
     const filteredItemsRef = React.useRef<readonly CommandMenuItem[]>(filteredItems);
     triggerRef.current = trigger;
@@ -181,7 +186,7 @@ export function useMarkdownSlashMenu(
             const command: MarkdownEditorCommand | null = resolveMarkdownSlashCommand(item.id);
             if (!command) return;
 
-            dismissedTriggerKeyRef.current = menuTriggerDismissKey(activeTrigger);
+            dismissedTriggerKeyRef.current = menuTriggerKey(activeTrigger);
             setTrigger(null);
             controller.runMenuCommand(command, { from: activeTrigger.from, to: activeTrigger.to });
         },
@@ -203,14 +208,17 @@ export function useMarkdownSlashMenu(
 
     const onRequestClose = React.useCallback(() => {
         if (trigger) {
-            dismissedTriggerKeyRef.current = menuTriggerDismissKey(trigger);
+            dismissedTriggerKeyRef.current = menuTriggerKey(trigger);
         }
         setTrigger(null);
     }, [trigger]);
 
     const handleMenuKeyDown = React.useCallback((event: MenuTriggerKeyDownEvent): boolean => {
         const activeTrigger = triggerRef.current;
-        if (!activeTrigger) return false;
+        const eventKey = menuTriggerKey(event.trigger);
+        if (!activeTrigger || eventKey !== actionableTriggerKeyRef.current || eventKey === dismissedTriggerKeyRef.current) {
+            return false;
+        }
 
         switch (event.key) {
             case 'ArrowDown': {
@@ -230,7 +238,7 @@ export function useMarkdownSlashMenu(
                 return true;
             }
             case 'Escape': {
-                dismissedTriggerKeyRef.current = menuTriggerDismissKey(event.trigger);
+                dismissedTriggerKeyRef.current = menuTriggerKey(event.trigger);
                 setTrigger(null);
                 return true;
             }
@@ -269,7 +277,7 @@ export function useMarkdownSlashMenu(
     // Return
     // -----------------------------------------------------------------------
 
-    const open = trigger !== null && filteredItems.length > 0;
+    const open = actionableTriggerKey !== null;
 
     return {
         open,

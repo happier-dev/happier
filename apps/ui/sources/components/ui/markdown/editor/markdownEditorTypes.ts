@@ -194,6 +194,9 @@ export type MarkdownEditorController = Readonly<{
         callback: (state: import('./core/tiptap/menuTriggerExtensionTypes').MenuTriggerState | null) => void,
     ) => () => void;
 
+    /** Tell an asynchronous surface which current trigger has displayed commands. */
+    setActionableMenuTriggerKey?: (triggerKey: string | null) => void;
+
     /**
      * Subscribe to slash-menu key events routed from the editor while the
      * contenteditable/WebView keeps focus. The callback returns true when the

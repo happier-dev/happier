@@ -243,6 +243,9 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
         subscribeMenuTrigger: (callback) => {
             return surfaceRef.current?.subscribeMenuTrigger?.(callback) ?? (() => {});
         },
+        setActionableMenuTriggerKey: (triggerKey) => {
+            surfaceRef.current?.setActionableMenuTriggerKey?.(triggerKey);
+        },
         subscribeMenuKeyDown: (callback) => {
             return surfaceRef.current?.subscribeMenuKeyDown?.(callback) ?? (() => {});
         },

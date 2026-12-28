@@ -586,6 +586,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             [],
         );
 
+        const setActionableMenuTriggerKey = React.useCallback((triggerKey: string | null) => {
+            if (readyRef.current) postEnvelope({ v: 1, type: 'menu.actionable', payload: { triggerKey } });
+        }, [postEnvelope]);
+
         const subscribeMenuKeyDown = React.useCallback(
             (callback: (event: MenuTriggerKeyDownEvent) => boolean) => {
                 menuKeyDownSubscribersRef.current.add(callback);
@@ -710,13 +714,14 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 },
                 subscribeSelection,
                 subscribeMenuTrigger,
+                setActionableMenuTriggerKey,
                 subscribeMenuKeyDown,
                 runMenuCommand,
                 subscribeEditorViewportLayout,
                 measureEditorViewportInWindow,
                 subscribeLinkBubble,
             }),
-            [find, flushPendingChange, replaceDocumentIfCurrent, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
+            [find, flushPendingChange, replaceDocumentIfCurrent, runCommand, runTextCommand, subscribeSelection, subscribeMenuTrigger, setActionableMenuTriggerKey, subscribeMenuKeyDown, runMenuCommand, subscribeEditorViewportLayout, measureEditorViewportInWindow, subscribeLinkBubble],
         );
 
         const clearPendingDocRequests = React.useCallback(() => {
@@ -805,6 +810,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                     }
                     case 'ready': {
                         readyRef.current = true;
+                        for (const subscriber of menuTriggerSubscribersRef.current) subscriber(null);
                         sendInit();
                         onReadyRef.current?.();
                         if (findOpenRef.current) {
