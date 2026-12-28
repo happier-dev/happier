@@ -4,17 +4,17 @@ import { reserveHTML } from '../../engines/reserve.js';
 import { STILL, ease, set, timeline } from '../scene.js';
 
 const WEEK = [
-  ['Mon', ['Faster search', 'Opening hours for the holidays', 'New photos of the loaves', 'Bigger order button', 'Tidy up the menu page', 'Fix the footer on tablets', 'Shorter order emails']],
-  ['Tue', ['A dark look for the evening', 'Remember the last order', 'Prices in the basket', 'Update the map', 'Smaller images', 'Clearer error when offline', 'Sort breads by name']],
-  ['Wed', ['Gift cards', 'Sold out label', 'Pick a collection time', 'Rename the old settings', 'Spelling in the FAQ', 'Tests for the calendar', 'Keyboard order in the menu']],
-  ['Thu', ['Move to the new address', 'Refund from the orders page', 'Allergens on every product', 'Load fonts earlier', 'Weekly report by email', 'Remove an unused table', 'Dates in the right language']],
-  ['Fri', ['Newsletter sign-up', 'Faster first page', 'Thank-you page', 'Undo for deleted notes', 'Fix a broken link', 'Icons for payment methods', 'Quantity by typing']],
-  ['Sat', ['Sunday menu', 'Bread of the week', 'Copy the order number', 'Larger text on phones', 'Rounded totals', 'Clean up old drafts', 'Export orders']],
-  ['Sun', ['Tests for refunds', 'A calmer checkout', 'Update the plugins', 'Print a receipt', 'Search for allergens', 'Better page titles', 'A map on the contact page']],
+  ['Mon', ['Faster search', 'Opening hours for the holidays', 'New photos of the loaves', 'Bigger order button', 'Tidy up the menu page', 'Fix the footer on tablets', 'Shorter order emails', 'Opening hours in the footer', 'Save a favourite', 'A softer white']],
+  ['Tue', ['A dark look for the evening', 'Remember the last order', 'Prices in the basket', 'Update the map', 'Smaller images', 'Clearer error when offline', 'Sort breads by name', 'Lighter icons', 'Order again', 'Names on receipts']],
+  ['Wed', ['Gift cards', 'Sold out label', 'Pick a collection time', 'Rename the old settings', 'Spelling in the FAQ', 'Tests for the calendar', 'Keyboard order in the menu', 'Close the menu with Escape', 'Holiday banner', 'Shorter links']],
+  ['Thu', ['Move to the new address', 'Refund from the orders page', 'Allergens on every product', 'Load fonts earlier', 'Weekly report by email', 'Remove an unused table', 'Dates in the right language', 'Sort orders by day', 'A photo for every loaf', 'Fewer cookies']],
+  ['Fri', ['Newsletter sign-up', 'Faster first page', 'Thank-you page', 'Undo for deleted notes', 'Fix a broken link', 'Icons for payment methods', 'Quantity by typing', 'Remember the basket', 'Pick up tomorrow', 'Card icons in the dark']],
+  ['Sat', ['Sunday menu', 'Bread of the week', 'Copy the order number', 'Larger text on phones', 'Rounded totals', 'Clean up old drafts', 'Export orders', 'Tests for coupons', 'Oven times', 'Paste an address', 'Find a shop']],
+  ['Sun', ['Tests for refunds', 'A calmer checkout', 'Update the plugins', 'Print a receipt', 'Search for allergens', 'Better page titles', 'A map on the contact page', 'Faster photos', 'Quiet hours', 'Back to the top']],
 ];
-const LOUD = [3, 1], ALL = WEEK.flatMap(([, list]) => list).length;
+const LOUD = [3, 1], ALL = WEEK.flatMap(([, list]) => list).length, BEFORE = WEEK.slice(0, LOUD[0]).flatMap(([, list]) => list).length + LOUD[1];
 /** Seconds a change is read for, when the loud one is heard and when the week is over. */
-const EACH = 0.17, HEARD = (LOUD[0] * 7 + LOUD[1]) * EACH + 1, OVER = ALL * EACH + 1.4;
+const EACH = 0.12, HEARD = BEFORE * EACH + 1, OVER = ALL * EACH + 1.4;
 const ASK = { title: 'Pressing Refund twice pays twice.', text: 'Claude found it, and Codex agrees. Everything else this week was clean.' };
 const DONE = { fix: ['Sent to your agent.', 'You’ll hear about it again only if something is still wrong.'], skip: ['Ignored. Your call.', 'It stays in the review, in case you change your mind.'] };
 const count = (n) => `<b class="tnum">${n}</b> clean reviews`;
@@ -33,7 +33,7 @@ export function mount(host) {
     loud.toggleAttribute('data-on', t > HEARD && !answered);
     const shown = ease((t - HEARD - 0.6) / 0.6); card.style.opacity = shown; card.style.transform = `translateY(${((1 - shown) * 16).toFixed(1)}px)`;
     const says = answered ? DONE[how] : [ASK.title, ASK.text]; set(title, says[0]); set(detail, says[1]); card.dataset.s = answered ? 'done' : 'ask'; fix.inert = skip.inert = !!answered || shown < 0.5;
-    const read = Math.max(0, Math.min(ALL, at)); set(counted, String(read > LOUD[0] * 7 + LOUD[1] ? read - 1 : read));
+    const read = Math.max(0, Math.min(ALL, at)); set(counted, String(read > BEFORE ? read - 1 : read));
   } });
   const answer = (choice) => { how = choice; answered = Math.max(scene.t, HEARD + 1.3); if (STILL) scene.t = answered; scene.redraw(); };
   fix.onclick = () => answer('fix'); skip.onclick = () => answer('skip');
