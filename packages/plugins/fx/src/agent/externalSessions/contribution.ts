@@ -10,7 +10,7 @@ import { listFxCandidates } from './candidates.js';
 import { FX_JOURNAL_INDEX, FX_LEGACY_METADATA } from './layout.js';
 import { FX_IO_CONCURRENCY, fxFailureCode, fxFile, fxSidecarDirectories, fxSidecarFiles, resolveFxTranscriptLocation, FxSourceError,
   isFxRecord as isRecord, isMissingFxLog, listFxSessionIds, readFxJournalIndex, readFxMetadata, resolveFxSessionStore, statFxLog, type FxSessionMetadata } from './source.js';
-import { fxPrefix, readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
+import { readFxTranscript, readFxTranscriptIncremental } from './transcript.js';
 
 type Cursor = Readonly<{
   v: 1; root: string; id: string; identity: string; count: number; position: number; prefix: string;
@@ -163,10 +163,10 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       const projection = await readFxTranscript(root, request.remoteSessionId, request.signal, { transcriptPath });
       const prior = request.cursor ? decode(request.cursor) : null;
       if (prior && (prior.root !== root || prior.id !== request.remoteSessionId || prior.identity !== projection.identity
-        || prior.count > projection.items.length || prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) throw new FxSourceError('source_invalid');
+        || prior.count > projection.items.length || prior.prefix !== projection.prefix(prior.count))) throw new FxSourceError('source_invalid');
       const count = prior?.count ?? projection.items.length;
       const bound = prior?.position ?? (request.direction === 'older' ? count : 0);
-      const prefix = prior ? prior.prefix : fxPrefix(projection.items, count, projection.sidecarWitness);
+      const prefix = prior ? prior.prefix : projection.prefix(count);
       const base: Cursor = {
         v: 1, root, id: request.remoteSessionId, identity: projection.identity,
         count, position: count, prefix,
@@ -325,7 +325,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       }
       if (prior.identity !== projection.identity) return { outcome: 'source_replaced' as const };
       if (prior.count > projection.items.length
-        || (prior.prefix !== '' && prior.prefix !== fxPrefix(projection.items, prior.count, projection.sidecarWitness))) {
+        || (prior.prefix !== '' && prior.prefix !== projection.prefix(prior.count))) {
         return { outcome: 'gap_or_cursor_expired' as const };
       }
       const diagnostics = projection.diagnostics;
@@ -363,7 +363,7 @@ export function createFxExternalSessionsContribution(env: () => NodeJS.ProcessEn
       }
       const makeNextCursor = (c: number) => encode({
         v: 1, root, id: request.remoteSessionId, identity: projection.identity,
-        count: c, position: c, prefix: fxPrefix(projection.items, c, projection.sidecarWitness),
+        count: c, position: c, prefix: projection.prefix(c),
         ...(c === projection.items.length ? {
           eventsSize: projection.eventsSize,
           eventsMtimeNs: projection.eventsMtimeNs,
