@@ -247,6 +247,7 @@ type SessionViewProps = Readonly<{
     id: string;
     routeServerId?: string | null;
     jumpToSeq?: number | null;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     initialAttachmentDrafts?: readonly AttachmentDraft[] | null;
     /** A host's own focus and visibility, replacing the destination's (embedded, pane, onboarding stage). */
@@ -592,6 +593,7 @@ type SessionTranscriptContentProps = Readonly<{
     pendingMessagesCount: number;
     approvalRequests: ChatListProps['approvalRequests'];
     jumpToSeq: ChatListProps['jumpToSeq'];
+    jumpToSeqAtOrBefore?: ChatListProps['jumpToSeqAtOrBefore'];
     jumpToMessageId: ChatListProps['jumpToMessageId'];
     followBottomIntentKey: ChatListProps['followBottomIntentKey'];
     onViewportChange: ChatListProps['onViewportChange'];
@@ -609,6 +611,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
     pendingMessagesCount,
     approvalRequests,
     jumpToSeq,
+    jumpToSeqAtOrBefore,
     jumpToMessageId,
     followBottomIntentKey,
     onViewportChange,
@@ -709,6 +712,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
                     session={session}
                     sessionSurfaceKey={sessionSurfaceKey}
                     jumpToSeq={jumpToSeq}
+                    jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                     jumpToMessageId={jumpToMessageId}
                     followBottomIntentKey={followBottomIntentKey}
                     approvalRequests={approvalRequests}
@@ -2189,6 +2193,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            isEncryptedSessionLocked={isEncryptedSessionLocked}
                            executionRunsEnabled={executionRunsEnabled}
                            jumpToSeq={props.jumpToSeq ?? null}
+                           jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                            jumpToMessageId={props.jumpToMessageId ?? null}
                            participantTargets={participantTargets}
                            approvalRequests={approvalRequests}
@@ -2341,6 +2346,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     onBackPress,
     isEncryptedSessionLocked,
     jumpToSeq,
+    jumpToSeqAtOrBefore,
     jumpToMessageId,
     approvalRequests,
     transcriptApprovalRequests,
@@ -2421,6 +2427,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     isEncryptedSessionLocked: boolean;
     executionRunsEnabled: boolean;
     jumpToSeq: number | null;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId: string | null;
     participantTargets: readonly SessionParticipantTarget[];
     approvalRequests: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
@@ -2743,6 +2750,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   isLocallyAttached={isLocallyAttached}
                   pendingMessagesCount={pendingMessages.length}
                   jumpToSeq={jumpToSeq}
+                  jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                   jumpToMessageId={jumpToMessageId}
                   followBottomIntentKey={followBottomIntentSeq}
                   approvalRequests={transcriptApprovalRequests}

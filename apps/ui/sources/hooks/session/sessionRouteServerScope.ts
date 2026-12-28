@@ -37,6 +37,22 @@ function normalizeRouteParam(value: unknown): string | null {
     return null;
 }
 
+const CUTOFF_JUMP_SEQ_PREFIX = 'at-or-before:';
+
+export function formatSessionCutoffJumpSeq(seq: number): string {
+    return CUTOFF_JUMP_SEQ_PREFIX + seq;
+}
+
+export function readSessionRouteJumpSeq(value: unknown): Readonly<{ seq: number; atOrBefore: boolean }> | null {
+    const raw = normalizeRouteParam(value);
+    if (raw === null) return null;
+    const atOrBefore = raw.startsWith(CUTOFF_JUMP_SEQ_PREFIX);
+    const seqText = atOrBefore ? raw.slice(CUTOFF_JUMP_SEQ_PREFIX.length) : raw;
+    if (seqText.length === 0) return null;
+    const seq = Number(seqText);
+    return Number.isFinite(seq) && seq >= 0 ? { seq: Math.trunc(seq), atOrBefore } : null;
+}
+
 export function readSessionRouteServerId(params: SessionRouteServerScopeParams | null | undefined): string | null {
     if (!params) return null;
     const serverId = normalizeRouteParam(params.serverId);

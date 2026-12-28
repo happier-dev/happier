@@ -142,6 +142,7 @@ function settlePendingTargetRenderForOperation(
 
 type RouteJumpOperation = Readonly<{
     seq: number;
+    atOrBefore: boolean;
     sessionId: string;
     routeMessageId: string | null;
 }>;
@@ -299,7 +300,9 @@ export type TranscriptJumpHostDeps = Readonly<{
     /** Existing first-paint owner has uncovered the transcript, not merely mounted its rows. */
     isTranscriptPresented: boolean;
     isPinnedRef: MutableRef<boolean>;
+    isJumpSeqLoaded(seq: number): boolean;
     jumpToSeq: number | null | undefined;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     lastPinOffsetForIntentRef: MutableRef<number | null>;
     lastRouteJumpProtectionClearingWebMovementAtMsRef: MutableRef<number>;
@@ -433,7 +436,9 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         isLoaded,
         isTranscriptPresented,
         isPinnedRef,
+        isJumpSeqLoaded,
         jumpToSeq,
+        jumpToSeqAtOrBefore,
         jumpToMessageId,
         lastPinOffsetForIntentRef,
         lastNativeRestoreIndexCommandRef,
@@ -599,10 +604,18 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         resolveJumpToSeqIndexFromLoadedItems,
     );
 
+    const isJumpSeqLoadedRef = React.useRef(isJumpSeqLoaded);
+    useCommittedTranscriptRef(isJumpSeqLoadedRef, isJumpSeqLoaded);
+    const isCutoffSeqLoaded = React.useCallback((seq: number): boolean =>
+        isJumpSeqLoadedRef.current(seq)
+        || getStorage().getState().sessionMessages[sessionId]?.latestNonRenderableMessageSeq === seq,
+    [sessionId]);
+
     const resolveJumpTargetIndexFromRenderedWindow = React.useCallback((target: TranscriptJumpTarget): TranscriptJumpTargetIndexResult => {
         return resolveTranscriptJumpTargetIndex({
             target,
             isOnSessionSeqAxis,
+            isSeqLoaded: isCutoffSeqLoaded,
             items: canonicalWindowedItemsRef.current as readonly Record<string, unknown>[],
             resolveSeqForMessageId: resolveSeqForMessageIdRef.current,
             resolveRouteMessageIdForMessageId,
@@ -614,6 +627,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     }, [
         canonicalWindowedItemsRef,
         hasMoreOlderRef,
+        isCutoffSeqLoaded,
         isOnSessionSeqAxis,
         resolveRoleForMessageId,
         resolveRouteMessageIdForMessageId,
@@ -1146,13 +1160,22 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         rendererTakeoverRelease = acquiredRenderer?.beginExplicitJumpTakeover?.(operationId);
         beginExplicitJumpWriteBarrier();
         writeBarrierStarted = true;
+        const resolveCutoffRowTarget = (): (Extract<TranscriptJumpTarget, { kind: 'seq' }> & { itemId: string }) | null => {
+            const match = resolveJumpTargetIndexFromRenderedWindow(target);
+            if (match.status !== 'found' || match.seq === null) return null;
+            const row = canonicalWindowedItemsRef.current[match.index];
+            return row ? { kind: 'seq', itemId: row.id, seq: match.seq } : null;
+        };
+        const atOrBefore = target.kind === 'seq' && target.atOrBefore === true;
         const scrollToTarget = (): boolean => {
             if (!isCurrentOperation()) return false;
+            const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
+            if (atOrBefore && cutoffRow === null) return false;
             const command = resolveViewportCommand({
                 type: 'jump-to-seq',
                 sessionId,
-                seq: normalizedTargetSeq,
-                itemId,
+                seq: cutoffRow?.seq ?? normalizedTargetSeq,
+                itemId: cutoffRow?.itemId ?? itemId,
                 routeMessageId,
                 transcriptBlockIndex,
                 role,
@@ -1268,7 +1291,10 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                     }
                     return null;
                 },
-                onJumpLanded: handleJumpLanded,
+                onJumpLanded: (landing) => {
+                    const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
+                    handleJumpLanded(cutoffRow ? { ...landing, target: cutoffRow } : landing);
+                },
                 pageTowardTarget: async () => {
                     const syncLoadOlderOptions = resolveSyncLoadOlderOptions();
                     const loadOlder = transcriptSource.history.loadOlder;
@@ -1500,16 +1526,19 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         const consumedRouteJump = consumedRouteJumpRef.current;
         const inFlightRouteJump = inFlightRouteJumpRef.current;
         const routeMessageId = jumpToMessageId?.trim() || null;
+        const atOrBefore = routeMessageId === null && jumpToSeqAtOrBefore === true;
         const normalizedTarget = resolveTranscriptRouteJumpSeqPlan({
             committedMessagesCount,
-            consumedJumpSeq: consumedRouteJump?.sessionId === sessionId && consumedRouteJump.routeMessageId === routeMessageId
+            consumedJumpSeq: consumedRouteJump?.sessionId === sessionId
+                && consumedRouteJump.routeMessageId === routeMessageId && consumedRouteJump.atOrBefore === atOrBefore
                 ? consumedRouteJump.seq
                 : null,
             hasUsableWebMetrics: () => {
                 const metrics = resolveWebScrollMetrics();
                 return !!metrics && metrics.clientHeight > 0 && metrics.scrollHeight > 0;
             },
-            inFlightJumpSeq: inFlightRouteJump?.sessionId === sessionId && inFlightRouteJump.routeMessageId === routeMessageId
+            inFlightJumpSeq: inFlightRouteJump?.sessionId === sessionId
+                && inFlightRouteJump.routeMessageId === routeMessageId && inFlightRouteJump.atOrBefore === atOrBefore
                 ? inFlightRouteJump.seq
                 : null,
             isLoaded,
@@ -1522,6 +1551,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         if (normalizedTarget == null) return;
         const routeJumpOperation: RouteJumpOperation = {
             seq: normalizedTarget,
+            atOrBefore,
             sessionId,
             routeMessageId,
         };
@@ -1531,7 +1561,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                 const result = await jumpToTranscriptTarget(
                     routeMessageId
                         ? { kind: 'route-message-id', routeMessageId, seqHint: normalizedTarget }
-                        : { kind: 'seq', seq: normalizedTarget },
+                        : { kind: 'seq', seq: normalizedTarget, ...(atOrBefore ? { atOrBefore } : {}) },
                     { preferTargetWindow: true },
                 );
                 if (
@@ -1550,6 +1580,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         committedMessagesCount,
         isLoaded,
         jumpToSeq,
+        jumpToSeqAtOrBefore,
         jumpToMessageId,
         jumpToTranscriptTarget,
         listContentHeight,

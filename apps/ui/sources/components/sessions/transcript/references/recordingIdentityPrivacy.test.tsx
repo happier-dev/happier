@@ -100,6 +100,18 @@ describe('incidental Session identity during recording', () => {
         expect(screen.findByTestId(`transcript-fork-divider-open-parent:${address.sessionId}:opened-session`)).not.toBeNull();
     });
 
+    it('opens the parent at the inclusive cutoff', async () => {
+        const { ForkDividerRow } = await import('../forkContext/ForkDividerRow');
+        const navigate = vi.fn();
+        const screen = await renderWithSessionTranscriptSource(<ForkDividerRow parentSessionId={address.sessionId}
+            childSessionId="opened-session" serverId={address.serverId} parentCutoffSeqInclusive={8} />,
+        createTestSessionTranscriptSource({ sessionId: 'opened-session', navigate }));
+        await screen.pressByTestIdAsync(`transcript-fork-divider-open-parent:${address.sessionId}:opened-session`);
+        expect(navigate).toHaveBeenCalledWith(
+            `/session/${address.sessionId}?serverId=${address.serverId}&jumpSeq=at-or-before%3A8`,
+        );
+    });
+
     it('does not borrow a private fork parent identity from another Home with the same Session id', async () => {
         const { ForkDividerRow } = await import('../forkContext/ForkDividerRow');
         const screen = await renderWithSessionTranscriptSource(<ForkDividerRow parentSessionId={address.sessionId}

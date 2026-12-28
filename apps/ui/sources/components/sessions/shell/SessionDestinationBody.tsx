@@ -19,7 +19,7 @@ import {
 } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
 import { getTempData } from '@/utils/sessions/tempDataStore';
-import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
+import { createSessionRouteServerScope, readSessionRouteJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 import { resolveSessionRouteAuthRecoveryState } from '@/hooks/session/sessionRouteAuthRecovery';
 import { SessionRouteHydrationPublication, useReadSessionRouteHydration } from '@/hooks/session/useHydrateSessionForRoute';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -146,14 +146,8 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
         : Array.isArray(mobileSurfaceParam)
             ? (mobileSurfaceParam[0] ?? null)
             : null;
-    const jumpSeqRaw = typeof jumpSeqParam === 'string'
-        ? jumpSeqParam
-        : Array.isArray(jumpSeqParam)
-            ? (jumpSeqParam[0] ?? null)
-            : null;
-    const jumpSeqTrimmed = typeof jumpSeqRaw === 'string' ? jumpSeqRaw.trim() : '';
-    const jumpSeqNum = jumpSeqTrimmed.length > 0 ? Number(jumpSeqTrimmed) : NaN;
-    const jumpToSeq = props.messageTarget?.seq ?? (Number.isFinite(jumpSeqNum) && jumpSeqNum >= 0 ? Math.trunc(jumpSeqNum) : null);
+    const routeJump = readSessionRouteJumpSeq(jumpSeqParam);
+    const jumpToSeq = props.messageTarget?.seq ?? routeJump?.seq ?? null;
     const routeServerId = routeScope.serverId ?? '';
     const recoveryDataId = typeof recoveryDataIdParam === 'string'
         ? recoveryDataIdParam
@@ -316,6 +310,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
                             terminalTabAvailable,
                         })}
                         jumpToSeq={jumpToSeq}
+                        jumpToSeqAtOrBefore={props.messageTarget == null && routeJump?.atOrBefore}
                         jumpToMessageId={props.messageTarget?.routeMessageId}
                         initialAttachmentDrafts={recoverableAttachmentDrafts}
                         terminalTabAvailable={terminalTabAvailable}

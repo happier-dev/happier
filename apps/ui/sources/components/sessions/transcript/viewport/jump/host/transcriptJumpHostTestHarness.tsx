@@ -182,7 +182,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         return true;
     };
     const driver: TranscriptViewportDriverDeps = {
-        listRef, listDataRef: rows, listContentHeightRef: ref(1000), listLayoutHeightRef: ref(500),
+        listRef, listDataRef: renderedRows, listContentHeightRef: ref(1000), listLayoutHeightRef: ref(500),
         lastPinOffsetForIntentRef: lastPinOffset, lastNativeRestoreIndexCommandRef: lastNativeRestore,
         nativeMountSettleStable: true, telemetryPlatform: 'ios', webDomObservation: createWebDomScrollObservation(),
         resolveRendererDataTarget(command) {
@@ -228,6 +228,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         executeViewportCommand: execute, executeViewportCommandWithAnimation: execute,
         forkedTranscriptEnabled: false, hasMoreOlderRef: ref(false), observeOlderLoadResult: emptyEffects,
         invalidateViewportAnchorCapture: emptyEffects, isLoaded: true, isTranscriptPresented: true, isPinnedRef: isPinned,
+        isJumpSeqLoaded: seq => windowFacts.current?.isSeqLoaded(seq) ?? false,
         jumpToSeq: null, lastPinOffsetForIntentRef: lastPinOffset, lastNativeRestoreIndexCommandRef: lastNativeRestore,
         lastRouteJumpProtectionClearingWebMovementAtMsRef: ref(Number.NEGATIVE_INFINITY),
         lastScrollOffsetForIntentRef: ref(null), lifecycleHost,

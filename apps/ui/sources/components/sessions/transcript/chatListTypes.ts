@@ -73,6 +73,7 @@ export type ChatListProps = Readonly<{
     sessionSurfaceKey: string;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     jumpToSeq?: number | null;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
@@ -115,6 +116,7 @@ export type ChatListInternalProps = Readonly<{
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     interaction: TranscriptInteraction;
     jumpToSeq?: number | null;
+    jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;

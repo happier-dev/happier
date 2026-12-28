@@ -652,6 +652,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         resolveRestoreAnchorRendererTargetFromLoadedItems,
         resolveSeqForMessageId,
         resolveSeqForViewportAnchor,
+        isJumpSeqLoaded: jumpWindowFacts.isSeqLoaded,
         resolveTargetWindowItemSeq: jumpWindowFacts.resolveTargetWindowItemSeq,
         resolveToolCallMessagesForIds,
         targetWindowActive,
@@ -685,6 +686,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         runPitchPx,
         targetWindowActive,
         targetWindowHostFacts,
+        jumpWindowFacts.isSeqLoaded,
         jumpWindowFacts.resolveTargetWindowItemSeq,
     ]);
 }

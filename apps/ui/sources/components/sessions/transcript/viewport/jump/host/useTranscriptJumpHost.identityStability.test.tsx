@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { readSessionRouteJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 import { createSessionMessagesFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import type { Message } from '@happier-dev/session-core/messages';
 import { buildMessageRouteId } from '@happier-dev/session-core/messages';
@@ -34,7 +35,7 @@ function deferred<T>() {
     const promise = new Promise<T>(done => { resolve = done; });
     return { promise, resolve };
 }
-const row = (seq: number, id = 'row-' + seq): ChatTranscriptListItem => ({
+const row = (seq: number, id = 'row-' + seq): Extract<ChatTranscriptListItem, { kind: 'message' }> => ({
     kind: 'message', id, messageId: 'message-' + seq, seq, createdAt: seq,
 });
 let environment: Awaited<ReturnType<typeof restoreTranscriptJumpEnvironment>>;
@@ -757,6 +758,90 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
                 expect.objectContaining({ anchor: expect.objectContaining({ itemId: 'row-42', seq: 42 }),
                     isPinned: false, shouldRestoreViewport: true }),
             ]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each([
+        { start: 0, loaded: true, last: false, fork: false },
+        { start: 1500, loaded: true, last: true, fork: false },
+        { start: 0, loaded: false, last: false, fork: false },
+        { start: 1500, loaded: false, last: false, fork: true },
+    ])('lands a cutoff link from scroll offset $start ($loaded loaded, $last last, $fork forked)', async ({
+        start, loaded, last, fork,
+    }) => {
+        const previous = row(7);
+        const next = row(9);
+        const ancestor = { ...row(8, 'ancestor'), messageId: 'ancestor-8' };
+        const initial = fork ? [ancestor, row(40)] : [row(40)];
+        const visible = last ? [previous] : [previous, next];
+        const cutoff = {
+            ...transcriptJumpPage(8).messages[0]!,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'codex', data: { type: 'task_complete' } } } },
+        };
+        read = () => Response.json({
+            ...emptyTranscriptJumpPage(),
+            messages: [transcriptJumpPage(7).messages[0], cutoff],
+        });
+        if (loaded) {
+            const page = [transcriptJumpPage(7).messages[0], cutoff];
+            if (!last) page.push(transcriptJumpPage(9).messages[0]);
+            read = () => Response.json({ ...emptyTranscriptJumpPage(), messages: page });
+            await sync.loadOlderMessagesFromCursor('s1', 10);
+            expect(getStorage().getState().sessionMessages.s1?.latestNonRenderableMessageSeq).toBe(8);
+            initialReads.length = 0;
+        }
+        const stored = getStorage().getState().sessionMessages.s1;
+        const harness = createTranscriptJumpHostTestHarness({
+            rows: loaded ? visible : initial,
+            messages: stored?.messagesById,
+        });
+        const metrics = createTranscriptJumpWebMetrics({
+            rows: [...initial, ...visible].map(item => ({ id: item.id, top: 0 })),
+            scrollTop: start,
+        });
+        for (const [id, position] of [['row-7', 600], ['row-9', 900], ['ancestor', 300], ['row-40', 1700]] as const) {
+            const element = metrics.element.querySelector(`[data-testid="transcript-item-${id}"]`);
+            if (!element) continue;
+            const Rect = element.getBoundingClientRect().constructor as typeof DOMRect;
+            element.getBoundingClientRect = () => new Rect(0, position - metrics.element.scrollTop, 800, 100);
+        }
+        harness.metrics.current = metrics;
+        const landed: TranscriptJumpResult[] = [];
+        const cutoffJump = readSessionRouteJumpSeq('at-or-before:8');
+        if (!cutoffJump) throw new Error('Invalid cutoff route');
+        const route = {
+            platformOS: 'web' as const,
+            jumpToSeq: cutoffJump.seq,
+            jumpToSeqAtOrBefore: cutoffJump.atOrBefore,
+            ...(fork ? { forkedTranscriptEnabled: true, forkMessageMetadataById: {
+                'ancestor-8': { originSessionId: 'root', isReadOnlyContext: true },
+            } } : {}),
+            onJumpLanded: (result: TranscriptJumpResult) => { landed.push(result); },
+        };
+        const hook = await harness.render(route);
+        try {
+            if (!loaded) {
+                await vi.waitFor(() => expect(sync.getSessionTargetWindowState('s1')).toMatchObject({
+                    isWindowMode: true, targetSeq: 8,
+                }));
+                const storedWindow = getStorage().getState().sessionMessages.s1!;
+                const visibleMessages = storedWindow.messageIdsOldestFirst.map(id => storedWindow.messagesById[id]);
+                const previousMessage = visibleMessages.find(message => message?.seq === 7);
+                if (!previousMessage) throw new Error('Window did not load the preceding row');
+                expect(visibleMessages.some(message => message?.seq === 8)).toBe(false);
+                harness.messages.current = storedWindow.messagesById;
+                harness.rows.current = [...(fork ? [ancestor] : []), { ...previous, messageId: previousMessage.id }, row(40)];
+                await hook.rerender(harness.props(route));
+            }
+            await flushHookEffects();
+            await vi.waitFor(() => expect(metrics.element.scrollTop).toBe(400));
+            await vi.waitFor(() => expect(harness.settledRoutes).toEqual(['s1']));
+            expect(landed).toEqual([
+                expect.objectContaining({ target: { kind: 'seq', seq: 7, itemId: 'row-7' } }),
+            ]);
+            expect(initialReads).toHaveLength(loaded ? 0 : 1);
         } finally {
             await hook.unmount();
         }

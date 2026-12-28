@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useTranscriptMachineId } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { buildScopedSessionRouteHref, formatSessionCutoffJumpSeq } from '@/hooks/session/sessionRouteServerScope';
 
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -153,7 +153,7 @@ function AgentHandoffDividerRow(props: Readonly<{
             // screen the reader is already on. The app source navigation adapter
             // preserves that same `jumpSeq` contract by updating the route parameter.
             onJumpToCutoff: cutoff > 0
-                ? () => transcriptSource.navigate?.(buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: cutoff } }))
+                ? () => transcriptSource.navigate?.(buildScopedSessionRouteHref({ sessionId, serverId, query: { jumpSeq: formatSessionCutoffJumpSeq(cutoff) } }))
                 : null,
         });
     }, [

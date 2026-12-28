@@ -245,28 +245,31 @@ function resolveBySeq(params: Readonly<{
     targetSeq: number;
     anchors: readonly ResolvedAnchor[];
     exactIsFound: boolean;
+    atOrBefore?: boolean;
+    isSeqLoaded?: (seq: number) => boolean;
     isOnSessionSeqAxis?: (messageId: string) => boolean;
     hasMoreOlder: boolean;
     hasMoreNewer: boolean;
 }>): TranscriptJumpTargetIndexResult {
     let exact: ResolvedAnchor | null = null;
     let nextAfter: NearestAnchor | null = null;
-    let prevBefore: NearestAnchor | null = null;
+    let prevBefore: (NearestAnchor & Pick<ResolvedAnchor, 'routeMessageId'>) | null = null;
 
     for (const anchor of params.anchors) {
         if (anchor.seq == null) continue;
         if (anchor.messageId !== null && params.isOnSessionSeqAxis?.(anchor.messageId) === false) continue;
         if (anchor.seq === params.targetSeq) {
             exact = anchor;
-            break;
+            if (!params.atOrBefore) break;
+            continue;
         }
         if (anchor.seq > params.targetSeq) {
             if (!nextAfter || anchor.seq < nextAfter.seq) {
                 nextAfter = { index: anchor.index, seq: anchor.seq };
             }
         } else if (anchor.seq < params.targetSeq) {
-            if (!prevBefore || anchor.seq > prevBefore.seq) {
-                prevBefore = { index: anchor.index, seq: anchor.seq };
+            if (!prevBefore || anchor.seq > prevBefore.seq || (params.atOrBefore && anchor.seq === prevBefore.seq)) {
+                prevBefore = { index: anchor.index, seq: anchor.seq, routeMessageId: anchor.routeMessageId };
             }
         }
     }
@@ -287,6 +290,15 @@ function resolveBySeq(params: Readonly<{
             };
     }
 
+    if (params.atOrBefore && prevBefore && (nextAfter || params.isSeqLoaded?.(params.targetSeq))) {
+        return {
+            status: 'found',
+            index: prevBefore.index,
+            seq: prevBefore.seq,
+            routeMessageId: prevBefore.routeMessageId,
+        };
+    }
+
     if (nextAfter && prevBefore === null) {
         if (params.hasMoreOlder) {
             return {
@@ -297,7 +309,8 @@ function resolveBySeq(params: Readonly<{
                 nearestSeq: nextAfter.seq,
             };
         }
-        return { status: 'nearest', index: nextAfter.index, seq: nextAfter.seq, targetSeq: params.targetSeq };
+        return params.atOrBefore ? { status: 'not-found', reason: 'unavailable' }
+            : { status: 'nearest', index: nextAfter.index, seq: nextAfter.seq, targetSeq: params.targetSeq };
     }
 
     if (prevBefore && nextAfter === null) {
@@ -310,7 +323,8 @@ function resolveBySeq(params: Readonly<{
                 nearestSeq: prevBefore.seq,
             };
         }
-        return { status: 'nearest', index: prevBefore.index, seq: prevBefore.seq, targetSeq: params.targetSeq };
+        return params.atOrBefore ? { status: 'not-found', reason: 'unavailable' }
+            : { status: 'nearest', index: prevBefore.index, seq: prevBefore.seq, targetSeq: params.targetSeq };
     }
 
     if (nextAfter) {
@@ -362,6 +376,7 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     isOnSessionSeqAxis?: (messageId: string) => boolean;
     hasMoreOlder: boolean;
     hasMoreNewer: boolean;
+    isSeqLoaded?: (seq: number) => boolean;
 }>): TranscriptJumpTargetIndexResult {
     const targetSeq = params.target.kind === 'seq'
         ? normalizeSeq(params.target.seq)
@@ -411,7 +426,9 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
     return resolveBySeq({
         targetSeq,
         anchors,
-        exactIsFound: params.target.kind === 'seq',
+        exactIsFound: true,
+        atOrBefore: params.target.atOrBefore,
+        isSeqLoaded: params.isSeqLoaded,
         isOnSessionSeqAxis: params.isOnSessionSeqAxis,
         hasMoreOlder: params.hasMoreOlder,
         hasMoreNewer: params.hasMoreNewer,

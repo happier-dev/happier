@@ -65,6 +65,12 @@ type ShownHandedOverContextModal = Readonly<{
     }>;
 }>;
 
+const { setParams } = vi.hoisted(() => ({ setParams: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+    pathname: '/session/sess-1',
+    router: { setParams },
+}).module);
+
 const modalMock = vi.hoisted(() => ({
     show: vi.fn((_config: unknown) => 'modal-id'),
 }));
@@ -300,7 +306,10 @@ describe('Agent transition divider', () => {
         expect(shown?.props.sourceCutoffSeqInclusive).toBe(29_979);
         // A fresh-target boundary had no lower bound, and none is invented.
         expect(shown?.props.returningAgentLastSeenSeqInclusive).toBeNull();
-        expect(typeof shown?.props.onJumpToCutoff).toBe('function');
+        const jumpToCutoff = shown?.props.onJumpToCutoff;
+        if (typeof jumpToCutoff !== 'function') throw new Error('Missing cutoff action');
+        jumpToCutoff();
+        expect(setParams).toHaveBeenCalledWith({ jumpSeq: 'at-or-before:29979' });
     });
 
     /**

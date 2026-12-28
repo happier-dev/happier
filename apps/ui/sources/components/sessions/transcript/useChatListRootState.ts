@@ -632,6 +632,7 @@ export function useChatListRootState(props: ChatListProps) {
             approvalRequests: props.approvalRequests,
             interaction,
             jumpToSeq: props.jumpToSeq ?? null,
+            jumpToSeqAtOrBefore: props.jumpToSeqAtOrBefore,
             jumpToMessageId: props.jumpToMessageId ?? null,
             followBottomIntentKey: props.followBottomIntentKey ?? null,
             onJumpLanded: props.onJumpLanded,
