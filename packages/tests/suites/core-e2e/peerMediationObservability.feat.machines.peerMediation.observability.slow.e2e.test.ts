@@ -86,7 +86,7 @@ function seedTunnelFlowWithBytes(
     machineId: MACHINE_ID,
     flowKind: 'tcp_tunnel',
     flowId,
-    kind: 'flow.started',
+    kind: 'flow.ready',
     nowMs,
   }));
   store.publish(createDaemonPeerMediationFlowEvent({
@@ -94,7 +94,7 @@ function seedTunnelFlowWithBytes(
     machineId: MACHINE_ID,
     flowKind: 'tcp_tunnel',
     flowId,
-    kind: 'http.request.finished',
+    kind: 'tunnel.bytes',
     nowMs: nowMs + 5,
     bytesIn: 1_024,
     bytesOut: 2_048,
@@ -104,10 +104,10 @@ function seedTunnelFlowWithBytes(
     machineId: MACHINE_ID,
     flowKind: 'tcp_tunnel',
     flowId,
-    kind: 'flow.ready',
+    kind: 'tunnel.bytes',
     nowMs: nowMs + 10,
-    bytesIn: 512,
-    bytesOut: 256,
+    bytesIn: 1_536,
+    bytesOut: 2_304,
   }));
 }
 
@@ -123,7 +123,7 @@ describe('core e2e: peer-mediation observability read-path returns live counters
     expect(snapshot.scope).toEqual(machineScope());
     const flow = snapshot.flows.find((f) => f.flow.flowId === 'tunnel_live_1');
     expect(flow).toBeDefined();
-    // Live counters: bytes accumulate across the lifecycle events (1024+512 in, 2048+256 out).
+    // Tunnel events report lifetime totals. The snapshot takes the latest total without counting the earlier bytes again.
     expect(flow?.bytesIn).toBe(1_536);
     expect(flow?.bytesOut).toBe(2_304);
     // The sequence advances as flows are published (a live cursor, not a static zero).

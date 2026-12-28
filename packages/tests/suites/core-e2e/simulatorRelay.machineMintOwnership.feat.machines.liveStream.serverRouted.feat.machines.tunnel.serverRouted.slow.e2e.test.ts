@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
+import { io } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 
 import {
@@ -18,6 +19,7 @@ import {
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { waitFor } from '../../src/testkit/timing';
 
 /**
  * Cross-boundary acceptance for LANE-C / SEC-2 (ownership-checked mint at the peer-mediation
@@ -32,7 +34,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
  *   - replaced (a machine superseded via the replacement flow)
  *   - a profile/account id is never accepted as a machine id
  * across all three mint branches: live_stream server_relay, tcp_tunnel server_relay, and
- * loopback_direct. The owner's mint succeeds and produces a signature verifiable against the
+ * bounded-transfer loopback_direct. The owner's mint succeeds and produces a signature verifiable against the
  * configured grant public key.
  */
 
@@ -90,9 +92,11 @@ function liveStreamGrantBody(params: Readonly<{ sourceMachineId: string; targetM
   };
 }
 
-function tunnelGrantBody(params: Readonly<{ machineId: string; port: number }>): unknown {
+function tunnelGrantBody(params: Readonly<{ machineId: string; port: number; relaySocketId: string }>): unknown {
   return {
+    v: 2,
     machineId: params.machineId,
+    relaySocketId: params.relaySocketId,
     flowKind: 'tcp_tunnel',
     routeKind: 'server_relay',
     ttlMs: 600_000,
@@ -120,6 +124,17 @@ function loopbackLiveStreamGrantBody(params: Readonly<{ machineId: string }>): u
       maxDurationMs: 60_000,
       maxTotalBytes: 128_000,
     },
+  };
+}
+
+function loopbackTransferGrantBody(machineId: string): unknown {
+  return {
+    machineId,
+    flowKind: 'bounded_transfer',
+    routeKind: 'loopback_direct',
+    endpointFingerprint: `fp_${randomUUID()}`,
+    ttlMs: 60_000,
+    scope: { kind: 'bounded_transfer', mode: 'single', transferId: randomUUID(), maxBytes: 1024 },
   };
 }
 
@@ -151,7 +166,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
       extraEnv: {
         HANDY_MASTER_SECRET: `mint-ownership-e2e-${randomUUID()}`,
         // live-stream server-routed relay (the SEC-2 headline branch)
-        HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: 'true',
+        HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED: 'true',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_BITRATE_BPS: '64000',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_FRAMES_PER_SECOND: '12',
@@ -227,7 +242,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
     );
     expect(crossUserMint.data.ok).toBe(false);
     expect(crossUserMint.data.receipt).toBe(PEER_MEDIATION_RECEIPTS.routeGrantRejected);
-    expect(crossUserMint.data.reasonCode).toBe('machine_not_owned');
+    expect(crossUserMint.data.reasonCode).toBe('access_denied');
     expect(crossUserMint.data.relayAuthorization).toBeUndefined();
 
     // Missing: owner references a fabricated target machine id → rejected.
@@ -237,7 +252,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
       liveStreamGrantBody({ sourceMachineId: ownerMachineId, targetMachineId: `machine_${randomUUID()}` }),
     );
     expect(missingTargetMint.data.ok).toBe(false);
-    expect(missingTargetMint.data.reasonCode).toBe('machine_not_owned');
+    expect(missingTargetMint.data.reasonCode).toBe('access_denied');
 
     // A profile/account id is never accepted as a machine id (review2 #5).
     const profileAsMachineMint = await postRouteGrant(
@@ -246,27 +261,48 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
       liveStreamGrantBody({ sourceMachineId: ownerAccountId, targetMachineId: ownerAccountId }),
     );
     expect(profileAsMachineMint.data.ok).toBe(false);
-    expect(profileAsMachineMint.data.reasonCode).toBe('machine_not_owned');
+    expect(profileAsMachineMint.data.reasonCode).toBe('access_denied');
 
-    // --- tcp_tunnel server_relay branch (cross-user) -------------------------------------
+    // Bind the tunnel request to the requester's own socket so it reaches Machine ownership admission.
+    const attackerSocket = io(server.baseUrl, {
+      path: '/v1/updates/',
+      auth: { token: attacker.token, clientType: 'user-scoped' },
+      transports: ['websocket'],
+      reconnection: false,
+      autoConnect: false,
+    });
+    onTestFinished(() => { attackerSocket.close(); });
+    attackerSocket.connect();
+    await waitFor(() => attackerSocket.connected, { context: 'tunnel requester socket connected' });
+    const relaySocketId = attackerSocket.id;
+    if (!relaySocketId) throw new Error('Tunnel requester socket has no id');
+
     const tunnelCrossUser = await postRouteGrant(
       server,
       attacker.token,
-      tunnelGrantBody({ machineId: ownerMachineId, port: previewPort }),
+      tunnelGrantBody({ machineId: ownerMachineId, port: previewPort, relaySocketId }),
     );
     expect(tunnelCrossUser.data.ok).toBe(false);
     expect(tunnelCrossUser.data.receipt).toBe(PEER_MEDIATION_RECEIPTS.routeGrantRejected);
-    expect(tunnelCrossUser.data.reasonCode).toBe('machine_not_owned');
+    expect(tunnelCrossUser.data.reasonCode).toBe('access_denied');
 
-    // --- loopback_direct branch (cross-user) ---------------------------------------------
+    const retiredLiveStream = await postRouteGrant(
+      server,
+      owner.token,
+      loopbackLiveStreamGrantBody({ machineId: ownerMachineId }),
+    );
+    expect(retiredLiveStream.status).toBe(404);
+
+    // A supported loopback flow reaches the direct-route Machine ownership decision.
     const loopbackCrossUser = await postRouteGrant(
       server,
       attacker.token,
-      loopbackLiveStreamGrantBody({ machineId: ownerMachineId }),
+      loopbackTransferGrantBody(ownerMachineId),
     );
+    expect(loopbackCrossUser.status).toBe(200);
     expect(loopbackCrossUser.data.ok).toBe(false);
     expect(loopbackCrossUser.data.receipt).toBe(PEER_MEDIATION_RECEIPTS.routeGrantRejected);
-    expect(loopbackCrossUser.data.reasonCode).toBe('machine_not_owned');
+    expect(loopbackCrossUser.data.reasonCode).toBe('access_denied');
 
     // --- replaced machine is rejected on the live_stream branch --------------------------
     // Supersede the owner machine via the automatic installation-proof replacement path so the DB
@@ -288,7 +324,7 @@ describe('core e2e: peer-mediation mint ownership (LANE-C / SEC-2)', () => {
       liveStreamGrantBody({ sourceMachineId: ownerMachineId, targetMachineId: replacementMachineId }),
     );
     expect(replacedMint.data.ok).toBe(false);
-    // A superseded machine reports `replaced`; either way it is no longer mintable.
-    expect(['machine_replaced', 'machine_not_owned']).toContain(replacedMint.data.reasonCode);
+    expect(replacedMint.data.reasonCode).toBe('machine_unavailable');
+    expect(replacedMint.data.relayAuthorization).toBeUndefined();
   });
 });
