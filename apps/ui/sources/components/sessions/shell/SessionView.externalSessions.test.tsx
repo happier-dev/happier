@@ -90,6 +90,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { saveWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/sessionPersistence';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -784,6 +785,10 @@ function syncShellStorageStore() {
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     });
   }
+  const reviewDrafts = reviewCommentDraftsState.current.length === 0 ? {} : {
+    [buildWorkspaceCacheKey({ serverId: 'server-canonical', machineId: 'machine-1', rootPath: '/tmp' })]: reviewCommentDraftsState.current,
+  };
+  saveWorkspaceReviewCommentsDrafts(reviewDrafts, shellStorageStore.getState().sessionLocalStateScope);
   shellStorageStore.setState({
     sessions: { ...storageState.sessions },
     isDataReady: storageState.isDataReady,
@@ -791,9 +796,7 @@ function syncShellStorageStore() {
     sessionTranscriptLoadIssues: storageState.sessionTranscriptLoadIssues,
     sessionListRowsByServerId: {},
     ordinarySessionListMembershipByServerId: {},
-    reviewCommentsDraftsByWorkspaceCacheKey: {
-      [buildWorkspaceCacheKey({ serverId: 'server-canonical', machineId: 'machine-1', rootPath: '/tmp' })]: reviewCommentDraftsState.current,
-    },
+    reviewCommentsDraftsByWorkspaceCacheKey: reviewDrafts,
     machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
     sessionMessages: {
       s1: createSessionMessagesFixture({

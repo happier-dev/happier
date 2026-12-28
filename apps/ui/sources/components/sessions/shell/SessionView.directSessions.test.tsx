@@ -1052,6 +1052,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { sync } = await import('@/sync/sync');
 const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
 const { resolveWorkspaceTargetForSessionFromState } = await import('@/sync/domains/session/resolveWorkspaceTargetForSessionFromState');
+const { saveWorkspaceReviewCommentsDrafts } = await import('@/sync/domains/state/sessionPersistence');
 const { captureServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -1947,10 +1948,9 @@ describe('SessionView (direct sessions)', () => {
       serverId: sessions.s1?.serverId ?? canonicalDraftScope.serverId,
       sessionId: 's1',
     });
-    storage.setState({ reviewCommentsDraftsByWorkspaceCacheKey: reviewScope
-      ? { [reviewScope.workspaceCacheKey]: reviewCommentDraftsState.current }
-      : {},
-    });
+    const reviewDrafts = reviewScope ? { [reviewScope.workspaceCacheKey]: reviewCommentDraftsState.current } : {};
+    saveWorkspaceReviewCommentsDrafts(reviewDrafts, storage.getState().sessionLocalStateScope);
+    storage.setState({ reviewCommentsDraftsByWorkspaceCacheKey: reviewDrafts });
     // Fixture mutations and public store reads address the same Session records.
     Object.assign(storageState.sessions, storage.getState().sessions);
   }
