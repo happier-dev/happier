@@ -276,7 +276,7 @@ export type InvokeTargetActionParams = Readonly<{
     approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
-        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -1453,7 +1453,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
                             invocation.confirmationAuthority ?? invocation.invocationAuthority,
-                        ), preparedInput.input, environmentAdmission);
+                        ), preparedInput.input, environmentAdmission, preparedInput.isReadOnly);
                 } catch {
                     // A missing settings decision cannot let automation decide the approval.
                     approvalByActionSettings = 'person';

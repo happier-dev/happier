@@ -17,7 +17,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { hasOwnWorkflowStepSecretsV1, readAccountChangeRefusalV1, readHostingAccountRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationAlwaysNeedsAccountOwner, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationIsReadOnlyForInput, pluginActionDeclarationReadsAccountContentForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionRequiresPresentUserIntent, pluginActionDeclarationAlwaysNeedsAccountOwner, pluginActionDeclarationChangesAccountForInput, pluginActionDeclarationReadsAccountContentForInput, pluginActionDeclarationRequiresConfirmationForInput, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginActionReadOnlySideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -1385,11 +1385,10 @@ export async function executeContributedAction(params: Readonly<{
       ...(sourceAdmittedPolicy ? { isApprovalRequiredByActionSettings: () => sourceAdmittedPolicy.approvalRequired }
         : resolveContributedApproval ? {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
-            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => {
-            // The target owner parsed this invocation before asking policy.
+            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean) => {
+            // The target owner parsed this invocation and decided whether it only reads before asking policy.
             // Consent binds its semantic operand, not schema-produced defaults.
-            const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
-            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
+            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly, environmentAdmission);
             approvalProfileSource = approval.routing.approvalProfileSource;
             return approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },

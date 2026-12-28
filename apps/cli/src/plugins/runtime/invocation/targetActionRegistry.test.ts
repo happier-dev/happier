@@ -1715,6 +1715,26 @@ describe('target action invocation registry', () => {
         registry.dispose();
     });
 
+    it('hands the approval policy its own answer whether this input only reads', async () => {
+        const registry = createRegistry({ actions: [{
+            ...action({ surfaces: ['agent'], readOnly: { op: 'eq', path: 'value', value: 'preview' } }),
+            handler: async () => ({ echoed: 'executed' }),
+        }] });
+        const answers: unknown[] = [];
+        try {
+            for (const value of ['preview', 'save']) {
+                expect(await registry.invoke({
+                    pluginId: 'acme.alpha', localId: 'run', input: { value }, surface: 'agent',
+                    isApprovalRequiredByActionSettings: (_manifestDefault, _input, _environment, isReadOnly) => {
+                        answers.push(isReadOnly);
+                        return false;
+                    },
+                })).toMatchObject({ status: 'executed' });
+            }
+            expect([...new Set(answers)]).toEqual([true, false]);
+        } finally { registry.dispose(); }
+    });
+
     it('fails closed even for a safe Action when its settings read throws', async () => {
         const registry = createRegistry({ actions: [{
             ...action({ dangerLevel: 'safe', surfaces: ['agent'] }),
