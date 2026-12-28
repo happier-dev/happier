@@ -236,7 +236,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
     const whenWords = oncePreview?.kind === 'schedule' && oncePreview.schedule.kind === 'once'
         ? lowerTriggerSentenceStart(formatTriggerSummary(oncePreview))
         : resolved === null || triggerWhen === null ? null : describeNewSessionAutomationWhen(resolved, triggerWhen);
-    const summary = refusal ?? (missingPlacement ? t('pluginSurfaces.sourceRequired.title')
+    const summary = refusal ?? (missingPlacement ? t('pluginSurfaces.state.sourceRequired.title')
         : whenWords === null ? t('workflows.triggers.popover.invalidSchedule')
         : promptMissing ? word('writePromptFirst')
             : here ? t('workflows.triggers.composerSentence.summaryHere', { when: whenWords })

@@ -191,7 +191,7 @@ describe('NewSessionAutomationSentence', () => {
         });
         await act(async () => screen.changeTextByTestId('new-session-automation-then', 'Summarize what changed'));
         expect(screen.getTextContent()).toContain('workflows.triggers.editor.runsOn');
-        expect(screen.getTextContent()).toContain('pluginSurfaces.sourceRequired.title');
+        expect(screen.getTextContent()).toContain('pluginSurfaces.state.sourceRequired.title');
         expect(disabled('new-session-automation-add')).toBe(true);
         expect(screen.findHostByTestId('new-session-automation-then')?.props.value).toBe('Summarize what changed');
         expect(state.initial).toEqual([]);

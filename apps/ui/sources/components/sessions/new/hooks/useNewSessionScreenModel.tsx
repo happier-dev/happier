@@ -5240,7 +5240,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
     const createAdmission = resolveNewSessionCreateAdmission([
         { ready: !cloudHomeSelected || initialTriggers.every(trigger => trigger.project !== undefined),
-            reason: t('pluginSurfaces.sourceRequired.title') },
+            reason: t('pluginSurfaces.state.sourceRequired.title') },
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
         teamCredentialModelRequirement,
         resolveNewSessionTargetRequirement({

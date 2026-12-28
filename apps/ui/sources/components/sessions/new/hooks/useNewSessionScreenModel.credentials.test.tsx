@@ -846,7 +846,7 @@ describe('New Session selected credential launch gate', () => {
                 CLOUD_AGENTS[0], ['work'], { picked: 'work', followUp: 'Summarize what changed' });
             try {
                 await vi.waitFor(() => {
-                    expect(composer().connectionStatus?.text).toBe(t('pluginSurfaces.sourceRequired.title'));
+                    expect(composer().connectionStatus?.text).toBe(t('pluginSurfaces.state.sourceRequired.title'));
                     expect(composer().canCreate).toBe(false);
                 });
                 const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
