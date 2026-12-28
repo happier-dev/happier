@@ -3487,7 +3487,7 @@ describe('Channels outward-delivery supervisor', () => {
     });
   });
 
-  it('retains attempted permission-wait custody after a complete exact negative pending list', async () => {
+  it('reconciles an attempted permission wait without resending after an exact negative pending list', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     await state.put(connectionRow(), { expectedRevision: 'absent' });
@@ -3508,7 +3508,9 @@ describe('Channels outward-delivery supervisor', () => {
       }
       throw new Error(`Unexpected Action ${action}`);
     });
-    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn();
+    const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async (_operation: unknown) => ({
+      result: { kind: 'outcomeUnknown' }, executionOrigin: providerTransportOrigin,
+    }));
     const context = backgroundContext({
       state,
       deliveries,
@@ -3539,14 +3541,12 @@ describe('Channels outward-delivery supervisor', () => {
     await runConversationOutwardDeliveryCycle({ context, now: () => 100 });
 
     expect(deliveries.rows.get(admitted.record.custodyId)?.value).toMatchObject({
-      terminal: false,
-      payload: {
-        state: 'attempting',
-        attemptCount: 1,
-        attemptId: 'permission-wait-attempt-1',
-      },
+      terminal: true,
+      attention: true,
+      payload: { state: 'outcomeUnknown', attemptCount: 1 },
     });
-    expect(executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+    expect(executeAdmittedTargetedOperationWithExecutionOrigin.mock.calls.map(([operation]) => operation))
+      .toEqual([providerDeliveryReconcileAction]);
   });
 
   it.each([
@@ -3773,7 +3773,7 @@ describe('Channels outward-delivery supervisor', () => {
   it.each([
     { scope: 'connection', computer: 'gone' }, { scope: 'connection', computer: 'this one' },
     { scope: 'binding', computer: 'gone' }, { scope: 'binding', computer: 'this one' },
-  ] as const)('finishes a $scope deletion by itself when its computer is $computer', async ({ scope, computer }) => {
+  ] as const)('finishes a $scope deletion with an interrupted permission wait when its computer is $computer', async ({ scope, computer }) => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
@@ -3817,7 +3817,9 @@ describe('Channels outward-delivery supervisor', () => {
       const created = await store.ensure({
         ...(scope === 'connection' ? finalizingOutwardObligation()
           : bindingDeleteOutwardObligation(bindingId, 'channels:delivery:v1:left-over')),
-        source: { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: `left-over-${index}` },
+        source: index === 1
+          ? permissionWaitOutwardObligation().source
+          : { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: `left-over-${index}` },
         deliveryKey: `channels:delivery:v1:left-over-${index}`,
       });
       if (created.kind !== 'created') throw new Error('Expected a delivery.');
@@ -3840,6 +3842,8 @@ describe('Channels outward-delivery supervisor', () => {
       if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
       expect(custodyIds.map(id => (deliveries.rows.get(id)?.value.payload as { state?: unknown }).state))
         .toEqual(['notSent', 'resolved', 'resolved', 'resolved']);
+      expect(deliveries.rows.get(custodyIds[1]!)?.value.payload)
+        .toMatchObject({ state: 'resolved', outcome: 'discarded', attemptCount: 1 });
       expect(custodyIds.every(id => deliveries.rows.get(id)?.value.attention === false)).toBe(true);
       expect(deliver).not.toHaveBeenCalled();
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }

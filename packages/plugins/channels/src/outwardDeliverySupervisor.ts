@@ -694,9 +694,9 @@ export async function runConversationOutwardDeliveryCycle(
         for (const record of scanned.records) {
           if (context.signal.aborted) return cycleResult();
           retainedConnectionIds.add(record.obligation.connectionId);
-          if (record.obligation.source.kind === 'permissionWait') {
-            // A permission-wait can be redriven only after the generic Permission
-            // owner confirms its exact source tuple on this wake.
+          if (record.obligation.source.kind === 'permissionWait' && record.custody.state !== 'attempting') {
+            // A new send still needs confirmation from the Permission owner.
+            // Interrupted sends use the same recovery as other retained attempts.
             const bindingId = record.obligation.bindingId;
             if (bindingId !== undefined) {
               const records = retainedPermissionWaits.get(bindingId) ?? new Map<string, ConversationOutwardDeliveryRecord>();
