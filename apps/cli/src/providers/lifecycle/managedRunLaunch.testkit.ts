@@ -25,6 +25,11 @@ import type { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareD
 import { createRunnerManagedProviderConsumerAccess } from '@/agent/runtime/session/process/runnerManagedProviderConsumerAccess';
 import { projectRunnerConnectedAccountProviderHandoff } from '@/agent/runtime/session/process/runnerManagedProviderBindingMaterialization';
 import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
+import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
+import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 import { reopenManagedPurposeSession } from './managedPurposeLaunch';
 import { projectProviderLaunchEnvironment } from './projectLaunchEnvironment';
@@ -40,6 +45,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   workspaceWrites?: 'deny';
   engineWorkspaceWrites?: 'deny';
   agentIsolation?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['agentIsolation'];
+  gatewayCatalog?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['catalog'];
   catalogModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['catalogModels'];
   connectedAccountModels?: Parameters<typeof createSharedGatewayRegistryTestkit>[0]['connectedAccountModels'];
   secondaryGatewayEndpoint?: true;
@@ -92,7 +98,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
     ...(input.useSavedAccountToken ? { useSavedAccountToken: true } : {}),
     ...(input.controller ? { controller: input.controller } : {}),
-    ...(input.probeCatalog ? { catalog: { source: 'static+probe' as const, manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
+    ...(input.gatewayCatalog ? { catalog: input.gatewayCatalog } : input.probeCatalog ? { catalog: { source: 'static+probe' as const, manualModelPolicy: input.manualModelPolicy ?? 'catalog-only',
       staticModels: [{ id: 'example', name: 'Example' }], sourceRegistryVersion: 'fixture-registry:v1',
       probes: [{ endpointTemplateId: 'api', path: '/v1/models', parser: 'openai-models' as const }] } } : {}),
     ...(input.credentiallessProvider ? {} : { credential: { kind: 'apiKey', required: false, slotId: 'apiKey', transports: [{ id: 'bearer',
@@ -376,21 +382,80 @@ export async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof cr
   });
   if (!admitted.ok) throw new Error(`Fixture Gateway admission refused: ${admitted.error.code}`);
   try {
-    const binding = admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
-    if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
-    const { deployment } = binding;
-    return {
-      application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
-        endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
-      source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
-        expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
-        expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
-          implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
-          purposeBindings: deployment.purposeBindings }) },
-    };
+    return projectGatewayConsumer(admitted.attempt);
   } finally {
     admitted.attempt.cleanupOnFailure();
   }
+}
+
+function projectGatewayConsumer(attempt: ProviderSpawnAuthorizationAttempt) {
+  const binding = attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
+  if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
+  const { deployment } = binding;
+  return {
+    application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+      endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
+    source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
+      expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
+      expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+        implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+        purposeBindings: deployment.purposeBindings }) },
+  };
+}
+
+export async function materializeFixtureGatewaySession(input: Readonly<{
+  fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>;
+  attempt: Extract<ProviderSpawnAuthorizationAttempt, { materializeManagedEndpoint: unknown }>;
+  resources: ProviderLaunchResourceScope;
+  sessionId: string;
+}>) {
+  const { fixture, attempt, resources, sessionId } = input;
+  if (!fixture.gateway || !fixture.snapshot.scopeKey) throw new Error('Expected a saved Gateway connection');
+  const { controller, purposeBindingOwner } = fixture.gateway;
+  const { resolveBindingIntent } = purposeBindingOwner;
+  const { machineId, happyHomeDir } = fixture;
+  const signalOwner = new AbortController();
+  const { signal } = signalOwner;
+  resources.register(() => signalOwner.abort());
+  const getAccountSettingsSnapshot = () => fixture.snapshot;
+  const models = createRuntimeProviderModelManagementServices({
+    machineId, happyHomeDir, getAccountSettingsSnapshot, featureGate: { isEnabled: () => true },
+    acquireRuntimeLease: async () => {
+      const lease = controller.tryAcquireRuntimeRegistry();
+      if (!lease) throw new Error('Expected serving Gateway registry');
+      return lease;
+    },
+    resolveManagedPurposeBindingIntent: resolveBindingIntent,
+    modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected catalog mutation'); },
+  });
+  const open = createAccountConnectionManagedConsumerSourceOpen({
+    homeId: 'home', accountId: 'account', machineId, expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey,
+    getAccountSettingsSnapshot, resolveBindingIntent, withRegistry: async read => read(fixture.contributes),
+    custody: createManagedProviderExplicitStartCustody({ machineId, happyHomeDir, controller }),
+    admitConsumer: async () => true,
+    projectModels: request => models.projectModelsForAccount(request, {
+      getAccountSettingsSnapshot, resolveManagedPurposeBindingIntent: resolveBindingIntent, signal, isCurrent: () => true }),
+  });
+  const admitted = projectGatewayConsumer(attempt);
+  const consumer = await open({ ...admitted, signal, consumer: { kind: 'session', sessionId }, consumerMachineId: machineId });
+  if (!consumer) throw new Error('Expected an authorized Gateway consumer');
+  resources.register(() => consumer.retire());
+  const endpointUrl = consumer.access.endpointUrl(admitted.application.endpointTemplateId);
+  const credentialTransport = attempt.authorization.binding.runtimeCredentialTransport;
+  if (!endpointUrl || !credentialTransport) throw new Error('Expected an authorized Gateway endpoint and credential transport');
+  const application = await startManagedProviderConsumerApplication({ signal, endpointUrl, credentialTransport,
+    request: async request => await consumer.revalidate(request.signal)
+      ? { ok: true, response: await consumer.access.request(request) } : { ok: false, reasonCode: 'resource_forbidden' } });
+  resources.register(() => application.cleanup());
+  const materialized = await attempt.materializeManagedEndpoint({
+    normalizedUrl: application.endpointUrl, downstreamBearer: application.credential });
+  if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+  resources.register(attempt.takeCleanupOnExit());
+  const { launchMaterialization, providerEnvironmentOverlay } = materialized.materialization;
+  return {
+    handoff: { v: 1 as const, materialization: launchMaterialization, sessionBindingMetadata: attempt.authorization.sessionBindingMetadata },
+    environment: projectProviderLaunchEnvironment(providerEnvironmentOverlay).environment,
+  };
 }
 
 export function materializeFixtureRunnerConnectedAccount(input: Readonly<{

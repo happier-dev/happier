@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/agents';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -86,6 +87,21 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     } else if (exactTeam) {
       model = currentModel?.id === ref.modelId
         ? currentModel : observed?.availableModels.find(candidate => candidate.id === ref.modelId);
+    } else if ('source' in ref && ref.source === 'connected_account'
+      && metadata.lifecycleState === 'stopped') {
+      // The exited runner withdraws its live proof. Reopen uses the saved model
+      // intent and sign-in together, and a model ID alone cannot identify its catalog.
+      const connectedServices = ConnectedServiceBindingsV2Schema.safeParse(metadata.connectedServices);
+      if (connectedServices.success && env.readProviderModels) {
+        const projection = await env.readProviderModels({
+          machineId: env.machineId, agentTargetKey: ref.agentTargetKey,
+          connectedServices: connectedServices.data, connectedAccountSourcePurpose: ref.purpose, refreshPolicy: 'current_only',
+        });
+        if (projection.status === 'error') throw new RpcError(projection.error.code, projection.error.code);
+        model = projection.groups.flatMap(group => group.rows).find(({ ref: candidate }) =>
+          'source' in candidate && candidate.source === 'connected_account' && areConnectedAccountSessionModelRefsEqual(ref, candidate),
+        )?.descriptor;
+      }
     } else if ('source' in ref && ref.source === 'connected_account' && active && 'connectedAccountSelection' in active
       && areConnectedAccountSessionModelRefsEqual(ref, active.connectedAccountSelection) && currentModel?.id === ref.modelId) {
       model = currentModel;
