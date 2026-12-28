@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import Animated, {
     Easing,
     runOnJS,
@@ -15,6 +15,7 @@ import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { resolveInPlaceMorphTiming, type InPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { resolvePaneUnderlayAccessibilityProps } from '@/components/ui/panels/ModalPaneBoundary';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
@@ -348,10 +349,7 @@ function MorphSlot(props: Readonly<{
             ref={props.slotRef as never}
             testID={props.testID}
             style={[styles.slot, animatedStyle]}
-            pointerEvents={hidden ? 'none' : 'auto'}
-            accessibilityElementsHidden={hidden}
-            importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
-            aria-hidden={hidden || undefined}
+            {...resolvePaneUnderlayAccessibilityProps(hidden, Platform.OS === 'web')}
         >
             {props.children}
         </Animated.View>

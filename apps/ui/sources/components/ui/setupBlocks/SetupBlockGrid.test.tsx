@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { registerVoiceSetupPresentation, setVoiceSetupOpen } from '@/components/voice/presence/voiceCompanionSectionReveal';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Color from 'color';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -73,7 +73,7 @@ async function renderGrid(lifecycle: string[]) {
 function isCovered(screen: Awaited<ReturnType<typeof renderGrid>>, id: string): boolean {
     const slot = screen.findByTestId(`morph.slot.${id}`);
     expect(slot).toBeTruthy();
-    return slot!.props.accessibilityElementsHidden === true;
+    return slot!.props['aria-hidden'] === true && slot!.props.inert === true;
 }
 
 describe('SetupBlockGrid', () => {
@@ -156,6 +156,7 @@ describe('SetupBlockGrid', () => {
         // accessibility tree while covered, and the frame is marked as the open panel.
         expect(screen.findByTestId('tile.machine.action')).toBeTruthy();
         expect(screen.findByTestId('tile.computer.action')).toBeTruthy();
+        expect(isCovered(screen, 'phone')).toBe(true);
         expect(isCovered(screen, 'machine')).toBe(true);
         expect(isCovered(screen, 'computer')).toBe(true);
         expect(screen.findByTestId('morph.panel')).toBeTruthy();
@@ -172,8 +173,29 @@ describe('SetupBlockGrid', () => {
 
         expect(screen.findByTestId('probe-panel')).toBeNull();
         expect(lifecycle).toEqual(['mount', 'unmount']);
+        expect(screen.findByTestId('morph.slot.machine')?.props.inert).toBeUndefined();
+        expect(screen.findByTestId('morph.slot.phone')?.props.inert).toBeUndefined();
         expect(isCovered(screen, 'machine')).toBe(false);
         expect(screen.findByTestId('morph.panel')).toBeNull();
+    });
+
+    it('hides covered tiles from native accessibility until the panel closes', async () => {
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const screen = await renderGrid([]);
+            await act(async () => { screen.pressByTestId('tile.phone.action'); });
+            await flushHookEffects({ cycles: 2 });
+            const slot = () => screen.findByTestId('morph.slot.machine')?.props;
+            expect(slot()?.accessibilityElementsHidden).toBe(true);
+            expect(slot()?.importantForAccessibility).toBe('no-hide-descendants');
+            await act(async () => { screen.pressByTestId('probe-panel.close'); });
+            await flushHookEffects({ cycles: 2 });
+            expect(slot()?.accessibilityElementsHidden).toBe(false);
+            expect(slot()?.importantForAccessibility).toBe('auto');
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
     });
 
     it('closes on Escape while open, and leaves Escape alone once closed', async () => {
