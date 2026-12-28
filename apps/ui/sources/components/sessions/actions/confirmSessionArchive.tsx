@@ -1,5 +1,5 @@
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionArchiveActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -143,17 +143,20 @@ function selectArchivableSessionReports(params: SessionArchiveLead): readonly Se
 
 export async function confirmSessionArchive(params: SessionArchiveLead): Promise<SessionArchiveConfirmation> {
     const reports = selectArchivableSessionReports(params).map(readSessionPresentationRecord);
+    const reportCount = params.lead?.managedSessions
+        ? readSessionLiveManagedSessionCountV1(params.lead.managedSessions)
+        : reports.length;
     const ends = params.serverId ? await readSessionManagedEnds(
         params.serverId, [params.leadSessionId, ...reports.map(session => session.id)], { lead: params.lead },
     ) : [];
-    if (reports.length === 0 && !needsSessionManagedArchiveConfirmation(ends)) {
+    if (reportCount === 0 && !needsSessionManagedArchiveConfirmation(ends)) {
         return { confirmed: true, alsoArchiveReports: false };
     }
     return await new Promise<SessionArchiveConfirmation>((resolve) => {
         Modal.show({
             component: SessionArchiveConfirmModal,
             props: {
-                reportCount: reports.length,
+                reportCount,
                 leadConsequences: describeSessionManagedEnds(ends.filter(end => end.sessionId === params.leadSessionId)),
                 cascadeConsequences: describeSessionManagedEnds(ends),
                 onResolve: resolve,
