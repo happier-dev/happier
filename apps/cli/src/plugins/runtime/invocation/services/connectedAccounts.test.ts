@@ -1274,7 +1274,7 @@ describe('stable plugin Connected Accounts host', () => {
         expect(registerExactForRedaction).not.toHaveBeenCalled();
     });
 
-    it('preserves one allowed producer header casing variant', async () => {
+    it('normalizes an allowed producer header name for consumers', async () => {
         const owner = createOwner({
             materialize: vi.fn(async () => ({
                 kind: 'httpHeaders' as const,
@@ -1290,7 +1290,7 @@ describe('stable plugin Connected Accounts host', () => {
             headerNames: ['authorization'],
         })).resolves.toEqual({
             kind: 'httpHeaders',
-            headers: { Authorization: 'Bearer secret' },
+            headers: { authorization: 'Bearer secret' },
         });
     });
 

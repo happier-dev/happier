@@ -505,7 +505,7 @@ function snapshotMaterialization(
                 throw materializationOutOfScope();
             }
             returnedNames.add(normalizedName);
-            headerEntries.push([name, value]);
+            headerEntries.push([normalizedName, value]);
         }
         return Object.freeze({
             kind: 'httpHeaders',

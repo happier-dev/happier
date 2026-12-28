@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { cursorPortableAccountRuntime } from '../../../../../../packages/plugins/cursor/src/connectedAccounts/portableRuntime';
+import { createStablePluginConnectedAccountsHost } from '../invocation/services/connectedAccounts';
 import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
@@ -9,7 +12,7 @@ import { createCursorAgentRuntime } from '../../../../../../packages/plugins/cur
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { cloudflareConnectedAccountRuntime } from '../../../../../../packages/plugins/deploy-cloudflare/src/connectedAccounts/runtime';
-import { PluginAgentContributionV2Schema, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createPluginInvocationServiceBinding } from '../invocation/services/factory';
@@ -348,5 +351,113 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     } else {
         await expect(result).rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
         expect(acquisitions).toBe(0); expect(sends).toBe(0);
+    }
+});
+
+it.each(['available', 'missing'] as const)('uses the active Cursor pool key for a cloud prompt (%s)', async keyState => {
+    const service = CURSOR_CLOUD_ACCOUNT_SERVICE;
+    const { consumer, purpose } = CURSOR_CLOUD_SESSION_PURPOSE;
+    const plugin = { id: consumer.pluginId, version: '1.0.0' };
+    const contribution = { id: consumer.localId, qualifiedId: `${plugin.id}/${consumer.localId}` };
+    const serviceDescriptor = cursorManifest.contributes.connectedAccountDescriptors?.find(row => row.id === service.localId);
+    const materialize = cursorPortableAccountRuntime.materialize;
+    if (!serviceDescriptor || !materialize) throw new Error('Expected the Cursor account contribution');
+    const revision = 'csr_abcdefghijklmnopqrstuv';
+    const group: QualifiedConnectedAccountGroupV4 = {
+        v: 1, ref: { service, groupId: 'cursor-pool' }, incarnation: 'fixture-group', displayName: 'Cursor pool',
+        activeConnectedAccountId: 'active', generation: 1, runtimeStateRevision: 0,
+        policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, state: {}, createdAt: 1, updatedAt: 1,
+        members: ['standby', 'active'].map((connectedAccountId, index) => ({
+            v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+        })),
+    };
+    const profiles: QualifiedConnectedAccountProfileV4[] = ['standby', 'active'].map(accountId => ({
+        ref: { service, accountId }, status: 'connected', authenticationModeId: 'api-key',
+        revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null,
+        kind: 'token', expiresAt: null, displayName: accountId, scopes: [],
+    }));
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected boundary call'); };
+    const signal = new AbortController().signal;
+    const seed = { plugin, contribution, signal, occurrenceId: 'cursor-pool-setup', correlationId: 'cursor-prompt',
+        surface: 'agent' as const, isOccurrenceCurrent: () => true };
+    const agentId = 'bc-00000000-0000-0000-0000-000000000001';
+    const submissions: (string | null)[] = [];
+    const requests: string[] = [];
+    const key = 'synthetic-active-api-key';
+    const adapter = createFetchPluginHttpRuntime(async (url, init) => {
+        const { origin, pathname } = new URL(url);
+        requests.push(pathname);
+        expect(origin).toBe(CURSOR_CLOUD_ORIGIN);
+        if (pathname === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
+        if (pathname === '/v1/agents' && init?.method === 'POST') {
+            submissions.push(new Headers(init.headers).get('authorization'));
+            return Response.json({ agent: { id: agentId }, run: { id: 'run-one', agentId, status: 'CREATING' } });
+        }
+        if (pathname === `/v1/agents/${agentId}/runs/run-one/stream`) return new Response(
+            'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"Reply"}\n\n',
+            { headers: { 'content-type': 'text/event-stream' } },
+        );
+        if (pathname === `/v1/agents/${agentId}/usage`) return Response.json({ runs: [] });
+        throw new Error(`Unexpected Cursor Cloud request ${pathname}`);
+    });
+    const http = createStablePluginHttpHost({ adapter }).bind(seed, createPluginInvocationServiceBinding(seed.occurrenceId, 'purpose'));
+    const unboundServices = createUnavailablePluginServices();
+    const owner = createConnectedAccountPurposeBindingOwner({
+        store: { read: async () => ({ v: 1, bindings: [{ purpose: CURSOR_CLOUD_SESSION_PURPOSE, target: { kind: 'group', ...group.ref } }] }),
+            update: unexpected, subscribe: () => ({ dispose() {} }) },
+        selectTarget: unexpected,
+        resolveTarget: createPurposeTargetResolver({ available: true,
+            resolveService: async () => ({ service, authentication: serviceDescriptor.authentication }),
+            listAccounts: async () => profiles, readGroup: async () => group,
+        }),
+        resolveCredentialRevision: async () => revision,
+        materializeAccount: async ({ account, request, signal, credentialRevisionBasis }) => {
+            credentialRevisionBasis?.captureCredentialRevision(revision);
+            return materialize(request, {
+                plugin, contribution: { id: service.localId, qualifiedId: `${plugin.id}/${service.localId}` },
+                surface: 'cli', invokedAtMs: Date.now(), account, signal,
+                configuration: { target: { kind: 'account', account, modeId: 'api-key' }, revision: 'configuration-1', values: {},
+                    getSecret: async () => null },
+                // The Account vault supplies raw fields. The Cursor contribution creates the header.
+                credentials: { async get(field) {
+                    if (field === 'credentialKind') return 'token';
+                    if (field !== 'apiKey') return null;
+                    if (account.accountId === 'standby') return 'synthetic-standby-key';
+                    return keyState === 'available' ? key : null;
+                } },
+                services: unboundServices,
+            }, { signal });
+        },
+        projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+    });
+    const host = createStablePluginConnectedAccountsHost(owner);
+    const connectedAccounts = host.bind(seed, [{ purpose, serviceRefs: [service], operations: ['use'], materializationKinds: ['httpHeaders'] }]);
+    const agent = PluginAgentContributionV2Schema.parse(cursorManifest.contributes.agents?.find(row => row.id === consumer.localId));
+    const fixture = createAcpSessionRuntimeContextFixture({ agent, pluginId: plugin.id, sessionId: 'session',
+        directory: '/fixture', signal, services: { ...unboundServices, http, connectedAccounts },
+        protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } } });
+    try {
+        const runtime = createCursorAgentRuntime({ plugin, agent, signal });
+        const descriptor = runtime.sessions.resolveCloudSourceDescriptor({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
+        if (!descriptor) throw new Error('Expected a Cursor cloud runtime descriptor');
+        // A Computer supplies the daemon auth transport. Neither a healthy key nor an absent key should call it.
+        const context = { ...fixture.context, session: { ...fixture.context.session, services: {
+            ...fixture.context.session.services, auth: { services: { refreshRuntimeAuth: unexpected } },
+        } } };
+        const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture',
+            runtimeDescriptorV1: descriptor }, context);
+        try {
+            const result = await session.send({ inputIds: ['prompt'], input: { text: 'Prompt' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
+            if (keyState === 'available') {
+                expect(result).toEqual({ status: 'admitted' });
+                expect(submissions).toEqual([`Basic ${Buffer.from(key + ':').toString('base64')}`]);
+            } else {
+                expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
+                expect(requests).toEqual([]);
+            }
+        } finally { await session.dispose(); }
+    } finally {
+        host.retire();
+        await fixture.dispose();
     }
 });

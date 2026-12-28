@@ -151,8 +151,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
       { expectedAccount: binding.account, signal });
     const authorization = material.kind === 'httpHeaders' ? material.headers.authorization : undefined;
-    if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing',
-      message: 'The selected Cursor Cloud key is unavailable.', effectAttempted: false });
+    if (!authorization) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
     return { account: binding.account, client: createCursorCloudHttp(http, authorization) };
   }
 

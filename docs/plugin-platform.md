@@ -567,7 +567,8 @@ SDK carry strings, finite numbers and booleans. Facts are request-local data.
 
 The consuming purpose declares one `origin` and `headerNames`. The managed gateway
 keeps its private family origins list for the existing final outbound destination
-check. Native adapters that require a
+check. The daemon's Connected Accounts service returns materialized HTTP header
+names in lowercase after case-insensitive validation. Native adapters that require a
 Bearer token extract it from the returned header map at their own codec boundary.
 
 ## Retained runner Resources (unreleased 0.3)
