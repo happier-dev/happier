@@ -1033,7 +1033,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'origin', requestId: 'native-question', answers }));
       expect(submit.mock.calls[0]?.[0].turnId).toBe(turnId);
     } else {
-      expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'abstain' });
+      // An answer without a choice is no valid result: the step waits for the person.
+      expect(outcome).toMatchObject(decision === 'abstain' ? { state: 'skipped', skippedReason: 'abstain' } : { state: 'interrupted' });
       expect(submit).not.toHaveBeenCalled();
     }
   });
