@@ -57,7 +57,7 @@ export function MachineTerminalCard(
           <SettingCardRow
             testID="machine-settings-terminal-details"
             first
-            label={t('common.settings')}
+            label={t('tabs.settings')}
             onPress={props.onOpenTerminalPage}
           />
         ) : undefined
