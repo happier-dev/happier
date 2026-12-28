@@ -79,7 +79,6 @@ vi.mock('@/modal', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => harness.pathname, params: () => harness.params,
-        segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : [],
         segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : ['(app)'],
         router: { push: harness.routerPush, navigate: harness.routerNavigate, canGoBack: () => true, back: harness.routerBack } }).module;
 });
@@ -685,7 +684,7 @@ describe('UniversalSearchController exact Home scope', () => {
         await vi.waitFor(() => expect(options().map(option => option.label)).toContain('Quay remote'));
         const result = options().find(option => option.label === 'Quay remote')!;
         await act(async () => { result.onSelect?.(); });
-        await act(async () => selectionListProps()?.onSelect(result.id, result));
+        await act(async () => { await selectionListProps()?.onSelect(result.id, result); });
         await vi.waitFor(() => expect(harness.routerNavigate).toHaveBeenCalledWith(
             '/session/remote-quay?serverId=srv_fsp_controller_b', expect.objectContaining({ dangerouslySingular: expect.any(Function) }),
         ));
@@ -701,7 +700,7 @@ describe('UniversalSearchController exact Home scope', () => {
         const options = () => selectionListProps()?.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []) ?? [];
         const option = options().find(row => row.id === `command:${commandId}`);
         if (!option) throw new Error('Search command is missing');
-        await act(async () => selectionListProps()?.onSelect(option.id, option));
+        await act(async () => { await selectionListProps()?.onSelect(option.id, option); });
         await flushHookEffects();
         expect(harness.routerBack).not.toHaveBeenCalled();
         expect(harness.routerPush).toHaveBeenCalledTimes(1);

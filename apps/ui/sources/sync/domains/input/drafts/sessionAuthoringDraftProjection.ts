@@ -130,7 +130,8 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
             ? { temporaryComputerActivationRef: draft.temporaryComputerActivationRef }
             : {}),
         ...(draft.selectedPath ? { directory: draft.selectedPath } : {}),
-        ...(draft.directoryKind ? { directoryKind: draft.directoryKind } : {}),
+        // An absent kind beside a chosen folder means that folder; it must replace a saved 'managed'.
+        ...(draft.directoryKind || draft.selectedPath ? { directoryKind: draft.directoryKind ?? 'path' } : {}),
         ...(draft.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: draft.checkoutCreationDraft } : {}),
         ...(draft.access !== undefined ? { access: draft.access } : {}),
         ...(draft.initialTriggers !== undefined ? { initialTriggers: draft.initialTriggers } : {}),

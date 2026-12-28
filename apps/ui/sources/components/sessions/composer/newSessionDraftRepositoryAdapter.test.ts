@@ -104,9 +104,10 @@ describe('newSessionDraftRepositoryAdapter', () => {
         expect(before?.directoryKind).toBe('managed');
         if (!before) throw new Error('Missing draft');
 
+        const { directoryKind: _managedDirectory, ...pathDraft } = before;
         writeNewSessionAuthoringDraftToRepository({
             scope, draftId,
-            draft: { ...before, directoryKind: 'path', selectedPath: '/repo' },
+            draft: { ...pathDraft, selectedPath: '/repo' },
         });
         await flushSessionDraft({ scope, address });
         resetSessionDraftRepositoryForTests();

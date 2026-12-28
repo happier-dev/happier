@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection } from './composerReferenceSelection';
 import { MENTION_BOUNDS } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -53,6 +53,7 @@ describe('composer reference selections', () => {
             label: 'Auth fix', ref: 'session:session-1', token: '[Auth fix](happier-ref:session:session-1)',
         });
         const selection = buildComposerFileReferenceSelection('docs/read me%.md', 'read me%.md');
+        assert(selection.payload, 'Expected a structured reference for the selected file');
         const meta = buildStructuredInputMetaOverrides({ text: selection.token, mentions: [{ ...selection.payload,
             tokenText: selection.token, start: 0, end: selection.token.length }] });
         expect(meta).toMatchObject({ happierStructuredInputV1: { mentions: [expect.objectContaining({
