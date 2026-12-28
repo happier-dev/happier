@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
-import { claimSideChatCurrentUiRoute } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import { claimSideChatCurrentUiRoute, readClaimedSideChatRenderer, readSideChatRendererBinding, readSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
@@ -409,6 +409,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             },
             claim: (target, pin) => claimRecord(target, pin, isCurrent),
             readSavedRecord: readSavedSideChatRecord,
+            readCurrentRouteClaim: ({ sessionId }) => readSideChatRendererBinding(
+                readClaimedSideChatRenderer(storage.getState().sessions[sessionId]), readSideChatRendererId(),
+            ),
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;

@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { readCurrentUiContextLabel } from '@/components/appShell/currentUiContext/currentUiContextLabel';
-import { readSideChatRendererId, subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import { readClaimedSideChatRenderer, readSideChatRendererBinding, readSideChatRendererId, subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
@@ -407,13 +407,9 @@ export const SideChatSessionContext = React.memo(function SideChatSessionContext
   reclaim: () => void | Promise<void>;
 }>) {
   const { address, scope, pinTitle, reclaim } = props;
-  const claimedBy = useSessionSelector(address.sessionId, address.serverId, session => {
-    const ownerMetadata = session && readSessionOwnerMetadataView(session);
-    return ownerMetadata ? ownerMetadata.sideChatUiRouteV1?.rendererId ?? null : undefined;
-  });
+  const claimedBy = useSessionSelector(address.sessionId, address.serverId, readClaimedSideChatRenderer);
   const rendererId = React.useSyncExternalStore(subscribeSideChatRendererId, readSideChatRendererId, noContextLabel);
-  const unavailable = claimedBy !== undefined && (!rendererId || claimedBy !== rendererId);
-  if (!unavailable) return <SideChatContextChip address={address} scope={scope} pinTitle={pinTitle} />;
+  if (readSideChatRendererBinding(claimedBy, rendererId)?.status !== 'unavailable') return <SideChatContextChip address={address} scope={scope} pinTitle={pinTitle} />;
 
   const reclaimLabel = t('sideChat.reclaim');
   return (

@@ -1087,6 +1087,39 @@ it('preserves the occupied route for repeated pinned and unpinned Session Action
   });
 });
 
+it('uses the current renderer binding when activating an already open Side Chat', async () => {
+  await withSeedLifecycle('side-chat-renderer-owner', false, async h => {
+    const base = createSessionFixture({ id: 'existing-side-chat', serverId: h.scope.serverId });
+    const target = h.registerSession(base);
+    const release = registerSessionRealtimeTranscriptConsumer(target.sessionId, target.serverId);
+    try {
+      await act(async () => { expect(await h.openFromSession(target, initialWorkflow)).toEqual({ status: 'applied' }); });
+      const session = storage.getState().sessions[target.sessionId]!;
+      await h.pushSession(createSessionFixture({ ...base, metadataVersion: session.metadataVersion + 1,
+        metadata: { path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: initialWorkflow } },
+      }));
+      await vi.waitFor(() => {
+        const updated = storage.getState().sessions[target.sessionId]!;
+        expect(readSessionOwnerMetadataView(updated)?.sideChatUiRouteV1?.rendererId).toBe('other-renderer');
+      });
+      const reclaim = () => h.container.querySelector<HTMLElement>(`[aria-label="${t('sideChat.reclaim')}"]`);
+      await vi.waitFor(() => expect(reclaim()).not.toBeNull());
+
+      const browserOpen = createUiClientActionReverseHandler({ ...h.scope, isCurrent: () => true });
+      const open = async () => (await browserOpen({
+        v: 1, actionId: SIDE_CHAT_ACTION_IDS.open, input: { target },
+        context: { surface: 'ui', authority: 'account_automation' },
+      }, { signal: new AbortController().signal })).execution;
+      await act(async () => {
+        expect(await open()).toEqual({ ok: true, result: { status: 'unavailable', reason: 'route_claim_refused' } });
+      });
+      await act(async () => { reclaim()!.click(); });
+      await vi.waitFor(() => expect(reclaim()).toBeNull());
+      await act(async () => { expect(await open()).toEqual({ ok: true, result: { status: 'applied' } }); });
+    } finally { release(); }
+  });
+});
+
 it('keeps the writable Side Chat selected when a newer viewer opens the same Workflow', async () => {
   await withSeedLifecycle('workflow-viewer-selection', false, async h => {
     const writable = h.registerSession(createSessionFixture({ id: 'writable-workflow-chat', serverId: h.scope.serverId }));

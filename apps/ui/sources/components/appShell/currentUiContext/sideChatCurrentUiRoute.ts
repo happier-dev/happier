@@ -2,6 +2,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionError
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -23,6 +24,20 @@ export function subscribeSideChatRendererId(listener: () => void): () => void {
 export type SideChatRouteClaimResult =
     | Readonly<{ status: 'applied' }>
     | Readonly<{ status: 'unavailable'; reason: string }>;
+
+export function readClaimedSideChatRenderer(session: Parameters<typeof readSessionOwnerMetadataView>[0] | null | undefined) {
+    const ownerMetadata = session && readSessionOwnerMetadataView(session);
+    return ownerMetadata ? ownerMetadata.sideChatUiRouteV1?.rendererId ?? null : undefined;
+}
+
+export function readSideChatRendererBinding(
+    claimedBy: string | null | undefined, rendererId: string | null,
+): SideChatRouteClaimResult | undefined {
+    if (claimedBy === undefined) return undefined;
+    return rendererId && claimedBy === rendererId
+        ? { status: 'applied' }
+        : { status: 'unavailable', reason: 'route_claim_refused' };
+}
 
 /** An explicit reclaim may replace a different renderer's existing Session binding. */
 export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Readonly<{

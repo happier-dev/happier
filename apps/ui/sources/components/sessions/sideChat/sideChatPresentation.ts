@@ -284,6 +284,7 @@ export function createSideChatPresentation(
             claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult>;
             /** The record the resolved Session was saved with, for a window that opens without one named. */
             readSavedRecord?: (target: SessionAddress) => CurrentUiContextRecordRef | undefined;
+            readCurrentRouteClaim?: (target: SessionAddress) => SideChatRouteClaimResult | undefined;
         }>): Promise<SideChatOpenResult> {
             if (!request.isCurrent() || target.serverId !== serverId || !target.sessionId.trim()) {
                 return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
@@ -293,11 +294,10 @@ export function createSideChatPresentation(
                 const refusal = await request.resolve(target);
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
-            let result: SideChatRouteClaimResult = existing?.routeClaim ?? { status: 'applied' };
-            if (!existing || recordRef) {
-                if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-                result = await request.claim(target, recordRef);
-            }
+            if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
+            const result = !existing || recordRef
+                ? await request.claim(target, recordRef)
+                : request.readCurrentRouteClaim?.(target) ?? existing.routeClaim ?? { status: 'applied' };
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
             if (isSideChatOpenPresented(result)) {
