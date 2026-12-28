@@ -1,5 +1,6 @@
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -197,6 +198,11 @@ export const ENGINE_MACHINE_ID = 'engine-machine';
 
 export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied' | 'abort';
 
+type PersonQuestionForm = Readonly<{
+  answers: StructuredQuestionAnswersV1;
+  answerDetails?: StructuredQuestionAnswerDetailsV1;
+}>;
+
 /** What the sender asks for while the Agent works; null is a message without a choice, as Agents, Workflows and the CLI send it. */
 export type BusyChoice = 'add to turn' | 'wait for turn' | 'stop and send' | 'steer now' | null;
 const SESSION_CHOICE = { 'add to turn': 'steer_if_active', 'wait for turn': 'enqueue', 'stop and send': 'send_now', 'steer now': 'steer_now' } as const;
@@ -210,7 +216,7 @@ export interface EngineConversation {
   sendWhileBusy(text: string, choice: BusyChoice): Promise<void>;
   /** Answers the one request that is open now. */
   answer(answer: PersonAnswer, feedback?: string): Promise<void>;
-  answerQuestions?(labels: readonly string[] | null): Promise<void>;
+  answerQuestions?(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   /** Whether the App shows the Agent at work. */
   readonly working: boolean;
   /** How many requests wait for the person now. */
@@ -370,8 +376,8 @@ export async function openSession(
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
   readOutcomes(): readonly Awaited<ReturnType<EngineConversation['outcome']>>[];
-  /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
-  answerQuestions(labels: readonly string[] | null): Promise<void>;
+  /** Responds to the open form using choice labels or the App’s structured answer. */
+  answerQuestions(answer: readonly string[] | PersonQuestionForm | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
@@ -605,10 +611,10 @@ export async function openSession(
     readRefusals: () => [...refused.values()],
     readTranscriptSources,
     readAppTranscriptSources: readTranscriptSources,
-    async answerQuestions(labels) {
+    async answerQuestions(answer) {
       const { requestId: id } = await readAnswer(readState, 'approved');
-      const response = labels === null ? { approved: false }
-        : { approved: true, answers: readQuestionAnswers(readState().requests![id]!, labels) };
+      const response = answer === null ? { approved: false }
+        : { approved: true, ...readQuestionFormAnswer(readState().requests![id]!, answer) };
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
@@ -692,19 +698,25 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
   return { agent, profileCatalog, engineRegistry };
 }
 
-/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
-function readQuestionAnswers(request: NonNullable<AgentState['requests']>[string], labels: readonly string[]): Record<string, string[]> {
+function readQuestionFormAnswer(
+  request: NonNullable<AgentState['requests']>[string],
+  answer: readonly string[] | PersonQuestionForm,
+): PersonQuestionForm {
+  if ('answers' in answer) return answer;
+  const labels = answer;
   const { questions } = buildAgentRequestSemanticSummary({
     kind: 'user_action', toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1,
   });
   if (questions.length !== labels.length) throw new Error(`Expected ${labels.length} questions, found ${questions.length}`);
-  return Object.fromEntries(questions.map((question, index) => {
+  const answers = Object.fromEntries(questions.map((question, index) => {
     const choice = question.choices.find(({ label }) => label === labels[index]);
     if (!choice) throw new Error(`The person is not offered '${labels[index]}' for '${question.question}'`);
     return [question.answerKey, [choice.value]];
   }));
+  return { answers };
 }
 
+/** The background Run path: the Run owner a person's or Workflow's start reaches, with the same declaration and plugin runtime. */
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
@@ -917,10 +929,10 @@ export async function startRun(
       // A Run that ended, for example at a usage limit, is taken up again by its next message.
       send: text => send(text, { localInputId: nextInput(), ...(host.getPublic(runId)?.status === 'running' ? {} : { resume: true }) }),
       sendWhileBusy: (text, choice) => send(text, choice ? { delivery: RUN_CHOICE[choice] } : {}),
-      async answerQuestions(labels) {
+      async answerQuestions(answer) {
         const { requestId } = await readAnswer(readAskState, 'approved');
-        const response = labels === null ? { approved: false }
-          : { answers: readQuestionAnswers(readAskState().requests![requestId]!, labels) };
+        const response = answer === null ? { approved: false }
+          : readQuestionFormAnswer(readAskState().requests![requestId]!, answer);
         const result = await host.completePermissionRequest(runId, { requestId, ...response },
           { kind: 'accountUser', relationship: 'owner', accountId: 'engine-test-person' });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);

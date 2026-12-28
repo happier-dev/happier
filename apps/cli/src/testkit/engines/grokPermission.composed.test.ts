@@ -1,3 +1,4 @@
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { expect, it, vi } from 'vitest';
 
 import { withGrokEngine } from './acp';
@@ -192,3 +193,39 @@ it.each(['Session', 'attached Run', 'detached Run'] as const)('shows and settles
       expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
     } finally { await conversation.dispose(); }
   }));
+
+
+it.each([
+  { name: 'multiple choices with literal Other', multiSelect: true, option: 'Other', expectedCustom: false },
+  { name: 'one choice with literal Other', multiSelect: false, option: 'Other', expectedCustom: true },
+  { name: 'multiple choices without literal Other', multiSelect: true, option: 'Production', expectedCustom: true },
+])('settles a Grok question offering $name', ({ multiSelect, option, expectedCustom }) => withGrokEngine(async engine => {
+  const session = await openSession(engine, 'Ask me where this should go.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    // The native question envelope comes from Grok's recorded ACP request.
+    const prompt = 'Where should it go?';
+    const reply = engine.vendor.requestAcpExtension!('_x.ai/ask_user_question', {
+      toolCallId: 'call_4i8bqfq1uf', mode: 'default',
+      questions: [{ id: 'target', question: prompt, multiSelect,
+        options: [{ id: 'preview', label: 'Preview', description: '' },
+          { id: option.toLowerCase(), label: option, description: '' }] }],
+    }).then(result => result, (error: unknown) => ({ error: String(error) }));
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    const [request] = Object.values(session.pendingAsks);
+    const [question] = buildAgentRequestSemanticSummary({
+      kind: 'user_action', toolName: request!.tool, toolInput: request!.arguments, questionV1: request!.questionV1,
+    }).questions;
+    const freeText = 'Staging';
+    // The App keeps multiselect choices when a person types, and clears single-select choices.
+    const choices = multiSelect ? [option === 'Other' ? 'Other' : 'Preview'] : [];
+    await session.answerQuestions({
+      answers: { [question!.answerKey]: choices },
+      ...(question!.allowCustom ? { answerDetails: { [question!.answerKey]: { freeText } } } : {}),
+    });
+    expect(await reply).toEqual(expectedCustom
+      ? { outcome: 'accepted', answers: { [prompt]: [...choices, 'Other'] }, annotations: { [prompt]: { notes: freeText } } }
+      : { outcome: 'accepted', answers: { [prompt]: ['Other'] } });
+    expect(question!.allowCustom).toBe(expectedCustom);
+  } finally { await session.dispose(); }
+}));
