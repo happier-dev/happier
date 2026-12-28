@@ -186,7 +186,7 @@ import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPu
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
 import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunStartCaller } from './executionRunBridgeContract';
-import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
+import { resolveExecutionRunRequester, readExecutionRunWorkAuthority, narrowWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, projectIdleEndedExecutionRun, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
@@ -2277,6 +2277,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? controller.currentInputPermissionRequestStore?.store ?? null
         : null;
     };
+    const readOwnTurnWorkAuthority = (turnId: string | null) => {
+      if (!opts.runId) return undefined;
+      const run = this.runs.get(opts.runId);
+      const controller = this.controllers.get(opts.runId);
+      if (run?.status !== 'running' || controller?.kind !== 'backend' || controller.cancelled
+        || controller.controllerOccurrenceId !== opts.controllerOccurrenceId) return undefined;
+      const report = run.sessionId === null ? controller.detachedReport?.turn : controller.currentInputTurn;
+      if (report?.state !== 'active' || report.inputIds.length !== 0) return undefined;
+      if (turnId !== null ? report.turnId !== turnId
+        : run.sessionId === null && (controller.currentInputTurn || controller.turnInFlight)) return undefined;
+      return narrowWorkAuthority(readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority), run.permissionMode);
+    };
     const readWorkflowController = () => {
       const controller = opts.runId ? this.controllers.get(opts.runId) : undefined;
       return scope === 'detached' && controller?.kind === 'backend'
@@ -2389,6 +2401,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       scope,
       nativeProcessOwner,
       runId: opts.runId,
+      readOwnTurnWorkAuthority,
       ...(opts.runId ? { readApprovalProfileSelection: () => {
         const run = this.runs.get(opts.runId!);
         return { approvalProfileId: run?.approvalProfileId ?? null,

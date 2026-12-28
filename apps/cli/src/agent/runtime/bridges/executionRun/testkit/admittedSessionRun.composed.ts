@@ -208,6 +208,8 @@ type AdmittedSessionRunOptions = Readonly<{
   nativeSandboxAvailable?: boolean;
   /** The Agent declares a native home, so the daemon can prepare a separate one for another person's Run. */
   agentNativeHome?: true;
+  sessionHooks?: boolean;
+  toolExecution?: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime['toolExecution'];
   /** What the daemon opens the Connected Accounts of this request with, or why it can't. */
   connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>
     | Readonly<{ refused: import('zod/mini').infer<typeof import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializationFailureResponseSchema> }>;
@@ -264,8 +266,12 @@ const agentNativeHomeLaunch = { stateSharingDescriptor: { providerSupportStatus:
 const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRunOptions, 'run'>) => definePlugin({
   id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
   entrypoints: { daemon: './daemon.mjs' },
-  ...(options?.agentNativeHome ? { hostAccess: { required: [{ id: 'native-home', capability: 'environment',
-    reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }], optional: [] } } as const : {}),
+  hostAccess: { required: [
+    ...(options?.agentNativeHome ? [{ id: 'native-home', capability: 'environment',
+      reason: 'Select the Agent native home', scope: { keys: [AGENT_HOME_KEY] } }] as const : []),
+    ...(options?.sessionHooks ? [{ id: 'session-hooks', capability: 'sessions',
+      reason: 'Receive the simulated vendor session hooks', scope: { access: ['control'] } }] as const : []),
+  ], optional: [] },
   ...(options?.profile ? {
     executionRunProfiles: { memory: { id: 'memory', intent: options.profileIntent ?? 'memory_hints', title: 'Admitted memory policy',
       promptAsset: 'memory-prompt', compatibleAgents: ['agent'],
@@ -288,7 +294,10 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
           } },
         ...(options?.connectedAccounts ? { connectedAccounts: [{ purpose: 'upstream', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
           required: false, materializationKinds: ['environment' as const], credentialKinds: ['oauth' as const] }] } : {}) },
-      factory: () => ({ sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) } }),
+      factory: () => ({
+        sessions: { open: createFixtureConversationOpener(nativeConversationOpen, nativeOpen) },
+        ...(options?.toolExecution ? { toolExecution: options.toolExecution } : {}),
+      }),
       sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
       ...(options?.agentNativeHome ? { connectedAccountLaunch: agentNativeHomeLaunch } : {}),
     },
@@ -1026,7 +1035,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           export function configureUnitOpen(session, run) { openSession = session; openRun = run; }
           export function createRuntime() { return { sessions: {
             open(request, context) { return 'runId' in request ? openRun(request, context) : openSession(request, context); }
-          } }; }`,
+          }, ${options?.toolExecution ? `toolExecution: ${JSON.stringify(options.toolExecution)},` : ''} }; }`,
         'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; let onDispose;
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {

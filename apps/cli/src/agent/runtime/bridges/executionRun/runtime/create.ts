@@ -161,6 +161,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
     onProjectSetupQuestion?: CreateCliExecutionRunBackendParams['onProjectSetupQuestion'];
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+    readOwnTurnWorkAuthority?: CreateCliExecutionRunBackendParams['readOwnTurnWorkAuthority'];
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     agentTarget?: AgentExecutionTargetV1;
@@ -745,6 +746,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 cwd: opts.cwd,
                 scope: opts.scope,
                 nativeProcessOwner: opts.nativeProcessOwner,
+                readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,
                 ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
@@ -937,6 +939,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     sidechainId?: string;
     scope: ExecutionRunRetainedInteractionScope;
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+    readOwnTurnWorkAuthority?: CreateCliExecutionRunBackendParams['readOwnTurnWorkAuthority'];
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     runnerAgentTarget?: AgentExecutionTargetV1;
@@ -1021,6 +1024,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,
+            readOwnTurnWorkAuthority: opts.readOwnTurnWorkAuthority,
             ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
                 ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
             ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),

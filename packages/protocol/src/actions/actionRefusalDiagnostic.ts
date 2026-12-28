@@ -26,6 +26,7 @@ const REFUSAL_SENTENCES: Partial<Record<ActionRefusalReasonV1, string>> = {
 
 /** What the Agent hears when the host refuses a tool by itself. Other codes stay as they are. */
 export function describeToolPermissionRefusalV1(reasonCode: string): string | undefined {
+  if (reasonCode === 'execution_run_interaction_unavailable') return 'Nobody could be asked to approve this Run’s tool request.';
   return reasonCode === 'causal_permission_authority_invalid' ? REQUESTER_UNKNOWN_MESSAGE_V1 : undefined;
 }
 

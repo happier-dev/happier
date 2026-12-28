@@ -274,6 +274,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     /** Host-authored ownership scope; detached Runs cannot consume parent Session services. */
     scope: ExecutionRunRetainedInteractionScope;
     getPermissionRequestStore?: ExecutionRunPermissionRequestStoreProvider;
+    readOwnTurnWorkAuthority?: NonNullable<Parameters<typeof import('@/agent/executionRuns/policy/runScopedExecutionPermissionHandler').createRunScopedExecutionPermissionHandler>[0]['readOwnTurnWorkAuthority']>;
     backendId: string;
     backendTarget?: BackendTargetRefV2Input;
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;

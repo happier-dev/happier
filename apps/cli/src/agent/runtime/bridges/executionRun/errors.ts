@@ -6,6 +6,7 @@ import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/conn
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -95,9 +96,10 @@ export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRu
     ? `This Run is read-only, so ${name} was refused`
     : `${name} was refused`;
   const reason = reasonCode ? ` (${reasonCode})` : '';
+  const explanation = reasonCode === 'execution_run_interaction_unavailable' ? describeToolPermissionRefusalV1(reasonCode) : undefined;
   return {
     code: EXECUTION_RUN_TOOL_REFUSED, severity: 'error',
-    message: `${refusal}${reason}. The Agent stopped there without an answer.`,
+    message: `${refusal}${explanation ? `. ${explanation}` : `${reason}.`} The Agent stopped there without an answer.`,
     details: { refusedTool: { name, readOnly, ...(reasonCode ? { reasonCode } : {}) } },
   };
 }

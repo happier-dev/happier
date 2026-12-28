@@ -1585,6 +1585,14 @@ passes the private mode in Agent SDK send options. An idle conversation has no
 active input authority, and lost private authority refuses rather than inheriting
 the opener's ceiling.
 
+In 0.3 development source, native tool approvals in an Agent-started turn
+use the recorded work ceiling, bounded by the Run's configured mode. This
+applies to a background Run and a Run in a Session. In Default, automatic
+permissions and applicable earlier Session approvals still decide the request.
+The host refuses a request that needs a fresh approval because nobody can be
+asked in that turn. When a finite Run needs a native approval and has no
+interaction target, the Run fails with `execution_run_interaction_unavailable`.
+
 In 0.3 development source, host Exec executable resolution and launch preparation mark a typed
 `PluginError` with `execLaunch: 'notStarted'` only when it refuses before starting
 the requested process. The SDK's canonical `isPluginError` reader recognizes the

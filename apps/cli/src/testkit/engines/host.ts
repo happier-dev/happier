@@ -326,7 +326,7 @@ function createAskStore() {
 }
 
 /** Picks the person's answer from the one open request, in the form the App sends for it. */
-const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(() => {
+export const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(() => {
   const open = Object.entries(read().requests ?? {});
   if (open.length !== 1) throw new Error(`Expected one open request, found ${open.length}`);
   const [requestId, { nativeChoices }] = open[0]!;
@@ -648,7 +648,7 @@ export async function openSession(
 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessage?: ExecutionRunHostRuntimeMessageHandler) {
-  const { agent, pluginId, backend } = readAgent(engine);
+  const { agent, pluginId, backend, contributions } = readAgent(engine);
   const runtimeAuthority = snapshotActivatedPluginRuntimeAuthority(pluginReloadController.getState().activeRegistry, pluginId)
     ?? engine.runtimeAuthority;
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
@@ -679,7 +679,7 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
   const resolution: EngineAdapterResolution = { backendId: backend.id, agentId: agent.id, provenance: 'first_party', runtimeOwner,
     backend, agent, engineAdapter: observedAdapter, executionSurfaces, diagnostics: [] };
   const profileCatalog = buildExecutionRunProfileCatalog();
-  const engineRegistry = { contributions: readAgentCatalogSnapshot(), resolveExecutionRunProfileCatalog: async () => profileCatalog,
+  const engineRegistry = { contributions, resolveExecutionRunProfileCatalog: async () => profileCatalog,
     resolveForBackendId: async () => resolution, resolveForAgentTarget: async () => resolution,
     resolveExecutionSurfaces: async () => executionSurfaces } as unknown as ResolvedCliEngineRegistry;
   return { agent, profileCatalog, engineRegistry };
@@ -896,7 +896,8 @@ export async function startRun(
         const { requestId } = await readAnswer(readAskState, 'approved');
         const response = labels === null ? { approved: false }
           : { answers: readQuestionAnswers(readAskState().requests![requestId]!.arguments, labels) };
-        const result = await host.completePermissionRequest(runId, { requestId, ...response });
+        const result = await host.completePermissionRequest(runId, { requestId, ...response },
+          { kind: 'accountUser', relationship: 'owner', accountId: 'engine-test-person' });
         if (!result.ok) throw new Error(`The answer was refused: ${result.errorCode}`);
         answered++;
       },

@@ -710,6 +710,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 sidechainId: options.sidechainId,
                                 controllerOccurrenceId: options.controllerOccurrenceId ?? '',
                                 handler: host.permissionHandler,
+                                readOwnTurnWorkAuthority: options.readOwnTurnWorkAuthority,
                                 toolPolicy: resolveSessionOwnedRunToolPolicy({ options, parentMetadata: parentToolPolicy, agentId: nativeIdentity.agentId }),
                                 mcpToolPolicy: { permissionMode: options.permissionMode, readContext: () => readRunMcpToolContext?.() ?? null },
                                 readInteractionMode: (requestKind) => {
@@ -1120,6 +1121,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 unsetEnvironmentKeys: options.isolation?.unsetEnvKeys,
                                 ...(options.connectedServiceRuntimeAuthRefresh ? { refreshRuntimeAuthViaDaemon: options.connectedServiceRuntimeAuthRefresh } : {}),
                                 readApprovalProfileSelection: options.readApprovalProfileSelection,
+                                readOwnTurnWorkAuthority: options.readOwnTurnWorkAuthority,
                                 permissionMode: options.permissionMode,
                                 workspaceWrites: options.workspaceWrites,
                                 start: options.start ?? {},

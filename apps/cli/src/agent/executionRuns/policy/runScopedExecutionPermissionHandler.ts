@@ -2,6 +2,7 @@ import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from './executionRunPermissionInteractionPolicy';
 import { type ExecutionRunPermissionCallContext, type ExecutionRunPermissionHandler, type ExecutionRunPermissionResponder } from './executionRunPermissionDecision';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { prepareRunToolPolicy, type RunToolPolicyOptions, type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
 import type { PermissionResult } from '@/agent/permissions/providerEnforced/handler';
 import { isHostOccurrenceQuestion } from '@/agent/permissions/requestKind';
@@ -38,6 +39,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     reason: string;
   }>) => void | Promise<void>;
   readInteractionMode?: (requestKind: ExecutionRunPermissionInteractionRequestKind) => ExecutionRunPermissionInteractionMode;
+  readOwnTurnWorkAuthority?: (turnId: string | null) => NonNullable<AcpPermissionCallContext['causalPermissionAuthority']> | undefined;
 }>): Readonly<{
   handler: Omit<AcpPermissionHandler, 'handleToolCall'> & Pick<ExecutionRunPermissionHandler, 'handleToolCall' | 'settleObservedDecision'>;
   respondToPermissionRequest: ExecutionRunPermissionResponder;
@@ -73,6 +75,9 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
     providerRequestId: requestId,
   });
   const scopedContext = (toolName: string, context: ExecutionRunPermissionCallContext): ToolPermissionCallContext => {
+    const ownTurn = context?.turnId !== undefined
+      && (context.source === NATIVE_TOOL_APPROVAL_REQUEST_SOURCE || context.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE)
+      ? params.readOwnTurnWorkAuthority?.(context.turnId) : undefined;
     const mcpToolPolicy = context?.mcpToolPolicy?.selectedTool ? context.mcpToolPolicy
       : params.mcpToolPolicy ?? (toolPolicy?.getMcpToolContext
         ? { permissionMode: toolPolicy.permissionMode, readContext: toolPolicy.getMcpToolContext }
@@ -82,7 +87,12 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
       ...(context?.toolCallId && params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...(toolPolicy ? { runToolPolicy: toolPolicy } : {}),
       ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
-      ...(params.readInteractionMode && !(isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null)
+      ...(ownTurn ? {
+        causalPermissionAuthority: ownTurn,
+        actionRequestAttributionV1: undefined,
+        followsSessionPolicy: undefined,
+        readRunInteractionMode: () => 'deny_in_own_turn' as const,
+      } : params.readInteractionMode && !(isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null)
         ? { readRunInteractionMode: params.readInteractionMode }
         : {}),
     };

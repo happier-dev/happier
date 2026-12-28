@@ -50,7 +50,8 @@ export function prepareRunToolPolicy(options: RunToolPolicyOptions): RunToolPoli
 export type ToolPermissionCallContext = AcpPermissionCallContext & Readonly<{
   source?: string | null;
   runToolPolicy?: RunToolPolicy;
-  readRunInteractionMode?: (kind: ExecutionRunPermissionInteractionRequestKind) => ExecutionRunPermissionInteractionMode | undefined;
+  readRunInteractionMode?: (kind: ExecutionRunPermissionInteractionRequestKind) =>
+    ExecutionRunPermissionInteractionMode | 'deny_in_own_turn' | undefined;
 }>;
 
 function isHostWorkspaceEffect(context?: ToolPermissionCallContext): boolean {
@@ -298,7 +299,12 @@ export function resolvePendingRunToolPermission(
   const hostPermission = isHostWorkspaceEffect(context) && Boolean(context?.requireExplicitApproval);
   const mode = context?.readRunInteractionMode?.(question ? 'question' : hostPermission ? 'host_permission' : 'permission');
   if (mode === 'interaction_unavailable' && hostPermission) return denyWithReasonCode('execution_run_interaction_unavailable');
-  if (mode === 'interaction_unavailable' || (question && (mode === 'deterministic' || mode === 'fail_closed'))) {
+  if (mode === 'deny_in_own_turn' && context?.nativeChoices) {
+    return resolveNativePermissionImmediateDecision(
+      { decision: 'denied', reasonCode: 'execution_run_interaction_unavailable' }, context.nativeChoices);
+  }
+  if (mode === 'interaction_unavailable' || mode === 'deny_in_own_turn'
+    || (question && (mode === 'deterministic' || mode === 'fail_closed'))) {
     throw Object.assign(new Error('Execution-run permission interaction target is unavailable'),
       { code: 'execution_run_interaction_unavailable' });
   }

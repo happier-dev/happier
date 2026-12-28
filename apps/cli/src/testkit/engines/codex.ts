@@ -29,6 +29,10 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 
 type CodexEngine = SimulatedEngine & {
   vendor: {
+    askForTool(
+      request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
+      runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
+    ): ReturnType<SimulatedEngine['vendor']['askForTool']>;
     requestCommandApproval(params: Record<string, unknown>): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
@@ -168,16 +172,17 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
         failTurn(message) { endTurn({ status: 'failed', error: { message } }); },
-        async askForTool({ name, input }, runAllowedTool) {
+        async askForTool({ name, input, turnId: requestTurnId }, runAllowedTool) {
           const { threadId, turnId } = readNative();
+          const approvalTurnId = requestTurnId ?? turnId;
           const itemId = `${name === 'Patch' ? 'change' : 'command'}-${calls + 1}`;
           if (name === 'Patch') {
-            emitNotification('item/started', { threadId, turnId, item: { id: itemId, type: 'fileChange', status: 'inProgress',
+            emitNotification('item/started', { threadId, turnId: approvalTurnId, item: { id: itemId, type: 'fileChange', status: 'inProgress',
               changes: [{ path: input.path, kind: { type: 'update' }, diff: itemId }] } });
           }
           const decision = await (name === 'Patch'
-            ? requestApproval('item/fileChange/requestApproval', { threadId, turnId, itemId })
-            : requestApproval('item/commandExecution/requestApproval', { threadId, turnId, itemId,
+            ? requestApproval('item/fileChange/requestApproval', { threadId, turnId: approvalTurnId, itemId })
+            : requestApproval('item/commandExecution/requestApproval', { threadId, turnId: approvalTurnId, itemId,
               command: input.command, cwd: directory,
               // What Codex 0.180.0 lists for a command; it takes `decline` all the same.
               availableDecisions: ['accept', 'cancel'] }));

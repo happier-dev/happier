@@ -279,6 +279,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     causalPermissionAuthority?: CreateCliExecutionRunBackendParams['causalPermissionAuthority'];
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     getPermissionRequestStore?: CreateCliExecutionRunBackendParams['getPermissionRequestStore'];
+    readOwnTurnWorkAuthority?: CreateCliExecutionRunBackendParams['readOwnTurnWorkAuthority'];
     capabilitySelection?: SessionCapabilitySelectionV1;
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     happyHomeDir?: string;
@@ -373,6 +374,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
         runId,
         controllerOccurrenceId: params.controllerOccurrenceId,
         handler: permissionHandler,
+        readOwnTurnWorkAuthority: params.readOwnTurnWorkAuthority,
         readInteractionMode: (requestKind) => {
             const requestStore = params.getPermissionRequestStore?.() ?? null;
             const { intent, runClass, ioMode, retentionPolicy } = params.start;
@@ -1703,7 +1705,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 const cleanup = onTurnTerminal ? cleanUpNative(() => onTurnTerminal(event.turnId)) : undefined;
                 if (reportTurnId) {
                     autonomousTurnId = undefined;
-                    const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now(), reportCleanup: cleanup };
+                    const reportEnd = refusedTurnEnd && event.kind !== 'turn-failed'
+                        ? { ...event, kind: 'turn-failed' as const, diagnostic: refusedTurnEnd }
+                        : event;
+                    const evidence = { ...reportEnd, emittedAtMs: event.emittedAtMs ?? Date.now(), reportCleanup: cleanup };
                     for (const listener of runtimeEventListeners) listener(evidence);
                     return;
                 }
