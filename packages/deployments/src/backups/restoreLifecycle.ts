@@ -70,7 +70,7 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'removeVolume'; physicalName: string }>
     | Readonly<{ kind: 'sqliteStage'; destination: DeploymentRestoreSqliteDestinationV1;
         source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; operationId: string }>
-    | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'snapshotRecovery' | 'activate' | 'recover';
+    | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'requireAbsent' | 'snapshotRecovery' | 'activate' | 'recover';
         destination: DeploymentRestoreSqliteDestinationV1; operationId: string }>
     | Readonly<{ kind: 'mysqlFresh'; operation: 'restore'; destination: DeploymentRestoreMysqlDestinationV1; operationId: string;
         producer: ResticRequestV1; metadata: DeploymentMysqlBackupMetadataV1;
@@ -705,6 +705,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 if (destination.hasMeaningfulData) {
                     completed(await execute({ kind: 'sqlite', operation: 'snapshotRecovery', destination, operationId: prepare.operationId }));
                     recoveryReady = true;
+                } else {
+                    // The app may have created its database until it stopped. That data has no copy, so it stays.
+                    completed(await execute({ kind: 'sqlite', operation: 'requireAbsent', destination, operationId: prepare.operationId }));
                 }
                 cancelled(input.signal);
                 activationAttempted = true;

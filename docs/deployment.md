@@ -5380,6 +5380,9 @@ Confirm stops every running service of the app, also one that keeps restarting,
 and only then saves and replaces the data. When one of them doesn't stop, nothing
 is replaced, the app is started again, and the result is `notActivated` with
 `service_not_stopped` and that service's name.
+A SQLite file that was missing when Confirm looked is looked for again after the stop. When
+the app created it in between, it has no copy: nothing is replaced (`stale_input`), and the
+next preparation sees it and has it saved.
 PostgreSQL integrity uses the engine's `pg_amcheck` default corruption checks
 when the amcheck extension is already installed. An own-server custom archive
 restore into a destination that already uses amcheck installs amcheck on the fresh

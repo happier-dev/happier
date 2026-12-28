@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentImageV1, DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { runDeploymentBackupV1, verifyDeploymentBackupV1 } from '@happier-dev/deployments';
+import { runDeploymentBackupV1, testDeploymentBackupDestinationV1, verifyDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
 import { createDeploymentExecEnvPortForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -65,8 +65,8 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
         let physicalProjectName: string | undefined;
         let resticReference: string | undefined;
         const volume = `happier-sqlite-test-${randomUUID()}`;
-        const repositoryOperation = randomUUID(), uploadOperation = randomUUID(), recoveryOperation = randomUUID();
-        const operationIds = new Set<string>([repositoryOperation, uploadOperation, recoveryOperation]);
+        const repositoryOperation = randomUUID(), lateOperation = randomUUID(), uploadOperation = randomUUID(), recoveryOperation = randomUUID();
+        const operationIds = new Set<string>([repositoryOperation, lateOperation, uploadOperation, recoveryOperation]);
         try {
             if (!incumbent) admitted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: root,
                 controller: pluginReloadController, runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
@@ -196,6 +196,11 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     return await effect(input);
                 } finally { await backup.dispose(); }
             }); };
+            // Saving a backup destination creates its repository.
+            expect(await withInput('sqlite-repository', input => adapter.withOwnServerNativeBackup(input, [],
+                native => testDeploymentBackupDestinationV1({ environmentId: source.environmentId, access: native.access,
+                    signal: native.signal, execute: native.executeBackup, operationId: randomUUID(), initializeIfMissing: true }))))
+                .not.toMatchObject({ kind: 'failed' });
             const result = await withInput('sqlite-native-backup', input => adapter.withOwnServerNativeBackup(input, [target],
                 native => runDeploymentBackupV1({ environmentId: source.environmentId, configuration, data, restoreTargets: [target],
                     access: native.access, signal: native.signal, execute: native.executeBackup })));
@@ -234,7 +239,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     const destination = await withInput('sqlite-observe', input => observe(input, repositoryOperation));
                     expect(destination.hasMeaningfulData).toBe(true);
                     const absent = await withInput('sqlite-absent-observe', input => adapter.observeOwnServerNativeRestoreDestination(input,
-                        { operationId: repositoryOperation, environmentId: source.environmentId, revision: 1,
+                        { operationId: lateOperation, environmentId: source.environmentId, revision: 1,
                             target: { ...target, path: '/data/absent.sqlite' } }));
                     expect(absent.hasMeaningfulData).toBe(false);
                     await sqlite('/data/database.sqlite', "INSERT INTO records VALUES('after-backup');");
@@ -247,6 +252,13 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
                     expect(await sqlite('/data/database.sqlite', 'PRAGMA integrity_check; SELECT group_concat(value) FROM records;'))
                         .toBe('ok\nbaseline,committed-wal');
                     expect(await sqlite('/data/sibling.sqlite', 'SELECT value FROM records;')).toBe('sibling');
+                    const latePrepared = await withInput<adapter.OwnServerNativeRestorePrepareReceipt>('sqlite-late-prepare', input => adapter.prepareOwnServerNativeRestore(input,
+                        { operationId: lateOperation, ...capture, destination: absent }));
+                    // The app creates its database after the restore found none.
+                    await sqlite('/data/absent.sqlite', "CREATE TABLE records(value TEXT); INSERT INTO records VALUES('late');");
+                    expect(await withInput('sqlite-late-confirm', input => adapter.confirmOwnServerNativeRestore(input,
+                        { prepare: latePrepared, ...capture, destination: absent }))).toMatchObject({ kind: 'notActivated', code: 'stale_input' });
+                    expect(await sqlite('/data/absent.sqlite', 'SELECT value FROM records;')).toBe('late');
                     await sqlite('/data/upload.sqlite', "PRAGMA page_size=8192; CREATE TABLE records(value TEXT); INSERT INTO records VALUES('uploaded');");
                     const activePageSize = await sqlite('/data/database.sqlite', 'PRAGMA page_size;');
                     expect(activePageSize).not.toBe(await sqlite('/data/upload.sqlite', 'PRAGMA page_size;'));

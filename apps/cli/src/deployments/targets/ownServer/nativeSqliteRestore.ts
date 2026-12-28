@@ -51,17 +51,21 @@ export function createNativeSqliteRestore(input: Input, admitRestic: (request: R
         if (result.stdoutTruncated || result.stdout.trim() !== 'ok') return fail('backup_integrity_failed');
         return result;
     };
+    const databaseExists = async (target: Target) => {
+        const exists = await executeAdmittedServiceCommand(await project.admitResticCommand({ ...common(),
+            runtimeImage: await resticImage(), file: { mode: 'exists', ...target } }));
+        if (exists.kind !== 'completed') return fail('deployment_operation_not_started');
+        if (exists.exitCode !== 0 && exists.exitCode !== 1) return fail('restore_failed');
+        return exists.exitCode === 0;
+    };
     return {
         async observe(target: Target, facts: Readonly<{ operationId: string; environmentId: string; revision: number;
             writerServices: readonly string[] }>): Promise<DeploymentRestoreSqliteDestinationV1> {
-            const exists = await executeAdmittedServiceCommand(await project.admitResticCommand({ ...common(),
-                runtimeImage: await resticImage(), file: { mode: 'exists', ...target } }));
-            if (exists.kind !== 'completed') return fail('deployment_operation_not_started');
-            if (exists.exitCode !== 0 && exists.exitCode !== 1) return fail('restore_failed');
-            if (exists.exitCode === 0) await integrity(target, 'live');
+            const exists = await databaseExists(target);
+            if (exists) await integrity(target, 'live');
             return { adapter: 'sqlite-v1', ...target, environmentId: facts.environmentId, revision: facts.revision,
                 stagingVolume: `happier_${createHash('sha256').update(facts.operationId).digest('hex')}_sqlite`,
-                hasMeaningfulData: exists.exitCode === 0, writerServices: facts.writerServices };
+                hasMeaningfulData: exists, writerServices: facts.writerServices };
         },
         async stageSource(request: StageRequest) {
             const targetStage = await stage(request.destination, request.operationId, 'fresh');
@@ -85,7 +89,12 @@ export function createNativeSqliteRestore(input: Input, admitRestic: (request: R
         },
         async execute(request: SqliteRequest) {
             const targetStage = await stage(request.destination, request.operationId, 'existing');
-            if (request.operation === 'admitStage') return { kind: 'completed' as const, exitCode: 0, stdout: '', stdoutTruncated: false };
+            const done = { kind: 'completed' as const, exitCode: 0, stdout: '', stdoutTruncated: false };
+            if (request.operation === 'admitStage') return done;
+            if (request.operation === 'requireAbsent') {
+                const { service, path } = request.destination;
+                return await databaseExists({ service, path }) ? fail('stale_input') : done;
+            }
             if (request.operation === 'snapshotRecovery') return sqlite(request.destination, { kind: 'snapshot', destination: 'previous' }, targetStage);
             if (request.operation === 'activate' && request.destination.hasMeaningfulData) {
                 const size = checked(await sqlite(request.destination, { kind: 'pageSize' }));

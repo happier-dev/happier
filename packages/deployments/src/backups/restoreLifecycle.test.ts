@@ -356,6 +356,30 @@ it('restarts SQLite writers when the incumbent snapshot fails before activation'
     expect(native.writersRunning).toBe(true);
 });
 
+it('replaces no SQLite database the app created after the restore found none', async () => {
+    const source = { kind: 'upload', transferId: 'sqlite-upload', sizeBytes: 123, sha256: checksum } as const;
+    const none = { environmentId: 'target', revision: 2, service: 'db', adapter: 'sqlite-v1', path: '/data/app.sqlite',
+        stagingVolume: 'sqlite-stage', hasMeaningfulData: false, writerServices: ['db'] } as const;
+    const operations: string[] = [];
+    const native = boundary();
+    const capture = {
+        source, destination: none, sourceFormat: 'sqlite' as const, signal: new AbortController().signal,
+        async execute(request: DeploymentRestoreNativeRequestV1) {
+            if (request.kind === 'sqliteStage') return complete();
+            if (request.kind !== 'sqlite') return native.execute(request);
+            operations.push(request.operation);
+            if (request.operation !== 'requireAbsent') return complete();
+            expect(native.writersRunning).toBe(false);
+            throw Object.assign(new Error('The app created its database'), { code: 'stale_input' });
+        },
+    };
+    const prepare = await owners.prepareDeploymentRestoreV1({ ...capture, operationId: 'sqlite-restore' });
+    expect(await owners.confirmDeploymentRestoreV1({ ...capture, prepare, runProtectedStage: effect => effect() }))
+        .toMatchObject({ kind: 'notActivated', code: 'stale_input' });
+    expect(operations).toEqual(['admitStage', 'requireAbsent']);
+    expect(native.writersRunning).toBe(true);
+});
+
 async function prepare(native: ReturnType<typeof boundary>, overrides: Partial<DeploymentRestorePrepareInputV1> = {}) {
     return owners.prepareDeploymentRestoreV1({ operationId: 'prepare-1', source: manifest, sourceFormat: 'postgresCustom', destination, access, signal: new AbortController().signal,
         execute: native.execute, ...overrides });
