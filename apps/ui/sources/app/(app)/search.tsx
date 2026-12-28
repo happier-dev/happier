@@ -69,6 +69,7 @@ function UniversalSearchNativeRoute(): React.ReactElement {
             initialReplace={initialReplace}
             activeSessionId={activeSessionId}
             initialScope={initialScope}
+            sessionDiscoveryScope={initialSource ? undefined : 'allHomes'}
             terminalJump={terminalJump}
             onDemandSavedWorkflows={runtime.demandSavedWorkflows}
             presentation="route"

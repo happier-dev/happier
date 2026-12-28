@@ -36,6 +36,17 @@ import { t } from '@/text';
 import type { WorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
+import { Platform } from 'react-native';
+import type { UniversalSearchRuntime } from './UniversalSearchRuntimeContext';
+
+vi.mock('@/auth/storage/nativeSecureStoreWithDevFallback', () => {
+    const values = new Map<string, string>();
+    return {
+        readNativeSecureStoreString: async (key: string) => values.get(key) ?? null,
+        writeNativeSecureStoreString: async (key: string, value: string) => { values.set(key, value); },
+        removeNativeSecureStoreString: async (key: string) => { values.delete(key); },
+    };
+});
 const HOME_A = 'srv_fsp_controller_a';
 const HOME_B = 'srv_fsp_controller_b';
 /** The Home B Account token carries the present-user claims Actions on its Machine are admitted with. */
@@ -44,7 +55,7 @@ let localHomeB = '';
 let controllerConnection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 const harness = vi.hoisted(() => ({
     routerNavigate: vi.fn(), routerPush: vi.fn(), modalAlert: vi.fn(),
-    pathname: '/', params: {} as Record<string, string>,
+    pathname: '/', params: {} as Record<string, string>, routerBack: vi.fn(),
 }));
 // Packaged grammar asset acquisition is the platform boundary; the real Shiki core and grammars stay real.
 vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
@@ -68,7 +79,8 @@ vi.mock('@/modal', async () => {
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => harness.pathname, params: () => harness.params,
-        router: { push: harness.routerPush, navigate: harness.routerNavigate } }).module;
+        segments: () => harness.pathname === '/search' ? ['(app)', 'search'] : ['(app)'],
+        router: { push: harness.routerPush, navigate: harness.routerNavigate, canGoBack: () => true, back: harness.routerBack } }).module;
 });
 
 const network = await installSessionOpsNetworkBoundary();
@@ -408,6 +420,42 @@ async function renderScreen(element: React.ReactElement<UniversalSearchControlle
     await flushHookEffects({ cycles: 4, turns: 2 });
     return mountedSearch;
 }
+async function renderNativeSearch(
+    query: string,
+    scope?: Parameters<UniversalSearchRuntime['open']>[1],
+    options?: Parameters<UniversalSearchRuntime['open']>[2],
+) {
+    Platform.OS = 'ios';
+    await prepareControllerFixture();
+    const { CommandPaletteProvider } = await import('../commandPalette/CommandPaletteProvider');
+    const { useUniversalSearchRuntime } = await import('./UniversalSearchRuntimeContext');
+    const { CurrentRouteLocationProvider } = await import('../workspace/currentRouteLocation');
+    const { default: SearchRoute } = await import('@/app/(app)/search');
+    let runtime: UniversalSearchRuntime;
+    const renders = vi.fn();
+    const Launcher = React.memo(function Launcher() {
+        runtime = useUniversalSearchRuntime();
+        renders();
+        return null;
+    });
+    const launcher = <Launcher />;
+    const render = (open: boolean) => <InjectedAuthProvider credentials={{ token: createAccountTokenForTests('account-a') }}>
+        <CurrentRouteLocationProvider value={open ? { pathname: '/search', params: harness.params } : null}>
+            <CommandPaletteProvider>{launcher}{open ? <SearchRoute /> : null}</CommandPaletteProvider>
+        </CurrentRouteLocationProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreenWithTestkit(render(false));
+    mountedSearch = screen;
+    await act(async () => runtime.open(query, scope, options));
+    expect(harness.routerPush).toHaveBeenLastCalledWith({ pathname: '/search', params: expect.objectContaining({ q: query }) });
+    harness.params = harness.routerPush.mock.lastCall![0].params;
+    harness.pathname = '/search';
+    await screen.update(render(true));
+    await flushHookEffects({ cycles: 4, turns: 2 });
+    expect(selectionListProps()?.inputValue).toBe(query);
+    return { screen, renders };
+}
+
 beforeEach(() => {
     network.resetRequests();
     retireActiveServerAccountScopeLifetime();
@@ -427,6 +475,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
     standardCleanup(); mountedSearch = undefined;
+    Platform.OS = 'web';
     setScreenSharingPrivacyActive(false);
     if (concurrentFixtureStarted) (await import('@/sync/runtime/orchestration/concurrentSessionCache')).stopConcurrentSessionCacheSync();
     concurrentFixtureStarted = false;
@@ -602,6 +651,25 @@ describe('UniversalSearchController exact Home scope', () => {
             await TokenStorage.setCredentialsForServerUrl(homeUrl(HOME_B), { serverId: HOME_B }, { token: createAccountTokenForTests('replacement-account') });
         });
         await vi.waitFor(() => expect(sessionOptions().map(option => option.label)).not.toContain('Needle remote'));
+    });
+
+    it('discovers and opens a Session on another Home from general native Search', async () => {
+        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
+        fixture.sessionListRows = [
+            { serverId: HOME_A, serverName: 'Home A', session: { id: 'local-quay', updatedAt: 2, metadata: { name: 'Quay local', machineId: 'machine-a', path: '/repo/a' } } },
+            { serverId: HOME_B, serverName: 'Home B', session: { id: 'remote-quay', updatedAt: 3, metadata: { name: 'Quay remote', machineId: 'machine-b', path: '/repo/b' } } },
+        ];
+        await renderNativeSearch('Quay', { accountId: 'account-a', serverId: HOME_A, sessionId: null, machineId: 'machine-a', rootPath: '/repo/a' });
+        const options = () => selectionListProps()?.rootStep.sections.flatMap(section =>
+            section.id === 'sessions' && section.kind === 'static' ? section.options : []) ?? [];
+        await vi.waitFor(() => expect(options().map(option => option.label)).toContain('Quay local'));
+        await vi.waitFor(() => expect(options().map(option => option.label)).toContain('Quay remote'));
+        const result = options().find(option => option.label === 'Quay remote')!;
+        await act(async () => { result.onSelect?.(); });
+        await act(async () => selectionListProps()?.onSelect(result.id, result));
+        await vi.waitFor(() => expect(harness.routerNavigate).toHaveBeenCalledWith(
+            '/session/remote-quay?serverId=srv_fsp_controller_b', expect.objectContaining({ dangerouslySingular: expect.any(Function) }),
+        ));
     });
 
     it('ranks Needs-you Session matches before newer matches using the shared work-status owner', async () => {
