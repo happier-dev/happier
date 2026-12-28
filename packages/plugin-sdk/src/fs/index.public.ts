@@ -27,6 +27,6 @@ export { CONNECTED_ACCOUNT_NATIVE_HOME_STATE_FILES, parseConnectedAccountNativeH
 export type { ConnectedAccountNativeHomeState } from '../connected-accounts/nativeHomeState.js';
 export { openSqliteDatabaseSync } from './sqlite.js';
 export type { SqliteDatabaseSync, SqliteStatementSync } from './sqlite.js';
-export { createHappierTempDir, removeHappierTempDirAsync, type HappierTempDirInput } from './tempDirectory.js';
+export { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure, type HappierTempDirInput } from './tempDirectory.js';
 export { inspectArrivingFile, placeArrivingFile } from './arrivingFile.js';
 export type { ArrivingFileContent, ArrivingFileState } from './arrivingFile.js';

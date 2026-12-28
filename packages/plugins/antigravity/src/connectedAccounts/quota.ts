@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '@happier-dev/plugin-sdk/fs';
 import { QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import {
@@ -133,7 +133,7 @@ export function createAntigravityQuotaReader(): QuotaReader {
       const limits = parseUsage(await run(['usage', '--json']));
       return { observedAtMs: Date.now(), planLabel: null, limits };
     } finally {
-      await removeHappierTempDirAsync(home);
+      await removeHappierTempDirAsync(home).catch(reportTempDirCleanupFailure);
     }
   };
 }
