@@ -201,10 +201,13 @@ describe('Machine sharing save result through the real route and SQLite', () => 
         await app.ready();
         const browser = new BrowserDocument('<!doctype html><html><body></body></html>');
         vi.stubGlobal('document', browser.window.document);
+        let machineDetailUnavailable = false;
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-save.test', accountId: owner.id,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} } },
         }], route: async request => {
-            if (request.path !== `/v1/machines/${machine.id}/access`) return undefined;
+            if (request.path === `/v1/machines/${machine.id}`) {
+                if (machineDetailUnavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+            } else if (request.path !== `/v1/machines/${machine.id}/access`) return undefined;
             const response = await app.inject({ method: request.method, url: request.path,
                 headers: { 'x-test-user-id': request.accountId ?? '', 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
                 ...(request.body === undefined ? {} : { payload: request.body }) });
@@ -246,12 +249,28 @@ describe('Machine sharing save result through the real route and SQLite', () => 
             expect((await grant()).accessLevel).toBe('admin');
             expect(current?.response?.grants[0]?.level).toBe('admin');
             await db.$executeRawUnsafe('DROP TRIGGER reject_machine_share_downgrade');
+            machineDetailUnavailable = true;
             await screen.pressByTestIdAsync(`machine-share-retry:${principalKey}`);
+            await vi.waitFor(async () => expect((await grant()).accessLevel).toBe('view'));
+            await vi.waitFor(() => expect(current?.model.grants[0]?.operation).toMatchObject({
+                kind: 'error', error: { code: 'machine_owner_share_write_incomplete', retryable: true },
+            }));
+            await vi.waitFor(() => expect(announcement()).toBe(t('errors.machineOwnerShareWriteIncomplete')));
+            machineDetailUnavailable = false;
+            // The grant is already at view, so this retry goes through the normal confirmation.
+            const previousReview = review.confirm;
+            await screen.pressByTestIdAsync(`machine-share-retry:${principalKey}`);
+            await vi.waitFor(() => {
+                expect(review.confirm).toBeTypeOf('function');
+                expect(review.confirm).not.toBe(previousReview);
+            });
+            await act(async () => { review.confirm!(true); });
             await vi.waitFor(() => expect(current?.response?.grants[0]?.level).toBe('view'));
             await vi.waitFor(() => expect(announcement()).toBe(t('machines.sharing.saved')));
             expect((await grant()).accessLevel).toBe('view');
             expect(home.requests.filter(request => request.method === 'PUT').map(request => request.body)).toEqual([
                 { principal: grantPrincipal, level: 'admin' },
+                { principal: grantPrincipal, level: 'view' },
                 { principal: grantPrincipal, level: 'view' },
                 { principal: grantPrincipal, level: 'view' },
             ]);

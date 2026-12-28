@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { MachineAccessGrantsListResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createMachineFixture, findTestInstanceByTypeWithProps, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import { MachineAdminPowerSection } from '@/components/machines/security/MachineAdminPowerSection';
 import { Item } from '@/components/ui/lists/Item';
@@ -55,6 +56,7 @@ await import('@/components/approvals/ActionConfirmationReview');
 afterAll(restoreActionExecutorLoader);
 
 const bob = { kind: 'account' as const, accountId: 'bob' };
+const machineDetail = createPlainMachineRowFixture({ id: 'machine', accountId: 'alice' });
 const initial: MachineAccessGrantsListResponseV1 = {
     machineId: 'machine', custodian: { accountId: 'alice', displayName: 'Alice' },
     access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
@@ -464,6 +466,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-removal-refused.test', accountId, settings: {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} },
         } }], route: request => {
+            if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
             if (request.path !== '/v1/machines/machine/access') return undefined;
             if (request.method === 'GET') return Response.json(snapshot);
             if (request.method !== 'DELETE') return undefined;
@@ -515,6 +518,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-removal-waiver.test', accountId, settings: {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: waived ? { [actionId]: ['ui'] } : {} },
         } }], route: request => {
+            if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
             if (request.path !== '/v1/machines/machine/access') return undefined;
             if (request.method === 'GET') return Response.json(snapshot);
             if (request.method === 'DELETE') {
@@ -1027,6 +1031,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             } },
         } }],
             route: (request) => {
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
                 if (request.path === '/v1/teams/list') return Response.json({ items: [teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) })], nextCursor: null });
                 if (request.path === '/v1/teams/groups/list') return Response.json({ items: [], nextCursor: null });
                 if (request.path !== '/v1/machines/machine/access') return undefined;
@@ -1105,6 +1110,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {} },
         } }],
             route: (request) => {
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
                 if (request.path === '/v1/user/search') return Response.json({ users: [{
                     id: 'bob', username: 'bob', firstName: 'Bob', lastName: null, avatar: null, bio: null,
                     status: 'none', publicKey: null,
@@ -1433,6 +1439,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
             } }], route: request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(choicePayload(enabled));
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
                 if (request.path !== accessPath) return undefined;
                 if (request.method === 'GET') return Response.json(snapshot());
                 if (request.method === 'PUT') {
@@ -1471,6 +1478,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-add-class.test', accountId: 'alice', settings: {
                 actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
             } }], route: request => {
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: machineDetail });
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(choicePayload(enabled));
                 if (request.path === '/v1/user/search') return Response.json({ users: [{ id: 'bob', username: 'bob', firstName: 'Bob', lastName: null,
                     avatar: null, bio: null, status: 'none', publicKey: null }], nextCursor: null });
