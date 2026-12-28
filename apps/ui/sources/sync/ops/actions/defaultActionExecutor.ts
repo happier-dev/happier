@@ -226,6 +226,7 @@ import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDa
 import { createLaunchProfilePublisherV1 } from '@happier-dev/protocol/launchProfiles/publishLaunchProfile';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { readProfileCatalogProjectionInContext, writeProfileRecordInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readAuthoringMemoryLastUsedProfileInContext } from '@/sync/api/account/apiAuthoringMemory';
 import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
@@ -570,7 +571,7 @@ import {
   resolvePromptInvocationForActions,
 } from './resolvePromptInvocations';
 import { listSpawnProfilesForActions } from './listSpawnProfiles';
-import { readUiProfileCatalogSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readUiVisibleProfileCatalogSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import {
   listAgentConfigOptionsForActions,
   listAgentSessionModesForActions,
@@ -5217,8 +5218,15 @@ function deferActionPort<T>(create: () => T): () => T {
         assertCurrent: accountContext.assertCurrent,
       }), { accountContext, signal: args.signal });
     },
-    spawnProfilesList: async (args) => listSpawnProfilesForActions(args, accountContext
-      ? readUiProfileCatalogSnapshot(await readProfileCatalogProjectionInContext(accountContext)) : undefined),
+    spawnProfilesList: async (args) => {
+      if (!accountContext) return listSpawnProfilesForActions(args);
+      const catalog = await readProfileCatalogProjectionInContext(accountContext);
+      const [settings, lastUsedProfile] = catalog.catalog.status === 'ready'
+        ? await Promise.all([accountContext.readRawSettings(), readAuthoringMemoryLastUsedProfileInContext(accountContext)])
+        : [{}, null] as const;
+      accountContext.assertCurrent();
+      return listSpawnProfilesForActions(args, readUiVisibleProfileCatalogSnapshot(catalog, settings, { lastUsedProfile }));
+    },
     machineDetail: async ({ machineId }, context) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');

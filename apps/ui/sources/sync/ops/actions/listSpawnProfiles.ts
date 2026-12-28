@@ -3,7 +3,7 @@ import { BackendTargetKeyV2Schema, parseBackendTargetKeyV2 } from '@happier-dev/
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectLaunchProfileListV1, type LaunchProfileListProjectionV1 } from '@happier-dev/protocol/profiles/listProjection';
 
-import { readUiProfileCatalogSnapshot, type UiAiLaunchProfileSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
+import { readUiVisibleProfileCatalogSnapshot, type UiAiLaunchProfileSnapshot } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { storage } from '@/sync/domains/state/storage';
 
@@ -29,7 +29,7 @@ export function listSpawnProfilesForActions(
 ): SpawnProfilesListResult {
     const state = storage.getState();
     const catalog = getProfileCatalogSnapshot(state.settingsScope);
-    const snapshot = capturedSnapshot ?? (catalog ? readUiProfileCatalogSnapshot(catalog)
+    const snapshot = capturedSnapshot ?? (catalog ? readUiVisibleProfileCatalogSnapshot(catalog, state.settings, state.authoringMemory)
         : { profiles: [], unreadableCount: 0, available: false });
     const agentIds = new Set<string>(AGENT_IDS);
     for (const profile of snapshot.profiles) {

@@ -50,6 +50,7 @@ import { Modal } from '@/modal';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { EnvironmentVariablesList } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
+import { readTriageLaunchProfilesV1 } from '../../../../../../packages/plugins/triage/src/sessions/actionResolution';
 
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
@@ -122,6 +123,7 @@ async function fixture() {
     let settings: Record<string, unknown> = { favoriteProfiles: ['existing'], futurePreference: { version: 'initial' } };
     let conflictFavorite = false;
     let rows: ProfileRowV1[] = [];
+    let profileCatalogAvailable = true;
     const catalogAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
     const settingsAfterWrite = { pending: false, readStarted: false, release: undefined as (() => void) | undefined };
     const delayedProfileReceipt = { pending: false, committed: false, release: undefined as (() => void) | undefined };
@@ -213,6 +215,7 @@ async function fixture() {
                 : { status: 'present', revision: neighboringMemory.revision, content: neighboringMemory.content });
         }
         if (target.pathname === '/v1/account/entity-rows/profiles') {
+            if (!profileCatalogAvailable) return Response.json({ error: 'unavailable' }, { status: 503 });
             if (catalogAfterWrite.pending && (profileMutations.length > 0 || artifactWriteAcknowledged)) {
                 catalogAfterWrite.readStarted = true;
                 await new Promise<void>(resolve => { catalogAfterWrite.release = resolve; });
@@ -336,6 +339,7 @@ async function fixture() {
             return inline.definition.profile;
         },
         profileRows: () => rows,
+        setProfileCatalogUnavailable: () => { profileCatalogAvailable = false; },
         catalogAfterWrite,
         settingsAfterWrite,
         delayedProfileReceipt,
@@ -411,13 +415,23 @@ async function fixture() {
 }
 
 describe('UI Profile Action front door', () => {
-    it('lists launch profiles from the captured Account catalog rather than legacy settings', async () => {
+    it('lists built-in Presets and retains a saved override from the captured Account', async () => {
         const f = await fixture();
-        f.setProfile();
-        const result = await f.executor.execute('sessions.spawn.profiles.list', {}, f.context);
-        expect(result).toMatchObject({ ok: true, result: {
-            coverage: 'complete', totalCount: 1, items: [{ id: 'editable' }],
-        } });
+        const host = { executeAction: async (action: unknown, input: unknown) => {
+            if (action !== 'sessions.spawn.profiles.list') throw new Error('Unexpected picker Action');
+            const result = await f.executor.execute(action, input, f.context);
+            if (!result.ok) throw new Error(result.errorCode);
+            return result.result;
+        } };
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'read', coverage: 'complete',
+            profiles: [{ id: 'builtin:code', name: 'Code' }, { id: 'builtin:work', name: 'Work' }],
+        });
+        f.setProfile(undefined, 'builtin:code');
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'read', coverage: 'complete',
+            profiles: [{ id: 'builtin:code', name: 'Editable' }, { id: 'builtin:work', name: 'Work' }],
+        });
+        f.setProfileCatalogUnavailable();
+        expect(await readTriageLaunchProfilesV1(host)).toEqual({ status: 'unavailable' });
     });
 
     it('settles a referenced Profile deletion while the post-ACK Settings refresh is pending', async () => {

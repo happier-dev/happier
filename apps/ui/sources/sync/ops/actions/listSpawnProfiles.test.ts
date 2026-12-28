@@ -26,7 +26,11 @@ describe('listSpawnProfilesForActions', () => {
     it('lists the canonical row inventory with bundled Agent compatibility', () => {
         publish('ready');
         expect(listSpawnProfilesForActions({ agentId: 'claude' })).toMatchObject({ coverage: 'complete',
-            items: [expect.objectContaining({ id: 'entity', supportedAgentIds: expect.arrayContaining(['claude']) })] });
+            items: expect.arrayContaining([
+                expect.objectContaining({ id: 'builtin:code' }),
+                expect.objectContaining({ id: 'builtin:work' }),
+                expect.objectContaining({ id: 'entity', supportedAgentIds: expect.arrayContaining(['claude']) }),
+            ]) });
     });
     it('keeps readable rows while marking an incomplete entity inventory unavailable', () => {
         publish('partial');
