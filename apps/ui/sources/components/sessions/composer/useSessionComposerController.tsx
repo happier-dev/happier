@@ -3345,10 +3345,10 @@ export function useSessionComposerController({
             sessionListRowsByServerId: state.sessionListRowsByServerId,
         }, sessionId, routeServerId) ?? session;
     }, [routeServerId, session, sessionId]);
-    const persistedVoiceComposerRouting = resolveVoiceSessionComposerRouting({
+    const isVoiceComposer = resolveVoiceSessionComposerRouting({
         conversationSessionId: sessionId,
         sessionMetadata: ownerMetadata,
-    });
+    })?.kind === 'adapter_text';
 
     const pendingComposerEditExposedSuccessorRef = React.useRef<PendingMessageComposerExposedSuccessor | null>(null);
     const {
@@ -5346,7 +5346,7 @@ export function useSessionComposerController({
         isResumable: resumeEligibility === 'unknown' ? null : isResumable,
         isMachineReachable,
         machineReachability,
-        allowInputWhileInactive: persistedVoiceComposerRouting?.kind === 'adapter_text'
+        allowInputWhileInactive: isVoiceComposer
             || (resumeEligibility === 'unknown' && isResumable),
         embeddedReadOnlyNotice: embedded?.readOnlyNotice,
         externalOperationBlocksNewOperation: externalSessionOperationShell.blocksNewOperation,
@@ -7370,7 +7370,7 @@ export function useSessionComposerController({
     const canChooseComposerSendActions = !pendingMessageEdit && !pendingComposerDocument
         && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
         && !armedContinuationTarget && (!armedRouteContinuation || armedModelOnly)
-        && resolveVoiceSessionComposerRouting({ conversationSessionId: sessionId, sessionMetadata: ownerMetadata })?.kind !== 'adapter_text';
+        && !isVoiceComposer;
     const canRedirectPermission = canChooseComposerSendActions && !armedRouteContinuation && !recipientState.sessionMessage
         && !embeddedComposerControlsOnly && !isReadOnly && !isResuming
         && !externalSessionOperationShell.blocksNewOperation && composerInputEffects.composerInputLock === null
@@ -7854,7 +7854,7 @@ export function useSessionComposerController({
                 sessionAddress={companionAddress}
                 resetStartEnabled={hasWriteAccess && !pendingComposerDocument
                     && !recipientState.recipient && !recipientState.scmDiffSummaryDiscussion
-                    && resolveVoiceSessionComposerRouting({ conversationSessionId: sessionId, sessionMetadata: ownerMetadata })?.kind !== 'adapter_text'}
+                    && !isVoiceComposer}
                 surfacePresentation={surfacePresentationSignal}
                 sessionTypingPresence={sessionTypingPresence}
                 contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET}

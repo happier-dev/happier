@@ -8,8 +8,16 @@ const fixtureMetadata = (() => {
 })();
 
 import { getStorage } from '@/sync/domains/state/storage';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { writeVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
-import { createVoiceSessionBindingStore } from './voiceConversationBindingStore';
+import {
+    bindVoiceRuntimeAttemptBinding,
+    createVoiceRuntimeAttemptBindingOwner,
+    createVoiceSessionBindingStore,
+    unbindVoiceRuntimeAttemptBindingIfOwned,
+    voiceSessionBindingStore,
+} from './voiceConversationBindingStore';
 import { resolveVoiceSessionComposerRouting } from './voiceSessionComposerRouting';
 
 const initialStorageState = getStorage().getState();
@@ -31,6 +39,10 @@ function setCurrentConversationSession(conversationSessionId: string, metadata: 
 
 describe('resolveVoiceSessionComposerRouting', () => {
     afterEach(() => {
+        voiceSessionBindingStore.getState().unbind('coding-session');
+        voiceSessionBindingStore.getState().unbind('conversation-a');
+        voiceSessionBindingStore.getState().unbind('conversation-b');
+        resetVoiceSessionStoreForTests();
         getStorage().setState(initialStorageState, true);
     });
 
@@ -122,6 +134,17 @@ describe('resolveVoiceSessionComposerRouting', () => {
                 updatedAt: 123,
             },
         });
+        const original = resolveVoiceSessionComposerRouting({ conversationSessionId: 'carrier-s1' });
+        if (!original) throw new Error('Expected persisted Voice composer routing');
+        const newTarget = { serverId: 'server-a', sessionId: 's2' };
+        const changedMetadata = writeVoiceConversationBindingMetadata(sessionMetadata, {
+            ...original.binding,
+            targetSessionAddress: newTarget,
+            updatedAt: 124,
+        });
+        setCurrentConversationSession('carrier-s1', changedMetadata);
+        expect(resolveVoiceSessionComposerRouting({ conversationSessionId: 'carrier-s1' })?.binding.targetSessionAddress)
+            .toEqual(newTarget);
     });
 
     it('returns null for ordinary sessions', () => {
@@ -129,38 +152,67 @@ describe('resolveVoiceSessionComposerRouting', () => {
         expect(resolveVoiceSessionComposerRouting({ conversationSessionId: 's1', store })).toBeNull();
     });
 
-    it('memoizes the singleton routing lookup for a referentially-stable result on repeat calls', () => {
-        // Same conversation id + same sessionMetadata reference -> same result object,
-        // so heavy callers (SessionView) do not re-walk state or break memoized children.
+    it('returns to ordinary composer routing after the live call ends with unchanged Session metadata', () => {
+        const conversationSessionId = 'coding-session';
+        setCurrentConversationSession(conversationSessionId);
+        const sessionMetadata = getStorage().getState().sessions[conversationSessionId]?.metadata;
+        const owner = createVoiceRuntimeAttemptBindingOwner();
+        bindVoiceRuntimeAttemptBinding({ owner, binding: {
+            adapterId: 'realtime',
+            controlSessionId: conversationSessionId,
+            conversationSessionId,
+            conversationSessionAddress: { serverId: 'server-a', sessionId: conversationSessionId },
+            lifetime: 'runtime_attempt',
+            transcriptMode: 'synthetic',
+            targetSessionAddress: null,
+            updatedAt: 1,
+        } });
+        expect(resolveVoiceSessionComposerRouting({ conversationSessionId, sessionMetadata })?.kind).toBe('adapter_text');
+
+        expect(unbindVoiceRuntimeAttemptBindingIfOwned({ conversationSessionId, owner })).toBe(true);
+
+        expect(resolveVoiceSessionComposerRouting({ conversationSessionId, sessionMetadata })).toBeNull();
+    });
+
+    it('keeps the previous composer out of the new Voice conversation while its Session data remains unchanged', () => {
+        const controlSessionId = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const bindingA = {
+            adapterId: 'local_conversation',
+            controlSessionId,
+            conversationSessionId: 'conversation-a',
+            conversationSessionAddress: { serverId: 'server-a', sessionId: 'conversation-a' },
+            transcriptMode: 'native_session',
+            targetSessionAddress: null,
+            updatedAt: 1,
+        } as const;
         const sessionMetadata = writeVoiceConversationBindingMetadata(
             { systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true } },
-            {
-                adapterId: 'happier.voice.elevenlabs/realtime-elevenlabs',
-                controlSessionId: 'voice-global',
-                conversationSessionId: 'carrier-memo',
-                conversationSessionAddress: { serverId: 'server-a', sessionId: 'carrier-memo' },
-                transcriptMode: 'synthetic',
-                targetSessionAddress: { serverId: 'server-a', sessionId: 's1' },
-                updatedAt: 1,
-            },
+            bindingA,
         );
-        setCurrentConversationSession('carrier-memo', sessionMetadata);
+        setCurrentConversationSession('conversation-a', sessionMetadata);
+        const sessionA = getStorage().getState().sessions['conversation-a'];
+        const routeA = { conversationSessionId: 'conversation-a', sessionMetadata: sessionA?.metadata };
+        const ownerA = createVoiceRuntimeAttemptBindingOwner();
+        bindVoiceRuntimeAttemptBinding({ owner: ownerA, binding: bindingA });
+        const connected = { adapterId: bindingA.adapterId, sessionId: controlSessionId,
+            status: 'connected', mode: 'listening', canStop: true } as const;
+        setVoiceSessionSnapshot(connected);
+        expect(resolveVoiceSessionComposerRouting(routeA)?.binding.conversationSessionId).toBe('conversation-a');
 
-        const first = resolveVoiceSessionComposerRouting({ conversationSessionId: 'carrier-memo', sessionMetadata });
-        const second = resolveVoiceSessionComposerRouting({ conversationSessionId: 'carrier-memo', sessionMetadata });
-        expect(second).toBe(first);
+        expect(unbindVoiceRuntimeAttemptBindingIfOwned({ conversationSessionId: 'conversation-a', owner: ownerA })).toBe(true);
+        setVoiceSessionSnapshot({ ...connected, status: 'disconnected', mode: 'idle', canStop: false });
+        setCurrentConversationSession('conversation-b');
+        bindVoiceRuntimeAttemptBinding({ owner: createVoiceRuntimeAttemptBindingOwner(), binding: {
+            ...bindingA,
+            conversationSessionId: 'conversation-b',
+            conversationSessionAddress: { serverId: 'server-a', sessionId: 'conversation-b' },
+            updatedAt: 2,
+        } });
+        setVoiceSessionSnapshot(connected);
 
-        // A real target change must invalidate the retained route.
-        if (!first) throw new Error('Expected Voice composer routing');
-        const changedMetadata = writeVoiceConversationBindingMetadata(sessionMetadata, {
-            ...first.binding, targetSessionAddress: { serverId: 'server-a', sessionId: 's2' }, updatedAt: 2,
-        });
-        setCurrentConversationSession('carrier-memo', changedMetadata);
-        const third = resolveVoiceSessionComposerRouting({
-            conversationSessionId: 'carrier-memo',
-            sessionMetadata: changedMetadata,
-        });
-        expect(third).not.toBe(first);
-        expect(third?.binding.targetSessionAddress).toEqual({ serverId: 'server-a', sessionId: 's2' });
+        expect(getStorage().getState().sessions['conversation-a']).toBe(sessionA);
+        expect(resolveVoiceSessionComposerRouting(routeA)).toBeNull();
+        expect(resolveVoiceSessionComposerRouting({ conversationSessionId: 'conversation-b' })?.binding.conversationSessionId)
+            .toBe('conversation-b');
     });
 });
