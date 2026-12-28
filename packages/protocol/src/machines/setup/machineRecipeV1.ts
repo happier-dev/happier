@@ -659,6 +659,7 @@ export const MachineSetupEffectPlanV1Schema = z.object({
     nativeFacts: z.array(MachineSetupStepObservationV1Schema),
     checks: z.array(MachineRecipeCheckV1Schema).optional(), checkFacts: z.array(MachineSetupStepObservationV1Schema).optional(),
     selectedCheckIds: z.array(z.string().min(1)).optional(),
+    firstPresenceStepIds: z.array(z.string().min(1)).min(1).optional(),
     planDigest: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict().superRefine((plan, context) => {
     const checks = plan.checks ?? [], checkFacts = plan.checkFacts ?? [];
@@ -681,6 +682,11 @@ export const MachineSetupEffectPlanV1Schema = z.object({
         context.addIssue({ code: 'custom', message: 'Read-only checks and ordered observations must match exactly' });
     }
     const ids = plan.steps.map((step) => step.id);
+    if (plan.firstPresenceStepIds && (plan.basis.kind !== 'setup'
+        || new Set(plan.firstPresenceStepIds).size !== plan.firstPresenceStepIds.length
+        || plan.firstPresenceStepIds.some(id => !ids.includes(id)))) {
+        context.addIssue({ code: 'custom', message: 'First presence must reference unique setup steps' });
+    }
     if (new Set(ids).size !== ids.length || plan.nativeFacts.length !== ids.length
         || plan.nativeFacts.some((fact, index) => fact.stepId !== ids[index])) {
         context.addIssue({ code: 'custom', message: 'Step identities and ordered observations must match exactly' });

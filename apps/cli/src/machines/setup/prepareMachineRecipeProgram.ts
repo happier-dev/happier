@@ -13,6 +13,41 @@ import type { AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/co
 import type { MachineCaddyFirewallObservationInputV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { machineConnectorCredentialFilePath as credentialFilePath } from '@happier-dev/cli-common/machineSetup/credentialFile';
 
+function readRemovalFootprint(recipe: MachineRecipeV1, inputs: unknown, targetFacts: MachineRecipeTargetFactsV1 | undefined,
+  steps: readonly MachineRecipeStepV1[]): string[] | undefined {
+  // Package selection and recipes with opaque or conditional removal keep their
+  // existing presence logic. Resolving operands here requires no native effects.
+  if (!recipe.removeSteps?.length || recipe.removeSteps.some(step => step.when?.length)) return undefined;
+  let removals: MachineRecipeStepV1[];
+  try { removals = recipe.removeSteps.map(step => resolveMachineRecipeStepInputsV1(step, inputs, targetFacts)); }
+  catch { return undefined; }
+  const handlers = new Set(removals.flatMap(step => step.kind === 'file' && step.onChange ? [step.onChange.serviceStepId] : []));
+  const footprint = new Set<string>();
+  for (const removal of removals) {
+    const target = steps.find(step => {
+      if (removal.kind === 'file' && removal.state === 'absent') {
+        return step.kind === 'file' && step.state !== 'absent' && step.path === removal.path;
+      }
+      if (removal.kind === 'user' && removal.state === 'absent') {
+        return step.kind === 'user' && step.state !== 'absent' && step.username === removal.username;
+      }
+      if (removal.kind === 'serviceUnit') return step.kind === 'serviceUnit' && step.unit === removal.unit;
+      if (removal.kind === 'command' && 'kind' in removal.check && removal.check.kind === 'audit' && removal.check.state === 'absent') {
+        const { rules } = removal.check;
+        if (step.kind !== 'command' || !('kind' in step.check) || step.check.kind !== 'audit' || step.check.state === 'absent') return false;
+        const setupRules = step.check.rules;
+        return rules.every(rule => setupRules.includes(rule));
+      }
+      return false;
+    });
+    if (!target) return undefined;
+    if (removal.kind === 'serviceUnit' && target.kind === 'serviceUnit' && handlers.has(removal.id)
+      && target.enabled === removal.enabled && target.running === removal.running) continue;
+    footprint.add(target.id);
+  }
+  return footprint.size > 0 ? [...footprint] : undefined;
+}
+
 const PREPARE_IN_ORDER_CONCURRENCY = 6;
 const CHECK_OBSERVE_CONCURRENCY = 8;
 
@@ -258,8 +293,11 @@ export async function prepareMachineRecipeProgramV1(input: Readonly<{
     return await input.backend.observe(step);
   }));
   input.signal?.throwIfAborted();
+  const firstPresenceStepIds = input.basis === undefined && input.program === 'steps'
+    ? readRemovalFootprint(input.recipe, recipeInputs, targetFacts, steps) : undefined;
   return createMachineSetupEffectPlan({ basis: input.basis ?? { kind: 'setup', machineId: input.machineId,
     desiredRevision: input.desiredRevision, ...(input.selection === undefined ? {} : { selection: input.selection }) }, steps, nativeFacts,
+    ...(firstPresenceStepIds ? { firstPresenceStepIds } : {}),
     ...(checks.length ? { checks, checkFacts: checks.map(check => factsByCheck.get(check.id)!),
       selectedCheckIds: checks.filter(check => selectedCheckIds.has(check.id)).map(check => check.id) } : {}) });
 }

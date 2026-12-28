@@ -400,7 +400,8 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
             }
             const current = createMachineSetupEffectPlan({ basis: plan.basis, steps: plan.steps, nativeFacts,
                 ...('checks' in plan && plan.checks !== undefined ? { checks: plan.checks, checkFacts } : {}),
-                ...('selectedCheckIds' in plan && plan.selectedCheckIds !== undefined ? { selectedCheckIds: plan.selectedCheckIds } : {}) });
+                ...('selectedCheckIds' in plan && plan.selectedCheckIds !== undefined ? { selectedCheckIds: plan.selectedCheckIds } : {}),
+                ...('firstPresenceStepIds' in plan && plan.firstPresenceStepIds !== undefined ? { firstPresenceStepIds: plan.firstPresenceStepIds } : {}) });
             if (reviewed?.basis.kind === 'agentIsolation') {
                 const native = compareMachineSetupEffectPlansV1(reviewed, current);
                 comparison = { targetChanged: native.targetChanged,

@@ -300,7 +300,7 @@ export function createNativeSystemBackend(
         if (step.enabled && ['static', 'indirect', 'generated', 'transient', 'masked', 'masked-runtime'].includes(fields.UnitFileState)) return observation(step, 'unsupported', { requiredFact: 'serviceEnablement', unit: step.unit }, 'required_fact_unavailable');
         if (!['active', 'inactive', 'failed'].includes(fields.ActiveState)) return unavailable(step, { unit: step.unit, activeState: fields.ActiveState });
         const enabled = fields.UnitFileState === 'enabled', running = fields.ActiveState === 'active';
-        return observation(step, (step.enabled === undefined || enabled === step.enabled) && running === step.running ? 'satisfied' : 'drifted', { unit: step.unit, enabled, running, unitFileState: fields.UnitFileState, activeState: fields.ActiveState });
+        return observation(step, (step.enabled === undefined || enabled === step.enabled) && running === step.running ? 'satisfied' : 'drifted', { present: true, unit: step.unit, enabled, running, unitFileState: fields.UnitFileState, activeState: fields.ActiveState });
     };
     const observe = async (step: MachineRecipeStepV1): Promise<MachineSetupStepObservationV1> => {
         if (step.kind === 'user') return inspectUser(step);

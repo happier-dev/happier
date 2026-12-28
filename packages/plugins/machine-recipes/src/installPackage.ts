@@ -18,7 +18,7 @@ const nativeIdentities = {
 const managers = ['apt', 'dnf', 'brew', 'winget'] as const;
 const managerIdentities = Object.fromEntries(managers.map(manager => [manager, {
   type: 'object', properties: { ...nativeIdentities[manager], version },
-  required: manager === 'brew' ? ['name', 'kind'] : ['name'], additionalProperties: false,
+  required: manager === 'brew' ? ['name', 'kind'] : manager === 'winget' ? ['name', 'source'] : ['name'], additionalProperties: false,
 } satisfies PluginJsonSchema]));
 function draftIdentity(properties: Record<string, PluginJsonSchema>): PluginJsonSchema {
   return { type: 'object', properties: Object.fromEntries(Object.entries({ ...properties, version }).map(([key, schema]) => [key, {
@@ -65,7 +65,7 @@ export const installPackage: Omit<MachineRecipeV1, 'id'> = {
     { path: 'package.brew.kind', title: { key: 'bundledPlugins.machineRecipes.text.homebrewPackageKind', fallback: 'Homebrew package kind' }, widget: 'select', required: true,
       visibleWhen: { op: 'eq', path: 'package.manager', value: 'brew' },
       options: [{ value: 'formula', label: { key: 'bundledPlugins.machineRecipes.text.formula', fallback: 'Formula' } }, { value: 'cask', label: 'Cask' }] },
-    { path: 'package.winget.source', title: { key: 'bundledPlugins.machineRecipes.text.wingetSource', fallback: 'WinGet source' }, widget: 'text',
+    { path: 'package.winget.source', title: { key: 'bundledPlugins.machineRecipes.text.wingetSource', fallback: 'WinGet source' }, widget: 'text', required: true,
       visibleWhen: { op: 'eq', path: 'package.manager', value: 'winget' } },
     { path: 'package.winget.scope', title: { key: 'bundledPlugins.machineRecipes.text.wingetScope', fallback: 'WinGet scope' }, widget: 'select',
       visibleWhen: { op: 'eq', path: 'package.manager', value: 'winget' },

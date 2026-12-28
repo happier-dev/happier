@@ -10,8 +10,11 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { MachineSetupNativeCommand, MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { getMachineAdminAccessV1, type MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
-import { readMachineSetupInitialPresenceV1 } from '@happier-dev/cli-common/machineSetup';
+import { createMachineSetupNativeBackend, readMachineSetupInitialPresenceV1 } from '@happier-dev/cli-common/machineSetup';
 import { MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { installPackage } from '../../../../../packages/plugins/machine-recipes/src/installPackage';
+import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
 import { googleChrome } from '../../../../../packages/plugins/machine-recipes/src/googleChrome';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -46,6 +49,35 @@ async function authoredPlan(recipe: unknown, runNative: (command: MachineSetupNa
 }
 
 describe('Machine recipe expansion through the receiving Plan Action', () => {
+  it('refuses a blank WinGet source in Review and looks up a named source without scope', async () => {
+    const recipe = MachineRecipeV1Schema.parse({ id: 'configured', ...installPackage });
+    const picker = (source: string) => ({ package: { manager: 'winget', winget: { name: 'Docker.sbx', source } } });
+    const unexpectedNative = async () => { throw new Error('Review must refuse an invalid source before native lookup'); };
+    const fixture = await authoredPlan(recipe, unexpectedNative);
+    try {
+      expect(await fixture.execute(picker(''), 'effects')).toMatchObject({ ok: false, errorCode: 'invalid_machine_recipe_inputs' });
+      const lookups: MachineSetupNativeCommand[] = [];
+      const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
+      const backend = createMachineSetupNativeBackend({ platform: 'win32', async run(command) {
+        if (command.executable === 'whoami.exe') return ok('"machine\\daemon","S-1-5-21-111-222-333-1001"\r\n');
+        expect(command.executable).toBe('winget.exe');
+        if (command.args[0] === '--version') return ok('v1.29.380\r\n');
+        lookups.push(command);
+        if (command.args[0] === 'list') return { code: -1978335212, stdout: '', stderr: '' };
+        expect(command.args[0]).toBe('show');
+        return ok('Found Docker sbx [Docker.sbx]\r\nVersion: 0.53.0\r\nInstaller:\r\n  Installer Type: wix\r\n');
+      } });
+      const selection = { ref: fixture.ref, inputs: picker('winget') };
+      const plan = await prepareMachineRecipeProgramV1({ recipe, selection, program: 'steps', machineId: 'guest', desiredRevision: 1, backend });
+      expect(plan?.nativeFacts).toMatchObject([{ stepId: 'package-winget', status: 'drifted' }]);
+      expect(lookups.map(lookup => lookup.args[0])).toEqual(['list', 'show']);
+      for (const { args } of lookups) {
+        expect(args).toEqual(expect.arrayContaining(['--id', 'Docker.sbx', '--exact', '--source', 'winget']));
+        expect(args).not.toContain('--scope');
+      }
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([false, true])('records Chrome target presence independently of installed prerequisites (Chrome present: %s)', async present => {
     const fixture = await authoredPlan({ id: 'configured', ...googleChrome }, async command => {
       const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });

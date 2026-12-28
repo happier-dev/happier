@@ -13,7 +13,9 @@ export function readMachineSetupInitialPresenceV1(plan: MachineSetupEffectPlanV1
     const targets = (plan.checks ?? []).flatMap(check => check.kind === 'package'
       && plan.selectedCheckIds?.includes(check.id)
       ? check.packages.map(pkg => ({ manager: check.manager, ...pkg })) : []);
+    const footprint = plan.firstPresenceStepIds && new Set(plan.firstPresenceStepIds);
     const presence = plan.steps.flatMap((step, index): Array<boolean | undefined> => {
+      if (footprint && !footprint.has(step.id)) return [];
       // Script execution has no independent persisted identity. A recipe's native
       // footprint establishes first-presence; script-only recipes remain unknown.
       if (step.kind === 'script' || step.kind === 'packageSource' && targets.length > 0) return [];
@@ -50,8 +52,9 @@ export function readMachineSetupInitialPresenceV1(plan: MachineSetupEffectPlanV1
         return [Array.isArray(missingMembers) && step.members.every(member => missingMembers.includes(member))
           ? false : undefined];
       }
-      return [(['file', 'directory', 'user', 'group'].includes(step.kind) && typeof facts.present === 'boolean')
-        ? facts.present : undefined];
+      const observesPresence = ['file', 'directory', 'user', 'group'].includes(step.kind)
+        || !!footprint && (step.kind === 'serviceUnit' || step.kind === 'command' && 'kind' in step.check && step.check.kind === 'audit');
+      return [observesPresence && typeof facts.present === 'boolean' ? facts.present : undefined];
     });
     return presence.includes(true) ? 'present'
       : presence.length > 0 && presence.every(value => value === false) ? 'absent' : undefined;
