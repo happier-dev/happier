@@ -851,7 +851,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       <TelemetryCard testID={`${testID}.card.retention`} title={null}>
         <ProductRetentionCard
           retention={props.retention}
-          actorsAvailable={ready.actorsAvailable}
+          overviewActorsAvailable={ready.actorsAvailable}
           locale={locale}
           phone={phone}
           onRetry={props.onRetentionRetry}

@@ -910,7 +910,7 @@ describe('ProductAnalyticsView', () => {
   });
 
   it('shows a failed filtered retention read instead of the previous filter’s cohorts', async () => {
-    const { reads } = productReads({ retentionFailsWhenFiltered: true });
+    const { reads, calls } = productReads({ retentionFailsWhenFiltered: true, filteredCustomEvents: 4 });
     const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     try {
       const screen = await renderScreen(productTab(reads));
@@ -919,6 +919,9 @@ describe('ProductAnalyticsView', () => {
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row.path'));
       await vi.waitFor(() => expect(screen.findByTestId(`${retention}.unavailable`)).toBeTruthy());
       expect(screen.findByTestId(`${retention}.cohort.${DAY_START}`)).toBeNull();
+      calls.length = 0;
+      await screen.pressByTestIdAsync(`${retention}.unavailable-action`);
+      await vi.waitFor(() => expect(calls.map(call => call.actionId)).toEqual([database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1]));
     } finally {
       now.mockRestore();
     }
@@ -1698,9 +1701,12 @@ describe('ProductAnalyticsView', () => {
     expect(screen.findByTestId(`${TEST_ID}.kpi`)).toBeNull();
   });
 
-  it('shows DAU, WAU, MAU and stickiness over daily cohorts, with unobserved days as a quiet dash', async () => {
+  it('shows monthly cohorts and active counts with an anonymous Overview', async () => {
     const retention = createProductRetentionFixture();
-    const screen = await renderScreen(view({ retention: { kind: 'ready', retention } }));
+    const screen = await renderScreen(view({
+      data: createProductAnalyticsFixture({ actorsAvailable: false }),
+      retention: { kind: 'ready', retention },
+    }));
     const text = (id: string) => textIn(screen.findByTestId(`${TEST_ID}.retention.${id}`));
     expect(text('dau')).toContain('6,184');
     expect(text('wau')).toContain('31,420');
@@ -1726,8 +1732,13 @@ describe('ProductAnalyticsView', () => {
     expect(none.findByTestId(`${TEST_ID}.retention.empty`)).not.toBeNull();
     expect(none.findByTestId(`${TEST_ID}.retention.table`)).toBeNull();
     await none.unmount();
-    const anonymous = await renderScreen(view({ data: createProductAnalyticsFixture({ actorsAvailable: false }) }));
+    const anonymous = await renderScreen(view({
+      data: createProductAnalyticsFixture({ actorsAvailable: false }),
+      retention: { kind: 'ready', retention: { ...empty, cohorts: [], dau: 0, wau: 0, mau: 0, stickiness: null } },
+    }));
     expect(anonymous.findByTestId(`${TEST_ID}.retention.no-actors`)).not.toBeNull();
+    expect(textIn(anonymous.findByTestId(`${TEST_ID}.retention.dau`))).toContain('0');
+    expect(textIn(anonymous.findByTestId(`${TEST_ID}.retention.mau`))).toContain('0');
     expect(anonymous.findByTestId(`${TEST_ID}.retention.table`)).toBeNull();
   });
 

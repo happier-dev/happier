@@ -36,7 +36,7 @@ const COHORT_DATE: Intl.DateTimeFormatOptions = {
 export function ProductRetentionCard(
   props: Readonly<{
     retention: ProductRetentionState;
-    actorsAvailable: boolean;
+    overviewActorsAvailable: boolean;
     locale: string;
     phone: boolean;
     onRetry?: () => void;
@@ -44,21 +44,8 @@ export function ProductRetentionCard(
   }>,
 ) {
   const { locale, testID } = props;
-  const ready =
-    props.actorsAvailable && props.retention.kind === 'ready'
-      ? props.retention.retention
-      : null;
+  const ready = props.retention.kind === 'ready' ? props.retention.retention : null;
   const body = (() => {
-    if (!props.actorsAvailable) {
-      return (
-        <SurfaceStateCard
-          kind="empty"
-          size="line"
-          title={t('deploymentTelemetry.product.retention.noActors')}
-          testID={`${testID}.no-actors`}
-        />
-      );
-    }
     if (props.retention.kind === 'reading') {
       return (
         <SurfaceStateCard
@@ -84,12 +71,15 @@ export function ProductRetentionCard(
       );
     }
     if (props.retention.retention.cohorts.length === 0) {
+      const offerActorGuidance = !props.overviewActorsAvailable;
       return (
         <SurfaceStateCard
           kind="empty"
           size="line"
-          title={t('deploymentTelemetry.product.retention.empty')}
-          testID={`${testID}.empty`}
+          title={t(offerActorGuidance
+            ? 'deploymentTelemetry.product.retention.noActors'
+            : 'deploymentTelemetry.product.retention.empty')}
+          testID={`${testID}.${offerActorGuidance ? 'no-actors' : 'empty'}`}
         />
       );
     }
