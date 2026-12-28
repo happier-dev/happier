@@ -4,7 +4,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { configuration } from "@/configuration";
 import { createHash, randomBytes } from "node:crypto";
 import tweetnacl from 'tweetnacl';
-import { delay, delayUnrefAbortable } from "@/utils/time";
+import { setTimeout as setTimeoutAsync } from "node:timers/promises";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
     hasDeliberateHomeSignOut,
@@ -68,6 +68,7 @@ import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
     claimTerminalAuthRequest,
     createTerminalAuthRequest,
+    declineTerminalAuthRequest,
     TerminalAuthEnrollmentVerificationError,
     readTerminalAuthRequestStatus,
     resolveAuthenticatedExactHomeConnectionDescriptorObservation,
@@ -91,7 +92,7 @@ type InteractiveTerminalAuthContext = Readonly<{
     signal?: AbortSignal;
     retainedCredentialForMaterialRecovery?: StoredCredentials;
     deferCredentialPersistence?: boolean;
-    verifyClaimDestination(token: string): Promise<CliServerFeaturesSnapshot>;
+    verifyClaimDestination(token: string, signal?: AbortSignal): Promise<CliServerFeaturesSnapshot>;
 }>;
 
 type TerminalClaim = Readonly<{
@@ -303,11 +304,11 @@ export async function doAuth(options: Readonly<{
     const authenticatedExactDescriptorObservation: {
         current: ReturnType<typeof resolveAuthenticatedExactHomeConnectionDescriptorObservation> | null;
     } = { current: null };
-    const verifyClaimDestination = async (token: string) => {
+    const verifyClaimDestination = async (token: string, signal = options.signal) => {
         const snapshot = await fetchServerFeaturesSnapshot({
             serverUrl: authRuntimeOrigin,
             token,
-            ...(options.signal ? { signal: options.signal } : {}),
+            signal,
         });
         verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquiredRuntime.runtime, snapshot });
         const exactDescriptorObservation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
@@ -757,15 +758,27 @@ async function waitForAuthentication(
         console.log(...args);
     };
     steps.start('Waiting for authentication');
-    let cancelled = false;
+    const publicKey = encodeBase64(params.keypair.publicKey);
+    const interrupt = new AbortController();
+    const signal = params.signal ? AbortSignal.any([params.signal, interrupt.signal]) : interrupt.signal;
+    const withdrawalCancellation = new AbortController();
+    let withdrawal: Promise<void> | undefined;
+    const throwIfCancelled = (): void => {
+        if (signal.aborted) throw new AuthenticationCancelledError();
+    };
 
     // Handle Ctrl-C during waiting
     const handleInterrupt = () => {
-        cancelled = true;
-        print('\n\nAuthentication cancelled.');
-        if (params.callerIntent === 'standalone') {
-            process.exit(0);
+        if (withdrawal) {
+            if (params.callerIntent === 'standalone') process.exit(0);
+            withdrawalCancellation.abort();
+            return;
         }
+        withdrawal = declineTerminalAuthRequest({
+            runtime: params.runtime, publicKey, signal: withdrawalCancellation.signal,
+        }).catch(() => { /* The Home may already be unreachable or the request settled. */ });
+        print('\n\nAuthentication cancelled.');
+        interrupt.abort();
     };
 
     process.on('SIGINT', handleInterrupt);
@@ -781,7 +794,6 @@ async function waitForAuthentication(
         const pollIntervalMsRaw = Number(process.env.HAPPIER_AUTH_POLL_INTERVAL_MS ?? '');
         const pollIntervalMs = Number.isFinite(pollIntervalMsRaw) && pollIntervalMsRaw > 0 ? pollIntervalMsRaw : 1000;
         const waitDeadlineMs = waitTimeoutMs === null ? null : Date.now() + waitTimeoutMs;
-        const publicKey = encodeBase64(params.keypair.publicKey);
 
         const remainingRequestTimeoutMs = (): number | undefined => {
             if (waitDeadlineMs === null) return undefined;
@@ -792,19 +804,15 @@ async function waitForAuthentication(
             print('\n\nStopped waiting for the sign-in to be approved.');
             print('Run `happier auth login` again to create a new sign-in request.');
         };
-        const throwIfCancelled = (): void => {
-            if (cancelled || params.signal?.aborted) throw new AuthenticationCancelledError();
-        };
         const waitForNextPoll = async (): Promise<void> => {
-            if (params.signal) {
-                await delayUnrefAbortable(pollIntervalMs, params.signal);
-            } else {
-                await delay(pollIntervalMs);
-            }
+            await setTimeoutAsync(pollIntervalMs, undefined, { signal, ref: !params.signal }).catch((error: unknown) => {
+                throwIfCancelled();
+                throw error;
+            });
             throwIfCancelled();
         };
 
-        while (!cancelled) {
+        while (!signal.aborted) {
             if (waitExpired()) {
                 printWaitExpired();
                 return null;
@@ -823,8 +831,10 @@ async function waitForAuthentication(
                         return null;
                     }
                     try {
-                        await params.verifyClaimDestination(token);
+                        await params.verifyClaimDestination(token, signal);
+                        throwIfCancelled();
                     } catch (error) {
+                        throwIfCancelled();
                         if (error instanceof CredentialRequestRedirectError) throw error;
                         print(
                             '\n\nThe authentication response did not match the selected Home destination. '
@@ -854,7 +864,7 @@ async function waitForAuthentication(
                         }
                         const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                         const { persist } = await prepareTerminalEnrollmentCredential({
-                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                             ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         if (params.deferCredentialPersistence) {
@@ -882,7 +892,7 @@ async function waitForAuthentication(
                         const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                         // Current rotation custody requires this exact consumed pairing sign-in for the Machine ACK.
                         const { credentials, persist } = await prepareTerminalEnrollmentCredential({
-                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                            token, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                             ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
@@ -890,7 +900,7 @@ async function waitForAuthentication(
                     }
                     const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                     const { credentials, persist } = await prepareTerminalEnrollmentCredential({
-                        token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal: params.signal,
+                        token: persistedToken, opened, runtimeOrigin: params.runtime.runtimeOrigin, signal,
                         ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                     });
                     return params.deferCredentialPersistence ? { credentials, persist, accountMlDsa65PublicKey }
@@ -905,7 +915,7 @@ async function waitForAuthentication(
                             publicKey,
                             headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                             timeoutMs: remainingRequestTimeoutMs(),
-                            ...(params.signal ? { signal: params.signal } : {}),
+                            signal,
                         }) };
                         throwIfCancelled();
                     } catch (e: any) {
@@ -936,7 +946,7 @@ async function waitForAuthentication(
                                 claimSecret: params.claimSecret,
                                 headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                                 timeoutMs: remainingRequestTimeoutMs(),
-                                ...(params.signal ? { signal: params.signal } : {}),
+                                signal,
                             }) };
                             throwIfCancelled();
 
@@ -1011,12 +1021,12 @@ async function waitForAuthentication(
         waiting = false;
         stopListeningForOtherWay?.();
         steps.pause();
+        await withdrawal;
         process.off('SIGINT', handleInterrupt);
+        if (withdrawal && params.callerIntent === 'standalone') process.exit(0);
     }
 
-    if (cancelled) {
-        throw new AuthenticationCancelledError();
-    }
+    throwIfCancelled();
     return null;
 }
 

@@ -7,6 +7,7 @@ import type { HomeConnectionDescriptorV1, HomeCredentialDestinationSelectionV1 }
 import { matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { formatHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 
@@ -282,6 +283,16 @@ export async function createTerminalAuthRequest(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
   return response.data;
+}
+
+export async function declineTerminalAuthRequest(params: Readonly<{
+  runtime: TerminalAuthEnrollmentRuntime;
+  publicKey: string;
+  signal: AbortSignal;
+}>): Promise<void> {
+  await axios.post(runtimeUrl(params.runtime, '/v1/auth/request/decline'), {
+    publicKey: params.publicKey,
+  }, { signal: params.signal, timeout: resolveConnectedServicesServerApiTimeoutMs() });
 }
 
 export async function readTerminalAuthRequestStatus(params: Readonly<{
