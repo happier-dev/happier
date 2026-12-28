@@ -20270,6 +20270,7 @@ settingsSession: {
             started: "Начало",
             ended: "Конец",
             notRecorded: "Не записано",
+            unplottedIntervals: ({ count }: { count: string | number }) => `Интервалы без записанного окончания не отображаются (${count}).`,
             unknownEnds: ({ count }: { count: string | number }) => `Запуски без записанного окончания: ${count}`,
             unknownEndsReason: "Отмечено только начало; после него они не считаются занятыми.",
             waitChild: "ждёт субагента",

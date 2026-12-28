@@ -20325,6 +20325,7 @@ settingsSession: {
             started: "Inicio",
             ended: "Fin",
             notRecorded: "No registrado",
+            unplottedIntervals: ({ count }: { count: string | number }) => `Se omiten los intervalos sin un final registrado (${count}).`,
             unknownEnds: ({ count }: { count: string | number }) => `Ejecuciones sin fin registrado: ${count}`,
             unknownEndsReason: "Solo se dibuja su inicio; después no cuentan como ocupadas.",
             waitChild: "esperando a un subagente",

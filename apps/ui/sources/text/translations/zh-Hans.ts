@@ -19977,6 +19977,7 @@ settingsSession: {
             started: "开始",
             ended: "结束",
             notRecorded: "未记录",
+            unplottedIntervals: ({ count }: { count: string | number }) => `未记录结束时间的区间不显示（${count} 个）。`,
             unknownEnds: ({ count }: { count: string | number }) => `没有记录结束时间的运行：${count}`,
             unknownEndsReason: "只绘制开始时间，之后不计为忙碌。",
             waitChild: "等待子智能体",

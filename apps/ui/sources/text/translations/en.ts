@@ -22728,6 +22728,7 @@ const enUsage = {
       started: "Started",
       ended: "Ended",
       notRecorded: "Not recorded",
+      unplottedIntervals: ({ count }: { count: string | number }) => `Intervals without a recorded end are omitted (${count}).`,
       unknownEnds: ({ count }: { count: string | number }) => `Runs with no recorded end: ${count}`,
       unknownEndsReason: "Only their start is drawn; they are not counted as busy after it.",
       waitChild: "waiting on a sub-agent",

@@ -20319,6 +20319,7 @@ settingsSession: {
         started: "Początek",
         ended: "Koniec",
         notRecorded: "Nie zapisano",
+        unplottedIntervals: ({ count }: { count: string | number }) => `Przedziały bez zapisanego końca są pomijane (${count}).`,
         unknownEnds: ({ count }: { count: string | number }) => `Uruchomienia bez zapisanego końca: ${count}`,
         unknownEndsReason: "Pokazujemy tylko ich początek; po nim nie są liczone jako praca.",
         waitChild: "oczekiwanie na podagenta",

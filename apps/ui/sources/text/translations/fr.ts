@@ -20207,6 +20207,7 @@ settingsSession: {
             started: "Début",
             ended: "Fin",
             notRecorded: "Non enregistré",
+            unplottedIntervals: ({ count }: { count: string | number }) => `Les intervalles sans fin enregistrée sont omis (${count}).`,
             unknownEnds: ({ count }: { count: string | number }) => `Exécutions sans fin enregistrée : ${count}`,
             unknownEndsReason: "Seul leur début est tracé ; ensuite elles ne comptent pas comme occupées.",
             waitChild: "attend un sous-agent",

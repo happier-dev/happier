@@ -20495,6 +20495,7 @@ settingsSession: {
             started: "Gestartet",
             ended: "Beendet",
             notRecorded: "Nicht erfasst",
+            unplottedIntervals: ({ count }: { count: string | number }) => `Intervalle ohne erfasstes Ende werden ausgelassen (${count}).`,
             unknownEnds: ({ count }: { count: string | number }) => `Läufe ohne erfasstes Ende: ${count}`,
             unknownEndsReason: "Nur ihr Start wird gezeichnet; danach zählen sie nicht als belegt.",
             waitChild: "wartet auf einen Unteragenten",

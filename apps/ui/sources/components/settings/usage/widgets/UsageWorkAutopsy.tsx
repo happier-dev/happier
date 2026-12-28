@@ -508,8 +508,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             onToggle={() => setPhasesExpanded(value => !value)} testID={`${props.testID}.phases.more`} />
           {phases?.unknownEndCount ? (
             <Text style={[styles.note, caption]} testID={`${props.testID}.unknownEnds`}>
-              {t('usage.board.howYouWork.unknownEnds', { count: phases.unknownEndCount })} ·{' '}
-              {t('usage.board.howYouWork.unknownEndsReason')}
+              {t('usage.board.howYouWork.unplottedIntervals', { count: phases.unknownEndCount })}
             </Text>
           ) : null}
         </View>

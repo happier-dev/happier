@@ -20611,6 +20611,7 @@ settingsSession: {
             started: "開始",
             ended: "終了",
             notRecorded: "記録なし",
+            unplottedIntervals: ({ count }: { count: string | number }) => `終了が記録されていない区間は表示されません（${count} 件）。`,
             unknownEnds: ({ count }: { count: string | number }) => `終了が記録されていない実行: ${count}`,
             unknownEndsReason: "開始のみを表示し、その後は稼働として数えません。",
             waitChild: "サブエージェント待ち",
