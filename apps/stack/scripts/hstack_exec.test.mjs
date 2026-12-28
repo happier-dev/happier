@@ -1081,7 +1081,7 @@ test('a worker keeps disk free for the runs that have just started there', { ski
 });
 
 test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, t => {
-  const { base, run, worker } = checkout(t);
+  const { base, run, worker, write } = checkout(t);
   const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
   const lines = ({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); };
   const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(lines);
@@ -1096,12 +1096,12 @@ test('what Vitest translated stays on a worker for the next run in the same plac
   writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 29000000 0% /\n', { mode: 0o755 });
   assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
   assert.equal(existsSync(cached), false);
-  // Vitest's own key names neither the versions of installed packages nor our patches to them.
-  writeFileSync(cached, 'made');
-  const mirrors = join(worker, '.happier-stack/run/mirrors');
-  const lock = readdirSync(mirrors, { recursive: true }).find(path => /^[^/]+\/installed-[^/]+\/node_modules$/.test(path));
-  mkdirSync(join(mirrors, lock, '.pnpm'), { recursive: true });
-  writeFileSync(join(mirrors, lock, '.pnpm/lock.yaml'), 'other versions');
+  // What is kept names installed packages by their path, so another installation starts with nothing: with the paths of two
+  // of them a run loads Vitest twice.
+  rmSync(join(base, 'worker-bin/df'));
+  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
+  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json', 'module']);
+  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] }));
   assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
 });
 
