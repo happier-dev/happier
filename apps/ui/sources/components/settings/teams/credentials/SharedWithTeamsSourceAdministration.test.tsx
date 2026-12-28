@@ -6,7 +6,7 @@ import { MachinePoolPrivateViewV1Schema } from '@happier-dev/protocol/machines/p
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { collectRenderedTestIds, createDeferred, createMachineFixture, renderScreen, standardCleanup, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialSourceResourceFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -103,6 +103,45 @@ beforeEach(async () => {
 afterEach(standardCleanup);
 
 describe('SharedWithTeamsSourceAdministration', () => {
+    it('identifies same-name shares by their Team and disables the chosen share', async () => {
+        const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
+        await harness.selectHomes([serverId]);
+        const platform = teamCredentialSourceResourceFixture({ id: 'resource-1', displayName: 'Build key',
+            team: { id: 'team-1', name: 'Platform' } });
+        const operations = teamCredentialSourceResourceFixture({ id: 'resource-2', displayName: 'Build key',
+            team: { id: 'team-2', name: 'Operations' } });
+        const unnamed = teamCredentialSourceResourceFixture({ id: 'resource-3', displayName: 'Personal label', team: null });
+        harness.answer(serverId, LIST_PATH, { body: { resources: [platform, operations, unnamed] } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { body: teamCredentialResourceFixture({
+            id: operations.id, teamId: 'team-2', custodianAccountId: 'owner',
+        }) });
+        harness.answer(serverId, UPDATE_PATH, { select: (input) => {
+            const request = input as { resourceId?: string; enabled?: boolean; expectedRevision?: number } | null;
+            if (request?.resourceId !== operations.id || request.enabled !== false || request.expectedRevision !== operations.revision) {
+                return { status: 400 };
+            }
+            const disabled = { ...operations, enabled: false, revision: operations.revision + 1 };
+            harness.answer(serverId, LIST_PATH, { body: { resources: [platform, disabled, unnamed] } });
+            return { body: { resourceId: disabled.id, revision: disabled.revision } };
+        } });
+        const { SharedWithTeamsForSource } = await import('./SharedWithTeamsSourceAdministration');
+        const screen = await renderScreen(<SharedWithTeamsForSource serverId={serverId}
+            source={{ v: 1, kind: 'provider_connection', connectionId: CONNECTION_ID }} />);
+        const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+        const menuTitles = () => screen.findAllByType(ItemRowActions).map((menu) => menu.props.title);
+        await waitForHomeGovernance(() => expect(menuTitles()).toEqual(expect.arrayContaining([
+            'Build key · Platform', 'Build key · Operations', 'Personal label',
+        ])));
+        expect(screen.getTextContent()).toContain('Build key · Operations');
+        await pressRowAction(screen, operations.id, 'disable');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(UPDATE_PATH).map(({ input }) => input))
+            .toEqual([expect.objectContaining({ resourceId: operations.id, enabled: false, expectedRevision: operations.revision })]));
+        await openRowMenu(screen, operations.id);
+        await vi.waitFor(() => expect(screen.findByTestId(`shared-with-teams:enable:${operations.id}`)).not.toBeNull());
+        await openRowMenu(screen, platform.id);
+        await vi.waitFor(() => expect(screen.findByTestId(`shared-with-teams:disable:${platform.id}`)).not.toBeNull());
+    });
+
     it('shows the observed source shares on return and withdraws them after refusal', async () => {
         const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://home.example', accountId: 'owner' });
         await harness.selectHomes([serverId]);
@@ -446,7 +485,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         // The editor opens under the row it edits and names that credential.
         const order = collectRenderedTestIds(screen.tree.toJSON());
         expect(order.indexOf('shared-with-teams:broker:resource-1:save')).toBeGreaterThan(order.indexOf('shared-with-teams:resource:resource-1'));
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('Claude Enterprise · teams.credentials.detail.brokerLabel');
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Claude Enterprise · Platform · teams.credentials.detail.brokerLabel');
         await selectBrokerMachine(screen, 'machine-exact');
         await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:broker:resource-1:save')?.props.disabled)
             .toBe(false));
