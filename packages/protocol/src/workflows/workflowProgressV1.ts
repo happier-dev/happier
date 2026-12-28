@@ -1055,9 +1055,13 @@ export function applyWorkflowInvocationFactV1(
     ? { startedAt: observedAt } : undefined);
   const terminal = observation && (observation.lifecycle === 'completed' || observation.lifecycle === 'failed' || observation.lifecycle === 'cancelled');
   const wasTerminal = observation && (observation.previousLifecycle === 'completed' || observation.previousLifecycle === 'failed' || observation.previousLifecycle === 'cancelled');
+  const hostLostDuringDetachedInput = observation?.lifecycle === 'failed'
+    && currentProgress.blockKind === 'step' && reason === 'execution_run_host_lost'
+    && (owned.execution ?? currentProgress.execution)?.kind === 'detached_run';
   const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
     ...(retiresApprovalHold ? withoutReason : currentProgress), ...definedFields,
+    ...(hostLostDuringDetachedInput ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),
     ...(timing ? { timing: { ...timing, ...(observedAt !== undefined && terminal && !wasTerminal && timing.finishedAt === undefined

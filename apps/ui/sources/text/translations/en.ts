@@ -2633,7 +2633,7 @@ const enRuns = {
   runDetails: {
     failedToLoad: 'Failed to load run',
     failedWithoutCause: "This run stopped with an error.",
-    hostLost: "The service stopped or was updated. Output may be partial. Use Resume if it’s available.",
+    hostLost: "The service stopped or was updated. Output may be partial.",
     agentInactive: "The Agent stopped responding. Try again.",
     budgetExceeded: "This run used up its budget. Start a new run.",
     outputLimitExceeded: "This run reached its output limit. Start a new run and ask for a shorter answer.",

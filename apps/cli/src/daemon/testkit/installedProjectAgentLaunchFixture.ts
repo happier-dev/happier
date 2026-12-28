@@ -213,22 +213,26 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     successHomeDir: join(f.directory, 'success'), isCurrent: async () => true,
     prepareBetween: async () => { throw new Error('No worker routing expected'); },
     resolveCurrentMachineExecutionOriginContext: options.resolveCurrentMachineExecutionOriginContext ?? (async () => null) });
-  const machine = new ApiMachineClient(installed?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
-    dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-    metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
-      happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
-    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
-    undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
-      ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
-      resolveCurrentServerIdentityId: () => homeServerIdentityId,
-      withSessionAccountContext: options.withSessionAccountContext });
   const actionsSettingsProvider = options.accountActionCredentials
     ? createActionSettingsProvider({ allowEnvironmentOverride: false,
       scopeKey: accountActionSettings?.scopeKey,
       getAccountSettings: () => accountActionSettings?.settings ?? null }) : undefined;
-  machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
-    stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
-  onTestFinished(() => machine.shutdown());
+  const createMachine = () => {
+    const machine = new ApiMachineClient(installed?.token ?? 'custodian-token', { id: 'machine', encryptionMode: 'plain',
+      dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: options.agentIsolationEnabled === undefined ? null : { host: 'host', platform: 'linux', homeDir: '/home/user',
+        happyCliVersion: 'test', happyHomeDir: '/home/user/.happier', agentIsolation: { enabled: options.agentIsolationEnabled } },
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+      undefined, { createProjectFiniteRuntime: finite, agentIsolation: options.agentIsolation,
+        ...(options.ownAccountMachine ? { installedCredentials: accountActionCredentials } : {}),
+        resolveCurrentServerIdentityId: () => homeServerIdentityId,
+        withSessionAccountContext: options.withSessionAccountContext });
+    machine.setRPCHandlers({ spawnSession: async () => { throw new Error('No replacement Session expected'); },
+      stopSession: async () => true, requestShutdown() {} }, actionsSettingsProvider ? { actionsSettingsProvider } : undefined);
+    onTestFinished(() => machine.shutdown());
+    return machine;
+  };
+  const machine = createMachine();
   const signal: AbortSignal = new AbortController().signal;
   /** The person agrees to the Project's tools and steps as they are now. */
   const agreeToProject = async () => {
@@ -243,7 +247,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
         reviewedEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, currentEffectDigest: reviewed.outcome.plan.reviewedEffectDigest, approvedAtMs: 1 });
   };
   if (options.prepareProject !== false) await agreeToProject();
-  return { f, cwd, machine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
+  return { f, cwd, machine, createMachine, rpc: machine.getMachineRoleRpcHandlerManager(), finite, signal, admission,
     installedCredentials: accountActionCredentials, actionsSettingsProvider,
     nativeEffects: () => nativeEffects, accountReads: () => [...accountReads],
     nativeRequesterIdentities: () => [...nativeRequesterIdentities],

@@ -3401,7 +3401,7 @@ export const ca: TranslationStructure = {
         runDetails: {
             failedToLoad: 'No s\'ha pogut carregar l\'execució',
             failedWithoutCause: "Aquesta execució s'ha aturat amb un error.",
-            hostLost: "El servei s’ha aturat o s’ha actualitzat. El resultat pot ser parcial. Si pots, reprèn l’execució.",
+            hostLost: "El servei s’ha aturat o s’ha actualitzat. El resultat pot ser parcial.",
             agentInactive: "L’agent ha deixat de respondre. Torna-ho a provar.",
             budgetExceeded: "Aquesta execució ha esgotat el pressupost. Inicia’n una de nova.",
             outputLimitExceeded: "Aquesta execució ha arribat al límit de sortida. Inicia’n una de nova i demana una resposta més breu.",

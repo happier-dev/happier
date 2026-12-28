@@ -147,7 +147,7 @@ export function isExecutionRunResultSettled(
 }
 
 export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId'>, finishedAtMs: number) {
-  const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
+  const summary = 'Execution host lost. Output may be partial.';
   const code = 'execution_run_host_lost';
   return {
     status: 'failed' as const, finishedAtMs, summary, error: { code, message: summary },

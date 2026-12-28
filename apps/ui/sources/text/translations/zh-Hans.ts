@@ -3379,7 +3379,7 @@ export const zhHans: TranslationStructure = {
     runDetails: {
       failedToLoad: "加载运行失败",
       failedWithoutCause: "此运行因错误而停止。",
-      hostLost: "服务已停止或更新。输出可能不完整。如果可以恢复，请选择恢复。",
+      hostLost: "服务已停止或更新。输出可能不完整。",
       agentInactive: "代理已停止响应。请重试。",
       budgetExceeded: "此运行已用完预算。请开始新的运行。",
       outputLimitExceeded: "此运行已达到输出上限。请开始新的运行，并要求提供更简短的回答。",

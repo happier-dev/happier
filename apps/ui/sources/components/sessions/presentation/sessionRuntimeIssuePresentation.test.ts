@@ -302,7 +302,7 @@ it('names the refused tool of a Run that ended there, and says so without the na
 it.each([
     ['execution_run_target_unavailable', /Machine/], ['execution_run_protocol_unsupported', /Machine/], ['invalid_output', /answer/],
     ['execution_run_contribution_snapshot_unavailable', /stop the session.*send a message/],
-    ['execution_run_host_lost', /service stopped or was updated.*output may be partial.*resume/i],
+    ['execution_run_host_lost', /service stopped or was updated.*output may be partial\.$/i],
     ['provider_inactivity_timeout', /agent stopped responding.*try again/i],
     ['execution_run_budget_exceeded', /used.*budget.*start a new run/i],
     ['execution_run_output_limit_exceeded', /output limit.*shorter answer/i],

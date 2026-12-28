@@ -486,15 +486,20 @@ async function installedNativeWorkflowFixture() {
     machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
       installationId: f.installation.installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
     verifyMachineAdmissionCurrent: f.bootstrap.isCurrent };
-  const executor: RpcActionExecutor = { execute: async (actionId, input, context) => {
+  const makeExecutor = (rpc: typeof installed.rpc): RpcActionExecutor => ({ execute: async (actionId, input, context) => {
     const method = getActionSpec(actionId).bindings?.rpcMethod;
     if (!method) throw new Error(`Missing native Action RPC: ${actionId}`);
     const result = await rpc.invokeLocal(method, input, { signal: context?.signal ?? f.signal,
       rpcContext: { ...rpcContext, callerAuthority: 'account_automation' },
       ...(context ? { localActionContext: context } : {}) });
     return completeExecutionRunServiceActionResult(actionId, result);
-  } };
-  return { credentials, directory: f.directory, machineId: 'machine', accountId: 'requester', executor, rpc, rpcContext,
+  } });
+  return { credentials, directory: f.directory, machineId: 'machine', accountId: 'requester', executor: makeExecutor(rpc), rpc, rpcContext,
+    shutdown: () => installed.machine.shutdown(),
+    restart: () => {
+      const rpc = installed.createMachine().getMachineRoleRpcHandlerManager();
+      return { rpc, executor: makeExecutor(rpc) };
+    },
     localRootCustody: { serverIdentityId: homeServerIdentityId, accountId: 'requester', machineId: 'machine',
       installationId: f.installation.installationId } };
 }
@@ -2463,6 +2468,167 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
       { runId: execution.runId }, { rpcContext: native.rpcContext });
     await first.catch(() => undefined); await reclaimed?.catch(() => undefined);
     vi.unstubAllEnvs(); reloadConfiguration();
+  }
+});
+
+it('offers a retry after the computer stops during a background step and runs the next step once', async () => {
+  const native = await installedNativeWorkflowFixture();
+  const { directory, machineId, accountId, credentials, rpcContext } = native;
+  const pluginId = 'acme.workflow-background-restart';
+  const runId = randomUUID();
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
+    permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId, localId: 'default' } },
+  }, blocks: ['before', 'background', 'after'].map(id => step(id, {
+    execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } },
+  })) };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
+  const delivered: string[] = [];
+  const backgroundStarted = Promise.withResolvers<void>();
+  const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = { sessions: {
+    open: createFixtureConversationOpener(async () => {
+      let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
+      return {
+        async send({ delivery, inputIds }) {
+          delivered.push(...inputIds);
+          listener?.({ kind: 'input-accepted', inputIds, delivery });
+          listener?.({ kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
+          if (delivered.length === 2) backgroundStarted.resolve();
+          else {
+            listener?.({ kind: 'message-delta', turnId: delivery.turnId, channel: 'assistant', text: 'done' });
+            listener?.({ kind: 'turn-complete', turnId: delivery.turnId });
+          }
+          return { status: 'admitted' };
+        },
+        async cancel({ turnId, reason }) {
+          listener?.({ kind: 'turn-cancelled', turnId, cause: reason });
+          return { status: 'requested', turnId };
+        },
+        watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
+        async dispose() {},
+      };
+    }),
+  } };
+  const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, agents: {
+    default: { declaration: { title: 'Workflow background fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny', executionRunContext: { versions: [1] } } } },
+      factory: async () => agentRuntime,
+      sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } },
+  } });
+  const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+  const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
+  const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+  const baseline = readCurrentContributionRegistry();
+  const admitted = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller: pluginReloadController,
+    runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } },
+    plugins: [{ manifest: plugin.manifest, files: {
+      'agent.mjs': 'let create; export function configure(callback) { create = callback; } export function createRuntime() { return create(); }',
+      'daemon.mjs': `import * as leaf from './agent.mjs';
+        export function configure(callback) { leaf.configure(callback); return { activate }; }
+        export function activate(api) { api.agents.register('default', leaf.createRuntime, {
+          sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } }); }`,
+    }, instantiateCommittedModule(module) {
+      if (typeof module.configure !== 'function') throw new Error('Missing native fixture factory');
+      const configured: unknown = module.configure(() => agentRuntime);
+      if (!configured || typeof configured !== 'object' || !('activate' in configured) || typeof configured.activate !== 'function') throw new Error('Missing native fixture activation');
+      return configured as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
+    } }] });
+  onTestFinished(async () => {
+    await admitted.dispose();
+    await pluginReloadController.adoptPreparedRuntimeRegistry({
+      registry: await resolveExecutablePluginRuntimeRegistry({ contributes: baseline, pluginIds: [] }),
+      changedPluginIds: [pluginId], runningSessionDisposition: 'retainRunningSessions',
+    });
+    vi.unstubAllEnvs(); reloadConfiguration();
+  });
+
+  const abort = new AbortController();
+  const coordinate = (actionExecutor: RpcActionExecutor) => workflowDaemonProcess({
+    directory, machineId, accountId, credentials, storage: kit,
+    detachedRun: { actionExecutor,
+      buildActionContext: () => ({ surface: 'agent', authority: 'account_automation', authenticatedLocalRootCustody: native.localRootCustody }) },
+  });
+  const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope };
+  const first = coordinate(native.executor)({ ...claim, signal: abort.signal });
+  void first.catch(() => undefined);
+  try {
+    await Promise.race([backgroundStarted.promise, first.then(result => {
+      const reasons = kit.rows().map(({ index }) => openRowProgress(kit, index).reason?.code);
+      throw new Error(`Workflow settled before the background input: ${result.state}: ${reasons.join(',')}`);
+    })]);
+    const execution = await vi.waitFor(() => {
+      const background = rowFor(kit, 'background')!;
+      const binding = openRowProgress(kit, background).execution;
+      if (binding?.kind !== 'detached_run') throw new Error('Missing the exact background input');
+      return binding;
+    });
+    expect(rowFor(kit, 'before')).toMatchObject({ lifecycle: 'completed' });
+    expect(rowFor(kit, 'after')).toBeUndefined();
+    abort.abort(new WorkflowRuntimeInterruption());
+    await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    await native.shutdown();
+
+    const restarted = native.restart();
+    const getRun = (input: { runId: string; includeStructured: false }) =>
+      restarted.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, input, { rpcContext });
+    const retained = ExecutionRunGetResponseSchema.parse(await getRun({ runId: execution.runId, includeStructured: false }));
+    expect(retained.run).toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' },
+      inputTurns: { last: { state: 'failed', inputIds: [execution.localInputId] } } });
+
+    await expect(coordinate(restarted.executor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision }))
+      .resolves.toMatchObject({ state: 'interrupted' });
+    const original = rowFor(kit, 'background')!;
+    expect(original).toMatchObject({ lifecycle: 'failed' });
+    expect(openRowProgress(kit, original)).toMatchObject({ reason: { code: 'execution_run_host_lost' } });
+    expect(delivered).toHaveLength(2);
+    expect(rowFor(kit, 'after')).toBeUndefined();
+
+    const ownerDependencies = {
+      resolveAccountId: async () => accountId, storage: kit,
+      definitions: { get: async () => { throw new Error('Unexpected Workflow definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available' as const, witness: currentness }),
+    };
+    // These are the same Action contracts the App uses for its controls. An
+    // Account-only detail can open while the native observation relay reconnects.
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    const accountOwner = createWorkflowRunActionOwner(ownerDependencies);
+    const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await accountOwner.execute({
+      actionId: 'workflow.run.invocations.get', context, input: { runId, invocationId: original.id },
+    }));
+    expect(detail.invocation.recoveryAvailability).toMatchObject({
+      reattach: { kind: 'unavailable' }, continueSameConversation: { kind: 'unavailable' },
+      retry: { kind: 'available', causalInvocationIds: [original.id] }, continueFreshAgent: { kind: 'available' },
+    });
+    expect(detail.invocation.progress.uncertainPriorEffects).toEqual({ activity: 'stopped' });
+    const machineOwner = createWorkflowRunActionOwner({ ...ownerDependencies,
+      observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({ runId, credentials, machineId, progress, getRun }),
+    });
+    const retryInput = { runId, expectedRevision: kit.run().revision, invocation: { recordId: original.id },
+      causalInvocationIds: [original.id], conversation: 'fresh_agent' as const, input: { kind: 'original' as const } };
+    await expect(machineOwner.execute({ actionId: 'workflow.run.invocations.retry', context, input: retryInput }))
+      .rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });
+    const retry = WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse(await machineOwner.execute({
+      actionId: 'workflow.run.invocations.retry', context, input: { ...retryInput, acknowledgeUncertainPriorEffects: true },
+    }));
+    expect(retry).toMatchObject({ disposition: 'accepted', invocation: { attempt: '1' } });
+    await kit.execute({ operation: 'transition', runId, parentAttempt: 3, expectedRevision: kit.run().revision,
+      state: 'claimed', checkpointEnvelope: kit.checkpointEnvelope()! });
+    await expect(coordinate(restarted.executor)({ ...claim, attempt: 3, expectedRevision: kit.run().revision }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    const replacement = kit.rowById(retry.invocation.id)!.index;
+    const after = rowFor(kit, 'after')!;
+    expect(replacement.lifecycle).toBe('completed');
+    expect(after.lifecycle).toBe('completed');
+    const before = openRowProgress(kit, rowFor(kit, 'before')!).execution;
+    const retried = openRowProgress(kit, replacement).execution;
+    const following = openRowProgress(kit, after).execution;
+    if (before?.kind !== 'detached_run' || retried?.kind !== 'detached_run' || following?.kind !== 'detached_run') {
+      throw new Error('Missing delivered background input correspondence');
+    }
+    expect(delivered).toEqual([before.localInputId, execution.localInputId, retried.localInputId, following.localInputId]);
+  } finally {
+    abort.abort(new WorkflowRuntimeInterruption());
+    await first.catch(() => undefined);
   }
 });
 

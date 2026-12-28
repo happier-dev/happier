@@ -3568,7 +3568,7 @@ export const es: TranslationStructure = {
       controlFailed: 'No se pudo actualizar esta conversación',
       failedToLoad: "No se pudo cargar la ejecución",
       failedWithoutCause: "Esta ejecución se detuvo con un error.",
-      hostLost: "El servicio se detuvo o se actualizó. El resultado puede estar incompleto. Reanuda la ejecución si es posible.",
+      hostLost: "El servicio se detuvo o se actualizó. El resultado puede estar incompleto.",
       agentInactive: "El agente dejó de responder. Vuelve a intentarlo.",
       budgetExceeded: "Esta ejecución agotó su presupuesto. Inicia una nueva ejecución.",
       outputLimitExceeded: "Esta ejecución alcanzó su límite de salida. Inicia una nueva ejecución y pide una respuesta más breve.",
