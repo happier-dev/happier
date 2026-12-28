@@ -20,7 +20,7 @@ it.each(['absent', 'pending', 'rejected'] as const)('settles unknown Delete diag
     const reportError = new ManagedMachineControllerError('invalid-params', 400);
     const warnings: unknown[] = [];
     const settled = reportOutcome === 'pending' ? machine : { ...machine, allocation: 'confirmed-absent' as const };
-    const observation = reportOutcome === 'pending'
+    const observation: JsonValue = reportOutcome === 'pending'
         ? { observedAt: 2, availability: 'present', power: 'stopped' }
         : { observedAt: 2, availability: 'absent' };
     const work = settleManagedMachineDeleteIntent({ machine,

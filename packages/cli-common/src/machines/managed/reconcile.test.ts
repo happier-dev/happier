@@ -890,7 +890,7 @@ describe('portable managed reconciliation', () => {
             } },
             createNative: (...args: Parameters<ManagedMachineReconciliation['createNative']>) => {
                 const native = run.input.createNative(...args);
-                return { ...native, invoke: async (role, payload, io) => {
+                return { ...native, invoke: async (role, payload, io): Promise<JsonValue | null> => {
                     calls.push([role, payload]);
                     if (role !== 'reconcile') return native.invoke(role, payload, io);
                     if (!credentialsRestored) {

@@ -3372,7 +3372,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
             },
         } });
-        updateSession({ metadata: { ...currentSession().metadata, agent: 'codex' } });
+        function requireMetadata(session: Session) {
+            if (!session.metadata) throw new Error('Expected metadata on the Session fixture');
+            return session.metadata;
+        }
+        updateSession({ metadata: { ...requireMetadata(currentSession()), agent: 'codex' } });
         resumeResponse = async () => {
             if (!replacementAgentInstalled) return {
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, errorMessage: 'Agent executable is missing',
@@ -3386,7 +3390,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             const current = currentSession();
             updateSession({ active: true, presence: 'online',
                 ownerMetadataView: { ...readSessionOwnerMetadataView(current)!, machineId: machine.id },
-                metadata: { ...current.metadata, machineId: machine.id } });
+                metadata: { ...requireMetadata(current), machineId: machine.id } });
             return { type: 'success', sessionId: 's1' };
         };
         const screen = await renderSessionView();
