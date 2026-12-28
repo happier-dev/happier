@@ -510,7 +510,15 @@ export function TriageCreateTaskFields(props: Readonly<{
   const settled = write.busy || write.result?.kind === 'uncertain' || write.result?.kind === 'applied';
   const choose = (choice: PlaceChoice, refinement?: TriageTaskCreationPlaceV1) => {
     if (settled) return;
-    setDraft(previous => ({ ...previous, initialStatusId: undefined }));
+    const sourceChanged = chosen !== undefined && (chosen.source.sourceInstanceId !== choice.source.sourceInstanceId
+      || !sameTriageSourceIdentity(chosen.source.configured.instance.source, choice.source.configured.instance.source));
+    setDraft(previous => {
+      const next: Record<string, unknown> = { ...previous, initialStatusId: undefined };
+      if (sourceChanged) {
+        for (const field of ['assigneeIds', 'labelIds', 'parent', 'scopeId', 'projectId', 'priority', 'estimate']) delete next[field];
+      }
+      return next;
+    });
     setWhere({ sourceInstanceId: choice.source.sourceInstanceId, kindId: choice.kind.id,
       ...(choice.place === undefined ? {} : { place: choice.place }), ...(refinement === undefined ? {} : { child: refinement }) });
   };
@@ -734,9 +742,8 @@ export function TriageCreateTaskFields(props: Readonly<{
           if (next === undefined || id === chosen.value || placeLocked) return;
           if (next.expandable) {
             setPlaceOpen(false);
-            setWhere(null);
+            choose(next);
             setExpanded(next.value);
-            readChildren(next.place?.childScopeId, sourceEntryById.get(next.source.sourceInstanceId));
             return;
           }
           choose(next);

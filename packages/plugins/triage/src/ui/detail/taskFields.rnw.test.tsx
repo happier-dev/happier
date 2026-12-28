@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import type { PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -672,6 +673,88 @@ it('picks a Happier task’s assignees from the host people directory, read only
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
 });
 
+// Present the nested Parent choices from PropertyList through the same menu callback used by the app host.
+function ParentMenuHost({ children }: React.PropsWithChildren) {
+  const host = useOptionalPluginUiPresentationHost()!;
+  return <PluginUiPresentationHostProviderInternal host={{ ...host, renderPopover: popover => {
+    const menu = popover.menu;
+    const parent = popover.open ? menu?.items?.find(item => item.id === 'parent')?.submenu : undefined;
+    if (parent === undefined) return host.renderPopover(popover);
+    return parent.readChoices?.().map(choice => <Button key={choice.id} title={choice.label}
+      onPress={() => menu?.onSelect?.(choice.id, { anchorRef: popover.anchorRef })} />);
+  } }}>{children}</PluginUiPresentationHostProviderInternal>;
+}
+
+it.each([false, true])('keeps task notes and clears source-bound selections on changing destinations (refinement: %s)', async (refine) => {
+  const personal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = createTriageSourceV1Fixture().configuredInstance;
+  const parentRow = otherTaskRow('42', 'Release checklist');
+  const personalParent = otherTaskRow('43', 'Personal checklist', undefined,
+    testkitEntryRef({ entryId: '43', source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' }));
+  const sharedFields = ['title', 'body', 'assigneeIds', 'parent'] as const;
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create', false, sharedFields);
+  const remote = withCreationPlaces(targetedTaskSource(external.instance.source, 'issue', 'create', false, [...sharedFields, 'scopeId']));
+  const protocol = remote.points[0]!.protocols[0]!;
+  const targetedContributions = { ...remote, points: [{ ...remote.points[0]!, protocols: [{ ...protocol,
+    contributions: [...protocol.contributions, ...own.points[0]!.protocols[0]!.contributions] }] }] };
+  const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-change-destination', mountNonce: 'places' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <ParentMenuHost><TriageCreateTaskFields sources={[personal, external].map(configured => ({
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: configured.locator?.displayLabel ?? 'Issues',
+      }))} sourcesLoaded sourcesUnavailableReason={null} suggestionRows={[personalParent, parentRow]}
+        draft={{ title: 'Check the release', body: 'Keep these notes' }} onApplied={async () => undefined} onClose={() => undefined} /></ParentMenuHost>),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions, accountScope: { serverId: 'fixture-home', accountId: 'viewer-account' } }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+        peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [{ accountId: 'grace-account', name: 'Grace' }] }) }),
+      handlers: { executeAction: ({ action, input }) => {
+        if (action === 'tasks/create-v1') {
+          saved.push(TriageCreateTaskActionInputV1Schema.parse(input));
+          return { kind: 'refused', reason: 'unavailable' };
+        }
+        const { scopeId } = input as { scopeId?: string };
+        return { kind: 'page', status: 'complete', places: scopeId === 'team-a'
+          ? [{ id: 'team-a/issue', label: 'Work item', kindId: 'issue', fields: { scopeId: 'team-a' } }]
+          : [{ id: 'team-a', label: 'Engineering', kindId: 'issue', fields: { scopeId: 'team-a' },
+            ...(refine ? { childScopeId: 'team-a', refusal: { reason: 'example/typeRequired' } } : {}) },
+            { id: 'team-b', label: 'Operations', kindId: 'issue', fields: { scopeId: 'team-b' } }] };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  const pressButton = async (name: string) => act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  const clickRow = async (selector: string, name: string) => act(async () => {
+    const row = [...document.querySelectorAll<HTMLElement>(selector)].find(item => item.getAttribute('aria-label')?.startsWith(name));
+    expect(row, document.body.textContent ?? '').toBeDefined();
+    row!.click();
+  });
+  const menuRows = '[role="menuitemradio"], [role="menuitem"], [role="menuitemcheckbox"]';
+  const pickParent = async (name: string) => {
+    await pressButton('More properties');
+    await pressButton(name);
+  };
+  await clickRow('[role="button"]', 'Issue');
+  await pressButton('Assignees, Nobody');
+  await clickRow(menuRows, 'Grace');
+  await pressButton('Assignees, Grace');
+  await pickParent('Personal checklist');
+  await pressButton('Create task');
+  expect(saved[0]?.fields).toMatchObject({ assigneeIds: ['grace-account'], parent: personalParent.entryRef });
+  await clickRow('[role="button"]', 'Where: ');
+  await clickRow(menuRows, 'Engineering');
+  if (refine) await pressButton('Work item');
+  await pressButton('Create task');
+  expect(saved[1]?.fields).toEqual({ title: 'Check the release', body: 'Keep these notes', scopeId: 'team-a' });
+  await pickParent('Release checklist');
+  await clickRow('[role="button"]', 'Where: ');
+  await clickRow(menuRows, 'Operations');
+  await pressButton('Create task');
+  expect(saved[2]?.fields).toEqual({ title: 'Check the release', body: 'Keep these notes', scopeId: 'team-b', parent: parentRow.entryRef });
+});
+
 async function typeAssigneeQuery(query: string) {
   const search = document.querySelector<HTMLInputElement>('input[aria-label="Search"]')!;
   await act(async () => {
@@ -1330,10 +1413,9 @@ it('supports body-only sources and does not offer a field whose current value is
   expect(saved).toEqual([]);
 });
 
-function otherTaskRow(entryId: string, title: string, sourceUpdatedAtMs?: number) {
+function otherTaskRow(entryId: string, title: string, sourceUpdatedAtMs?: number, entryRef = testkitEntryRef({ entryId })) {
   const base = testkitObservation();
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
-  const entryRef = testkitEntryRef({ entryId });
   return foldTriageListWindow({ observations: [{ ...base, entryRef, outcome: { ...base.outcome, sourceUpdatedAtMs,
     localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId },
     snapshot: { ...base.outcome.snapshot, title, designation: `#${entryId}` } } }], lanes: [], configuredSourcesStatus: 'complete',
