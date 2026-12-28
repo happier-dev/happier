@@ -315,7 +315,7 @@ import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from './specs/machine/adminAccess.j
 import { MACHINE_REACHABILITY_ACTION_SPECS_V1 } from './specs/machineReachability.js';
 import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
-import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
+import { SHARED_SAVED_SECRET_ACTION_SPECS, SHARED_SAVED_SECRET_REVEAL_SURFACE } from './specs/sharedSavedSecrets.js';
 import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
 import { COPIED_STOCK_MEDIA_ACTION_SPECS_V1 } from './specs/copiedStockMedia.js';
 import { UNSPLASH_MEDIA_ACTION_SPECS_V1 } from './specs/unsplashMedia.js';
@@ -377,7 +377,7 @@ import { AUTOMATION_PREFERRED_SLOT_ACTION_SPECS, createAutomationEventActionSpec
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
 import { AutomationOccurrenceInputSchemas, AutomationOccurrenceOutputSchemas, type AutomationOccurrenceActionId } from '../automations/occurrenceActions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
-import { PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchemas, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
+import { PLUGIN_CHANGE_DECLINE_SURFACE, PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchemas, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
 export * from './specs/pluginPublication.js';
 export { PluginScaffoldActionInputSchema, PluginScaffoldUiModeSchema, type PluginScaffoldUiMode, DEFAULT_PLUGIN_SCAFFOLD_UI_MODE, PluginScaffoldTemplateSchema, type PluginScaffoldTemplate, PluginLogsReadActionInputSchema } from './specs/pluginDevelopment.js';
 export { PluginGitPreviewActionInputSchema, PluginGitPreviewActionOutputSchema } from './specs/pluginDevelopment.js';
@@ -387,7 +387,7 @@ import { APPROVAL_REQUEST_ACTION_SPECS } from './specs/approvals.js';
 import { PERSISTED_TRANSCRIPT_ACTION_SPECS } from './specs/session/persistedTranscript.js';
 export { TranscriptOpenedAgentStateV1Schema, type TranscriptOpenedAgentStateV1, TranscriptOpenedSharedMetadataV1Schema, type TranscriptOpenedSharedMetadataV1, TranscriptFollowChangeV1Schema, type TranscriptFollowChangeV1, TranscriptOpenedFollowOutputV1Schema, type TranscriptOpenedFollowOutputV1 } from './specs/session/persistedTranscript.js';
 import { EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 } from './specs/session/external.js';
-import { createPluginWebhookActionSpec, PLUGIN_WEBHOOK_STATUS_ACTION_SPECS } from './specs/pluginWebhooks.js';
+import { createPluginWebhookActionSpec, PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE, PLUGIN_WEBHOOK_STATUS_ACTION_SPECS } from './specs/pluginWebhooks.js';
 import { createPluginSettingsAdministrationActionSpec } from './specs/pluginSettings.js';
 import { PLUGIN_PERMISSION_GRANT_PLUGIN_INPUT_SCHEMAS, createPluginPermissionGrantActionSpec } from './specs/pluginPermissions.js';
 import { defineActionSpecs } from './specs/definition.js';
@@ -1515,13 +1515,8 @@ type ManagedIdentityProviderActionSpecDefinition = {
   >;
 }[ManagedIdentityProviderActionIdV1];
 
-/**
- * Account Security rows are authored together above, but their shared map
- * deliberately widens to `PreNormalizedActionSpec` while it attaches the
- * common surface metadata. Keep the public/plugin author maps exact by
- * projecting their wire schemas here rather than letting that implementation
- * detail degrade their inputs and results to `unknown`.
- */
+// Keep Account Security's published schema map limited to its typed Action rows.
+// API visibility comes from the actual authored specs below.
 type AccountSecurityActionSpecDefinition =
   | CanonicalActionSchemaDefinition<
       'account.plugins.data.erase',
@@ -1741,11 +1736,21 @@ type ResultRequiredActionsWithoutSchema = {
 }[ResultRequiredActionId];
 type ResultRequiredActionsMustHaveSchema = AssertNever<ResultRequiredActionsWithoutSchema>;
 
+type ApiExcludedSurface = Readonly<{ surfaces: Readonly<{ api: false }> }>;
+
+// Schema-only families omit surface flags. Read those families' declarations
+// from the same rows and surface metadata used to build the runtime catalog.
+type ApiExcludedFromSchemaOnlyFamilies = Extract<
+  | (typeof ACCOUNT_SECURITY_ACTION_SPECS)[number]
+  | typeof PLUGIN_CHANGE_DECLINE_SURFACE
+  | typeof PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE
+  | typeof SHARED_SAVED_SECRET_REVEAL_SURFACE,
+  ApiExcludedSurface
+>['id'];
+
 type DeclaredApiExcludedActionId = {
-  [Id in keyof CanonicalActionSpecBucketsById]: CanonicalActionSpecBucketsById[Id] extends Readonly<{
-    surfaces: Readonly<{ api: false }>;
-  }> ? Id : never;
-}[keyof CanonicalActionSpecBucketsById];
+  [Id in keyof CanonicalActionSpecBucketsById]: CanonicalActionSpecBucketsById[Id] extends ApiExcludedSurface ? Id : never;
+}[keyof CanonicalActionSpecBucketsById] | ApiExcludedFromSchemaOnlyFamilies;
 
 export type PublicActionId = Exclude<SignedRootActionId,
   PluginProvenanceOnlyActionId | DeclaredApiExcludedActionId | UnbackedRuntimeActionId>;

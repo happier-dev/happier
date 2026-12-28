@@ -442,6 +442,8 @@ export function isInstalledPluginUpdate(input: unknown): boolean {
   return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'installed';
 }
 
+export const PLUGIN_CHANGE_DECLINE_SURFACE = { id: 'plugins.change.decline', surfaces: { api: false } } as const;
+
 export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1): PreNormalizedActionSpec {
   const describeApproval = PLUGIN_DEV_LOOP_APPROVAL_SUMMARIES[actionId];
   const isRead = actionId === 'plugins.list' || actionId === 'plugins.change.status' || actionId === 'plugins.logs.read' || actionId === 'plugins.git.preview'
@@ -449,7 +451,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
   const isPublication = actionId === 'plugins.dev.publish' || actionId.startsWith('plugins.dev.publication.');
   const isPreparation = actionId === 'plugins.dev.publication.prepare';
   // Only the App that showed a review answers it: no Agent, MCP, CLI or API caller decides for the person.
-  const isDecline = actionId === 'plugins.change.decline';
+  const isDecline = actionId === PLUGIN_CHANGE_DECLINE_SURFACE.id;
   const isLifecycle = actionId === 'plugins.enable' || actionId === 'plugins.disable' || actionId === 'plugins.rollback'
     || actionId === 'plugins.trust.forget' || actionId === 'plugins.update_policy.set';
   const isInspectorUiAction = actionId === 'plugins.list'
@@ -502,7 +504,7 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
       mcp: !isDecline,
       cli: !isDecline,
       rpc: false,
-      ...(isDecline ? { api: false as const } : {}),
+      ...(isDecline ? PLUGIN_CHANGE_DECLINE_SURFACE.surfaces : {}),
     },
     returnsContent: actionId === 'plugins.dev.publication.inspect' ? 'files' : 'none',
     sideEffectClass: actionId === 'plugins.uninstall' || actionId === 'plugins.trust.forget' ? 'danger' : isRead ? 'read' : 'write',

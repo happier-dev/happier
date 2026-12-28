@@ -82,6 +82,10 @@ const personDescriptions: Partial<Record<PluginWebhookActionIdV1, string>> = {
   'plugin.webhook.delivery.replay': 'Ask the plugin to handle the selected webhook delivery again.',
 };
 
+export const PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE = {
+  id: 'plugin.webhook.delivery.movePending', surfaces: { api: false },
+} as const;
+
 export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1): PreNormalizedActionSpec {
   // A plugin-surface endpoint operation is never offered on a present-user
   // surface: the caller identity it authorizes against is host-stamped plugin
@@ -90,7 +94,7 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
   const readOnly = actionId === 'plugin.webhook.endpoint.read'
     || actionId === 'plugin.webhook.endpoint.checkCorrespondence';
   const automationDeliveryControl = actionId === 'plugin.webhook.delivery.replay'
-    || actionId === 'plugin.webhook.delivery.discard' || actionId === 'plugin.webhook.delivery.movePending';
+    || actionId === 'plugin.webhook.delivery.discard' || actionId === PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.id;
   return {
     id: actionId, approval: readOnly || actionId === 'plugin.webhook.endpoint.ensure'
       || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
@@ -121,7 +125,7 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       mcp: automationDeliveryControl,
       cli: !isPluginSurface,
       rpc: false,
-      ...(actionId === 'plugin.webhook.delivery.movePending' ? { api: false } : {}),
+      ...(actionId === PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.id ? PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.surfaces : {}),
     },
     sideEffectClass: readOnly ? 'read' : 'write', changesAccount: !readOnly,
     outputSchema: PluginWebhookActionOutputSchemasV1[actionId],
