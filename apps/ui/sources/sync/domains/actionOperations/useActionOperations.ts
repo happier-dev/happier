@@ -9,7 +9,7 @@ import { actionOperationSelectors, createActionOperationSelectors, readActionOpe
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
-import { readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
+import { isExpectedHealthOperationCandidate, readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
 import type { ActionOperationProjectSourceQuery } from './qualifiedActionOperation';
 import type { ActionOperationMachineSetupRunQuery, ActionOperationMachineSetupQuery } from './qualifiedActionOperation';
 
@@ -167,6 +167,15 @@ export function useIssuedMachineActionOperation(input: Readonly<{
 
 export function useActiveActionOperations() {
     return useActionOperationSelector(() => actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()));
+}
+
+/** The Inbox badge only subscribes to readable operations that can explain downtime. */
+export function useExpectedHealthActionOperations(scope: ServerAccountScope | null) {
+    const select = useShallow(() => scope
+        ? actionOperationSelectors.selectActive(actionOperationStore.getSnapshot())
+            .filter(operation => isExpectedHealthOperationCandidate(operation, scope))
+        : []);
+    return useActionOperationSelector(select);
 }
 
 export function useMachineRebootActionOperations(scope: Readonly<{ serverId: string; accountId: string }> | null) {

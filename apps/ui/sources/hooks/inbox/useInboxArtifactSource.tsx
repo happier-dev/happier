@@ -14,6 +14,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { InboxOtherHomeApprovalReaders, type InboxOtherHomeApprovalRead } from './useInboxOtherHomeApprovals';
+import { useExpectedHealthActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 export type InboxArtifactSource = Readonly<{
@@ -57,6 +58,7 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const order = useStorage(state => state.artifactInboxOrder);
     const incomplete = useStorage(state => state.artifactIncompleteInboxArtifacts);
     const scope = useStorage(state => state.profileScope);
+    const healthOperations = useExpectedHealthActionOperations(scope);
     // The list leaves out the notice about this device's own sign-in, so the count does too.
     const token = useOptionalAuth()?.credentials?.token;
     const ownSignInId = React.useMemo(() => token ? readOwnSignInId(token) : null, [token]);
@@ -64,9 +66,10 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const published = React.useRef<InboxArtifactItems | null>(null);
     const [boundaryRevision, refreshBoundary] = React.useReducer((revision: number) => revision + 1, 0);
     const items = React.useMemo(() => {
-        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current, ownSignInId);
+        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current, ownSignInId,
+            scope && healthOperations.length ? { scope, operations: healthOperations } : undefined);
         return published.current;
-    }, [order, scope?.accountId, ownSignInId, boundaryRevision, presented]);
+    }, [order, scope, ownSignInId, boundaryRevision, presented, healthOperations]);
     useActivityBoundaryRefresh(presented ? items.nextBoundaryMs : null, refreshBoundary);
     const exhausted = useArtifactsLoaded('inboxOpen');
     const loaded = useStorage(state => state.isDataReady && isArtifactInventoryLoaded(state, 'inboxOpen'));

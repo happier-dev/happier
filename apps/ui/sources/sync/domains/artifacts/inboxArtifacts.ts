@@ -10,6 +10,9 @@ import { hasOpenApprovalInboxCandidate, readOpenApprovalInboxAdmission, readOpen
     readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
 import { readAccountNoticeArtifactAdmission, readAccountNoticeListHeader, isOpenAccountNotice, isUnreadAccountNotice,
     type AccountNoticeArtifact } from './usageNoticeArtifacts';
+import type { ActionOperationProjection } from '../actionOperations/actionOperationSelectors';
+import type { ServerAccountScope } from '../scope/serverAccountScope';
+import { readExpectedHealthOperation } from './projectExpectedHealthNotice';
 import type { DecryptedArtifact } from './artifactTypes';
 import { deleteInboxTree, getInboxTree, inboxTreeArray, inboxTreeSize, setInboxTree, type InboxTree } from './inboxArtifactTree';
 
@@ -226,11 +229,12 @@ export type InboxArtifactItems = Readonly<{
 }>;
 
 /**
- * Reads ingress-maintained projections. Counts and completeness need no retained-row visit;
- * indexed list views build only the rows a consumer reads and preserve unchanged list identity.
+ * Reads ingress-maintained projections. Expected downtime adjusts attention from admitted headers.
+ * Indexed list views build only the rows a consumer reads and preserve unchanged list identity.
  */
 export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], accountId: string | null | undefined,
-    previous?: InboxArtifactItems | null, ownSignInId?: string | null): InboxArtifactItems {
+    previous?: InboxArtifactItems | null, ownSignInId?: string | null,
+    health?: Readonly<{ scope: ServerAccountScope; operations: readonly ActionOperationProjection[] }>): InboxArtifactItems {
     const state = stateOf(order);
     const owner = accountId === undefined || accountId === null ? EMPTY_NOTICES
         : getInboxTree(state.notices, accountId, compareOwners) ?? EMPTY_NOTICES;
@@ -240,11 +244,21 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
     const needsYouReminder = readNoticeReminderBoundary(notices.needsYouReminders, nowMs);
     const ownSignIn = ownSignInId ? getInboxTree(notices.unreadSignIns, ownSignInId, compareOwners) : undefined;
     const ownSignInCounted = ownSignIn && readAccountNoticeReminderV1(ownSignIn, nowMs)?.state !== 'scheduled' ? 1 : 0;
+    const noticeNeedsYou = notices.needsYou - needsYouReminder.scheduledUnread;
+    let expectedDowntime = 0;
+    if (health?.operations.length && noticeNeedsYou > 0) {
+        // Read the admitted headers, including notices whose bodies were never fetched.
+        for (const { artifact, noticeCountHeader: header } of order) {
+            if (artifact.ownerAccountId === accountId && header && isUnreadAccountNotice(header)
+                && inboxItemViewV1(header.type) === 'needs_you' && readAccountNoticeReminderV1(header, nowMs)?.state !== 'scheduled'
+                && readExpectedHealthOperation(header, health.operations, health.scope)) expectedDowntime++;
+        }
+    }
     const next: InboxArtifactItems = { artifacts: inboxTreeArray(state.entries, artifactOf),
         openApprovals: inboxTreeArray(state.approvals), accountNotices: inboxTreeArray(notices.all),
         openAccountNotices: inboxTreeArray(notices.open), openUsageNotices: inboxTreeArray(notices.usage),
         count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread - ownSignInCounted,
-        needsYouCount: inboxTreeSize(state.approvals) + notices.needsYou - needsYouReminder.scheduledUnread,
+        needsYouCount: inboxTreeSize(state.approvals) + noticeNeedsYou - expectedDowntime,
         nextBoundaryMs: reminder.nextBoundaryMs,
         complete: state.incomplete === 0 && owner.incomplete === owner.indexed,
         unreadNoticeBodies: owner.indexed, unreadApprovalBodies: state.indexedApprovals };

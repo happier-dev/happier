@@ -78,6 +78,7 @@ import { createExecutionRunHeaderDemand } from '@/sync/runtime/executionRuns/exe
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
+import { useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount } from './useInboxArtifactSource';
 import { countInbox, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { useInboxItemNavigation } from './useInboxItemNavigation';
@@ -570,14 +571,21 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     });
 
     it.each([
-        ['reboot', 'blocked', 'machines.reboot'],
-        ['backup', 'blocked', 'deployments.backups.run'],
-        ['deploy', 'update', 'deployments.deploy'],
-    ] as const)('adds and removes expected downtime for a readable %s and a %s C1 notice', async (kind, type, actionId) => {
+        ['reboot', 'blocked', 'machines.reboot', false],
+        ['backup', 'blocked', 'deployments.backups.run', false],
+        ['backup', 'blocked', 'deployments.backups.run', true],
+        ['deploy', 'update', 'deployments.deploy', false],
+    ] as const)('adds and removes expected downtime for a readable %s and a %s C1 notice (%s, unrelated outage: %s)', async (kind, type, actionId, unrelatedOutage = false) => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;
         const artifact = createServiceHealthNoticeArtifactFixture(serverId, { header: { type } });
-        const unaffected = createAccountNoticeArtifactFixture({ id: 'unrelated-update' });
+        const unrelatedService = { kind: 'deployment', machineId: 'machine', environmentId: 'environment',
+            environmentInstanceId: 'instance', composeService: 'worker', serviceId: 'instance/worker' } as const;
+        const unaffected = unrelatedOutage ? createServiceHealthNoticeArtifactFixture(serverId, { id: 'unrelated-outage', header: {
+            type: 'blocked', source: { kind: 'host', topic: 'service_health', subject: unrelatedService },
+            page: { kind: 'host', page: 'machine_service', machine: { serverId, machineId: 'machine' }, service: unrelatedService,
+                environment: { serverId, projectSourceId: 'project', environmentId: 'environment' } },
+        } }) : createAccountNoticeArtifactFixture({ id: 'unrelated-update' });
         seedArtifacts({ [artifact.id]: artifact, [unaffected.id]: unaffected });
         const operation: ActionOperationSnapshotV1 = {
             version: 1, operationId: `health-${kind}`, revision: 1, actionId, state: 'running',
@@ -597,7 +605,17 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             return useInboxModel().items.filter(item => item.producer === 'notice')
                 .map(item => <RowProbe key={item.key} item={item} />);
         }
-        const screen = await renderModel(<><MountedInboxContent view="updates" /><NoticeRows /></>);
+        let badge: InboxSummary | null = null;
+        let artifactCounts: { count: number; needsYouCount: number } | null = null;
+        function Badge() {
+            badge = useSharedInboxSummary();
+            artifactCounts = { count: useInboxArtifactOpenCount(), needsYouCount: useInboxArtifactNeedsYouCount() };
+            return null;
+        }
+        const screen = await renderScreen(<InboxSummaryProvider><Badge /><InboxModelProvider>
+            <Probe /><MountedInboxContent view="updates" /><NoticeRows />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await vi.waitFor(() => expect(isArtifactInventoryReady(storage.getState(), 'inboxOpen')).toBe(true));
         const label = t('inbox.actionOperations.expectedDuring', { operation: kind });
         try {
             const rows = () => model!.items.filter(item => item.source.id === artifact.id);
@@ -607,6 +625,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(screen.getTextContent()).not.toContain(label);
             expect(renders.get(artifact.id)).toBeGreaterThan(0);
             expect(renders.get(unaffected.id)).toBeGreaterThan(0);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(type === 'blocked') + Number(unrelatedOutage) });
             renders.clear();
 
             for (let arrival = 0; arrival < 4; arrival += 1) {
@@ -621,19 +640,22 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 kind, operation: { serverId, machineId: 'machine', operationId: `health-${kind}` },
             } })]);
             expect(screen.getTextContent()).toContain(label);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(unrelatedOutage) });
+            if (kind === 'backup') expect(badge).toMatchObject(artifactCounts!);
             expect([...renders]).toEqual([[artifact.id, 1]]);
             expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
                 expect.objectContaining({ expectedDuring: { kind, operation: {
                     serverId, machineId: 'machine', operationId: `health-${kind}`,
                 } } }),
             ]) } });
-            await act(async () => model!.markItemOpened(rows()[0]!));
             expect(model!.accountNotices.find(entry => entry.artifact.id === artifact.id)?.header).toMatchObject({ healthPhase: 'open', resolved: false });
             await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...operation,
                 revision: 2, state: 'failed', settledAt: Date.now() }] }));
             expect(rows()).toEqual([expect.objectContaining({ view: restingView, type })]);
             expect(rows()[0]!.expectedDuring).toBeUndefined();
             expect(screen.getTextContent()).not.toContain(label);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(type === 'blocked') + Number(unrelatedOutage) });
+            await act(async () => model!.markItemOpened(rows()[0]!));
             expect(readAccountNoticeArtifactHeader(storage.getState().artifacts[artifact.id]!, 'account-a'))
                 .toMatchObject({ type, healthPhase: 'open', resolved: false });
         } finally { await screen.unmount(); actionOperationStore.reset(); }
