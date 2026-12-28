@@ -1612,7 +1612,7 @@ export const en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} stays on`,
             onlyWayIn: 'Without it, someone would have no way to sign in. Add another sign-in method first.',
-            teamRequires: 'A Team requires certificate sign-in. Keep a working certificate route for its members.',
+            teamRequires: 'A Team relies on this way to sign in. Keep it available to its members, or change that Team’s sign-in choices first.',
             certificateStops: 'Saving stops new sign-ins with a certificate. The setup is kept.',
         },
         widening: {

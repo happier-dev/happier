@@ -10404,7 +10404,7 @@ const zhHant: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} 仍保持開啟`,
             onlyWayIn: '沒有它，就會有人無法登入。請先新增另一種登入方式。',
-            teamRequires: '有團隊要求使用憑證登入。請確保其成員仍能以憑證登入。',
+            teamRequires: '有團隊依賴此登入方式。請為其成員保留它，或先變更該團隊的登入方式。',
             certificateStops: '儲存後將停止新的憑證登入。設定會保留。',
         },
         widening: {

@@ -10514,7 +10514,7 @@ const pl: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} pozostaje włączone`,
             onlyWayIn: 'Bez tego ktoś nie miałby jak się zalogować. Najpierw dodaj inną metodę logowania.',
-            teamRequires: 'Zespół wymaga logowania certyfikatem. Zachowaj tę możliwość dla jego członków.',
+            teamRequires: 'Zespół korzysta z tego sposobu logowania. Zachowaj go dla jego członków albo najpierw zmień sposoby logowania zespołu.',
             certificateStops: 'Zapisanie zatrzyma nowe logowania certyfikatem. Konfiguracja zostaje.',
         },
         widening: {

@@ -10486,7 +10486,7 @@ const ca: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} continua activat`,
             onlyWayIn: 'Sense això, algú es quedaria sense cap manera d’iniciar la sessió. Primer afegeix un altre mètode d’inici de sessió.',
-            teamRequires: 'Un equip requereix l’inici de sessió amb certificat. Mantén aquesta via disponible per als seus membres.',
+            teamRequires: 'Un equip depèn d’aquesta manera d’iniciar sessió. Mantén-la disponible per als seus membres o canvia abans les opcions d’inici de sessió de l’equip.',
             certificateStops: 'En desar, s’aturen els nous inicis de sessió amb certificat. La configuració es conserva.',
         },
         widening: {

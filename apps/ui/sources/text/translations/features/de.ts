@@ -10495,7 +10495,7 @@ const de: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} bleibt an`,
             onlyWayIn: 'Ohne sie könnte sich jemand gar nicht mehr anmelden. Füge zuerst eine weitere Anmeldemethode hinzu.',
-            teamRequires: 'Ein Team verlangt die Anmeldung mit Zertifikat. Erhalte diesen Anmeldeweg für seine Mitglieder.',
+            teamRequires: 'Ein Team ist auf diesen Anmeldeweg angewiesen. Erhalte ihn für seine Mitglieder oder ändere zuerst die Anmeldewege des Teams.',
             certificateStops: 'Nach dem Speichern enden neue Anmeldungen mit Zertifikat. Die Einrichtung bleibt.',
         },
         widening: {

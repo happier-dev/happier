@@ -10383,7 +10383,7 @@ const zhHans: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} 仍保持开启`,
             onlyWayIn: '没有它，就会有人无法登录。请先添加另一种登录方式。',
-            teamRequires: '有团队要求使用证书登录。请确保其成员仍能通过证书登录。',
+            teamRequires: '有团队依赖此登录方式。请为其成员保留它，或先更改该团队的登录方式。',
             certificateStops: '保存后将停止新的证书登录。设置会保留。',
         },
         widening: {

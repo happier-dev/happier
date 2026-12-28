@@ -10519,7 +10519,7 @@ const fr: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} reste activé`,
             onlyWayIn: 'Sans cela, quelqu’un n’aurait plus aucun moyen de se connecter. Ajoute d’abord un autre moyen de connexion.',
-            teamRequires: 'Une équipe exige la connexion par certificat. Garde cette méthode accessible à ses membres.',
+            teamRequires: 'Une équipe dépend de cette méthode de connexion. Garde-la accessible à ses membres ou modifie d’abord les méthodes de connexion de l’équipe.',
             certificateStops: 'L’enregistrement arrête les nouvelles connexions par certificat. La configuration est conservée.',
         },
         widening: {

@@ -10381,7 +10381,7 @@ const es: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} sigue activado`,
             onlyWayIn: 'Sin él, alguien se quedaría sin forma de iniciar sesión. Añade antes otro método de inicio de sesión.',
-            teamRequires: 'Un equipo requiere iniciar sesión con certificado. Mantén esta vía disponible para sus miembros.',
+            teamRequires: 'Un equipo depende de esta forma de iniciar sesión. Mantenla disponible para sus miembros o cambia antes las opciones de inicio de sesión del equipo.',
             certificateStops: 'Al guardar, se detienen los nuevos inicios de sesión con certificado. La configuración se conserva.',
         },
         widening: {

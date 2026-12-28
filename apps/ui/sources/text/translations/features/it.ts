@@ -10494,7 +10494,7 @@ const it: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} resta attivo`,
             onlyWayIn: 'Senza, qualcuno non avrebbe più modo di accedere. Aggiungi prima un altro metodo di accesso.',
-            teamRequires: 'Un team richiede l’accesso tramite certificato. Mantieni disponibile questo metodo per i suoi membri.',
+            teamRequires: 'Un team dipende da questo metodo di accesso. Mantienilo disponibile per i suoi membri oppure modifica prima le opzioni di accesso del team.',
             certificateStops: 'Il salvataggio interrompe i nuovi accessi con certificato. La configurazione resta.',
         },
         widening: {

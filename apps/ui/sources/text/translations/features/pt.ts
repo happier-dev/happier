@@ -10480,7 +10480,7 @@ const pt: typeof en = {
         withdrawal: {
             staysOn: ({ method }: { method: string }) => `${method} continua ativado`,
             onlyWayIn: 'Sem isto, alguém ficaria sem forma de iniciar sessão. Adicione primeiro outro método de início de sessão.',
-            teamRequires: 'Uma equipe exige o login com certificado. Mantenha esse método disponível para os seus membros.',
+            teamRequires: 'Uma equipe depende desta forma de login. Mantenha-a disponível para os membros ou altere antes as opções de login da equipe.',
             certificateStops: 'Ao salvar, novos logins com certificado são interrompidos. A configuração é mantida.',
         },
         widening: {

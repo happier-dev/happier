@@ -241,10 +241,15 @@ describe("saved certificate gateway withdrawal (integration)", () => {
     });
 
     it.each([
-        { restarted: false, deviceKey: false },
-        { restarted: true, deviceKey: false },
-        { restarted: true, deviceKey: true },
-    ])("protects the last Team sign-in choice after a gateway save ($restarted, $deviceKey)", async ({ restarted, deviceKey }) => {
+        { restarted: false, withdrawMethod: "email_password", fallback: false },
+        { restarted: true, withdrawMethod: "email_password", fallback: false },
+        { restarted: true, withdrawMethod: "email_password", fallback: true },
+        { restarted: false, withdrawMethod: "key_challenge", fallback: false },
+        { restarted: true, withdrawMethod: "key_challenge", fallback: false },
+        { restarted: true, withdrawMethod: "key_challenge", fallback: true },
+    ])("protects the last Team sign-in choice when removing $withdrawMethod (restarted: $restarted, fallback: $fallback)", async ({
+        restarted, withdrawMethod, fallback,
+    }) => {
         const { owner, restart, withdraw } = await startHomeWithSavedGateway();
         const email = "owner@example.test";
         await db.accountIdentity.createMany({ data: [
@@ -259,7 +264,8 @@ describe("saved certificate gateway withdrawal (integration)", () => {
                 authVerifier: { v: 1, hash: await hashPasswordMaterial(new TextEncoder().encode("test Team password")) },
             },
         } });
-        const team = await db.team.create({ data: { name: "Password fallback Team" } });
+        const remainingMethod = withdrawMethod === "email_password" ? "key_challenge" : "email_password";
+        const team = await db.team.create({ data: { name: "Team with a withdrawn certificate gateway" } });
         const other = await db.team.create({ data: { name: "Other Team" } });
         await db.teamMembership.createMany({ data: [team, other].map(({ id }) => ({
             teamId: id, accountId: owner.id, role: "owner" as const,
@@ -276,27 +282,36 @@ describe("saved certificate gateway withdrawal (integration)", () => {
             },
         }));
         expect(await withdraw()).toMatchObject({ status: "applied" });
-        const methods = ["mtls", "email_password", ...(deviceKey ? ["key_challenge"] : [])];
-        expect(await restrict(team.id, methods, "email_password")).toMatchObject({ ok: true });
-        expect(await restrict(other.id, ["key_challenge"], "key_challenge")).toMatchObject({ ok: true });
+        const methods = ["mtls", withdrawMethod, ...(fallback ? [remainingMethod] : [])];
+        expect(await restrict(team.id, methods, withdrawMethod)).toMatchObject({ ok: true });
+        expect(await restrict(other.id, [remainingMethod], remainingMethod)).toMatchObject({ ok: true });
         if (restarted) await restart();
-
-        const removePassword = async () => setHomeGovernancePolicy({
+        const removeMethod = async () => setHomeGovernancePolicy({
             actorAccountId: owner.id,
             env: await readHomeConfigEnv(),
             patch: {
                 expectedRevision: 1,
-                authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"], permittedAccountModes: ["e2ee", "plain"] },
+                authenticationPolicy: { v: 1, enabledMethodIds: [remainingMethod, "mtls"], permittedAccountModes: ["e2ee", "plain"] },
             },
         });
-        if (deviceKey) {
-            expect(await removePassword()).toMatchObject({ status: "applied" });
+        if (fallback) {
+            expect(await removeMethod()).toMatchObject({ status: "applied" });
         } else {
-            expect(await removePassword()).toEqual({ status: "refused", code: "home_policy_certificate_required_by_team" });
+            expect(await removeMethod()).toEqual({ status: "refused", code: "home_policy_certificate_required_by_team" });
             await expect(db.homeGovernancePolicy.findUniqueOrThrow({ where: { id: "home" } })).resolves.toMatchObject({ revision: 1 });
         }
+        if (!restarted) await restart();
+        const savedTeam = await db.team.findUniqueOrThrow({ where: { id: team.id } });
+        const teamPolicy = await inTx(async tx => resolveTeamAuthenticationPolicyInTx(tx, {
+            env: await readHomeConfigEnv(), teamId: team.id, policy: savedTeam.authenticationPolicy,
+        }));
+        expect(teamPolicy.resolution).toMatchObject({ status: "restricted", choices: expect.arrayContaining([
+            expect.objectContaining({ availability: "usable", reference: {
+                kind: "home_method", methodId: fallback ? remainingMethod : withdrawMethod,
+            } }),
+        ]) });
         await expect(db.team.findUniqueOrThrow({ where: { id: other.id } })).resolves.toMatchObject({
-            authenticationPolicy: { accepted: [{ kind: "home_method", methodId: "key_challenge" }] },
+            authenticationPolicy: { accepted: [{ kind: "home_method", methodId: remainingMethod }] },
         });
     });
 
