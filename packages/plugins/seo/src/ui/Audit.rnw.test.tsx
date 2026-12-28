@@ -77,6 +77,17 @@ function props(over: Partial<SeoAuditProps> = {}): SeoAuditProps {
   };
 }
 
+describe('the Severity filter', () => {
+  it.each([
+    ['audit', 1200, 'press'], ['audit', 390, 'press'], ['audit', 1200, 'key'],
+    ['diff', 1200, 'press'], ['diff', 390, 'press'], ['diff', 1200, 'key'],
+  ] as const)('opens from the search field in %s at %s px (%s)', async (mode, width, way) => {
+    mounted = await mountSeo(() => <SeoAudit {...props({ mode })} />);
+    mounted.measure(mode === 'audit' ? 'seo-audit:stage' : 'seo-diff:stage', width);
+    expect(await mounted.openFilter(mode === 'audit' ? 'seo-audit' : 'seo-diff', way)).toContain('Severity');
+  });
+});
+
 describe('the site audit', () => {
   it('scans as Critical and Warnings, extension checks led by their source', async () => {
     mounted = await mountSeo(() => <SeoAudit {...props()} />);

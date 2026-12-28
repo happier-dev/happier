@@ -31,6 +31,7 @@ import type {
   SeoQueryRow,
 } from './model.js';
 import { HappierFilterChip } from '@happier-dev/plugin-ui/components';
+import { filterHeader } from './parts.js';
 
 export type SeoGrowthSubtab = 'opportunities' | 'queries' | 'pages' | 'crawled' | 'referrals';
 export type SeoPlaybook = Readonly<{
@@ -276,6 +277,7 @@ function CloseToPageOne(props: GrowthWithReport) {
       minDetailWidth={320}
       preferredListRatio={1}
       useRowActions={useRowActions}
+      header={filterHeader(filter)}
       search={{
         label: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
         placeholder: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),

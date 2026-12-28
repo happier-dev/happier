@@ -124,6 +124,14 @@ describe('Growth opportunities', () => {
     expect(p.onOpenPage).toHaveBeenCalledWith(urls[0]);
   });
 
+  it.each([[1200, 'press'], [390, 'press'], [1200, 'key']] as const)('opens the query filters from the search field at %s px (%s)', async (width, way) => {
+    mounted = await mountSeo(() => <SeoGrowthTab {...props({}, { minImpressions: null, maxDifficulty: null })} />);
+    mounted.measure('seo-close-to-page-one:stage', width);
+    // The list's own Position 4–20 is not a filter somebody chose, so nothing is counted.
+    expect(await mounted.queryByRole('button', { name: 'Filter' })).toBeDefined();
+    expect(await mounted.openFilter('seo-close-to-page-one', way)).toContain('Impressions');
+  });
+
   it('removes a token by its own ×, widening the list', async () => {
     const p = props();
     mounted = await mountSeo(() => <SeoGrowthTab {...p} />);

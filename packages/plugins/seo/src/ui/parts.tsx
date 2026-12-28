@@ -1,18 +1,38 @@
 /** The small marks every SEO page shares, each drawn through its shared owner. */
 import {
   Avatar,
+  CollectionToolbar,
+  ContentInset,
   HappierBrandMark,
   HappierStatusDot,
   Stack,
   Text,
   usePluginTheme,
   usePluginTranslation,
+  type CollectionFilter,
+  type CollectionProps,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import type { SeoSeverity, SeoStateWord } from './model.js';
 
 /** Content that isn't a row lines up with its section's title. */
 export const SECTION_INSET = { paddingHorizontal: 16 } as const;
+
+/** A list's filters open from its search field; a condition the list itself fixes is not counted as chosen. */
+export function filterHeader(filter: CollectionFilter): NonNullable<CollectionProps<unknown>['header']> {
+  return (slots) => (
+    <ContentInset>
+      <CollectionToolbar
+        slots={slots}
+        refine={{
+          label: filter.labels.title,
+          activeCount: filter.model.rows.filter((row) => !filter.lockedFieldIds?.has(row.fieldId)).length,
+          conditions: filter,
+        }}
+      />
+    </ContentInset>
+  );
+}
 
 export const severityWord = (severity: SeoSeverity, text: PluginTranslate) =>
   severity === 'Critical' ? text('plugins.seo.ui.critical2', 'Critical') : severity === 'Warning' ? text('plugins.seo.ui.warning', 'Warning') : text('plugins.seo.ui.info', 'Info');

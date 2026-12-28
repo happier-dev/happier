@@ -1684,7 +1684,24 @@ describe('Growth → Social → Posts', () => {
     expect(document.querySelector('[role="menu"], [role="dialog"]')?.textContent).toContain('Account');
   });
 
-  it.each(['queue', 'published', 'replies'] as const)('offers no filter in %s with one account', async tab => {
+  it.each([[undefined], ['ios']] as const)('keeps the State filter of the queue with one account (%s)', async platform => {
+    const { page } = await postsPage({ tab: 'queue', overlays: true, accounts: ACCOUNTS.slice(0, 1), ...(platform ? { platform } : {}) });
+    const open = await page.getByRole('button', { name: 'Filter' });
+    await act(async () => page.press(open));
+    const menu = document.querySelector('[role="menu"], [role="dialog"]')?.textContent;
+    expect(menu).toContain('State');
+    expect(menu).not.toContain('Account');
+  });
+
+  it('can still clear an account condition once only one account is left', async () => {
+    const { page } = await postsPage({ tab: 'published', overlays: true, accounts: ACCOUNTS.slice(0, 1),
+      conditions: [{ fieldId: 'account', operator: 'is_not', values: [PUBLISHED[0]!.account.id] }] });
+    expect(byTestId('social.published.pricing-thread')).toBeNull();
+    await page.press(await page.getByRole('button', { name: 'Remove Account' }));
+    expect(byTestId('social.published.pricing-thread')).not.toBeNull();
+  });
+
+  it.each(['published', 'replies'] as const)('offers no filter in %s with one account', async tab => {
     const { page } = await postsPage({ tab, overlays: true, accounts: ACCOUNTS.slice(0, 1) });
     expect(await page.queryByRole('button', { name: 'Filter' })).toBeUndefined();
   });

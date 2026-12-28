@@ -29,6 +29,8 @@ export type MountedSeo = Readonly<{
     /** Report a measured width to the Collection stage the way the platform's layout pass does. */
     measure: (stageTestId: string, width: number, height?: number) => void;
     pressByName: (name: string) => Promise<void>;
+    /** Open the filter that belongs to a list: from its search field, or with the F key. Answers what the menu says. */
+    openFilter: (listTestId: string, way: 'press' | 'key') => Promise<string>;
   }>;
 
 /** Mount an SEO page through the real plugin-ui host boundary (theme, translation, presentation host). */
@@ -109,6 +111,15 @@ export async function mountSeoSurface(
       await act(async () => {
         await page.press(target);
       });
+    },
+    openFilter: async (listTestId, way) => {
+      if (way === 'press') {
+        const funnel = await page.getByRole('button', { name: 'Filter' });
+        await act(async () => { await page.press(funnel); });
+      } else await act(async () => {
+        byTestId(listTestId)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
+      });
+      return document.querySelector('[role="menu"], [role="dialog"]')?.textContent ?? '';
     },
   };
 }

@@ -213,16 +213,15 @@ function useSocialFilter(
   );
 }
 
-/** The filters open from the search field. With one account there is nothing to narrow, so nothing is offered. */
+/** The filters open from the search field; a tab with nothing to narrow by offers none. */
 function filterHeader(
   filter: CollectionFilter,
-  accounts: readonly SocialAccountFacts[],
 ): NonNullable<CollectionProps<unknown>['header']> {
   return (slots) => (
     <ContentInset>
       <CollectionToolbar
         slots={slots}
-        {...(accounts.length > 1
+        {...(filter.model.availableFields.length > 0
           ? {
               refine: {
                 label: filter.labels.title,
@@ -236,11 +235,14 @@ function filterHeader(
   );
 }
 
-function accountField(
+/** One account leaves nothing to narrow by, unless a condition from before is still in force and has to be cleared. */
+function accountFields(
   t: SocialTranslate,
   accounts: readonly SocialAccountFacts[],
-): FilterField {
-  return {
+  conditions: readonly SocialCondition[],
+): readonly FilterField[] {
+  if (accounts.length <= 1 && !conditions.some(({ fieldId }) => fieldId === 'account')) return [];
+  return [{
     id: 'account',
     label: t('plugins.social.filter.account', 'Account'),
     icon: 'mention',
@@ -250,7 +252,7 @@ function accountField(
       value: account.id,
       label: accountTitle(account),
     })),
-  };
+  }];
 }
 
 function mediaLine(parts: readonly SocialPartFacts[]): string | null {
@@ -340,7 +342,7 @@ function QueueTab(props: TabProps): ReactElement {
   const detailPost = (selected && byKey.get(selected.id)) || (published ? selected : null);
   const fields = useMemo<readonly FilterField[]>(
     () => [
-      accountField(t, props.accounts),
+      ...accountFields(t, props.accounts, props.conditions),
       {
         id: 'state',
         label: t('plugins.social.filter.state', 'State'),
@@ -359,7 +361,7 @@ function QueueTab(props: TabProps): ReactElement {
         ],
       },
     ],
-    [props.accounts, t],
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -524,7 +526,7 @@ function QueueTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.queue"
-      header={filterHeader(filter, props.accounts)}
+      header={filterHeader(filter)}
       search={{
         label: t('plugins.social.search', 'Search posts'),
         placeholder: t('plugins.social.search', 'Search posts'),
@@ -643,8 +645,8 @@ function PublishedTab(props: TabProps): ReactElement {
   const initialPost = props.initialPublicationKey === undefined ? undefined
     : props.published.find(post => post.publicToken === props.initialPublicationKey);
   const fields = useMemo(
-    () => [accountField(t, props.accounts)],
-    [props.accounts, t],
+    () => accountFields(t, props.accounts, props.conditions),
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -756,7 +758,7 @@ function PublishedTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.published"
-      header={filterHeader(filter, props.accounts)}
+      header={filterHeader(filter)}
       search={{
         label: t('plugins.social.search.published', 'Search posts and replies'),
         placeholder: t(
@@ -873,8 +875,8 @@ function RepliesTab(props: TabProps): ReactElement {
   const { clock, intents, networkMark } = props;
   const [openKey, setOpenKey] = useState<string | null>(null);
   const fields = useMemo(
-    () => [accountField(t, props.accounts)],
-    [props.accounts, t],
+    () => accountFields(t, props.accounts, props.conditions),
+    [props.accounts, props.conditions, t],
   );
   const filter = useSocialFilter(
     t,
@@ -980,7 +982,7 @@ function RepliesTab(props: TabProps): ReactElement {
         minDetailWidth={MIN_DETAIL}
         preferredListRatio={0.45}
         testID="social.replies"
-        header={filterHeader(filter, props.accounts)}
+        header={filterHeader(filter)}
         search={{
           label: t('plugins.social.search.replies', 'Search replies'),
           placeholder: t('plugins.social.search.replies', 'Search replies'),
