@@ -1566,6 +1566,14 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             ?? readCommandPaletteOptionCommand(option);
         committedResultRef.current = null;
         committedPluginActivationRef.current = null;
+        if (commandIntent === 'current' && command?.searchMode) {
+            selectSource(command.searchMode.source);
+            if (command.searchMode.source === 'fileContent') {
+                replaceToggledOpen.current = command.searchMode.replace === true;
+                setReplaceOpen(command.searchMode.replace === true);
+            }
+            return;
+        }
         setSelectedOptionId(optionId);
         const sourceAccountIsCurrent = () => {
             if (!result || !('accountId' in result.target)) return true;

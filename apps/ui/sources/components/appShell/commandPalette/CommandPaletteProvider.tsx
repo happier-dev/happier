@@ -29,6 +29,7 @@ import type { UniversalSearchModalProps } from '@/components/appShell/search/Uni
 import {
     UniversalSearchRuntimeProvider,
     resolveUniversalSearchInvocationScope,
+    type UniversalSearchFileSearchMode,
     type UniversalSearchRuntime,
     type UniversalSearchOpenOptions,
     type UniversalSearchScopeSeed,
@@ -359,8 +360,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     }, [actionExecutor, applyLocalSettings, applySettings, router]);
 
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
-    const textSearchOpener = React.useRef<(scope?: UniversalSearchScopeSeed, replace?: boolean) => void>(() => undefined);
-    const fileSearchOpener = React.useRef<(source: 'files' | 'symbols', scope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => void>(() => undefined);
+    const fileSearchOpener = React.useRef<(mode: UniversalSearchFileSearchMode, scope?: UniversalSearchScopeSeed, symbols?: UniversalSearchOpenOptions['symbols']) => void>(() => undefined);
     const isExactSessionContext = useCallback((requestedActiveSessionId: string | null, requestedScope?: UniversalSearchScopeSeed) => {
         if (requestedActiveSessionId !== commandContextSessionId) return false;
         const ambientSession = requestedActiveSessionId
@@ -454,10 +454,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 openAskHappier: async (context) => {
                     await startAskHappier({ lifetime: askHappierLifetime, context, currentUiContext: askHappierCurrentContext });
                 },
-                openTextInFiles: () => textSearchOpener.current(requestedScope),
-                openReplaceInFiles: () => textSearchOpener.current(requestedScope, true),
-                openFiles: () => fileSearchOpener.current('files', requestedScope, symbols),
-                openSymbols: () => fileSearchOpener.current('symbols', requestedScope, symbols),
+                openFileSearch: mode => fileSearchOpener.current(mode, requestedScope, symbols),
                 openHomePairingModal: async () => {
                     const { showHomePairingModal } = await import('@/components/auth/pairing/HomePairingModal');
                     showHomePairingModal('phone');
@@ -705,8 +702,10 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
         releaseSessionCommands: () => { sessionCommandDemandRelease.current?.(); sessionCommandDemandRelease.current = null; },
         demandSavedWorkflows,
     }), [buildRuntimeCommands, demandSavedWorkflows, showCommandPalette, subscribeRuntimeModelFavorites, subscribeSavedWorkflowCommands]);
-    textSearchOpener.current = (requestedScope, replace) => showCommandPalette(undefined, requestedScope, { source: 'fileContent', ...(replace ? { replace } : {}) });
-    fileSearchOpener.current = (source, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, { source, ...(symbols ? { symbols } : {}) });
+    fileSearchOpener.current = (mode, requestedScope, symbols) => showCommandPalette(undefined, requestedScope, {
+        ...mode,
+        ...(mode.source !== 'fileContent' && symbols ? { symbols } : {}),
+    });
 
     const toggleTheme = useToggleThemeMode();
     const keyboardHandlers = useMemo<KeyboardShortcutHandlers>(

@@ -1,3 +1,4 @@
+import type { UniversalSearchFileSearchMode } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ThemeMiniatureData } from '@/theme/profiles/themeProfileTypes';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -20,6 +21,7 @@ export interface Command {
     kind?: 'recentSession' | 'settingOperation';
     /** Intentionally useful before the user has entered a Search query. */
     emptyQuerySuggested?: boolean;
+    searchMode?: UniversalSearchFileSearchMode;
     title: string;
     subtitle?: string;
     /** Lines the subtitle may take; 0 shows all of it. */

@@ -34,6 +34,11 @@ export function resolveUniversalSearchInvocationScope(input: Readonly<{
 /** What Search opens on: everything (default), or one session's terminals (Jump, terminal lab B4). */
 export type UniversalSearchSourceFocus = 'files' | 'fileContent' | 'symbols';
 
+export type UniversalSearchFileSearchMode = Readonly<{
+    source: UniversalSearchSourceFocus;
+    replace?: boolean;
+}>;
+
 export type UniversalSearchOpenOptions = Readonly<{
     terminals?: TerminalJumpTarget;
     source?: UniversalSearchSourceFocus;

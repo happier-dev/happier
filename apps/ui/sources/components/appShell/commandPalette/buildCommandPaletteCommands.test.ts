@@ -82,8 +82,7 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
         // through the builder's actual shortcut association, rather than a copied alias map.
         shortcutLabels: Object.fromEntries(keyboardCommands.map(command => [command.id, command.id])),
         nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openNewWindow: () => {},
-            openNewWorkflow: () => {}, openTextInFiles: () => {},
-            openReplaceInFiles: () => {}, openFiles: () => {}, openSymbols: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
+            openNewWorkflow: () => {}, openFileSearch: () => {}, openHomePairingModal: () => {}, openAskHappier: () => {} },
         actions: { execute: async () => ({ ok: true }) }, alert: () => {},
     });
     host.mockRestore();
@@ -313,24 +312,26 @@ it('keeps Ask Happier manual commands and captures the selected release without 
 });
 
 it('exposes focused file sources through the command catalog used by UI Actions', async () => {
-    const openTextInFiles = vi.fn();
-    const openFiles = vi.fn();
-    const openSymbols = vi.fn();
+    const openFileSearch = vi.fn();
     const commands = buildCommandPaletteCommands({
         sessionsById: {}, isDev: false, activeSessionId: null,
         features: { executionRunsEnabled: false, voiceEnabled: false },
         nav: {
-      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openTextInFiles, openFiles, openSymbols },
+      openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }), push: () => {}, openNewSession: () => {}, navigateToSession: () => {}, openFileSearch },
         actions: { execute: async () => ({ ok: true, result: {} }) }, alert: () => {},
     });
     const command = commands.find((entry) => entry.id === 'search.textInFiles');
     expect(command).toBeDefined();
     await command!.action();
-    expect(openTextInFiles).toHaveBeenCalled();
+    await commands.find(entry => entry.id === 'search.replaceInFiles')!.action();
     await commands.find(entry => entry.id === 'search.files')!.action();
     await commands.find(entry => entry.id === 'search.symbols')!.action();
-    expect(openFiles).toHaveBeenCalledOnce();
-    expect(openSymbols).toHaveBeenCalledOnce();
+    expect(openFileSearch.mock.calls).toEqual([
+        [{ source: 'fileContent' }],
+        [{ source: 'fileContent', replace: true }],
+        [{ source: 'files' }],
+        [{ source: 'symbols' }],
+    ]);
 });
 
 function buildSettingsWithExecutionRunsEnabled() {

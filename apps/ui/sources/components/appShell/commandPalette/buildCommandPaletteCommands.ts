@@ -1,3 +1,4 @@
+import type { UniversalSearchFileSearchMode } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -174,10 +175,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     openNewWindow?: () => void | Promise<void>;
     openNewWorkflow?: () => void;
     /** Reopens the canonical Search surface in its content source, retaining exact invocation scope. */
-    openTextInFiles?: () => void;
-    openReplaceInFiles?: () => void;
-    openFiles?: () => void;
-    openSymbols?: () => void;
+    openFileSearch?: (mode: UniversalSearchFileSearchMode) => void;
     /** Opens the shared device-pairing panel while retaining the current page. */
     openHomePairingModal?: () => void | Promise<void>;
     /** Supplied only when the ordinary guide draft owner can open the requested context. */
@@ -402,32 +400,17 @@ export function buildCommandPaletteCommands(
     }
   }
 
-  if (nav.openTextInFiles) {
-    cmds.push({
-      id: 'search.textInFiles',
-      title: t('universalSearch.content.textInFiles'),
-      icon: 'file',
-      category: t('commandPalette.commands.actionsCategory'),
-      shortcut: params.shortcutLabels?.['search.textInFiles'],
-      action: nav.openTextInFiles,
-    });
-  }
-  if (nav.openReplaceInFiles) {
-    cmds.push({
-      id: 'search.replaceInFiles',
-      title: t('settingsKeyboard.commands.searchReplaceInFiles'),
-      icon: 'arrows-left-right',
-      category: t('commandPalette.commands.actionsCategory'),
-      shortcut: params.shortcutLabels?.['search.replaceInFiles'],
-      action: nav.openReplaceInFiles,
-    });
-  }
-  for (const [id, title, open] of [
-    ['search.files', t('settingsKeyboard.commands.searchFiles'), nav.openFiles],
-    ['search.symbols', t('settingsKeyboard.commands.searchSymbols'), nav.openSymbols],
-  ] as const) {
-    if (open) cmds.push({ id, title, icon: 'file', category: t('commandPalette.commands.actionsCategory'),
-      shortcut: params.shortcutLabels?.[id], action: open });
+  const openFileSearch = nav.openFileSearch;
+  if (openFileSearch) {
+    for (const [id, title, icon, searchMode] of [
+      ['search.textInFiles', t('universalSearch.content.textInFiles'), 'file', { source: 'fileContent' }],
+      ['search.replaceInFiles', t('settingsKeyboard.commands.searchReplaceInFiles'), 'arrows-left-right', { source: 'fileContent', replace: true }],
+      ['search.files', t('settingsKeyboard.commands.searchFiles'), 'file', { source: 'files' }],
+      ['search.symbols', t('settingsKeyboard.commands.searchSymbols'), 'file', { source: 'symbols' }],
+    ] as const) {
+      cmds.push({ id, title, icon, searchMode, category: t('commandPalette.commands.actionsCategory'),
+        shortcut: params.shortcutLabels?.[id], action: () => openFileSearch(searchMode) });
+    }
   }
 
   if (nav.openHomePairingModal) {

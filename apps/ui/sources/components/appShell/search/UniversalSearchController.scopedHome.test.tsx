@@ -691,6 +691,25 @@ describe('UniversalSearchController exact Home scope', () => {
         ));
     });
 
+    it.each([
+        ['search.textInFiles', t('universalSearch.content.textInFiles'), 'universal-search:replace-toggle'],
+        ['search.replaceInFiles', t('settingsKeyboard.commands.searchReplaceInFiles'), 'universal-search:replace-hide'],
+        ['search.files', t('settingsKeyboard.commands.searchFiles'), t('universalSearch.quickOpen.filesInScope', { scope: t('universalSearch.sections.files') })],
+        ['search.symbols', t('settingsKeyboard.commands.searchSymbols'), t('universalSearch.quickOpen.symbolsNeedFile')],
+    ])('selects %s inside the native Search that produced the command', async (commandId, query, controlId) => {
+        const { screen } = await renderNativeSearch(query);
+        const options = () => selectionListProps()?.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []) ?? [];
+        const option = options().find(row => row.id === `command:${commandId}`);
+        if (!option) throw new Error('Search command is missing');
+        await act(async () => selectionListProps()?.onSelect(option.id, option));
+        await flushHookEffects();
+        expect(harness.routerBack).not.toHaveBeenCalled();
+        expect(harness.routerPush).toHaveBeenCalledTimes(1);
+        expect(selectionListProps()?.inputValue).toBe(query);
+        if (controlId.startsWith('universal-search:')) expect(screen.findByTestId(controlId)).not.toBeNull();
+        else expect(selectionListProps()?.filters?.find(filter => filter.id === 'source')?.valueLabel).toBe(controlId);
+    });
+
     it.each(['first', 'second'] as const)('updates open native Search when the %s Workflow page arrives', async expectedPage => {
         fixture.featureEnabled.workflows = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
