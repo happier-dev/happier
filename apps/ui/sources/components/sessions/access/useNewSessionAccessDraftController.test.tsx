@@ -684,7 +684,6 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         ['goes over to the Team that is left', ['+team-default', '+team-other', '-team-default'], 'team-other'],
         ['stays with the first Team while its row stays', ['+team-default', '+team-other', '-team-other'], 'team-default'],
     ])('a primary Team that sharing wrote %s', async (_name, steps, expected) => {
-        shareCandidateAvailability.value = true;
         let latest: NewSessionAccessDraftState | null = null;
         await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
             sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
@@ -697,7 +696,6 @@ describe('useNewSessionAccessDraft repository currentness', () => {
     });
 
     it.each(['by hand', 'with one of its shared accounts'])('keeps a primary Team chosen %s when its row is removed', async (way) => {
-        shareCandidateAvailability.value = true;
         let latest: NewSessionAccessDraftState | null = null;
         await renderScreen(<AccessDraftProbe serverId="home-one" sourceRevision={1}
             sourceAccess={null} sourcePrimaryTeamId={null} onReady={state => { latest = state; }} />);
