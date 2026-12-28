@@ -16,7 +16,7 @@ import { DesignIcon } from './editor/designIcons.js';
 import { designFeedbackDraftKey, designFeedbackDraftTarget } from './editor/designMarkupDrafts.js';
 import { designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
-import { failureText, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
+import { failureText, presentDesignHandoff, readDesignHandoff, type PresentDesignFailure } from './designMessages.js';
 import { designSelectionAttachment, designUiContext } from './designWorkIntents.js';
 import { say } from './designText.js';
 
@@ -114,8 +114,9 @@ export function DesignFeedbackSheet(props: Readonly<{
     const note = designCommentInputText(draft).trim();
     if (!note || !subject) return { accepted: false };
     try {
-      return await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
+      const result = await tellDesignAgent(props.executeAction, { serverId: subject.ref.serverId, sessionId: props.sessionId,
         title: where, work: subject.work, target, note }, { signal });
+      return { ...result, handoff: await presentDesignHandoff(hostApi, result.handoff, signal) };
     } catch (error) {
       return { accepted: false, handoff: { delivered: false,
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };
