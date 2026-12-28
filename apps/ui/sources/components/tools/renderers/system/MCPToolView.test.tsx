@@ -344,11 +344,11 @@ describe('MCPToolView', () => {
         });
     }
 
-    async function renderView(tool: ToolCall, detailLevel?: 'title' | 'summary' | 'full') {
+    async function renderView(tool: ToolCall, detailLevel?: 'title' | 'summary' | 'full', extra: Parameters<typeof makeToolViewProps>[1] = {}) {
         const { MCPToolView } = await import('./MCPToolView');
         return renderScreen(React.createElement(
             MCPToolView,
-            makeToolViewProps(tool, detailLevel ? { detailLevel } : {}),
+            makeToolViewProps(tool, { ...(detailLevel ? { detailLevel } : {}), ...extra }),
         ));
     }
 
@@ -428,18 +428,48 @@ describe('MCPToolView', () => {
         expect(rendered).not.toContain(t('toolView.actionOutcome.failedReason'));
     });
 
-    it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {
-        const result = { ok: true, result: { results: [{ ok: true, sessionId: 'session_1', folderId: null, previousFolderId: 'launch' }] } };
+    function makeSectionMoveTool(folderId: string | null) {
+        const result = { ok: true, result: { results: [{ ok: true, sessionId: 'session_1', folderId, previousFolderId: 'launch' }] } };
         const text = JSON.stringify(result);
-        const tool = makeToolCall({
+        return makeToolCall({
             name: 'mcp__happier__action_execute',
             state: 'completed',
-            input: { actionId: 'session.folder.set', input: { sessionIds: ['session_1'], folderId: null } },
+            input: { actionId: 'session.folder.set', input: { sessionIds: ['session_1'], folderId } },
             result: { content: [{ type: 'text', text }], structuredContent: null, text, _mcp: { serverId: 'happier', toolId: 'action_execute' } },
         });
-        const rendered = (await renderView(tool, 'summary')).getTextContent();
+    }
+
+    it('says an acknowledged section move in words instead of its JSON (lab clsections:agent)', async () => {
+        const rendered = (await renderView(makeSectionMoveTool(null), 'summary', { sessionId: 'session_1' })).getTextContent();
         expect(rendered).toContain('Moved this session back to its project');
         expect(rendered).not.toContain('previousFolderId');
+    });
+
+    it('names the moved Session when the transcript belongs to another one, and hides that name while sharing', async () => {
+        const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
+        const { buildSessionOrganizationSessionKey } = await import('@/sync/domains/session/organization/keys');
+        const prior = storage.getState();
+        const serverId = 'home-a';
+        const moved = createSessionFixture({ id: 'session_1', serverId,
+            metadata: { ...createSessionFixture().metadata!, name: 'Release week' } });
+        storage.setState({ sessions: { [moved.id]: moved },
+            settings: { ...prior.settings, sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } },
+            sessionOrganizationTagAssignmentsBySessionKey: {
+                [buildSessionOrganizationSessionKey(serverId, moved.id)]: { sessionId: moved.id, tagIds: ['private'] },
+            } });
+        try {
+            const other = { sessionId: 'session_2', serverId };
+            const back = await renderView(makeSectionMoveTool(null), 'summary', other);
+            expect(back.getTextContent()).toContain('Moved “Release week” back to its project');
+            const into = await renderView(makeSectionMoveTool('gone'), 'summary', other);
+            expect(into.getTextContent()).toContain(`Moved “Release week” to ${t('common.unavailable')}`);
+            await act(async () => setScreenSharingPrivacyActive(true));
+            expect(back.getTextContent()).toContain(`Moved “${t('message.provenanceSession')}” back to its project`);
+            expect(back.getTextContent()).not.toContain('Release week');
+        } finally {
+            setScreenSharingPrivacyActive(false);
+            storage.setState(prior, true);
+        }
     });
 
     it('exports subtitle precedence for subtitle, title, path, and query', async () => {

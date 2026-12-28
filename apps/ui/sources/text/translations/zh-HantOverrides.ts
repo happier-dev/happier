@@ -9883,6 +9883,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sectionMembersOutsideView: ({ count }: { count: number }) => `${count}${count === 1 ? "個工作階段不在此檢視中" : "個工作階段不在此檢視中"}`,
         sectionMovedTo: ({ section }: { section: string }) => `已將此工作階段移到 ${section}`,
         sectionMovedBack: "已將此工作階段放回其專案",
+        sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `已將「${session}」移到 ${section}`,
+        sessionMovedBack: ({ session }: { session: string }) => `已將「${session}」放回其專案`,
         sectionMoveUndo: "復原",
         sectionMoveUndone: "已復原",
         sectionMoveChangedSince: "此工作階段之後已被移動，未做任何變更。",

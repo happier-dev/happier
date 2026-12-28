@@ -9827,6 +9827,8 @@ export const ru: TranslationStructure = {
     sectionMembersOutsideView: ({ count }: { count: number }) => `${count} ${count === 1 ? "сессия вне этого вида" : "сессии вне этого вида"}`,
     sectionMovedTo: ({ section }: { section: string }) => `Сессия перемещена в ${section}`,
     sectionMovedBack: "Сессия возвращена в свой проект",
+    sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `Сессия «${session}» перемещена в ${section}`,
+    sessionMovedBack: ({ session }: { session: string }) => `Сессия «${session}» возвращена в свой проект`,
     sectionMoveUndo: "Отменить",
     sectionMoveUndone: "Отменено",
     sectionMoveChangedSince: "С тех пор сессию переместили. Ничего не изменено.",

@@ -12101,6 +12101,8 @@ localTailscale: {
     sectionMembersOutsideView: ({ count }: { count: number }) => `${count}${count === 1 ? "件のセッションはこの表示の外にあります" : "件のセッションはこの表示の外にあります"}`,
     sectionMovedTo: ({ section }: { section: string }) => `このセッションを移動しました: ${section}`,
     sectionMovedBack: "このセッションをプロジェクトに戻しました",
+    sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `「${session}」を移動しました: ${section}`,
+    sessionMovedBack: ({ session }: { session: string }) => `「${session}」をプロジェクトに戻しました`,
     sectionMoveUndo: "元に戻す",
     sectionMoveUndone: "元に戻しました",
     sectionMoveChangedSince: "このセッションはその後移動されています。何も変更していません。",

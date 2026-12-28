@@ -12648,6 +12648,8 @@ const enSessionsList = {
   sectionMembersOutsideView: ({ count }: { count: number }) => `${count} ${count === 1 ? "session outside this view" : "sessions outside this view"}`,
   sectionMovedTo: ({ section }: { section: string }) => `Moved this session to ${section}`,
   sectionMovedBack: "Moved this session back to its project",
+  sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `Moved “${session}” to ${section}`,
+  sessionMovedBack: ({ session }: { session: string }) => `Moved “${session}” back to its project`,
   sectionMoveUndo: "Undo",
   sectionMoveUndone: "Undone",
   sectionMoveChangedSince: "This session has moved since. Nothing was changed.",

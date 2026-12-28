@@ -115,7 +115,7 @@ export const MCPToolView = React.memo<ToolViewProps>(({ tool, detailLevel, messa
     if (showSummary) {
         // An acknowledged section move reads as what happened, with its Undo on the header (lab `clsections:agent`).
         const sectionMove = readSessionSectionMoveFact(tool);
-        if (sectionMove) return <SessionSectionMoveResult fact={sectionMove} serverId={serverId} />;
+        if (sectionMove) return <SessionSectionMoveResult fact={sectionMove} transcriptSessionId={sessionId ?? null} serverId={serverId} />;
         if (theme) return theme.visible ? <ThemeActionResult presentation={theme} fallback={summary} /> : null;
         const projectCommandCall = readTranscriptProjectCommandCall(tool);
         const machineResourcesCall = projectCommandCall ? null : readTranscriptMachineResourcesCall(tool);

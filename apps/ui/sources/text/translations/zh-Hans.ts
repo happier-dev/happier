@@ -11470,6 +11470,8 @@ export const zhHans: TranslationStructure = {
     sectionMembersOutsideView: ({ count }: { count: number }) => `${count}${count === 1 ? "个会话不在此视图中" : "个会话不在此视图中"}`,
     sectionMovedTo: ({ section }: { section: string }) => `已将此会话移到 ${section}`,
     sectionMovedBack: "已将此会话放回其项目",
+    sessionMovedToSection: ({ session, section }: { session: string; section: string }) => `已将“${session}”移到 ${section}`,
+    sessionMovedBack: ({ session }: { session: string }) => `已将“${session}”放回其项目`,
     sectionMoveUndo: "撤销",
     sectionMoveUndone: "已撤销",
     sectionMoveChangedSince: "此会话之后已被移动，未做任何更改。",
