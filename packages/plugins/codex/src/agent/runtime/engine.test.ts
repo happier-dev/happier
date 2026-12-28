@@ -1,10 +1,12 @@
 import type {
+  AgentExecutionRunConversationRuntimeV1,
+  AgentExecutionRunRuntimeContextV1,
   AgentRuntimeFactoryContext,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describe, expect, it, vi } from 'vitest';
-import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { ingestPluginManifestV2, ProviderConnectionIdSchema } from '@happier-dev/protocol';
 
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { buildCodexAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
@@ -258,6 +260,47 @@ describe('createCodexAgentRuntime', () => {
     } as never, context)).rejects.toThrow(/Provider binding.*ACP/u);
 
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('opens an unbound detached ACP Run and refuses a bound Run before the native launch', async () => {
+    const conversation: AgentExecutionRunConversationRuntimeV1 = {
+      async send() { return { status: 'admitted' }; },
+      watch() { return { dispose() {} }; },
+      async dispose() {},
+    };
+    const openExecutionRunConversationV1 = vi.fn(async () => conversation);
+    const context = {
+      executionRun: { id: 'detached-codex-run' },
+      protocols: { acp: { openExecutionRunConversationV1 } },
+      services: { connectedAccounts: createConnectedAccountsBoundary() },
+    } as unknown as AgentExecutionRunRuntimeContextV1;
+    const runtime = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
+    const request = {
+      kind: 'create' as const,
+      runId: 'detached-codex-run',
+      cwd: '/repo',
+      profile: { pluginId: 'happier.agent.codex', localId: 'default' },
+      input: { text: 'Review the change.' },
+      launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, unset: [] },
+    };
+    const opened = await runtime.sessions?.open(request, context);
+    expect(opened).toBe(conversation);
+    await opened?.dispose();
+    openExecutionRunConversationV1.mockClear();
+
+    await expect(runtime.sessions?.open({
+      ...request,
+      providerBinding: {
+        connectionId: ProviderConnectionIdSchema.parse('pc_work'),
+        model: { id: 'local-model', name: 'Local model' },
+        materialization: {
+          v: 1,
+          kind: 'engineConfig',
+          engineConfig: { v: 1, modelProvider: 'ollama', config: {} },
+        },
+      },
+    }, context)).rejects.toThrow(/Provider binding.*ACP/u);
+    expect(openExecutionRunConversationV1).not.toHaveBeenCalled();
   });
 
   it('opens resumable Sessions through the native ACP owner for host-derived finite Runs', async () => {

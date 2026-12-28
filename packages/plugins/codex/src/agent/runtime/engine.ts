@@ -83,11 +83,16 @@ async function resolveCodexStartBackendMode(
   }
 }
 
-const openCodexAcpConversation = createAcpConversationOpener(async (request, context) => ({
-  options: buildCodexNativeAcpRuntimeOptions(
-    request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
-  ),
-}));
+const openCodexAcpConversation = createAcpConversationOpener(async (request, context) => {
+  if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
+    throw new Error('Codex Provider binding is unavailable in ACP mode.');
+  }
+  return {
+    options: buildCodexNativeAcpRuntimeOptions(
+      request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
+    ),
+  };
+});
 
 function projectCodexSessionCapabilities(
   session: AgentSessionRuntime,
@@ -150,9 +155,6 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
           message: 'Codex ACP does not support Agent session startup instructions. Switch the Codex routing mode to App Server.',
           remediation: { kind: 'openSettings', path: '/settings/agents/codex' },
         });
-      }
-      if (Object.prototype.hasOwnProperty.call(request, 'providerBinding')) {
-        throw new Error('Codex Provider binding is unavailable in ACP mode.');
       }
       return projectCodexSessionCapabilities(await openCodexAcpConversation(request, host), sessionMode);
     }
