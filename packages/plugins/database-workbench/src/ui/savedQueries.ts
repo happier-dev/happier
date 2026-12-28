@@ -125,12 +125,19 @@ export async function listSavedQueryTeams(
   hostApi: Pick<PluginUiHostApi, 'executeAction'>,
   signal: AbortSignal,
 ): Promise<readonly SavedQueryTeam[]> {
-  const page = TeamsPageV1Schema.parse(
-    await hostApi.executeAction(
-      TEAM_LIST_ACTION_ID_V1,
-      { v: 1, scope: 'member', archived: 'active' },
-      { signal },
-    ),
-  );
-  return page.items.map((team) => ({ id: team.id, name: team.name }));
+  const teams: SavedQueryTeam[] = [];
+  let cursor: string | null = null;
+  do {
+    signal.throwIfAborted();
+    const page = TeamsPageV1Schema.parse(
+      await hostApi.executeAction(
+        TEAM_LIST_ACTION_ID_V1,
+        { v: 1, scope: 'member', archived: 'active', ...(cursor === null ? {} : { cursor }) },
+        { signal },
+      ),
+    );
+    for (const { id, name } of page.items) teams.push({ id, name });
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return teams;
 }

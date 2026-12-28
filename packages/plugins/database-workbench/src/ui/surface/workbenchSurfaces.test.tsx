@@ -35,7 +35,7 @@ import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@hap
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
-import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import {
@@ -3404,12 +3404,19 @@ describe('Database workbench surfaces', () => {
         if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
           engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared || leftLogin ? { teamReadSecretRef: teamLogin } : {}),
         };
-        if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [['analytics', 'Analytics'], ['support', 'Support']].map(([id, name]) => ({ id, name, description: null, logo: null,
-          archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
-          policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
-            admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
-          capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
-          admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
+        if (request.action === TEAM_LIST_ACTION_ID_V1) {
+          const { cursor } = TeamsListInputV1Schema.parse(request.input);
+          const teams = cursor === 'after-accounting' ? [['analytics', 'Analytics']] : [['accounting', 'Accounting']];
+          return TeamsPageV1Schema.parse({
+            items: teams.map(([id, name]) => ({ id, name, description: null, logo: null,
+              archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
+              policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
+                admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
+              capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+              admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })),
+            nextCursor: cursor ? null : 'after-accounting',
+          });
+        }
         if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
         return daemonAnswers([shown])(request);
       }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
@@ -3444,12 +3451,12 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
       await settle();
       expect(await fixture.queryByRole('menuitemradio', { name: 'Analytics' })).toBeUndefined();
-      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Support' })));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Accounting' })));
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
-        input: { audience: { teamGrants: ['analytics', 'support'] } } });
+        input: { audience: { teamGrants: ['analytics', 'accounting'] } } });
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
       await act(async () => control.press('Stop sharing with Team'));
@@ -3473,7 +3480,7 @@ describe('Database workbench surfaces', () => {
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
-      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['support'] } } });
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['accounting'] } } });
     } finally { await fixture.dispose(); }
   });
 

@@ -45,7 +45,7 @@ import {
 } from '@happier-dev/plugin-sdk/resources';
 import { PluginDynamicResourceContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
-import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
   ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID,
 } from '../../../../analytics-views/src/actionIds.js';
@@ -382,6 +382,7 @@ async function mountConsole(
     phone?: boolean;
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
+    readTeamPage?: (request: PluginUiTestkitExecuteActionInput, page: JsonValue) => Promise<JsonValue>;
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
@@ -563,13 +564,14 @@ async function mountConsole(
         }
         // The core Team directory is Home's; the workbench only reads names and ids from it.
         if (request.action === TEAM_LIST_ACTION_ID_V1) {
-          return TeamsPageV1Schema.parse({ items: (options.teams ?? []).map(team => ({ ...team, description: null, logo: null,
+          const page = TeamsPageV1Schema.parse({ items: (options.teams ?? []).map(team => ({ ...team, description: null, logo: null,
             archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
             policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
               defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
               authenticationPolicyStatus: 'available' },
             capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
-            admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
+            admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null });
+          return options.readTeamPage ? options.readTeamPage(request, page) : page;
         }
         return remote.invoke(typeof request.action === 'string' ? request.action : request.action.localId, request.input);
       },
@@ -2038,10 +2040,59 @@ describe('saved queries in the Console', () => {
     for (const input of reads) expect(input).toEqual({ artifactId: 'data-view', range: { from: 1000, to: 2000 } });
   });
 
+  it('cancels the pending Team page when a query share closes and shows a later page failure', async () => {
+    const calls: { cursor: string | null | undefined; signal: AbortSignal }[] = [];
+    const answer = createDeferred<void>();
+    let fail = false;
+    const { page, control } = await mountConsole({
+      sql: 'SELECT 7 AS week',
+      readTeamPage: async request => {
+        const { cursor } = TeamsListInputV1Schema.parse(request.input);
+        calls.push({ cursor, signal: request.signal });
+        if (calls.length === 1) return { items: [], nextCursor: null };
+        if (!cursor) return { items: [], nextCursor: 'later-teams' };
+        if (!fail) await answer.promise;
+        throw new PluginError({ code: 'offline' });
+      },
+    });
+    try {
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      await act(async () => typeInto('Name', 'Weekly'));
+      await act(async () => control.press('Save query'));
+      await settle();
+
+      const share = async () => {
+        await page.press(await page.getByRole('button', { name: 'More' }));
+        await page.press(await page.getByRole('button', { name: 'Share for viewing…' }));
+        await settle();
+      };
+      await share();
+      const last = calls.at(-1);
+      expect(last?.cursor).toBe('later-teams');
+      expect(last?.signal.aborted).toBe(false);
+      await page.press(await page.getByRole('button', { name: 'Cancel' }));
+      await settle();
+      expect(last?.signal.aborted).toBe(true);
+      answer.resolve();
+
+      fail = true;
+      await share();
+      expect(await page.getByText('Your Teams could not be read.')).toBeTruthy();
+      expect(await page.queryByText('You are not in a Team yet.')).toBeUndefined();
+      expect(await page.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+      expect(calls.map(call => call.cursor)).toEqual([
+        undefined, undefined, 'later-teams', undefined, 'later-teams',
+      ]);
+    } finally { answer.resolve(); }
+  });
+
   it('shows the existing Team audience and retains its grant when renaming a saved query', async () => {
     const { page, control, remote } = await mountConsole({
       sql: 'SELECT 7 AS week',
       teams: [{ id: 'team-analytics', name: 'Analytics' }],
+      readTeamPage: async (request, page) => TeamsListInputV1Schema.parse(request.input).cursor
+        ? page : { items: [], nextCursor: 'later-teams' },
     });
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
@@ -2251,6 +2302,7 @@ describe('saved queries in the Databases catalogue', () => {
       parameters: [], contentDigest: 'a'.repeat(64),
     });
     const connectionLookups: unknown[] = [];
+    const teamDirectoryInputs: JsonValue[] = [];
     const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
       pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
     const page = await createPluginUiTestkit({
@@ -2266,6 +2318,9 @@ describe('saved queries in the Databases catalogue', () => {
       handlers: {
         executeAction: async (request): Promise<JsonValue> => {
           if (request.action === TEAM_LIST_ACTION_ID_V1) {
+            const input = TeamsListInputV1Schema.parse(request.input);
+            teamDirectoryInputs.push(input);
+            if (!input.cursor) return { items: [], nextCursor: 'later-teams' };
             return TeamsPageV1Schema.parse({
               items: [{ ...catalogueTeam, description: null, logo: null, archivedAt: null, recovery: null, viewerRole: 'member',
                 counts: null, policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
@@ -2338,6 +2393,10 @@ describe('saved queries in the Databases catalogue', () => {
     expect(filter?.textContent).toContain('Yours');
     await act(async () => filter?.click());
     const finance = await page.getByRole('menuitemradio', { name: 'Finance' });
+    expect(teamDirectoryInputs).toEqual([
+      { v: 1, scope: 'member', archived: 'active' },
+      { v: 1, scope: 'member', archived: 'active', cursor: 'later-teams' },
+    ]);
     await act(async () => page.press(finance));
     await settle();
     expect(teamPages).toEqual([undefined]);
