@@ -10071,6 +10071,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "era {value} abans de l’últim desplegament",
   "plugins.telemetry.widgets.metric.description": "Rendiment de l’aplicació i analítica de producte",
   "plugins.telemetry.widgets.moreRoutes": "+{count} més",
+  "plugins.telemetry.widgets.noHeap": "Encara no hi ha dades de memòria dinàmica",
+  "plugins.telemetry.widgets.noHeapDescription": "L’aplicació no ha enviat l’ús de memòria dinàmica en aquest període.",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Peticions",
   "plugins.telemetry.widgets.requestsWorked": "de les peticions s’han completat correctament",

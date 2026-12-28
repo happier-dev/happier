@@ -10071,6 +10071,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "era {value} antes del último despliegue",
   "plugins.telemetry.widgets.metric.description": "Rendimiento de la aplicación y analítica de producto",
   "plugins.telemetry.widgets.moreRoutes": "+{count} más",
+  "plugins.telemetry.widgets.noHeap": "Aún no hay datos del montón",
+  "plugins.telemetry.widgets.noHeapDescription": "La aplicación no envió el uso del montón en este período.",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Solicitudes",
   "plugins.telemetry.widgets.requestsWorked": "de las solicitudes se completaron correctamente",

@@ -10071,6 +10071,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "上次部署前为 {value}",
   "plugins.telemetry.widgets.metric.description": "应用性能和产品分析",
   "plugins.telemetry.widgets.moreRoutes": "还有 {count} 项",
+  "plugins.telemetry.widgets.noHeap": "尚无堆内存数据",
+  "plugins.telemetry.widgets.noHeapDescription": "此时间段内应用未发送堆内存用量。",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "请求",
   "plugins.telemetry.widgets.requestsWorked": "的请求成功",
