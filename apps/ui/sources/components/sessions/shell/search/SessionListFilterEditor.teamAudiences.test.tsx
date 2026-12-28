@@ -42,6 +42,7 @@ import {
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDirectoryEngine';
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
+import { t } from '@/text';
 import { applyTeamGroupsPage, getTeamGroupsSnapshot, invalidateTeamGroupsForTeam, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 
 import {
@@ -236,6 +237,8 @@ describe('SessionListFilterEditor Team audiences', () => {
             expect(runtimeFetchMock.mock.calls.map(([request]) => new URL(request.url).pathname)).toContain('/v1/teams/list');
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Acme'));
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        expect(screen.getTextContent()).not.toContain('archived-team');
         expect(updateFilters).not.toHaveBeenCalled();
         const stepId = `session-list-audience-team:${JSON.stringify([serverId, 'team', 'archived-team'])}`;
         await screen.pressByTestIdAsync(`session-list-filter-editor:session-list-filters:option:${stepId}`);

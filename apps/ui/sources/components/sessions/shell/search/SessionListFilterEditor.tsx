@@ -257,6 +257,8 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         const qualifyTeamLabel = (name: string, serverId: string) => props.homes.length <= 1
             ? name
             : `${name} · ${homeLabels.get(serverId) ?? serverId}`;
+        // A saved Team the directory doesn't list (archived, or no longer this person's) has no name to show.
+        const unlistedTeamLabel = t(directory.kind === 'loading' ? 'common.loading' : 'common.unavailable');
         const options: SessionListFilterAudienceOption[] = [...props.audiences];
         const rows = context.kind === 'team'
             ? directory.rows.filter((row) => (
@@ -285,7 +287,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
                     serverId: selected.serverId,
                     kind: 'team',
                     teamId: selected.teamId,
-                    label: qualifyTeamLabel(selected.teamId, selected.serverId),
+                    label: qualifyTeamLabel(unlistedTeamLabel, selected.serverId),
                 });
             }
         }
@@ -294,7 +296,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
                 serverId: context.team.serverId,
                 kind: 'team',
                 teamId: context.team.teamId,
-                label: context.team.teamId,
+                label: unlistedTeamLabel,
             });
         }
         if (activeTeam && activeTeamScope) {
@@ -323,6 +325,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         activeTeam,
         activeTeamScope,
         audienceServerIds,
+        directory.kind,
         directory.rows,
         directory.scopes,
         groupDisplayNames,
