@@ -43,6 +43,12 @@ const MENU_MAX_HEIGHT_PX = 420;
 
 /** What each browser is, in the words beside its name: whose sign-ins the agent has there. */
 function getTargetCopy(choice: BrowserTargetChoice, props: BrowserTargetSwitcherProps): Readonly<{ title: string; tag: string }> {
+    if (choice === 'userBrowser' && props.extensionConnected && !props.extensionAutomationAvailable) {
+        return {
+            title: props.browserName ?? t('browserPresence.tabGroups.yourBrowser'),
+            tag: t('browserPresence.tabGroups.captureOnly'),
+        };
+    }
     return choice === 'userBrowser' ? {
         title: t('browserSurface.targetSwitcher.userBrowserTitle'),
         tag: props.bridgePresentation?.label ?? t(props.extensionConnected ? 'browserSurface.targetSwitcher.signedIn' : 'browserSurface.targetSwitcher.extensionDisconnected'),
@@ -57,6 +63,7 @@ function describeTarget(choice: BrowserTargetChoice, props: BrowserTargetSwitche
     const machine = props.machineName?.trim();
     if (choice === 'managed') return [getTargetCopy(choice, props).tag, machine].filter(Boolean).join(' · ');
     if (!props.extensionConnected) return props.bridgePresentation?.kind === 'not_installed' ? null : props.bridgePresentation?.reason ?? null;
+    if (!props.extensionAutomationAvailable) return machine ?? null;
     return [...(props.group
         ? [props.group.title, t('browserPresence.tabGroups.tabCount', { count: props.group.tabCount })]
         : [t('browserSurface.targetSwitcher.noGroupYet')]), props.browserName, machine].filter(Boolean).join(' · ');

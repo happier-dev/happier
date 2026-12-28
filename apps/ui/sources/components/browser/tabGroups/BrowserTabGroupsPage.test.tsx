@@ -191,6 +191,17 @@ describe('BrowserTabGroupsPage', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([0, 1])('shows %i attached rather than the number of group members', async count => {
+        const { screen } = await renderPage([{ ...connected([{ ...auth, pausedTabCount: 1,
+            skippedTabs: [{ tabId: 7, title: 'Help', reason: 'browser_page' }] }]),
+            browserName: 'Chromium', attachedTabCount: count }]);
+        try {
+            const status = screen.findByTestId('browser-tab-groups-source');
+            expect(status).not.toBeNull();
+            expect(screen.getTextContent()).toContain(`Chromium on MacBook Pro · ${count} ${count === 1 ? 'tab' : 'tabs'} attached`);
+        } finally { await screen.unmount(); }
+    });
+
     it('does not open a Machine read after the status owner refuses access for the Session', async () => {
         const { screen } = await renderPage([{ status: 'policy_disabled', attachedTabCount: 0 }]);
         try {
@@ -330,6 +341,14 @@ describe('BrowserTabGroupsPage', () => {
             await screen.unmount();
             secondMachine.resolve(disconnected);
         }
+    });
+
+    it('explains how to reconnect when Firefox is no longer reachable', async () => {
+        const { screen } = await renderPage([{ status: 'disconnected', attachedTabCount: 0 }]);
+        try {
+            expect(screen.getTextContent()).toContain('Open your browser on MacBook Pro and press the Happier extension.');
+            expect(screen.getTextContent()).not.toContain('Chrome');
+        } finally { await screen.unmount(); }
     });
 
     it('says the one thing that needs the person: a tab the agent had to skip, or Chrome to connect', async () => {

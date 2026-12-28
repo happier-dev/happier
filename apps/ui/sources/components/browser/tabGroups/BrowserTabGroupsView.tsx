@@ -86,7 +86,10 @@ export function BrowserTabGroupsView(props: Readonly<{
         key: 'source',
         testID: 'browser-tab-groups-source',
         mark: <StatusDot color={offline ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />,
-        text: t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
+        text: offline ? machine : [
+            bridge.browserName ? t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName, machine }) : machine,
+            t('browserPresence.tabGroups.attachedCount', { count: bridge.attachedTabCount }),
+        ].join(' · '),
     } : null;
 
     return <>

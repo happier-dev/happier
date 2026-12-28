@@ -103,10 +103,14 @@ export type BrowserPresenceTranslations = Readonly<{
     tabGroups: Readonly<{
         title: string;
         pageIn: (params: Readonly<{ browser: string; machine: string }>) => string;
+        yourBrowser: string;
+        captureOnly: string;
+        attachedCount: (params: Readonly<{ count: number }>) => string;
         emptyTitle: string;
         emptyBody: (params: Readonly<{ machine: string }>) => string;
         offlineTitle: string;
         offlineBody: (params: Readonly<{ machine: string }>) => string;
+        reconnect: string;
         pageDescription: (params: Readonly<{ machine: string }>) => string;
         offlineLastSeen: (params: Readonly<{ machine: string }>) => string;
         skippedTitle: (params: Readonly<{ tab: string }>) => string;
@@ -253,12 +257,16 @@ export const browserPresenceTranslationsEnglish = { en: {
         tabGroups: {
             title: 'Tab groups',
             pageIn: ({ browser, machine }) => `${browser} on ${machine}`,
+            yourBrowser: 'Your browser',
+            captureOnly: 'Capture only',
+            attachedCount: ({ count }) => `${count} ${count === 1 ? 'tab' : 'tabs'} attached`,
             emptyTitle: 'No tab groups yet',
             emptyBody: ({ machine }) => `When a session needs your signed-in browser on ${machine}, its tab group shows up here.`,
-            offlineTitle: 'Chrome isn’t connected',
-            offlineBody: ({ machine }) => `Open Chrome on ${machine} and press the Happier extension.`,
+            reconnect: 'Open your browser and press the Happier extension.',
+            offlineTitle: 'Browser isn’t connected',
+            offlineBody: ({ machine }) => `Open your browser on ${machine} and press the Happier extension.`,
             pageDescription: ({ machine }) => `Agents can work in tabs of your own Chrome on ${machine}, with your sign-ins.`,
-            offlineLastSeen: ({ machine }) => `Open Chrome on ${machine}. These are the last pictures it sent.`,
+            offlineLastSeen: ({ machine }) => `Open your browser on ${machine}. These are the last pictures it sent.`,
             skippedTitle: ({ tab }) => `Can’t control the ${tab} tab`,
             skippedPage: 'Chrome keeps its own pages off-limits. The agent skipped it.',
             skippedPolicy: 'This session’s rules keep the page out. The agent skipped it.',
