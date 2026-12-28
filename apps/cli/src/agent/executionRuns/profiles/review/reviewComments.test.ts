@@ -1424,6 +1424,49 @@ describe('canonical review Run comments', () => {
     expect(runs.get(initial.runId)?.intentInput).not.toHaveProperty('reviewStatus');
     });
   });
+  it('keeps the failed findings receipt when the same Run completes its walkthrough', async () =>
+    runWithScmAccountScope('account', async () => {
+      const records = createInMemoryReviewRecordPortV1();
+      const { reviewRound, updateHandle } = await records.start({
+        reviewId: 'failed-findings-with-walkthrough', title: 'Review', subjectKind: 'comparison',
+        sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1,
+      });
+      const comparison = ScmComparisonSchema.parse({ id: 'walkthrough-comparison', source: { kind: 'workingTree' },
+        repository: { rootPath: root }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
+      const initial: ExecutionRunState = { ...run(), runClass: 'long_lived', retentionPolicy: 'resumable',
+        intentInput: { cwd: root, reviewedFingerprint: 'launch-fingerprint', comparison, comparisonId: comparison.id,
+          source: comparison.source, sourceKey: comparison.id, metadata: { source: comparison.source, sourceKey: comparison.id },
+          outputs: ['walkthrough'], reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
+      await records.linkExecutionRun({ ...reviewRound, updateHandle,
+        run: { kind: 'execution', runId: initial.runId, machineId: workspace.machineId, sessionId: initial.sessionId! } });
+      const controller = { kind: 'backend', controllerOccurrenceId: 'review-occurrence', cancelled: false } as ExecutionRunBackendController;
+      const publication = { runId: initial.runId, controller, controllers: new Map([[initial.runId, controller]]),
+        runs: new Map([[initial.runId, initial]]), parentProvider: 'claude',
+        reviewComments: createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records }),
+        sendAcp: async () => {} };
+      let narrationInputId = '';
+      await publishExecutionRunTurn({ ...publication, turnId: 'findings-turn',
+        rawText: 'The provider did not return review findings.', finishedAtMs: 2,
+        admitNextInput: async input => {
+          narrationInputId = input.localId;
+          return { status: 'accepted' };
+        },
+      });
+      const failedRound = (await records.read(reviewRound.reviewId))?.rounds[0];
+      expect(failedRound).toMatchObject({ state: 'failed', finishedAt: 2,
+        reviewerOutcomes: [{ runId: initial.runId, outcome: 'failed' }] });
+      expect(narrationInputId).not.toBe('');
+
+      await publishExecutionRunTurn({ ...publication, turnId: 'walkthrough-turn', inputIds: [narrationInputId],
+        rawText: JSON.stringify({ walkthrough: { title: 'Reading', intro: '', stops: [], otherChangeRefs: [] } }),
+        finishedAtMs: 3,
+      });
+      expect(publication.runs.get(initial.runId)?.latestToolResult).toMatchObject({
+        outputs: { walkthrough: { state: 'complete' } },
+      });
+      expect((await records.read(reviewRound.reviewId))?.rounds[0]).toEqual(failedRound);
+    }));
+
   it('admits review narration without an admission publication and retains the original review receipts', async () => {
     return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));

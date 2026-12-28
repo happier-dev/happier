@@ -507,9 +507,10 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           && !round.reviewerOutcomes?.some(reviewer => reviewer.runId)
           && input.reviewerOutcomes?.some(reviewer => reviewer.runId) === true
           && (round.runs.length === 0 || input.runs.some(({ runId }) => round.runs.some(run => run.runId === runId)));
-        // The Run that failed was resumed and brings its result after all.
+        const reviewerCoverage = projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
+        // A resumed Run can replace a failed round when it brings review coverage.
         const resumedResult = round.state === 'failed' && round === current.rounds.at(-1)
-          && input.outcome === 'completed' && matchesLinkedExecution(round.runs);
+          && input.outcome === 'completed' && matchesLinkedExecution(round.runs) && reviewerCoverage !== 'failed';
         if (round.state !== 'running' && !failedInitialAdmission && !lateStart && !resumedResult) {
           if (input.runs.length === 1 && execution?.kind === 'execution'
             && !round.runs.some(matchesReportedExecution)) return refused('version_mismatch');
@@ -529,7 +530,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         // With no executable reviewers, the lifecycle owner supplies the result.
         const outcome = reviewerOutcomes.length === 0 ? input.outcome
           : reviewerOutcomes.every(reviewer => reviewer.outcome === 'cancelled') ? 'cancelled'
-          : projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
+          : reviewerCoverage;
         const reviewerQuestionSummaries = (input.reviewerOutcomes ?? []).flatMap(reviewer =>
           round.reviewerIds.includes(reviewer.key) && reviewer.questionSummary
             ? [{ reviewerId: reviewer.key, ...reviewer.questionSummary }] : []);
