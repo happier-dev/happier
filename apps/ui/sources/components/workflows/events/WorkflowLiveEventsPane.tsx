@@ -12,7 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { Text } from '@/components/ui/text/Text';
-import type { TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { isSessionLifecycleWhen, readSessionLifecycleFilterOptions, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
@@ -94,7 +94,12 @@ export const WorkflowLiveEventsPane = React.memo(
     const expandedFact = useWorkflowEventFact(feed.projection, props.active ? expanded : null);
     const payloadSchema = expandedFact?.kind === 'deployment' ? DeploymentFailedEventV1ProtocolSchema.jsonSchema
       : expandedFact?.kind === 'session' ? AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 : null;
-    const onlyWhen = useAutomationEventFilterDraft({ payloadSchema });
+    const selectableFieldPointers = React.useMemo(() => {
+      if (expandedFact?.kind !== 'session') return undefined;
+      const when = readWorkflowEventWhen(expandedFact);
+      return when !== null && isSessionLifecycleWhen(when) ? readSessionLifecycleFilterOptions(when) : undefined;
+    }, [expandedFact]);
+    const onlyWhen = useAutomationEventFilterDraft({ payloadSchema, selectableFieldPointers });
     const conditionFilter = payloadSchema === null ? undefined : onlyWhen.filter;
     const [showOnlyWhen, setShowOnlyWhen] = React.useState(false);
     const toggle = useEventCallback((key: string) => {
