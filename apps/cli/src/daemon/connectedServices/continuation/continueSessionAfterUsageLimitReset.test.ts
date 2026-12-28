@@ -11,7 +11,9 @@ import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups
 import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { buildTrustedHostSessionInputAdmissionV1, projectSettledSessionInputMeta, readSessionInputAuthority, readSessionInputRequest, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { configuration } from '@/configuration';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
@@ -416,6 +418,64 @@ describe('continueSessionAfterUsageLimitReset', () => {
       }
     });
 
+    /** The stopped input as its Session keeps it: what it was admitted for, and the limits of whoever sent it. */
+    const admittedInput = (accountId: string, ceiling: AgentPermissionIntentV1, limits: CallerInputConstraintsV1, seq = 4) => {
+      const input = storedInput(accountId, seq, { localId: `asked-${seq}` });
+      const inputAdmissionReceipt = { ...SessionInputAdmissionReceiptV1Schema.parse(input.inputAdmissionReceipt), callerInputConstraints: limits };
+      const { request, provenance } = buildTrustedHostSessionInputAdmissionV1('ui');
+      const meta = projectSettledSessionInputMeta({ meta: { happierProvenanceV1: provenance }, request, inputAdmissionReceipt,
+        authority: settleSessionInputRequest({ request, currentSessionPermissionCeiling: ceiling, inputAdmissionReceipt }) });
+      return { ...input, inputAdmissionReceipt, content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Fix the build.' }, meta } } };
+    };
+    /** The one message it went on with: from this computer for another person, over the owner's own sign-in for the owner. */
+    const sentOn = () => {
+      const sent = [...admitted.mock.calls.map(([request]) => request), ...http.post.mock.calls.map(([, body]) => body)];
+      expect(sent).toHaveLength(1);
+      return { localId: sent[0].localId as string, record: (sent[0].content as { v: { meta: Record<string, unknown> } }).v };
+    };
+    const sharedModes: CallerInputConstraintsV1 = { models: null, permissionModes: ['read-only', 'plan', 'default', 'safe-yolo'] };
+
+    it.each<[string, () => ReturnType<typeof storedInput>[], AgentPermissionIntentV1]>([
+      ['another person\u2019s message', () => [admittedInput(guestAccountId, 'yolo', sharedModes)], 'safe-yolo'],
+      ['another person\u2019s message in a Session that asked then', () => [admittedInput(guestAccountId, 'default', sharedModes)], 'default'],
+      ['the owner\u2019s message with its own limit', () => [admittedInput(ownerAccountId, 'yolo', { models: null, permissionModes: ['read-only'] })], 'read-only'],
+      ['two messages of one person, by the lower one', () => [admittedInput(guestAccountId, 'yolo', sharedModes), admittedInput(guestAccountId, 'default', sharedModes, 5)], 'default'],
+    ])('goes on in the permission mode of %s, once and again', async (_case, asked, mode) => {
+      let stopped = asked();
+      for (const seq of [6, 7]) {
+        admitted.mockClear();
+        http.post.mockClear();
+        expect(await continueSessionAfterUsageLimitReset(fixture({}, stopped))).toEqual({ status: 'continued' });
+        const { localId, record } = sentOn();
+        const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const inputRequest = readSessionInputRequest(record.meta, 'stored')!;
+        const authority = settleSessionInputRequest({ request: inputRequest, currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt });
+        expect(authority.permission.admittedPermissionCeiling).toBe(mode);
+        const meta = projectSettledSessionInputMeta({ meta: record.meta, request: inputRequest, inputAdmissionReceipt, authority });
+        stopped = [storedInput(null, seq, { localId, content: { t: 'plain', v: { ...record, meta } }, inputAdmissionReceipt })];
+      }
+    });
+
+    it.each([[true, 'default'], [undefined, undefined]] as const)('goes on after an update of a followed Session that another person set: %s', async (followSetByAnotherPerson, mode) => {
+      const original = { sourceSessionId: 'member', sourceTurn: { id: 'turn', status: 'failed' as const } };
+      const asked = admittedInput(ownerAccountId, 'yolo', { models: null, permissionModes: null });
+      const { callerInputConstraints: _limits, actorAccountId: _actor, sessionRelationship: _relationship, ...receipt } = asked.inputAdmissionReceipt;
+      const stopped = { ...asked, inputAdmissionReceipt: { ...receipt, issuer: 'authenticatedMachine' as const,
+        followDeliveryV1: { v: 1 as const, delivery: 'wake' as const, original, event: { kind: 'failed_or_stopped' as const } },
+        ...(followSetByAnotherPerson ? { followSetByAnotherPerson } : {}) } };
+      expect(await continueSessionAfterUsageLimitReset(fixture({}, [stopped]))).toEqual({ status: 'continued' });
+      expect(readSessionInputRequest(sentOn().record.meta, 'stored')?.permission.requestedPermissionCeiling).toBe(mode);
+    });
+
+    it('starts only the message already waiting when the stopped one was limited to some models', async () => {
+      http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
+      const asked = admittedInput(ownerAccountId, 'default', {
+        models: [{ agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'claude-haiku-5-5' }], permissionModes: null });
+      expect(await continueSessionAfterUsageLimitReset(fixture({}, [asked]))).toEqual({ status: 'suppressed' });
+      expect(postedModes()).toEqual(['queued_user_input_only']);
+      expect(admitted).not.toHaveBeenCalled();
+    });
+
     it('continues the owner\u2019s turn as the owner\u2019s own message', async () => {
       expect(await continueSessionAfterUsageLimitReset(fixture())).toEqual({ status: 'continued' });
       expect(http.post).toHaveBeenCalledOnce();
@@ -530,7 +590,18 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({ actionRequestAttributionV1 }))).toEqual({ status: 'continued' });
         expect(http.post).not.toHaveBeenCalled();
         const meta = (admitted.mock.calls[0]![0].content as { v: { meta: Record<string, unknown> } }).v.meta;
-        expect(readSessionInputRequest(meta, 'stored')).toMatchObject({ actionRequestAttributionV1 });
+        // What the work was asked with isn't stored here, so it goes on in the highest mode of a person who can't approve.
+        expect(readSessionInputRequest(meta, 'stored')).toMatchObject({ actionRequestAttributionV1, permission: { requestedPermissionCeiling: 'safe-yolo' } });
+      });
+
+      it.each([
+        ['another person\u2019s', guestAccountId, 'default', sharedModes, 'default'],
+        ['the owner\u2019s', ownerAccountId, 'yolo', { models: null, permissionModes: ['read-only'] }, 'read-only'],
+      ] as const)('goes on in the mode of the message that asked for %s work', async (_case, accountId, ceiling, limits, mode) => {
+        const asked = { ...admittedInput(accountId, ceiling, { ...limits, permissionModes: [...limits.permissionModes] }), localId: 'background-run' };
+        const input = stoppedWithoutMessage({ actionRequestAttributionV1: requestOf({ serverId: homeId, accountId }) }, [], {}, asked);
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+        expect(readSessionInputRequest(sentOn().record.meta, 'stored')).toMatchObject({ permission: { requestedPermissionCeiling: mode } });
       });
 
       it.each<[string, ReturnType<typeof storedInput>[], Partial<SessionMessageV1>]>([

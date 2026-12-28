@@ -1,6 +1,9 @@
 import { buildRuntimeTurnFailureMarkerLocalId } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, readSessionInputCausalPermissionAuthorityV1, SessionInputAdmissionReceiptV1Schema,
+  type SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/account/settings/sessionPendingQueueDeliveryTiming';
@@ -8,6 +11,7 @@ import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions
 import { readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
+import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -31,10 +35,27 @@ function readRecordProperty(value: unknown, key: string): unknown {
 type SendParams = Parameters<typeof sendSessionMessage>[0];
 
 type ContinuedTurnRequester =
-  /** The Session's own Account asked, or the input names nobody. */
-  | Readonly<{ kind: 'owner' }>
-  | Readonly<{ kind: 'other'; accountId: string; attribution: ActionRequestAttributionV1 }>
+  /** The Session's own Account asked, or the input names nobody. `limit` only where that input had one of its own. */
+  | Readonly<{ kind: 'owner'; limit?: SessionInputCausalPermissionAuthorityV1 }>
+  | Readonly<{ kind: 'other'; accountId: string; attribution: ActionRequestAttributionV1; limit: SessionInputCausalPermissionAuthorityV1 }>
   | Readonly<{ kind: 'unknown' }>;
+
+/** The highest mode sharing gives a person who can't approve. */
+const SHARED_LIMIT: SessionInputCausalPermissionAuthorityV1 = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' };
+
+function lowerLimit(left: SessionInputCausalPermissionAuthorityV1 | undefined, right: SessionInputCausalPermissionAuthorityV1 | undefined) {
+  return left && right ? narrowWorkAuthority(left, right.admittedPermissionCeiling) : left ?? right;
+}
+
+/** The highest mode the input ran in for its sender, as its own turn settled it (`bindModeQueue`). */
+function readInputLimit(meta: unknown, inputAdmissionReceipt: unknown): SessionInputCausalPermissionAuthorityV1 {
+  const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data;
+  const admitted = readSessionInputCausalPermissionAuthorityV1(meta, 'stored', receipt)
+    ?? { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
+  const limit = narrowWorkAuthority(admitted, resolveSenderPermissionMode(admitted.admittedPermissionCeiling, receipt));
+  const constraints = receipt?.callerInputConstraints;
+  return constraints ? narrowWorkAuthority(limit, resolveEffectiveApiTokenPermissionModeV1(constraints, limit.admittedPermissionCeiling)) : limit;
+}
 
 /** A Session its Home doesn't show now says nothing about whom the turn worked for: the recovery tries again. */
 async function openContinuedSession({ credentials, idOrPrefix }: SendParams) {
@@ -90,12 +111,12 @@ async function readFailedTurnRequester(params: SendParams, turn: SessionTurnV1,
     const attribution = ActionRequestAttributionV1Schema.safeParse(named).data;
     const accountId = attribution?.requester?.accountId;
     if (!attribution) return { kind: 'unknown' };
-    if (!accountId) {
-      // The message that asked for it answers, as it does for a turn it started itself.
-      const asked = attribution.persona.sessionId === sessionId ? await readRow(attribution.requestRef) : null;
-      return asked ? await readRequester(asked) : { kind: 'unknown' };
-    }
-    return accountId === ownAccountId ? { kind: 'owner' } : { kind: 'other', accountId, attribution };
+    // The message that asked for it answers, as it does for a turn it started itself.
+    const asked = attribution.persona.sessionId === sessionId ? await readRow(attribution.requestRef) : null;
+    const askedFor = asked ? await readRequester(asked) : null;
+    if (!accountId) return askedFor ?? { kind: 'unknown' };
+    if (accountId === ownAccountId) return askedFor?.kind === 'owner' ? askedFor : { kind: 'owner' };
+    return { kind: 'other', accountId, attribution, limit: askedFor?.kind === 'other' ? askedFor.limit : SHARED_LIMIT };
   }
   // The row lands before its Home shows the turn as failed. Until then the recovery's own check keeps waiting.
   await canAdmitPendingInput?.({ rawSession: session.rawSession, metadata: null });
@@ -119,35 +140,50 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
     const { messageRole, inputAdmissionReceipt } = input;
     if (messageRole !== 'user') return { kind: 'unknown' };
     // An Embed's visitor has no Account to go on for, and their turn never goes on as the owner's.
-    if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByEmbedVisitor) return { kind: 'unknown' };
+    const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data;
+    if (receipt?.sentByEmbedVisitor) return { kind: 'unknown' };
+    // The message that goes on can't carry a limit to some models, so it only starts what the person sent.
+    if (receipt?.callerInputConstraints?.models) return { kind: 'unknown' };
     const authorAccountId = deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt });
-    if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
+    if (!inputAdmissionReceipt) return { kind: 'owner' };
     const session = await openContinuedSession(params);
+    const meta = readRecordProperty(openSessionMessageContent({ ...session, content: input.content }), 'meta');
+    const inputAuthority = readSessionInputAuthority(meta, 'stored');
+    const limit = readInputLimit(meta, inputAdmissionReceipt);
+    // A mode the receipt lowers, as for a followed Session another person set, isn't in what the input was admitted for.
+    const lowered = limit.admittedPermissionCeiling !== (inputAuthority?.permission.admittedPermissionCeiling ?? 'yolo');
+    const owner = { kind: 'owner' as const,
+      ...(lowered || receipt?.callerInputConstraints?.permissionModes || inputAuthority?.permission.requestedPermissionCeiling ? { limit } : {}) };
+    if (authorAccountId && authorAccountId === ownAccountId) return owner;
     const serverId = authorAccountId ? await readHomeIdentity(token) : null;
     const persona = serverId ? { serverId, sessionId } : null;
     const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId ?? null, persona, messageRole,
-      inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(
-        readRecordProperty(openSessionMessageContent({ ...session, content: input.content }), 'meta'), 'stored'),
+      inputAdmissionReceipt, inputAuthority,
       origin: persona ? { kind: 'session', session: persona, messageId: input.id } : null });
     const accountId = attribution?.requester?.accountId;
-    if (attribution && accountId && accountId !== ownAccountId) return { kind: 'other', accountId, attribution };
+    if (attribution && accountId && accountId !== ownAccountId) return { kind: 'other', accountId, attribution, limit };
     // Home named another author that this computer could not qualify.
-    return authorAccountId ? { kind: 'unknown' } : { kind: 'owner' };
+    return authorAccountId ? { kind: 'unknown' } : owner;
   };
   // A finished Run or a Workflow step starts its turn as an event, not as anybody's message.
   const messages = (await readLatestTurnInputs(token, sessionId, { projection, turn })).filter(input => input.messageRole !== 'event' || input.inputAdmissionReceipt);
   if (messages.length === 0) return await readFailedTurnRequester(params, turn, ownAccountId, readRequester);
-  const [first, ...others] = await Promise.all(messages.map(readRequester));
+  const requesters = await Promise.all(messages.map(readRequester));
+  const [first, ...others] = requesters;
   const samePerson = (other: ContinuedTurnRequester) => other.kind === first?.kind
     && (other.kind !== 'other' || first.kind !== 'other' || other.accountId === first.accountId);
   // A turn several people worked on has no single requester.
-  if (!first || !others.every(samePerson)) return { kind: 'unknown' };
-  if (first.kind !== 'owner') return first;
+  if (!first || first.kind === 'unknown' || !others.every(samePerson)) return { kind: 'unknown' };
+  const limit = requesters.map(requester => requester.kind === 'unknown' ? undefined : requester.limit).reduce(lowerLimit);
+  if (first.kind === 'other') return { ...first, limit: limit ?? first.limit };
+  const owner = { kind: 'owner' as const, ...(limit ? { limit } : {}) };
   const session = await openContinuedSession(params);
   // Work of the owner that nobody typed may have run with another person's limits (`turnRequester.ts`).
-  return messages.every(({ localId, inputAdmissionReceipt, content }) => keepsItsSender({ localId, inputAdmissionReceipt,
-    meta: readRecordProperty(openSessionMessageContent({ ...session, content }), 'meta') }, ownAccountId))
-    ? first : await readFailedTurnRequester(params, turn, ownAccountId, readRequester);
+  if (messages.every(({ localId, inputAdmissionReceipt, content }) => keepsItsSender({ localId, inputAdmissionReceipt,
+    meta: readRecordProperty(openSessionMessageContent({ ...session, content }), 'meta') }, ownAccountId))) return owner;
+  const ranFor = await readFailedTurnRequester(params, turn, ownAccountId, readRequester);
+  if (ranFor.kind === 'unknown') return ranFor;
+  return ranFor.kind === 'other' ? { ...ranFor, limit: lowerLimit(ranFor.limit, limit) ?? ranFor.limit } : { ...ranFor, limit: lowerLimit(ranFor.limit, limit) };
 }
 
 /** Starts a stopped Session for the message already queued, as that message's own sender. It adds no prompt. */
@@ -176,6 +212,7 @@ async function queuedInputWaitsForHelpers(params: SendParams, timing: SessionPen
 /**
  * Sends "Continue where you left off" for the person whose turn stopped. The owner's turn continues as
  * the owner's message; another person's names them, so what was refused to their message stays refused.
+ * It runs in no higher permission mode than the stopped input did for its sender.
  */
 export async function sendSessionContinuationMessage({ pendingQueueDeliveryTiming, ...params }: SendParams & Readonly<{
   localId: string;
@@ -185,16 +222,17 @@ export async function sendSessionContinuationMessage({ pendingQueueDeliveryTimin
   if (params.pendingAdmissionMode === 'queued_user_input_only') return await startQueuedInput(params);
   const requester = await readContinuedTurnRequester(params);
   if (requester.kind === 'unknown') {
-    logger.infoFile('[ConnectedServices] Continuation not sent: the stopped turn has no single known requester', { sessionId });
+    logger.infoFile('[ConnectedServices] Continuation not sent: the stopped turn has no single requester it can go on for', { sessionId });
     return await startQueuedInput(params);
   }
   const { pendingAdmissionMode: requestedMode, canAdmitPendingInput, ...message } = params;
   const pendingAdmissionMode = await queuedInputWaitsForHelpers(params, pendingQueueDeliveryTiming) ? undefined : requestedMode;
-  if (requester.kind === 'owner') return await sendSessionMessage({ ...params, pendingAdmissionMode });
+  if (requester.kind === 'owner' && !requester.limit) return await sendSessionMessage({ ...params, pendingAdmissionMode });
   const machineAdmissionTransport = params.machineAdmissionTransport ?? getDaemonMachineAdmissionTransport(configuration.activeServerId);
   const sent = await sendSessionMessage({
     ...message,
-    inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester.attribution),
+    inputAdmission: buildTrustedHostSessionInputAdmissionV1(null, requester.kind === 'other' ? requester.attribution : undefined,
+      requester.limit?.admittedPermissionCeiling),
     ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
     // Machine admission has no "only when nothing is queued" mode, so the queue is read just before it.
     canAdmitPendingInput: async context => (!canAdmitPendingInput || await canAdmitPendingInput(context))
