@@ -11,9 +11,11 @@ import {
   createSessionFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
 import {
+  createAccountTokenForTests,
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
 
@@ -283,24 +285,65 @@ describe('ExportSheet', () => {
     expect(inkOf(label!)).not.toBe(inkOf(hint!));
   });
 
-  it.each(['e2ee', 'plain'] as const)('claims encrypted delivery only for an end-to-end encrypted Account (%s)', async (mode) => {
+  it.each(['e2ee', 'plain'] as const)('describes the local file before and after exporting from another Home (active Account: %s)', async (mode) => {
     const { ExportSheet } = await import('./ExportSheet');
     const { t } = await import('@/text');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    const serverUrl = `https://export-${mode}.test`;
-    const serverId = await homes.addHome({ name: 'Exports', serverUrl, accountId: `export-${mode}`,
-      currentAccount: true, accountEncryptionMode: mode });
-    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const secret = new Uint8Array(32).fill(17);
+    const encryptedCredentials = { token: createAccountTokenForTests('encrypted-owner', { currentAccount: true }),
+      secret: encodeBase64(secret, 'base64url') };
+    const encryptedUrl = 'https://encrypted-export.test';
+    const plainUrl = 'https://plain-export.test';
+    const encryptedHome = await homes.addHome({ name: 'Encrypted', serverUrl: encryptedUrl, accountId: 'encrypted-owner',
+      credentials: encryptedCredentials, accountEncryptionMode: 'e2ee', active: mode === 'e2ee' });
+    homes.answer(encryptedHome, '/v1/account/encryption/currentness',
+      { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+    const plainHome = await homes.addHome({ name: 'Plain', serverUrl: plainUrl, accountId: 'plain-owner',
+      currentAccount: true, accountEncryptionMode: 'plain', active: mode === 'plain' });
+
+    const serverId = mode === 'e2ee' ? plainHome : encryptedHome;
+    const sessionId = 'exported-session';
+    const fixture = createSessionFixture({ id: sessionId, encryptionMode: 'plain', currentStorageState: 'hosted' });
+    const { session } = createPlainSessionByIdResponseFixture(fixture);
+    const message = { role: 'user', content: { type: 'text', text: 'A transcript from the selected Home' } };
+    let content: { t: 'plain'; v: typeof message } | { t: 'encrypted'; c: string } = { t: 'plain', v: message };
+    if (serverId === encryptedHome) {
+      const encryption = await Encryption.create(secret);
+      const key = new Uint8Array(32).fill(19);
+      await encryption.initializeSessions(new Map([[sessionId, key]]));
+      const cipher = encryption.getSessionEncryption(sessionId)!;
+      content = { t: 'encrypted', c: await cipher.encryptRaw(message) };
+      homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: {
+        ...session, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+        metadata: await cipher.encryptRaw(fixture.metadata),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
+      } } });
+    } else {
+      homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session } });
+    }
+    homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId, scope: 'all' })}`, {
+      body: { messages: [{ id: 'exported-message', seq: 1, localId: null, createdAt: 1, content }], nextBeforeSeq: null, hasMore: false },
+    });
+
+    const credentials = mode === 'e2ee' ? encryptedCredentials
+      : await TokenStorage.getCredentialsForServerUrl(plainUrl, { serverId: plainHome });
     expect(credentials).not.toBeNull();
     let subtitle: unknown;
-    await renderScreen(<InjectedAuthProvider credentials={credentials}>
-      <ExportSheet onClose={() => {}} initialScope="everything"
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+      <ExportSheet onClose={() => {}} initialScope="sessions" serverId={serverId} sessionIds={[sessionId]}
         setChrome={(chrome) => { if (chrome && 'subtitle' in chrome) subtitle = chrome.subtitle; }} />
     </InjectedAuthProvider>);
-    const encryptedClaim = t('transcriptExport.privacyLine');
-    await vi.waitFor(() => (mode === 'e2ee' ? expect(subtitle).toBe(encryptedClaim) : expect(subtitle).not.toBe(encryptedClaim)),
-      { timeout: 5_000 });
+    const before = subtitle;
+    await screen.pressByTestIdAsync('export-sheet-start');
+    await vi.waitFor(() => expect(
+      screen.findByTestId('export-sheet-done') ?? screen.findByTestId('export-sheet-error'),
+    ).toBeTruthy());
+    expect(screen.findByTestId('export-sheet-error'), screen.getTextContent()).toBeNull();
+    expect(native.handoff).toHaveBeenCalledOnce();
+    expect([before, subtitle]).toEqual(Array(2).fill(t('transcriptExport.privacyLinePlain')));
   });
 
   it.each(['known on this device', 'only known to the Home'])('never offers or silently drops the whole transcript of an External Session (%s)', async (known) => {

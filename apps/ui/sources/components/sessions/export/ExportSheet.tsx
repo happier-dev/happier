@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
-import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
   StepProgressList,
@@ -255,16 +254,11 @@ export function ExportSheet(props: ExportSheetProps) {
     setPhase(CHOOSE);
   }, []);
 
-  // Only a confirmed end-to-end encrypted Account gets the encryption claim.
-  const encrypted = useAccountEncryptionMode() === 'e2ee';
   const title =
     phase.kind === 'done'
       ? t('transcriptExport.readyTitle')
       : scopeTitle(scope, sessionIds?.length ?? 0);
-  const subtitle =
-    phase.kind === 'done'
-      ? t('transcriptExport.readySubtitle')
-      : t(encrypted ? 'transcriptExport.privacyLine' : 'transcriptExport.privacyLinePlain');
+  const subtitle = t('transcriptExport.privacyLinePlain');
   const chrome = React.useMemo(
     () => ({
       kind: 'card' as const,
