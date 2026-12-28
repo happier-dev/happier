@@ -356,7 +356,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     const run = (args: readonly string[]) => params.exec.run({
       executable: grant.executable,
       args,
-      cwd: { root: 'workspace', relativePath: '' },
+      cwd: dirname(exportPath),
       env: environment,
     }, { signal: params.signal });
     const runProcess = async (args: readonly string[]) => {

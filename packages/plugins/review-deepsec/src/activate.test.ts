@@ -687,7 +687,7 @@ describe('activate', () => {
     }));
     expect(fixture.run).toHaveBeenCalledWith(expect.objectContaining({
       executable: { kind: 'systemTool', id: 'deepsec-cli' },
-      cwd: { root: 'workspace', relativePath: '' },
+      cwd: expect.any(String),
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
       args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore',
         '--agent', 'claude', '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh'],
