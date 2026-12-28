@@ -22,6 +22,8 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { rememberOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTargetUiState';
 import { writeNewSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
+import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
@@ -157,11 +159,30 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
     )} />;
 }
 
-function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void; showEditor: () => void }>) {
+function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void; showEditor: () => void; isDraftPresented: (draftId: string) => boolean }>) {
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
     const { draftId, onOpen, showEditor } = props;
-    const { hasText, isBot, name, text, startUnsettled } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    const { hasText, isBot, name, text, startUnsettled, launchRequestId } = useNewSessionDraftDockPresentation(lifetime?.scope ?? null, draftId, true);
+    const router = useRouter();
+    const { isDraftPresented } = props;
+    React.useLayoutEffect(() => {
+        if (!lifetime || !draftId || !launchRequestId) return;
+        // Recovery can finish while the Home field is still waiting for the editor bundle.
+        actionOperationPresentationCoordinator.register({
+            ...lifetime.scope,
+            requestId: launchRequestId,
+            onStart: 'current',
+            readNewSessionRecoverySurface: () => ({
+                isDocked: false,
+                isLaunching: () => false,
+                isPresented: () => lifetime.isCurrent() && isDraftPresented(draftId),
+                replace: router.replace,
+                disableDraftPersistence: () => {},
+                retireManagedAcquisition: () => {},
+            }),
+        });
+    }, [lifetime, draftId, launchRequestId, router, isDraftPresented]);
     React.useEffect(() => { if (startUnsettled) showEditor(); }, [startUnsettled, showEditor]);
     const label = name ?? (isBot ? t('bots.new') : t('session.inputPlaceholder'));
     const draftBadge = hasText ? t('sessionDrafts.badge') : null;
@@ -222,6 +243,12 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
     }, []);
     const editorPresented = host.demanded && presented?.draftId === draftId;
     const focused = useOptionalScreenIsFocused();
+    const presentedDraftId = React.useRef<string | null>(null);
+    React.useLayoutEffect(() => {
+        presentedDraftId.current = focused ? draftId : null;
+        return () => { presentedDraftId.current = null; };
+    }, [draftId, focused]);
+    const isDraftPresented = React.useCallback((id: string) => presentedDraftId.current === id, []);
     const focusEditor = React.useCallback(() => {
         if (draftId) focusNewSessionComposerWhenPresented(draftId);
     }, [draftId]);
@@ -249,7 +276,7 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
         >
             <HomeJoiningMachinePlacement pending={props.machineArrival} showControls={markDemanded}>
                 <NewSessionEmbeddedHostProvider host={host}>
-                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} showEditor={showEditor} /> : null}
+                    {!editorPresented ? <HubComposerClosed key={draftId} draftId={draftId} onOpen={open} onBlur={blur} showEditor={showEditor} isDraftPresented={isDraftPresented} /> : null}
                     {host.demanded ? (
                         <View style={editorPresented ? undefined : styles.pendingEditor}
                             pointerEvents={editorPresented ? 'auto' : 'none'}

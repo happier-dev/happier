@@ -228,7 +228,13 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         return () => { surfaceMounted.current = false; };
     }, []);
     const readSurface = React.useCallback((scope: ServerAccountScope, requestId: string): NewSessionRecoverySurface | null => {
-        if (runtime) return actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...scope, requestId });
+        if (runtime) {
+            const surface = actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...scope, requestId });
+            const draftScope = surfaceState.current.draftScope;
+            return surface ?? (crossHome && draftScope
+                ? actionOperationPresentationCoordinator.readNewSessionRecoverySurface({ ...draftScope, requestId })
+                : null);
+        }
         if (!surfaceMounted.current || !surfaceState.current.router) return null;
         return {
             isDocked,
@@ -240,7 +246,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             disableDraftPersistence: () => surfaceState.current.disableDraftPersistence?.(),
             retireManagedAcquisition: id => surfaceState.current.retireManagedAcquisition?.(id),
         };
-    }, [isDocked, runtime]);
+    }, [crossHome, isDocked, runtime]);
     const readOperation = () => executionScope && params.requestId
         ? readManualSessionSpawnOperation(executionScope, params.requestId)
         : null;

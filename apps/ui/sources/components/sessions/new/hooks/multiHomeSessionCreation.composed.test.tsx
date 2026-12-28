@@ -2665,9 +2665,8 @@ describe('multi-Home Session creation composition', () => {
                 await vi.waitFor(() => expect(text()).toBe(later));
                 await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, address)?.localSupplement.launchUserAttemptId).toBeFalsy());
                 if (myWork) expect(Boolean(screen.findByTestId(`session-draft-row:new-session:${draftId}`))).toBe(Boolean(later));
-                // Newer text stays a draft. The chat of what was sent opens when Home's composer has loaded by then;
-                // otherwise its Session stands in My work.
-                if (!myWork) expect(opened().length).toBeLessThanOrEqual(1);
+                // Newer text stays a draft; the chat of what was sent opens all the same.
+                if (!myWork) await vi.waitFor(() => expect(opened()).toHaveLength(1));
                 else expect(opened()).toEqual([]);
             } else {
                 await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
@@ -2677,6 +2676,119 @@ describe('multi-Home Session creation composition', () => {
             }
             expect(sessionSpawnCalls()).toHaveLength(0);
         } finally { await screen.unmount(); }
+    });
+
+    it('leaves opening the chat to the Send while a start on another Home has succeeded but not yet answered', async () => {
+        const { createMachineFixture, createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { publishActionOperationObservation } = await import('@/sync/domains/actionOperations/actionOperationRuntime');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } =
+            await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const sessionId = 'started-on-home-b';
+        const startAnswer = createDeferred<void>();
+        const row = createSessionMetadataHttpBoundary(() => ({ [sessionId]: createSessionFixture({ id: sessionId }) }));
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        let started = false;
+        sessionHttpBoundary = async (url, init) => {
+            const { origin, pathname } = new URL(url);
+            if (origin !== homeB?.serverUrl) return coreHttp(pathname);
+            if (pathname === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: started
+                ? [(await (await row.handle(new URL(`/v2/sessions/${sessionId}`, url).href))!.json() as { session: unknown }).session] : [] });
+            if (pathname === `/v2/sessions/${sessionId}/pending`) return Response.json({ pending: [] });
+            const localId = new RegExp(`^/v2/sessions/${sessionId}/messages/by-local-id/([^/]+)$`).exec(pathname)?.[1];
+            if (localId) return Response.json({ message: { id: 'first', seq: 1, localId: decodeURIComponent(localId), messageRole: 'user', createdAt: 1, updatedAt: 1,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Fix the build' } } } } });
+            return pathname === `/v2/sessions/${sessionId}` ? await row.handle(url, init) : null;
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('start-elsewhere', { applyConnectionManager: true }));
+        await arrangeHomeB();
+        await selectHomeView({ version: 1, activeTargetKind: 'group', activeTargetId: 'both',
+            groups: [{ id: 'both', name: 'Both', serverIds: [homeAScopeId, homeBScopeId] }] });
+        routeBoundary.params = {};
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        await storage.getState().activateSettingsScope(scope);
+        storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
+        const account = await captureLazyActionAccountContext(homeBScopeId);
+        onTestFinished(account.dispose);
+        const machine = createMachineFixture({ id: 'machine-b', activeAt: Date.now(), metadata: { host: 'home-b-machine', platform: 'linux',
+            happyCliVersion: '0.0.0-test', happyHomeDir: '/workspace/.happy', homeDir: '/workspace' } });
+        const starts: string[] = [];
+        const boundary = await createSessionCreationActionHttpBoundary({
+            account, machineId: machine.id, machine, tokenEpoch: 1,
+            prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: homeBToken, sessionId: '', mode: 'plain', ctx: null },
+                { serverId: homeB.serverIdentityId!, serverHttpBaseUrl: homeB.serverUrl }, {
+                    spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
+                }),
+            sessionSpawnNew: async ({ context }) => {
+                const requestId = context?.actionRequestId;
+                if (!requestId) throw new Error('Expected the Send to name its request');
+                starts.push(requestId);
+                started = true;
+                const result = SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId,
+                    executionTarget: { serverId: homeBScopeId, machineId: machine.id },
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'first-turn' } });
+                // The computer says the start succeeded; only then does its answer to the Send come back.
+                publishActionOperationObservation({ serverId: homeBScopeId, machineId: machine.id, observation: 'available', snapshots: [
+                    ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: `operation:${requestId}`, revision: 2,
+                        actionId: 'session.spawn_new', state: 'succeeded', scope: { accountId: 'account-b', machineId: machine.id },
+                        title: 'Create session', requestId, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
+                        result: projectSessionSpawnNewActionResultV1(result) })] });
+                await startAnswer.promise;
+                return result;
+            },
+        });
+        sessionCreationHttpBoundaries.set(new URL(homeB.serverUrl).origin, boundary);
+        const machines = [createHydratedPlainMachineFixture({ id: machine.id, accountId: 'account-b', machine: boundary.machineProjection })];
+        machineHttpSnapshots.set(new URL(homeB.serverUrl).origin, machines);
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeBScopeId });
+        const { flushSessionDraftLocally, getSessionComposerDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Fix the build' } });
+        writeNewSessionDraftToRepository({ scope, draftId, draft: { ...readNewSessionDraftFromRepository({ scope, draftId })!,
+            targetServerId: homeBScopeId, selectedMachineId: machine.id, selectedPath: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: homeBScopeId, machineId: machine.id } } } });
+        await flushSessionDraftLocally({ scope, address });
+        rememberOrdinaryNewSessionDraftId(scope, draftId);
+        const { HubComposerSection } = await import('@/components/hub/composer/HubComposerSection');
+        const { NewSessionShellHostProvider } = await import('@/components/sessions/new/navigation/newSessionEntry');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: true, isFocused: () => true, visible: true, navigation }}>
+                <NewSessionShellHostProvider><HubComposerSection suggestions="none" /></NewSessionShellHostProvider>
+            </DestinationInstanceContext.Provider>
+        </InjectedAuthProvider>);
+        const opened = () => [...routeBoundary.replace.mock.calls, ...routeBoundary.push.mock.calls].filter(([path]) => String(path).includes(`/session/${sessionId}`));
+        const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+        try {
+            await act(async () => { screen.findByTestId('hub-composer.open')?.props.onFocus(); });
+            await vi.waitFor(() => {
+                const composer = screen.root.findByType(AgentInput);
+                expect(composerText(composer)).toBe('Fix the build');
+                expect(screen.findHostByTestId('new-session-composer-send')?.props.accessibilityState?.disabled, composer.props.connectionStatus?.text).toBe(false);
+            }, { timeout: 5000 });
+            screen.pressByTestId('new-session-composer-send');
+            await vi.waitFor(() => expect(starts, screen.root.findByType(AgentInput).props.connectionStatus?.text).toHaveLength(1), { timeout: 5000 });
+            // The start's own follow-up, such as its attachments, still belongs to the Send: nothing else opens the chat first.
+            await settle();
+            expect(opened()).toHaveLength(0);
+            startAnswer.resolve();
+            await vi.waitFor(() => expect(opened()).not.toHaveLength(0));
+            await settle();
+            expect(opened()).toHaveLength(1);
+            expect(starts).toHaveLength(1);
+            expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe('');
+        } finally {
+            startAnswer.resolve();
+            await screen.unmount();
+        }
     });
 
     it('keeps the Home composer mounted while a page covers its screen and back again', async () => {
