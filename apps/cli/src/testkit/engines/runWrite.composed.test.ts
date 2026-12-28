@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { expect, it, vi } from 'vitest';
 
+import { withAcpTestTargetWorkspace } from '@/agent/acp/testkit/subprocessHarness';
+
 import { withGrokEngine, withKimiEngine } from './acp';
 import { createRunParentSession, openSession, startRun } from './host';
 import type { EngineConversation } from './host';
@@ -17,7 +19,7 @@ const options = [
 async function withPersonAnswer<T>(conversation: EngineConversation, operation: Promise<T>) {
   let settled = false;
   void operation.then(() => { settled = true; }, () => { settled = true; });
-  await vi.waitFor(() => expect(settled || conversation.openAsks > 0).toBe(true));
+  await vi.waitFor(() => expect(settled || conversation.openAsks > 0).toBe(true), { timeout: 5_000 });
   if (conversation.openAsks) await conversation.answer('approved');
   return await operation;
 }
@@ -41,8 +43,8 @@ function open(engine: SimulatedEngine, scope: Scope, permissionMode: Mode) {
 
 it.each(scopes.flatMap(scope => modes.flatMap(mode =>
   (mode === 'read_only' ? [false] : [true, false]).map(asksFirst => ({ scope, mode, asksFirst })),
-)))('$scope handles a host write in $mode (native offer: $asksFirst)', { timeout: 25_000 },
-  ({ scope, mode, asksFirst }) => (asksFirst ? withGrokEngine : withKimiEngine)(async engine => {
+)))('$scope handles a target workspace write in $mode (native offer: $asksFirst)', { timeout: 25_000 },
+  ({ scope, mode, asksFirst }) => (asksFirst ? withGrokEngine : withKimiEngine)(engine => withAcpTestTargetWorkspace(engine.cwd, async () => {
     const conversation = await open(engine, scope, mode);
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
@@ -87,5 +89,5 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
     } finally {
       await conversation.dispose();
     }
-  }),
+  })),
 );

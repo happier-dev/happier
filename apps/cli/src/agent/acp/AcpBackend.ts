@@ -1504,7 +1504,8 @@ export class AcpBackend implements CatalogAcpBackend {
         : {}),
     };
 
-    const fsEnabled = this.options.fsEnabled ?? isAcpFsEnabled();
+    const workspaceSource = currentWorkspaceSource();
+    const fsEnabled = workspaceSource.kind === 'target' && (this.options.fsEnabled ?? isAcpFsEnabled());
     const beforeWorkspaceRequest = async (sessionId: string, considerOsUserRead = false) => {
       if (sessionId !== this.acpSessionId) throw new Error('ACP workspace session mismatch');
       const requestGeneration = this.turnGeneration;
@@ -1546,7 +1547,6 @@ export class AcpBackend implements CatalogAcpBackend {
       );
     }
 
-    const workspaceSource = currentWorkspaceSource();
     const workspaceTerminal = workspaceSource.kind === 'target' && workspaceSource.rootPath && this.options.permissionHandler
       ? createAcpWorkspaceTerminal({
           source: workspaceSource, rootPath: workspaceSource.rootPath, permissionHandler: this.options.permissionHandler,

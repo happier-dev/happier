@@ -211,6 +211,10 @@ with an optional diagnostic when it publishes a partial result. This event field
 requires a matching 0.3 host when present because older development hosts validate
 a strict completion event. Completion events without a diagnostic remain valid.
 
+ACP advertises and serves client file reads and writes for target workspaces,
+subject to the existing ACP filesystem switch. Same-Machine agents use
+their native filesystem and still send tool approval requests to Happier.
+
 ACP tool calls remain Running until native terminal evidence or an explicit host
 lifecycle action settles them. Elapsed time alone does not manufacture a failed
 tool result. The development transport and plugin declarations have no tool-call

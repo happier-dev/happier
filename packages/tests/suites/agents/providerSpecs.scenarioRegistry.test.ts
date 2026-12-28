@@ -85,7 +85,7 @@ describe('providers: cli provider scenario registry', () => {
     expect(extended).not.toContain('read_missing_file_in_workspace');
   });
 
-  it('gives Grok generic tool, provider sandbox, permission, and MCP coverage while retaining lifecycle coverage', async () => {
+  it('gives Grok generic tool, permission, and MCP coverage while retaining lifecycle coverage', async () => {
     const providers = await loadProvidersFromCliSpecs();
     const grok = providers.find((provider) => provider.id === 'grok');
 
@@ -98,7 +98,6 @@ describe('providers: cli provider scenario registry', () => {
       'edit_result_includes_diff',
       'grok_set_reasoning_effort',
       'grok_image_prompt',
-      'grok_outside_workspace_write_rejected',
       'mcp_change_title',
     ]));
     expect(scenarioCatalog.mcp_change_title(grok!).maxTraceEvents).toEqual({
@@ -106,9 +105,5 @@ describe('providers: cli provider scenario registry', () => {
       toolResults: 2,
       permissionRequests: 1,
     });
-    expect(scenarioCatalog.grok_outside_workspace_write_rejected(grok!).requiredAnyFixtureKeys).toEqual([
-      ['acp/grok/tool-call/Write'],
-      ['acp/grok/tool-result/Write'],
-    ]);
   });
 });

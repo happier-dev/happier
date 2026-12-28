@@ -24,9 +24,7 @@ function isTruthyEnv(value: string | undefined): boolean {
 }
 
 export function isAcpFsEnabled(): boolean {
-  // Default ON: ACP agents that support the `fs` capability will route file reads/writes
-  // through the client (Happier), so host-mediated operations can apply workspace policy.
-  // This does not sandbox an Agent process that can access the filesystem directly.
+  // Target workspaces offer host-mediated file reads and writes by default.
   const raw = sessionProcessEnvironment().HAPPIER_ACP_FS;
   if (raw === undefined) return true;
   return isTruthyEnv(raw);
@@ -35,20 +33,19 @@ export function isAcpFsEnabled(): boolean {
 export function buildInitializeRequest(params: {
   clientName: string;
   clientVersion: string;
-  fsEnabled?: boolean;
+  fsEnabled: boolean;
   terminalEnabled?: boolean;
   elicitationEnabled?: boolean;
   parameterizedModelPicker?: boolean;
   nativeChildCapabilities?: Readonly<Record<string, true>>;
 }): InitializeRequest {
-  const fsEnabled = params.fsEnabled ?? isAcpFsEnabled();
   const pickerMetadata = buildAcpModelPickerMetadata(params.parameterizedModelPicker);
   return {
     protocolVersion: 1,
     clientCapabilities: {
       fs: {
-        readTextFile: fsEnabled,
-        writeTextFile: fsEnabled,
+        readTextFile: params.fsEnabled,
+        writeTextFile: params.fsEnabled,
       },
       ...(params.terminalEnabled ? { terminal: true } : {}),
       ...(params.elicitationEnabled ? { elicitation: { form: {} } } : {}),

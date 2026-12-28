@@ -1,9 +1,13 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { ToolPattern, TransportHandler } from '@/agent/transport/TransportHandler'
 import { waitForCondition } from '@/testkit/async/waitFor'
 import { createEnvKeyScope } from '@/testkit/env/envScope'
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource'
+import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource'
 
 const DEFAULT_TOOL_PATTERNS: ToolPattern[] = []
 
@@ -14,6 +18,16 @@ export const ACP_SUBPROCESS_ENV_KEYS = [
   'HAPPIER_STACK_TOOL_TRACE_FILE',
   'HAPPIER_SUBPROCESS_STDERR_MAX_BYTES',
 ] as const
+
+// Back the target transport with the test's temporary filesystem.
+export function withAcpTestTargetWorkspace<T>(rootPath: string, run: () => T): T {
+  return runWithWorkspaceSource({
+    ...localWorkspaceSource,
+    kind: 'target',
+    rootPath,
+    hashFile: async path => createHash('sha256').update(await readFile(path)).digest('hex'),
+  }, run)
+}
 
 export type AcpTestTransportHandlerOptions = {
   agentName?: string

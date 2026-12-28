@@ -73,6 +73,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     vendor: {
       emitStdout(line: string): void;
       loseConversation(): void;
+      fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
     };
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
@@ -89,6 +90,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let calls = 0;
     let refusal: { code: number; message: string; data?: object } | null = null;
     let conversationLost = false;
+    let fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }> = {};
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
@@ -107,12 +109,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const kimiSessionDir = (sessionId: string) => join(kimiHome, 'sessions', 'workspace', sessionId);
     const journalPath = (sessionId: string) => join(kimiSessionDir(sessionId), 'agents', 'main', 'wire.jsonl');
     const journal = (sessionId: string, value: object) => appendFileSync(journalPath(sessionId), `${JSON.stringify(value)}\n`);
-    const newSession = () => {
+    const newSession = (workDir: string) => {
       const sessionId = `native-${++conversations}`;
       if (wire.journal === 'kimi') {
         const sessionDir = kimiSessionDir(sessionId);
         mkdirSync(join(sessionDir, 'agents', 'main'), { recursive: true });
-        appendFileSync(join(kimiHome, 'session_index.jsonl'), `${JSON.stringify({ sessionId, sessionDir, workDir: cwd })}\n`);
+        appendFileSync(join(kimiHome, 'session_index.jsonl'), `${JSON.stringify({ sessionId, sessionDir, workDir })}\n`);
         writeFileSync(journalPath(sessionId), '');
         journal(sessionId, { type: 'metadata', protocol_version: '1.5' });
       }
@@ -202,20 +204,22 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             else pending?.resolve(result);
             continue;
           }
-          if (method === 'initialize') write(socket, { id, result: { protocolVersion: 1,
-            ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: '2.4.1' } } : {}),
-            agentCapabilities: { loadSession: true,
-              ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
-              ...(wire.steering === 'fx' ? { _meta: { fx: { steering: true } } } : {}) },
-            authMethods: wire.authMethod ? [{ id: wire.authMethod, name: 'Local sign-in' }] : [],
-            ...(wire.steering === 'injected' ? { _meta: { steering: { supported: true } } } : {}),
-          } });
-          else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
+          if (method === 'initialize') {
+            fsCapabilities = params.clientCapabilities?.fs ?? {};
+            write(socket, { id, result: { protocolVersion: 1,
+              ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: '2.4.1' } } : {}),
+              agentCapabilities: { loadSession: true,
+                ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
+                ...(wire.steering === 'fx' ? { _meta: { fx: { steering: true } } } : {}) },
+              authMethods: wire.authMethod ? [{ id: wire.authMethod, name: 'Local sign-in' }] : [],
+              ...(wire.steering === 'injected' ? { _meta: { steering: { supported: true } } } : {}),
+            } });
+          } else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
           else if (method === 'session/new' && refusal !== null) write(socket, { id, error: refusal });
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
             geminiLaunchHome = typeof params.home === 'string' ? params.home : undefined;
           } else if (method === 'session/new') {
-            const sessionId = newSession();
+            const sessionId = newSession(params.cwd);
             const file = geminiChat(sessionId);
             if (file) {
               mkdirSync(dirname(file), { recursive: true });
@@ -477,6 +481,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           },
           refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
           loseConversation() { conversationLost = true; },
+          get fsCapabilities() { return fsCapabilities; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
           async refusePlan(message) {

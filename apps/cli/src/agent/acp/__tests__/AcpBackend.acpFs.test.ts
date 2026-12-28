@@ -39,31 +39,13 @@ describe('AcpBackend ACP FS capability experiment', () => {
     clearActiveAccountSettingsSnapshot();
   });
 
-  it('advertises fs.readTextFile/fs.writeTextFile when HAPPIER_ACP_FS is enabled', () => {
-    envScope.patch({ HAPPIER_ACP_FS: '1' });
-
-    const req = buildInitializeRequest({ clientName: 'test', clientVersion: '0.0.0' });
-    expect(req.clientCapabilities?.fs?.readTextFile).toBe(true);
-    expect(req.clientCapabilities?.fs?.writeTextFile).toBe(true);
-  });
-
-  it('advertises ACP fs capabilities by default', () => {
-    envScope.patch({ HAPPIER_ACP_FS: undefined });
-
-    const req = buildInitializeRequest({ clientName: 'test', clientVersion: '0.0.0' });
-    expect(req.clientCapabilities?.fs?.readTextFile).toBe(true);
-    expect(req.clientCapabilities?.fs?.writeTextFile).toBe(true);
-  });
-
   it('advertises ACP terminals only when the connection can serve them', () => {
-    const client = { clientName: 'test', clientVersion: '0.0.0' };
+    const client = { clientName: 'test', clientVersion: '0.0.0', fsEnabled: false };
     expect(buildInitializeRequest(client).clientCapabilities?.terminal).toBeUndefined();
     expect(buildInitializeRequest({ ...client, terminalEnabled: true }).clientCapabilities?.terminal).toBe(true);
   });
 
-  it('lets runtime definitions disable ACP fs per backend without mutating global env', () => {
-    envScope.patch({ HAPPIER_ACP_FS: '1' });
-
+  it('advertises a disabled ACP filesystem when the connection cannot serve it', () => {
     const req = buildInitializeRequest({
       clientName: 'test',
       clientVersion: '0.0.0',
@@ -72,7 +54,6 @@ describe('AcpBackend ACP FS capability experiment', () => {
 
     expect(req.clientCapabilities?.fs?.readTextFile).toBe(false);
     expect(req.clientCapabilities?.fs?.writeTextFile).toBe(false);
-    expect(process.env.HAPPIER_ACP_FS).toBe('1');
   });
 
   it('writeTextFile is permission-gated when ACP fs is enabled', async () => {

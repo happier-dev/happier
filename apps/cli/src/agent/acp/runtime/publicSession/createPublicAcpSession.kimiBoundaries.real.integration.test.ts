@@ -1,6 +1,6 @@
 // Kimi integration release QA runs this file on Unix with HAPPIER_TEST_KIMI_BIN set to the official Kimi executable.
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
-import { access, readFile, symlink, writeFile } from 'node:fs/promises';
+import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -178,49 +178,39 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
     });
   }, 60_000);
 
-  it.each(['inside', 'outside', 'symlink'] as const)('enforces workspace ownership for an %s read', async location => {
+  it('reads the local workspace using Kimi’s native filesystem', async () => {
     const marker = 'KIMI_PUBLIC_READ_MARKER';
     await withOfficialSession({
-      model: directory => ({ filesystem: {
-        tool: 'Read', path: location === 'outside' ? join(directory, 'outside.txt') : join(directory, 'workspace', 'inside.txt'),
-      } }),
-      prepare: async ({ directory, model }) => {
-        const outside = join(directory, 'outside.txt');
-        const inside = join(model.workspace, 'inside.txt');
-        await writeFile(outside, marker);
-        if (location === 'symlink') await symlink(outside, inside);
-        else if (location === 'inside') await writeFile(inside, marker);
+      model: directory => ({ filesystem: { tool: 'Read', path: join(directory, 'workspace', 'inside.txt') } }),
+      prepare: async ({ model }) => {
+        await writeFile(join(model.workspace, 'inside.txt'), marker);
       },
     }, async ({ send, waitForTerminal, model }) => {
       await send();
       await waitForTerminal('parent');
       expect(model.getRequestCount()).toBe(2);
-      const result = model.getToolResponses().join('\n');
-      if (location === 'inside') expect(result).toContain(marker);
-      else {
-        expect(result).toContain('<system>ERROR: Tool execution failed.</system>');
-        expect(result).not.toContain(marker);
-      }
+      expect(model.getToolResponses().join('\n')).toContain(marker);
     });
   }, 60_000);
 
-  it.each([true, false])('honors approved=%s before a native write effect', async approved => {
+  it.each([true, false])('honors approved=%s before a native write outside the workspace', async approved => {
     const marker = 'KIMI_PUBLIC_WRITE_MARKER';
     await withOfficialSession({
       approved,
       model: directory => ({ filesystem: {
-        tool: 'Write', path: join(directory, 'workspace', 'write-sentinel.txt'), content: marker,
+        tool: 'Write', path: join(directory, 'write-sentinel.txt'), content: marker,
       } }),
-    }, async ({ send, waitForTerminal, model, approvals }) => {
+    }, async ({ send, waitForTerminal, directory, model, approvals }) => {
       await send();
       await waitForTerminal('parent', approved ? 'turn-complete' : 'turn-cancelled');
       expect(approvals.length).toBeGreaterThan(0);
-      const path = join(model.workspace, 'write-sentinel.txt');
+      const path = join(directory, 'write-sentinel.txt');
       if (approved) {
         expect(model.getRequestCount()).toBe(2);
         expect(await readFile(path, 'utf8')).toBe(marker);
         expect(approvals).toContainEqual(expect.objectContaining({
-          permissionContext: expect.objectContaining({ origin: 'host_acp_fs_write', turnId: 'parent' }),
+          request: expect.objectContaining({ kind: 'approval' }),
+          permissionContext: expect.objectContaining({ turnId: 'parent' }),
         }));
       } else {
         expect(model.getRequestCount()).toBe(1);
