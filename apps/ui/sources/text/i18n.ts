@@ -13,14 +13,18 @@ type TranslationFunction = (params: never, formatNumber: FormatNumber) => string
 type TranslationLeaf = string | TranslationFunction;
 type TranslationNode = Record<string, unknown>;
 
-type JoinPath<Prefix extends string, Key extends string> = Prefix extends '' ? Key : `${Prefix}.${Key}`;
-
-type TranslationKeyFromStructure<T, Prefix extends string = ''> = {
+/**
+ * The keys below a node, relative to it. Without the path that leads to a node, the
+ * compiler works out every node once; with it, the catalog reaches the compiler's limit.
+ */
+type TranslationKeyFromStructure<T, WithParams extends boolean> = {
     [K in keyof T & string]:
         NonNullable<T[K]> extends TranslationLeaf
-            ? JoinPath<Prefix, K>
+            ? [TranslationValueParams<NonNullable<T[K]>>] extends [never]
+                ? WithParams extends true ? never : K
+                : WithParams extends true ? K : never
             : NonNullable<T[K]> extends TranslationNode
-                ? TranslationKeyFromStructure<NonNullable<T[K]>, JoinPath<Prefix, K>>
+                ? `${K}.${TranslationKeyFromStructure<NonNullable<T[K]>, WithParams>}`
                 : never;
 }[keyof T & string];
 
@@ -34,7 +38,8 @@ type TranslationValueAtPath<T, Key extends string> = Key extends `${infer Head}.
 
 // Keys come from the English source type. Walking the locale shape instead instantiates it for every node,
 // which brings the catalog to the compiler's instantiation limit; the key set is the same.
-type HostTranslationKey = TranslationKeyFromStructure<TranslationsEn>;
+type HostKeyWithParams = TranslationKeyFromStructure<TranslationsEn, true>;
+type HostTranslationKey = HostKeyWithParams | TranslationKeyFromStructure<TranslationsEn, false>;
 export type TranslationKey = HostTranslationKey | BundledPluginTranslationKey;
 
 type TranslationValueParams<Value> = Value extends (...args: infer Args) => string
@@ -51,14 +56,15 @@ type HostTranslationParams<K extends HostTranslationKey> =
             ? Params
             : never;
 
+/** A key that can be any key takes no params: which ones it needs is not known where it is used. */
 export type TranslationParams<K extends TranslationKey> =
-    [Extract<K, HostTranslationKey>] extends [never]
+    [TranslationKey] extends [K]
         ? never
-        : HostTranslationParams<Extract<K, HostTranslationKey>>;
+        : [Extract<K, HostTranslationKey>] extends [never]
+            ? never
+            : HostTranslationParams<Extract<K, HostTranslationKey>>;
 
-export type TranslationKeyNoParams = {
-    [K in TranslationKey]: TranslationParams<K> extends never ? K : never;
-}[TranslationKey];
+export type TranslationKeyNoParams = Exclude<TranslationKey, HostKeyWithParams>;
 
 let requestedLanguageOverride: SupportedLanguage | null = null;
 

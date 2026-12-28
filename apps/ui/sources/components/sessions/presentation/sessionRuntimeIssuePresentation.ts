@@ -30,7 +30,7 @@ import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/ca
 import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
-import { t, type TranslationKey } from '@/text';
+import { t } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
@@ -61,7 +61,7 @@ export function readSessionAgentAvailabilityFailure(code: unknown): 'needsSignIn
 
 function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
     errorCode: string | undefined,
-): TranslationKey {
+): TranslationKeyNoParams {
     switch (errorCode) {
         case 'provider_state_sharing_required':
             return 'connectedServices.authSwitch.errors.providerStateSharingRequired';
