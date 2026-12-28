@@ -1097,7 +1097,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const deliver = currentUiContextEnrichment?.onActionResult;
         if (!agentEdit || !deliver || agentEdit.published.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
         const { published, offer: { sessionId } } = agentEdit;
-        const result = await dispatchStructuredAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input);
+        const result = await dispatchStructuredAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input, { activeMountedUi: true });
         const failure = readPluginSurfaceActionFailure(result);
         if (failure?.errorCode === 'version_mismatch') return 'stale';
         if (failure) {

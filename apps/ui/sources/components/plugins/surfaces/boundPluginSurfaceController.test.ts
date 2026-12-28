@@ -2026,14 +2026,14 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     it('offers an agent edit to the Session that made it and reverses it through the surface\'s own Action', async () => {
         const publication = { publish: vi.fn((_enrichment: CurrentUiContextMountedEnrichment | null) => true),
             clear: vi.fn(), restore: vi.fn(), dispose: vi.fn() };
-        // Only a person who manages this Machine may run the surface's Actions.
-        storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: true,
-            access: { role: 'manage', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } })] } });
         let settlement: unknown = { ok: true, result: { frameRevision: 6 } };
         let lostReply = false;
         const executeContributedAction = vi.fn(async (_machineId: string, _request: unknown) => lostReply
             ? { supported: false as const, reason: 'outcomeUnknown' as const } : { supported: true as const, result: settlement });
-        const controller = createBoundPluginSurfaceController({ facts: FACTS, binding: {
+        const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,
+            resolveContributedAction: identity => ({ ...resolveDaemonTargetAction(identity),
+                approvalScope: 'environment', confirmationWhen: { presentUserUi: false } }),
+        }, binding: {
             createMountedHostApiHandlers: () => ({ handlers: {}, currentUiContext: publication }),
             executeContributedAction: executeContributedAction as never,
         } });
@@ -2063,11 +2063,15 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await expect(offer.redo()).resolves.toBe('unavailable');
         expect(executeContributedAction).not.toHaveBeenCalled();
         await expect(offer.undo()).resolves.toBe('done');
-        expect(executeContributedAction).toHaveBeenCalledExactlyOnceWith('machine_1', expect.objectContaining({
-            qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui' }));
+        expect.soft(executeContributedAction.mock.calls[0]?.[1], 'Undo uses the active page’s present-person admission')
+            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui', mountedHostedUiAction: true });
         expect(delivered).toHaveBeenLastCalledWith({ action: 'layers-edit', input, result: { frameRevision: 6 } });
         // The undone edit still belongs to the Session that made it.
-        expect((await publish({ ...agentEdit, state: 'undone' })).agentEdit).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
+        const undone = (await publish({ ...agentEdit, state: 'undone' })).agentEdit!;
+        expect(undone).toMatchObject({ sessionId: 'chat-a', state: 'undone' });
+        await expect(undone.redo()).resolves.toBe('done');
+        expect.soft(executeContributedAction.mock.calls[1]?.[1], 'Redo uses the active page’s present-person admission')
+            .toMatchObject({ qualifiedActionId: `${FACTS.pluginId}/layers-edit`, input, executionSurface: 'ui', mountedHostedUiAction: true });
         await publish(agentEdit);
 
         // The Action is the one judge of a newer change; its other refusals keep their own words.
