@@ -405,6 +405,62 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
+    it('keeps both Coach choices when a second check is pressed during a save on another Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { UsageCoachSettingsGroup } = await import('./UsageCoachSettingsGroup');
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const other = await harness.addHome({ name: 'Busy Coach Home', serverUrl: 'https://busy-coach.test', accountId: 'busy-coach-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const firstCheck = 'repeated_file_reads';
+        const secondCheck = 'mcp_overhead';
+        const coach = { v: 1, disabledChecks: [], modelSuggestion: 'complete_only' };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = {
+            usageCoachPreferencesV1: coach,
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        };
+        const before = storage.getState().settings.usageCoachPreferencesV1;
+        const held = createDeferred<void>();
+        let writes = 0;
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { ...(++writes === 1 ? { respondAfter: held.promise } : {}), body: { success: true, version: ++otherVersion } };
+        } });
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <UsageCoachSettingsGroup serverId={other} testID="coach" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = (check: string) => `coach.check.${check}`;
+        const canChoose = (check: string) => {
+            const control = screen.findByTestId(row(check));
+            return Boolean(control && !control.props.disabled && !control.props.accessibilityState?.disabled);
+        };
+        try {
+            await waitForHomeGovernance(() => expect(canChoose(firstCheck)).toBe(true));
+            await act(async () => { screen.pressByTestId(row(firstCheck)); });
+            await waitForHomeGovernance(() => expect(writes).toBe(1));
+            const secondWasAvailable = canChoose(secondCheck);
+            if (secondWasAvailable) {
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await act(async () => { held.resolve(); });
+            if (!secondWasAvailable) {
+                await waitForHomeGovernance(() => expect(canChoose(secondCheck)).toBe(true));
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await waitForHomeGovernance(() => expect(writes).toBe(2));
+            expect(otherRaw.usageCoachPreferencesV1).toEqual({ ...coach, disabledChecks: [firstCheck, secondCheck] });
+            expect(storage.getState().settings.usageCoachPreferencesV1).toEqual(before);
+        } finally {
+            held.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('hides and restores a Coach finding only on the viewed Home', async () => {
         const { applyUsageCoachPreferences, evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
         const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =

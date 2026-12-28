@@ -31,11 +31,21 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
     const { shown: preferences, status, retry } = useUsageAccountSettingRead('usageCoachPreferencesV1');
     const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId, accountLifetime });
     const [modelOpen, setModelOpen] = React.useState(false);
-    const write = (next: UsageCoachPreferencesV1, invocation: CurrentUiContextCommandInvocation) => {
-        if (!isCurrent()) return false;
-        return setSetting(USAGE_SETTINGS.settings.coachPreferences, {
-            v: next.v, disabledChecks: next.disabledChecks, modelSuggestion: next.modelSuggestion,
-        }, { invocation });
+    const [saving, setSaving] = React.useState(false);
+    const saveInFlight = React.useRef(false);
+    const write = async (next: UsageCoachPreferencesV1, invocation: CurrentUiContextCommandInvocation) => {
+        if (saveInFlight.current || !isCurrent()) return false;
+        // Every choice saves the whole document. Hold other choices until the saved value is available.
+        saveInFlight.current = true;
+        setSaving(true);
+        try {
+            return await setSetting(USAGE_SETTINGS.settings.coachPreferences, {
+                v: next.v, disabledChecks: next.disabledChecks, modelSuggestion: next.modelSuggestion,
+            }, { invocation });
+        } finally {
+            saveInFlight.current = false;
+            setSaving(false);
+        }
     };
     const modelMode = preferences.disabledChecks.includes('model_misfit') ? 'off' : preferences.modelSuggestion;
     const checks = USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'model_misfit');
@@ -69,14 +79,14 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
                 const enabled = !preferences.disabledChecks.includes(id);
                 const choose = (value: boolean) => { void commands.invoke(`check:${id}`, value); };
                 return <Item key={id} testID={`${props.testID}.check.${id}`} title={t(`usage.board.coach.detector_${id}`)}
-                    showChevron={false} onPress={() => choose(!enabled)}
-                    rightElement={<Switch value={enabled} onValueChange={choose} testID={`${props.testID}.check.${id}.toggle`} />} />;
+                    showChevron={false} disabled={saving} onPress={() => choose(!enabled)}
+                    rightElement={<Switch value={enabled} disabled={saving} onValueChange={choose} testID={`${props.testID}.check.${id}.toggle`} />} />;
             })}
             <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} closeOnSelect={false} onOpenChange={setModelOpen}
                 selectedId={modelMode} itemTrigger={{ title: t('usage.board.coach.detector_model_misfit'),
                     subtitle: t('usage.board.coach.modelEvidenceDescription'), showSelectedSubtitle: false,
-                    itemProps: { accessoryLayout: 'adaptive', subtitleLines: 0 } }}
-                items={MODEL_MODES.map(id => ({ id, title: t(`usage.board.coach.modelMode_${id}`) }))}
+                    itemProps: { accessoryLayout: 'adaptive', subtitleLines: 0, disabled: saving } }}
+                items={MODEL_MODES.map(id => ({ id, title: t(`usage.board.coach.modelMode_${id}`), disabled: saving }))}
                 onSelect={choice => {
                     const modelSuggestion = MODEL_MODES.find(mode => mode === choice);
                     if (!modelSuggestion) return;
