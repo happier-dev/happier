@@ -3021,6 +3021,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { actionRequestAttributionV1: origin.data.actionRequestAttributionV1 } : {}),
       ...(origin?.success && origin.data.callerSurface ? { callerSurface: origin.data.callerSurface } : {}),
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),
+      ...(origin?.success && origin.data.approvalProfileTeamOrGroupDerived !== undefined
+        ? { approvalProfileTeamOrGroupDerived: origin.data.approvalProfileTeamOrGroupDerived } : {}),
       ...(origin?.success && origin.data.caller.kind === 'workflowRun' && origin.data.agentStartWorkDepth !== undefined
         && (actionId === null || !isSessionMessageApprovalActionV1(actionId)) ? { agentStartWorkDepth: origin.data.agentStartWorkDepth, executionRunWorkflowRunId: origin.data.caller.runId } : {}),
       ...(origin?.success && originIsCurrent && replayCaller.kind === 'workflowRun' && origin.data.workflowInvocationRecordId !== undefined

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
+import { ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
@@ -374,6 +375,84 @@ const START_CONTEXT = {
   callerPermissionCeiling: 'read-only',
 } as const;
 const START_TARGET_KEY = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+
+it.each([
+  { actionId: 'execution.run.start', input: RUN_START_BASE },
+  { actionId: 'subagents.delegate.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'subagents.plan.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'review.start', input: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } },
+  { actionId: 'session.spawn_new', input: {
+    executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/workspace' },
+    agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY),
+  } },
+] as const)('replays $actionId with the Agent’s admitted profile source', async ({ actionId, input }) => {
+  for (const derived of [true, false]) {
+    const artifactId = 'profile-source-approval';
+    const profileId = 'custom:agent-start';
+    const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+    let stored: ApprovalRequestV2 | null = null;
+    let currentDerived = derived;
+    let sessionPolicyReads = 0;
+    const profile = ApprovalProfileV1Schema.parse({ id: profileId, name: 'Release Review', approvalWaivedSurfaces: {
+      'deployments.deploy': ['agent'],
+    } });
+    const readProfile = (id: string | null | undefined) => bindApprovalProfileV1([{
+      id: profileId, profile, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+    }], id);
+    const requesterPolicy = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      'deployments.deploy': { approvalRequiredSurfaces: ['agent'] },
+    } });
+    const downstreamPolicy: unknown[] = [];
+    const readPolicy = (id: string | null | undefined, teamOrGroupDerived: boolean | undefined) => {
+      const { settings } = resolveProfiledActionsSettingsV1(requesterPolicy, id, {
+        boundProfile: readProfile(id), approvalProfileTeamOrGroupDerived: teamOrGroupDerived,
+      });
+      downstreamPolicy.push(settings?.actions?.['deployments.deploy']?.approvalRequiredSurfaces ?? []);
+    };
+    const deps = createDeps({
+      readActionApprovalProfileId: async () => {
+        sessionPolicyReads++;
+        return { approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: currentDerived };
+      },
+      readApprovalProfile: readProfile,
+      executionRunStart: async (_session, request, options) => {
+        readPolicy(request.approvalProfileId, options?.approvalProfileTeamOrGroupDerived);
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      },
+      sessionSpawnNew: async args => {
+        readPolicy(args.approvalProfileId, args.context?.approvalProfileTeamOrGroupDerived);
+        return { type: 'success', disposition: 'created', sessionId: 'new-session',
+          executionTarget: { serverId: 'home', machineId: 'm1' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+        if (transition.ok) stored = ApprovalRequestV2Schema.parse(request);
+        return transition.ok ? { ok: true } : transition;
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const executor = createActionExecutor(deps);
+    const started = await executor.execute(actionId, {
+      ...(actionId === 'session.spawn_new' ? {} : { sessionId: 's1', instructions: 'Do the work' }), ...input,
+    }, { ...RUN_DISPATCHER_CALLER, ...account, actionCaller: START_CONTEXT.caller, defaultSessionMachineId: 'm1',
+      actionRequestId: 'start', actionsSettings: requesterPolicy });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+    expect(downstreamPolicy).toEqual([]);
+    const readsAtAdmission = sessionPolicyReads;
+    currentDerived = !derived;
+    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'decide',
+    });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
+    expect(downstreamPolicy).toEqual([derived ? ['agent'] : []]);
+    expect(sessionPolicyReads).toBe(readsAtAdmission);
+  }
+});
 
 it.each([
   { actionId: 'voice_agent.start', permissionMode: undefined, expected: 'default' },

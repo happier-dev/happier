@@ -407,6 +407,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     surface,
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
+    ...(params.context.approvalProfileTeamOrGroupDerived === undefined ? {}
+      : { approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
     ...(workflowLeafDepth === undefined ? {} : { agentStartWorkDepth: workflowLeafDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),

@@ -311,6 +311,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   callerSurface: z.optional(ActionCallerSurfaceV1Schema),
   /** Original admitted preference reference; replay must not inherit the deciding caller's selection. */
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  /** Whether the admitted profile may only tighten Account policy. */
+  approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   /** The admitted Workflow profile was the reason this Action asked. The Run retains its typed cause. */
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
   /** No longer written or read. Requests stored while outside events were restricted by default still hold it. */
