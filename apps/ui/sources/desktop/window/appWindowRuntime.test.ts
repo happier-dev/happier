@@ -190,7 +190,10 @@ describe('desktop app-window lifecycle', () => {
                     requestId: args.payload.requestId, phase: 'settled', ok: admitted,
                     ...(admitted ? { result: { returned: true } } : { errorCode: 'cancelled', error: 'cancelled' }) });
             }
-            if (command === 'desktop_app_window_open') return { windowId: record.windowId, ready: true, reused: true };
+            if (command === 'desktop_app_window_open') {
+                host.events.get('desktopAppWindow://lifecycle')?.({ kind: 'ready', windowId: record.windowId });
+                return { windowId: record.windowId, ready: false, reused: true };
+            }
         });
         const owner = mountWorkspace();
         try {

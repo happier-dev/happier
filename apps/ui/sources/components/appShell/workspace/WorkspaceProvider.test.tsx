@@ -989,6 +989,99 @@ describe('consumed workspace navigation owner', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps the detached right pane rendered when reopening Browser and switching tabs', async () => {
+        const { PaneTabDestination } = await import('../panes/PaneTabDestination');
+        const { useOpenPaneDestinationWindow } = await import('../panes/useOpenPaneDestinationWindow');
+        const { selectedPaneDestinationTabKey, selectedPaneDestinationResourceId } = await import('../panes/model/selectedPaneDestination');
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const desktopHost = await import('@/utils/platform/desktopHost');
+        const { sameStrictJsonValue } = await import('@happier-dev/protocol/json/strictJsonValue');
+        type AppWindowRecord = import('@/desktop/window/appWindowBoot').AppWindowRecord;
+
+        boundary.platform = 'web'; boundary.pathname = '/desktop/window'; boundary.params = {};
+        const home = await upsertServerProfile({ serverUrl: 'https://detached-pane.example.test', name: 'Destination', source: 'manual' });
+        const scopeId = createSessionPaneScopeId('detached-pane-session', home.id);
+        const tabKey = selectedPaneDestinationTabKey('right');
+        const resourceId = (id: string) => selectedPaneDestinationResourceId({ kind: 'builtin', id });
+        let record: AppWindowRecord = { windowId: 'detached-pane', accountId: 'alice', homeId: home.id, layoutId: 'detached-pane-layout',
+            selectedAddress: { kind: 'paneTab', layoutId: 'source-layout', scopeId, tabKey, resourceId: resourceId('browser') } };
+        let ready = false;
+        const listeners = new Map<string, number>();
+        const host: ReturnType<typeof createDesktopHostInternals> = createDesktopHostInternals(({ command, args }) => {
+            if (command === 'plugin:event|listen' && typeof args.event === 'string' && typeof args.handler === 'number') {
+                listeners.set(args.event, args.handler);
+                return args.handler;
+            }
+            if (command === 'desktop_host_get_availability') return { activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' } };
+            if (command === 'desktop_app_window_read') return record;
+            if (command === 'desktop_app_window_restore') return [record];
+            if (command === 'desktop_app_window_placement') return { frame: null, previousFrame: null, workArea: null };
+            if (command === 'desktop_get_window_chrome_policy') return { strategy: 'none' };
+            if (command === 'desktop_app_window_ready') {
+                ready = !args.failure;
+                host.deliver(listeners.get('desktopAppWindow://lifecycle')!, { payload: { kind: 'ready', windowId: record.windowId } });
+            }
+            if (command === 'desktop_app_window_open') {
+                const next = args.record as AppWindowRecord;
+                // Tauri keeps readiness and skips record publication for an equal record.
+                if (!sameStrictJsonValue(next, record, { omitUndefinedObjectMembers: true })) {
+                    ready = false;
+                    record = next;
+                    host.deliver(listeners.get('desktopAppWindow://record')!, { payload: record });
+                }
+                return { windowId: record.windowId, ready, reused: true };
+            }
+            return null;
+        });
+        installBrowserBoundary({ location: { pathname: '/desktop/window', search: '', hash: '' },
+            sessionStorage: globalThis.sessionStorage, history: { state: null, pushState() {}, replaceState() {}, go() {} },
+            __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string) => listeners.delete(event) },
+            __TAURI_INTERNALS__: { ...host.internals, metadata: { currentWindow: { label: 'destination_detached-pane' } } } });
+        // Other tests in this realm can have already cached non-desktop availability.
+        const availability = vi.spyOn(desktopHost, 'getDesktopHostAvailability')
+            .mockImplementation(() => desktopHost.invokeDesktopHost('desktop_host_get_availability'));
+        onTestFinished(() => { availability.mockRestore(); });
+        await setActiveServer({ serverId: home.id, scope: 'tab' });
+        boundary.scope = { serverId: home.id, accountId: 'alice' };
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let pane!: ReturnType<typeof useAppPaneContext>;
+        let open!: ReturnType<typeof useOpenPaneDestinationWindow>;
+        function SourcePane() {
+            pane = useAppPaneContext();
+            open = useOpenPaneDestinationWindow();
+            return null;
+        }
+        const renderWorkspace = (showDestination: boolean) => <AppPaneProvider><AppWindowWorkspace catalog={catalog}>
+            <SourcePane />{showDestination && <DesktopDestinationWindow />}
+        </AppWindowWorkspace></AppPaneProvider>;
+        const screen = await renderScreen(renderWorkspace(false));
+        try {
+            await vi.waitFor(() => expect(pane).toBeDefined());
+            await act(async () => {
+                pane.dispatch({ type: 'openRight', scopeId, tabId: 'browser' });
+                pane.dispatch({ type: 'setSelectedPanePresentation', scopeId, tabKey, presentation: { windowId: record.windowId } });
+            });
+            await screen.update(renderWorkspace(true));
+            await vi.waitFor(() => expect(ready).toBe(true));
+            const shownResource = () => screen.root.findAllByType(PaneTabDestination).map(node => node.props.restoredTabKey);
+            expect(shownResource()).toEqual([resourceId('browser')]);
+            for (const [step, id] of ['browser', 'browser', 'files', 'browser'].entries()) {
+                await act(async () => {
+                    const outcome = await open(scopeId, tabKey, () => {
+                        pane.dispatch({ type: 'selectRightDestination', scopeId, destination: { kind: 'builtin', id } });
+                    });
+                    expect(outcome, `step ${step + 1} selects ${id}`).toEqual({ ok: true });
+                });
+                await vi.waitFor(() => expect(shownResource(), `detached ${id} pane remains visible after selection`).toEqual([resourceId(id)]));
+                expect(ready).toBe(true);
+            }
+        } finally {
+            host.deliver(listeners.get('desktopAppWindow://records')!, { payload: [] });
+            await screen.unmount();
+            paneUiState.remove(scopeId);
+        }
+    });
+
     it('reports a hidden presentation failure without mounting a Session over unreadable retained drafts', async () => {
         boundary.platform = 'web'; boundary.pathname = '/desktop/window'; boundary.params = {};
         const home = await upsertServerProfile({ serverUrl: 'https://draft-failure-window.example.test', name: 'Destination', source: 'manual' });

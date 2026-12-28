@@ -887,6 +887,11 @@ async function openWindow(input: DesktopWindowsOpenInput,
         records.set(windowId, record);
         const opened = await invokeDesktopHost<OpenResult>('desktop_app_window_open', { record, ...(frame ? { frame } : {}) });
         if (opened.ready) {
+            if (released) {
+                // A ready window can be reused without a record update to remount its released body.
+                const { requestDesktopAppWindowResume } = await import('@/sync/ops/actions/desktopAppWindowActionDispatch');
+                await requestDesktopAppWindowResume(`destination_${windowId}`);
+            }
             commitPlacement();
         } else {
             // Native creation settles the Action. Keep the source transfer held
