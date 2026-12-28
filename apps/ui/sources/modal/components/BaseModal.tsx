@@ -375,7 +375,7 @@ export function BaseModal({
                             e.stopPropagation();
                             pressBeganHereRef.current = true;
                         }}
-                        onTouchStart={stopPropagation}
+                        // Let React Native Web's document responder register the touch before any drag.
                         onClick={(e) => {
                             e.stopPropagation();
                             // The finger whose long press opened this dialog clicks it on lifting; that is no press beside it.
