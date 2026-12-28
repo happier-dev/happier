@@ -31,7 +31,8 @@ describe('CLI signed-in Artifact opening', () => {
     const result = await execute({ input: { lookupId: 'lookup' } });
     expect(result).toMatchObject({ artifactId: 'artifact', authorAccountId: 'author', follow: true });
     expect(opened).toEqual([expect.objectContaining({ artifact: { artifactId: 'artifact', ownerAccountId: 'author',
-      header: { title: 'Private bytes' }, body: 'Private body', revision: { headerVersion: 1, bodyVersion: 2 } } })]);
+      header: { title: 'Private bytes' }, body: 'Private body', storageMode: encryptionMode,
+      revision: { headerVersion: 1, bodyVersion: 2 } } })]);
     expect(JSON.stringify(result)).not.toContain('Private');
     expect(JSON.stringify(requests)).not.toContain(secret);
   });
