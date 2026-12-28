@@ -38,7 +38,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             if (boundary.response instanceof Error) throw boundary.response;
             return typeof boundary.response === 'function' ? boundary.response(request.payload) : boundary.response;
         }
-        if (request.method === RPC_METHODS.SCM_DIFF_FILE) return boundary.pinnedFileResponse;
+        if (request.method === RPC_METHODS.SCM_DIFF_FILE) return typeof boundary.pinnedFileResponse === 'function'
+            ? boundary.pinnedFileResponse() : boundary.pinnedFileResponse;
         if (request.method === RPC_METHODS.SCM_CHANGE_DISCARD) return boundary.response;
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) return boundary.savedInventory ?? { success: true,
             results: [], count: 0, bytes: 0, sevenDayCost: { status: 'unavailable', pricedRunCount: 0, unpricedRunCount: 0, sinceMs: 0, untilMs: 0 } };
@@ -951,9 +952,13 @@ describe('Files reads the canonical captured comparison through authenticated RP
         boundary.savedResponse = { success: true, result };
         boundary.savedInventory = { success: true, results: [{ cwd: '/repo/exact', sessionId, resultId, revision: 1, comparisonId: id,
             source, bytes: 1, updatedAtMs: 1 }], count: 1, bytes: 1 };
-        boundary.pinnedFileResponse = availability === 'available'
-            ? { success: true, capturedFile, diff: capturedFile.evidence.unifiedDiff }
-            : { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'The pinned patch is unavailable.' };
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const patch = createDeferred<void>();
+        boundary.pinnedFileResponse = async () => {
+            await patch.promise;
+            return availability === 'available' ? { success: true, capturedFile, diff: capturedFile.evidence.unifiedDiff }
+                : { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'The pinned patch is unavailable.' };
+        };
 
         const reads = () => boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_FILE);
         const scopeId = `session:${sessionId}:deferred-captions`;
@@ -968,8 +973,15 @@ describe('Files reads the canonical captured comparison through authenticated RP
         await vi.waitFor(() => expect(reads()).toHaveLength(1));
         expect(reads()[0]).toMatchObject({ accountId: 'captured-account',
             payload: { cwd: '/repo/exact', captured: { comparisonId: id, source, sessionId, path: changedFile.path } } });
+        try {
+            const { t } = await import('@/text');
+            expect(screen.getTextContent()).toContain(t('loading'));
+            expect(screen.getTextContent()).not.toContain(t('walkthrough.evidence.displayFailed'));
+        } finally {
+            await act(async () => patch.resolve());
+        }
         if (availability === 'unavailable') {
-            await vi.waitFor(() => expect(screen.findByTestId(`walkthrough-evidence-${changedFile.path}`)).toBeTruthy());
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The pinned patch is unavailable.'));
             await screen.update(pane('walkthrough', false));
             expect(reads()).toHaveLength(1);
             await screen.unmount();

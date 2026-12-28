@@ -106,12 +106,13 @@ describe('captured comparison wire projection', () => {
 
   it('defers partial retained patches while preserving their reason and patchless unavailable states', () => {
     const retained = capture(2);
-    retained.comparison.inventory.files[0]!.evidence = { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: '@@ -1 +1 @@\n-before\n+partial\n' };
+    const patch = ['@@ -1,3 +1,18 @@', ...Array(3).fill('-previous'), ...Array(18).fill('+captured'), ''].join('\n');
+    retained.comparison.inventory.files[0]!.evidence = { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: patch };
     retained.comparison.inventory.files[1]!.evidence = { state: 'unavailable', reason: 'source_patch_missing' };
     const result = projectCapturedComparison(retained, { kind: 'index' });
-    expect(result.success && result.comparison.inventory.files.map(file => file.evidence)).toEqual([
-      { state: 'deferred', reason: 'source_patch_truncated' },
-      { state: 'unavailable', reason: 'source_patch_missing' },
+    expect(result.success && result.comparison.inventory.files).toMatchObject([
+      { linesAdded: 18, linesRemoved: 3, evidence: { state: 'deferred', reason: 'source_patch_truncated' } },
+      { evidence: { state: 'unavailable', reason: 'source_patch_missing' } },
     ]);
   });
 
