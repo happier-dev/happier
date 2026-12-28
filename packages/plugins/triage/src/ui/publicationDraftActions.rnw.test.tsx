@@ -409,7 +409,7 @@ describe('the Publish step after its answer', () => {
 
     await expect(sheet.page.queryByRole('textbox', { name: 'Review summary' })).resolves.toBeUndefined();
     expect(document.body.textContent).toContain('Review published');
-    expect(document.body.textContent).toContain(`1 comment is on ${FORGE_NAMES[forge]}.`);
+    expect(document.body.textContent).toContain(`1 comment was posted to ${FORGE_NAMES[forge]}.`);
     // Nothing is left to post, so the way back in counts nothing.
     expect(document.body.textContent).not.toMatch(/0 of \d+ findings/u);
     // Every service posts the saved finding the same way, not its raw text.

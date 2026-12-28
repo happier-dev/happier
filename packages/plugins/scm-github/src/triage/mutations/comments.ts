@@ -6,6 +6,8 @@ import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 
 import type {
   GithubCommentCreateResultV1,
+  GithubCommentDeleteResultV1,
+  GithubCommentDeleteTargetKindV1,
   GithubCommentEditResultV1,
   GithubCommentEditTargetKindV1,
 } from './contracts.js';
@@ -40,8 +42,6 @@ const KINDS: Readonly<
     GithubCommentEditTargetKindV1,
     Readonly<{
       typename: string;
-      /** The node field that names the entry: GitHub hangs a conversation comment on its issue. */
-      entryField: 'issue' | 'pullRequest';
       mutation: string;
       payloadField: string;
     }>
@@ -49,7 +49,6 @@ const KINDS: Readonly<
 > = Object.freeze({
   'issue-comment': {
     typename: 'IssueComment',
-    entryField: 'issue',
     mutation: `mutation GithubEditIssueComment($id: ID!, $body: String!) {
   updateIssueComment(input: { id: $id, body: $body }) { issueComment { id body } }
 }`,
@@ -57,7 +56,6 @@ const KINDS: Readonly<
   },
   'review-comment': {
     typename: 'PullRequestReviewComment',
-    entryField: 'pullRequest',
     mutation: `mutation GithubEditReviewComment($id: ID!, $body: String!) {
   updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
     pullRequestReviewComment { id body }
@@ -67,7 +65,6 @@ const KINDS: Readonly<
   },
   review: {
     typename: 'PullRequestReview',
-    entryField: 'pullRequest',
     mutation: `mutation GithubEditReview($id: ID!, $body: String!) {
   updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
     pullRequestReview { id body }
@@ -80,8 +77,8 @@ const KINDS: Readonly<
 const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!) {
   node(id: $id) {
     __typename
-    ... on IssueComment { id issue { number } repository { databaseId name owner { login } } }
-    ... on PullRequestReviewComment { id pullRequest { number } repository { databaseId name owner { login } } }
+    ... on IssueComment { id viewerDidAuthor viewerCanDelete issue { number } pullRequest { number } repository { databaseId name owner { login } } }
+    ... on PullRequestReviewComment { id viewerDidAuthor viewerCanDelete pullRequest { number } repository { databaseId name owner { login } } }
     ... on PullRequestReview { id pullRequest { number } repository { databaseId name owner { login } } }
   }
 }`;
@@ -94,32 +91,47 @@ function failed(failure: TriageSourceFailureV1): Readonly<{ kind: 'failed'; fail
   return Object.freeze({ kind: 'failed' as const, failure });
 }
 
-export async function editGithubComment(
-  input: Readonly<{
-    localRef: GithubTriageEntryLocalRefV1;
-    route: GithubRepositoryRouteV1;
-    target: Readonly<{ kind: GithubCommentEditTargetKindV1; id: string }>;
-    body: string;
-  }>,
-  dependencies: GithubGetDependenciesV1,
-): Promise<GithubCommentEditResultV1> {
+type CommentAddress<Kind extends GithubCommentEditTargetKindV1 = GithubCommentEditTargetKindV1> = Readonly<{
+  localRef: GithubTriageEntryLocalRefV1;
+  route: GithubRepositoryRouteV1;
+  target: Readonly<{ kind: Kind; id: string }>;
+}>;
+
+async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1) {
   const kind = KINDS[input.target.kind];
   const read = await sendGithubGraphqlRequest(
     { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id } },
     dependencies,
   );
-  if (!read.ok) return failed(read.failure);
+  if (!read.ok) return read.failure.code === 'github_not_found'
+    ? { kind: 'absent' as const, failure: read.failure }
+    : failed(read.failure);
   const node = read.data.node;
-  if (!isRecord(node) || node.__typename !== kind.typename)
+  if (node === null) return { kind: 'absent' as const };
+  if (!isRecord(node) || node.__typename !== kind.typename || node.id !== input.target.id)
     return failed(COMMENT_ABSENT_FAILURE);
-  const entry = decodeGithubNodeEntry(node[kind.entryField], node.repository);
+  // A PR discussion comment is an IssueComment too. GitHub exposes its pullRequest
+  // separately from the issue that backs the conversation.
+  const parent = input.localRef.kindId === 'pull-request' ? node.pullRequest
+    : node.pullRequest === null ? node.issue : null;
+  const entry = decodeGithubNodeEntry(parent, node.repository);
   if (
     entry === null ||
     !githubNodeEntryMatches(entry, input.localRef, input.route, { allowRepositoryRename: true })
   ) {
     return failed(COMMENT_NOT_ON_ENTRY_FAILURE);
   }
+  return { kind: 'found' as const, node };
+}
 
+export async function editGithubComment(
+  input: CommentAddress & Readonly<{ body: string }>,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubCommentEditResultV1> {
+  const read = await readCommentOnEntry(input, dependencies);
+  if (read.kind === 'failed') return read;
+  if (read.kind === 'absent') return failed(read.failure ?? COMMENT_ABSENT_FAILURE);
+  const kind = KINDS[input.target.kind];
   const written = await sendGithubGraphqlRequest(
     {
       query: kind.mutation,
@@ -150,6 +162,34 @@ export async function editGithubComment(
   });
 }
 
+/** Shared projection of the native viewer's ownership and delete permission. */
+export function canDeleteGithubComment(node: Readonly<Record<string, unknown>>): boolean {
+  return node.viewerDidAuthor === true && node.viewerCanDelete === true;
+}
+
+export async function deleteGithubComment(
+  input: CommentAddress<GithubCommentDeleteTargetKindV1>,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubCommentDeleteResultV1> {
+  const read = await readCommentOnEntry(input, dependencies);
+  if (read.kind === 'failed') return read;
+  if (read.kind === 'absent') return { kind: 'applied', effect: 'alreadySatisfied' };
+  if (!canDeleteGithubComment(read.node)) return failed({ class: 'permission', code: 'github_forbidden' });
+
+  const mutation = input.target.kind === 'issue-comment' ? 'deleteIssueComment' : 'deletePullRequestReviewComment';
+  const written = await sendGithubGraphqlRequest({
+    query: `mutation GithubDeleteComment($id: ID!) { ${mutation}(input: { id: $id }) { clientMutationId } }`,
+    variables: { id: input.target.id },
+  }, dependencies);
+  if (!written.ok) {
+    if (written.failure.code === 'github_not_found') return { kind: 'applied', effect: 'alreadySatisfied' };
+    return written.mayHaveChanged
+      ? { kind: 'uncertain', failure: written.failure }
+      : failed(written.failure);
+  }
+  return isRecord(written.data[mutation]) ? { kind: 'applied', effect: 'changed' } : { kind: 'uncertain' };
+}
+
 const SUBJECT_ABSENT_FAILURE: TriageSourceFailureV1 = Object.freeze({
   class: 'unsupportedContract',
   code: 'github_comment_subject_not_on_entry',
@@ -166,7 +206,7 @@ const COMMENT_SUBJECT_QUERY = `query GithubCommentSubject($owner: String!, $name
 
 const ADD_COMMENT_MUTATION = `mutation GithubAddComment($subjectId: ID!, $body: String!) {
   addComment(input: { subjectId: $subjectId, body: $body }) {
-    commentEdge { node { id body createdAt url author { login } } }
+    commentEdge { node { id body createdAt url author { login } viewerDidAuthor viewerCanDelete } }
   }
 }`;
 
@@ -231,6 +271,7 @@ export async function createGithubComment(
       ...(author === null ? {} : { author }),
       ...(Number.isFinite(createdAtMs) ? { createdAtMs } : {}),
       ...(typeof node.url === 'string' && node.url !== '' ? { url: node.url } : {}),
+      ...(canDeleteGithubComment(node) ? { deletable: true as const } : {}),
     }),
   });
 }

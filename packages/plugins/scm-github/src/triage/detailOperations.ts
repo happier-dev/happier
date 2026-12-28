@@ -787,6 +787,7 @@ export async function readGithubFeedback(
     ...(row.url !== null ? { url: row.url } : {}),
     ...(row.truncated === true ? { truncated: true as const } : {}),
     ...(row.editable === true ? { editable: true as const } : {}),
+    ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
   if (result.kind === 'all') {

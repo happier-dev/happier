@@ -537,6 +537,7 @@ function normalizeFeedbackComment(
   row: Readonly<{
     id: string; body: string; author?: string; createdAtMs?: number; url?: string; truncated?: true;
     editable?: true;
+    deletable?: true;
     suggestions?: GithubFeedbackCommentV1['suggestions'];
   }>,
 ): GithubFeedbackCommentV1 {
@@ -548,6 +549,7 @@ function normalizeFeedbackComment(
     url: row.url ?? null,
     ...(row.truncated === true ? { truncated: true as const } : {}),
     ...(row.editable === true ? { editable: true as const } : {}),
+    ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
 }

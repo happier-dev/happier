@@ -80,7 +80,7 @@ describe('what a publication answer means for the entry', () => {
       expect(await mounted.getByText('Review partially published')).toBeDefined();
       await act(async () => { await host.press('Publish review'); });
       expect.soft(await mounted.queryByText('This attempt was skipped because the pull request changed')).toBeDefined();
-      expect(await mounted.queryByText('1 comment is on Example.')).toBeDefined();
+      expect(await mounted.queryByText('1 comment was posted to Example.')).toBeDefined();
     } finally {
       await mounted.dispose();
     }

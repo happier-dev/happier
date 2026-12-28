@@ -952,9 +952,14 @@ export type GithubPullRequestThreadResolutionResultV1 =
  * named kind BEFORE it writes. The body replaces the whole text, as GitHub's own
  * editor does; GitHub keeps the earlier text in the comment's edit history.
  */
-export const GithubCommentEditTargetKindV1Schema = defineProtocolUnion([
+const conversationCommentKinds = [
   defineProtocolLiteral('issue-comment'),
   defineProtocolLiteral('review-comment'),
+] as const;
+const GithubCommentDeleteTargetKindV1Schema = defineProtocolUnion(conversationCommentKinds);
+export type GithubCommentDeleteTargetKindV1 = ReturnType<typeof GithubCommentDeleteTargetKindV1Schema.parse>;
+export const GithubCommentEditTargetKindV1Schema = defineProtocolUnion([
+  ...conversationCommentKinds,
   defineProtocolLiteral('review'),
 ]);
 export type GithubCommentEditTargetKindV1 = ReturnType<typeof GithubCommentEditTargetKindV1Schema.parse>;
@@ -987,6 +992,19 @@ export const GithubCommentEditResultV1Schema = defineProtocolUnion([
 ]);
 export type GithubCommentEditResultV1 = ReturnType<typeof GithubCommentEditResultV1Schema.parse>;
 
+export const GithubCommentDeleteInputV1Schema = defineProtocolObject({
+  ...mutationTargetShape,
+  target: defineProtocolObject({ kind: GithubCommentDeleteTargetKindV1Schema, id: NodeIdSchema }, { policy: 'closed' }),
+}, { policy: 'closed' });
+export type GithubCommentDeleteInputV1 = ReturnType<typeof GithubCommentDeleteInputV1Schema.parse>;
+
+export const GithubCommentDeleteResultV1Schema = defineProtocolUnion([
+  defineProtocolObject({ kind: appliedFields.kind, effect: appliedFields.effect }, { policy: 'closed' }),
+  defineProtocolObject({ kind: uncertainFields.kind, failure: uncertainFields.failure }, { policy: 'closed' }),
+  FailedArmSchema,
+]);
+export type GithubCommentDeleteResultV1 = ReturnType<typeof GithubCommentDeleteResultV1Schema.parse>;
+
 /**
  * Post ONE new conversation comment on the admitted issue or pull request, as
  * GitHub's own comment box does. The entry is the admitted one; the Action's read
@@ -1010,6 +1028,7 @@ export const GithubCommentCreateResultV1Schema = defineProtocolUnion([
       author: defineProtocolString({ minLength: 1 }).optional(),
       createdAtMs: defineProtocolNumber({ integer: true }).optional(),
       url: defineProtocolString({ minLength: 1 }).optional(),
+      deletable: defineProtocolLiteral(true).optional(),
     }, { policy: 'closed' }),
   }, { policy: 'closed' }),
   defineProtocolObject({

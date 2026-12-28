@@ -297,6 +297,7 @@ describe('GitHub SCM manifest', () => {
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestConvertToDraft, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadResolution, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, {}, true],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueClose, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueReopen, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueAssigneeAdd, {}, false],

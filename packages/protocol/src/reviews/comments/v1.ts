@@ -497,7 +497,7 @@ export const ReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   roundOrdinal: z.optional(z.number().check(z.int(), z.positive())),
   /** Read projection of the canonical appearance relation, never client-authored content. */
   appearances: z.optional(z.array(ReviewCommentAppearanceInputV1Schema)),
-  /** List projection of the reading Account's own publications: this version is on its service. Never client-authored. */
+  /** Publication history: this Account successfully published this version. The list does not check whether the service still has it. */
   published: z.optional(z.literal(true)),
   scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
   extensions: z.optional(ReviewFindingExtensionsSchema),

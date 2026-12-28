@@ -5633,7 +5633,7 @@ function commentEditInput(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 function commentNode(shape: Readonly<{
-  typename?: string; number?: number; repositoryId?: number; owner?: string; repository?: string;
+  typename?: string; number?: number; repositoryId?: number; owner?: string; repository?: string; onIssue?: true;
 }> = {}) {
   const typename = shape.typename ?? 'IssueComment';
   const entry = { number: shape.number ?? 1284 };
@@ -5642,7 +5642,8 @@ function commentNode(shape: Readonly<{
       node: {
         __typename: typename,
         id: ISSUE_COMMENT_ID,
-        ...(typename === 'IssueComment' ? { issue: entry } : { pullRequest: entry }),
+        ...(typename === 'IssueComment' ? { issue: entry } : {}),
+        pullRequest: shape.onIssue === true ? null : entry,
         repository: {
           databaseId: shape.repositoryId ?? 4210,
           name: shape.repository ?? GITHUB_FIXTURE_REPOSITORY.toUpperCase(),
@@ -5760,6 +5761,57 @@ describe('GitHub comment edit', () => {
   });
 });
 
+describe('GitHub comment deletion', () => {
+  const request = (kind = 'issue-comment') => ({
+    v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF, routingToken: REPOSITORY_KEY,
+    target: { kind, id: ISSUE_COMMENT_ID },
+  });
+
+  it.each([
+    { kindId: 'issue', kind: 'issue-comment', typename: 'IssueComment', mutation: 'deleteIssueComment' },
+    { kindId: 'pull-request', kind: 'issue-comment', typename: 'IssueComment', mutation: 'deleteIssueComment' },
+    { kindId: 'pull-request', kind: 'review-comment', typename: 'PullRequestReviewComment', mutation: 'deletePullRequestReviewComment' },
+  ] as const)('deletes an own $kind on the admitted $kindId', async ({ kindId, kind, typename, mutation }) => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode({ typename, ...(kindId === 'issue' ? { onIssue: true } : {}) });
+    Object.assign(read.data.node, { viewerDidAuthor: true, viewerCanDelete: true });
+    const stub = commentEditTransport({ read, write: json({ data: { [mutation]: { clientMutationId: null } } }) });
+    expect(await deleteGithubCommentAction({ ...request(kind), localRef: { ...PULL_REQUEST_REF, kindId } }, stub.context))
+      .toEqual({ kind: 'applied', effect: 'changed' });
+    expect(sentDocuments(stub)[1]).toMatchObject({ query: expect.stringContaining(mutation + '('), variables: { id: ISSUE_COMMENT_ID } });
+    expect(sentDocuments(stub)).toHaveLength(2);
+  });
+
+  it('refuses a pull request comment addressed as an issue with the same number', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode();
+    Object.assign(read.data.node, { viewerDidAuthor: true, viewerCanDelete: true });
+    const stub = commentEditTransport({ read });
+    expect(await deleteGithubCommentAction({
+      ...request(), localRef: { ...PULL_REQUEST_REF, kindId: 'issue' },
+    }, stub.context)).toMatchObject({ kind: 'failed', failure: { code: 'github_comment_not_on_entry' } });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+
+  it('refuses another author’s comment even when GitHub grants moderation rights', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const read = commentNode();
+    Object.assign(read.data.node, { viewerDidAuthor: false, viewerCanDelete: true });
+    const stub = commentEditTransport({ read });
+    expect(await deleteGithubCommentAction(request(), stub.context)).toEqual({
+      kind: 'failed', failure: { class: 'permission', code: 'github_forbidden' },
+    });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+
+  it('settles an already absent comment without another delete', async () => {
+    const { deleteGithubCommentAction } = await import('./mutationOperations.js');
+    const stub = commentEditTransport({ read: { data: { node: null } } });
+    expect(await deleteGithubCommentAction(request(), stub.context)).toEqual({ kind: 'applied', effect: 'alreadySatisfied' });
+    expect(sentDocuments(stub)).toHaveLength(1);
+  });
+});
+
 /* --------------------------------------------------------------- comment create */
 
 describe('GitHub conversation comment', () => {
@@ -5780,6 +5832,7 @@ describe('GitHub conversation comment', () => {
         return input.write ?? json({ data: { addComment: { commentEdge: { node: {
           id: 'IC_new', body: sent.variables.body, createdAt: '2026-10-31T12:00:00Z',
           url: 'https://github.com/o/r/pull/1284#issuecomment-9', author: { login: 'me' },
+          viewerDidAuthor: true, viewerCanDelete: true,
         } } } } });
       },
     });
@@ -5795,6 +5848,7 @@ describe('GitHub conversation comment', () => {
     expect(result).toEqual({ kind: 'applied', effect: 'changed', comment: {
       id: 'IC_new', body: 'Thanks, merging after CI.', author: 'me',
       createdAtMs: Date.parse('2026-10-31T12:00:00Z'), url: 'https://github.com/o/r/pull/1284#issuecomment-9',
+      deletable: true,
     } });
     const sent = sentDocuments(stub);
     expect(sent).toHaveLength(2);

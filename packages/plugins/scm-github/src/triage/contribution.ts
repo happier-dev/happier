@@ -139,6 +139,7 @@ export const GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 = Object.freeze({
   issueLabelAdd: 'github/issue/label-add',
   issueLabelRemove: 'github/issue/label-remove',
   commentEdit: 'github/comment/edit',
+  commentDelete: 'github/comment/delete',
   commentCreate: 'github/comment/create',
 });
 

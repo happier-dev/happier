@@ -119,7 +119,7 @@ function rejectionTitle(reason: string, forge: string, text: PluginTranslate): s
 
 type VerdictKind = ReviewCommentPublicationVerdictV1['kind'];
 
-/** What is on the service now, then only what is unclear or missing. */
+/** What the service confirmed at publication time, then what remained unclear or missing. */
 function settledSentences(
   publication: ReviewCommentPublicationResultV1,
   requestedVerdict: VerdictKind | undefined,
@@ -140,8 +140,8 @@ function settledSentences(
     : confirmedOnly ? '' : verdict === 'uncertain' ? text(`${KEY}.result.verdict.uncertain`, 'Verdict unconfirmed.')
       : verdict === 'failed' ? text(`${KEY}.result.verdict.failed`, 'Verdict not published.') : '';
   return [
-    published === 0 ? '' : published === 1 ? text(`${KEY}.result.commentsOne`, '1 comment is on {forge}.', { forge })
-      : text(`${KEY}.result.commentsMany`, '{count} comments are on {forge}.', { count: published, forge }),
+    published === 0 ? '' : published === 1 ? text(`${KEY}.result.commentsOne`, '1 comment was posted to {forge}.', { forge })
+      : text(`${KEY}.result.commentsMany`, '{count} comments were posted to {forge}.', { count: published, forge }),
     confirmedOnly || uncertain === 0 ? '' : text(`${KEY}.result.unconfirmed`, 'Unconfirmed comments: {count}.', { count: uncertain }),
     confirmedOnly || failed === 0 ? '' : text(`${KEY}.result.failed`, 'Comments not published: {count}.', { count: failed }),
     verdictSentence,

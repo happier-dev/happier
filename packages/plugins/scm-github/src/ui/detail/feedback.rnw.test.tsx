@@ -263,6 +263,10 @@ async function mountFeedback(
             mutationInputs.push(actionInput);
             return { kind: 'applied', effect: 'changed' };
           }
+          if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete) {
+            mutationInputs.push({ localId, input: actionInput });
+            return { kind: 'applied', effect: 'alreadySatisfied' };
+          }
           if (localId === GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit) {
             mutationInputs.push(actionInput);
             const edit = actionInput as { target: { id: string }; body: string };
@@ -360,6 +364,7 @@ async function mountFeedback(
             ? { kind: 'uncertain' } : {
             kind: 'applied', effect: 'changed', comment: {
               id: 'IC_posted', body: (actionInput as { body: string }).body, author: 'me', createdAtMs: OBSERVED_AT_MS,
+              deletable: true,
             },
           } } });
         },
@@ -502,6 +507,57 @@ describe('the mounted GitHub Feedback plane', () => {
   });
 
   it.each([
+    { target: { kind: 'issue-comment', id: 'mine' }, kindId: 'issue' },
+    { target: { kind: 'issue-comment', id: 'mine' }, kindId: 'pull-request' },
+    { target: { kind: 'review-comment', id: 'mine' }, kindId: 'pull-request' },
+  ] as const)('removes only the selected own GitHub $target.kind from $kindId', async ({ target, kindId }) => {
+    const launch = launchInput(kindId);
+    const binding = TriageDetailSurfaceInputV1Schema.parse(launch).instance.binding;
+    if (!binding) throw new Error('Expected a bound fixture account');
+    const pageInfo = { hasPreviousPage: false };
+    const nodes = [
+      { id: 'mine', body: 'My comment to remove', author: { login: 'me' }, viewerCanDelete: true, viewerDidAuthor: true },
+      { id: 'theirs', body: 'Another person’s comment', author: { login: 'someone' }, viewerCanDelete: true, viewerDidAuthor: false },
+    ];
+    const stub = createStubGithubTransport({
+      binding,
+      respond: request => new URL(request.url).pathname === '/graphql' ? {
+        status: 200, body: { data: { repository: {
+          databaseId: 1296269,
+          issue: { comments: { nodes, pageInfo } },
+          pullRequest: {
+            comments: { nodes: target.kind === 'issue-comment' ? nodes : [], pageInfo },
+            reviewThreads: { nodes: target.kind === 'review-comment' ? [{
+              id: 'thread', isResolved: false, path: 'src/pump.ts', line: 42,
+              firstComment: { nodes: nodes.slice(0, 1), totalCount: nodes.length },
+              comments: { nodes, pageInfo },
+            }] : [], pageInfo },
+            reviews: { nodes: [], pageInfo },
+            reviewDecision: null,
+            reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
+          },
+        } } },
+      } : undefined,
+    });
+    const detail = await mountFeedback(launch, 'web', stub.context);
+    if (kindId === 'issue') {
+      await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Comments' })); });
+    } else {
+      await openFeedback(detail);
+    }
+    const controls = githubControls.get(detail)!;
+    expect(document.body.textContent).toContain('My comment to remove');
+    expect(controls.getSnapshot().filter(control => control.presentation.title === 'Delete comment')).toHaveLength(1);
+    await act(async () => { await controls.press('Delete comment'); });
+    expect(mutationInputs).toEqual([{ localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, input: {
+      v: 1, instance: expect.any(Object), localRef: { kindId, collisionScope: 'github:1296269', entryId: '1284' },
+      routingToken: 'octo-org/example-app', target,
+    } }]);
+    expect(document.body.textContent).not.toContain('My comment to remove');
+    expect(document.body.textContent).toContain('Another person’s comment');
+  });
+
+  it.each([
     { target: { kind: 'issue-comment', id: 'IC_mine' }, kindId: 'issue', button: 'Edit me · Commented' },
     { target: { kind: 'review', id: 'PRR_mine' }, kindId: 'pull-request', button: 'Edit me · Commented' },
     { target: { kind: 'review-comment', id: 'PRRC_mine' }, kindId: 'pull-request', button: 'Edit me' },
@@ -638,8 +694,11 @@ describe('the mounted GitHub Feedback plane', () => {
     }]);
     await expect(detail.getByText('Yes, merging after CI.')).resolves.toMatchObject({ content: 'Yes, merging after CI.' });
     expect(field()?.value).toBe('');
-    // The posted comment is the viewer's own, so it can be edited at once.
     await expect(detail.getByRole('button', { name: 'Edit me · Commented' })).resolves.toMatchObject({ role: 'button' });
+    const controls = githubControls.get(detail)!;
+    const deletion = controls.presentation('Delete comment');
+    expect(deletion).toBeDefined();
+    expect(deletion?.disabled).not.toBe(true);
     expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
   });
 
