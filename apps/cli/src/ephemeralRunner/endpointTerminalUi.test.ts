@@ -251,6 +251,45 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
     for (const line of presentation.notice) expect(rendered).toContain(line);
   });
 
+  it('cleans terminal output while preserving review lines, accents and emoji', async () => {
+    const writes: string[] = [];
+    const requesterName = 'Amélie\u0007\u001b[0m\u202e 🌍';
+    const prompt = 'Résumé\r\u001b[0m\nÉtape 🧪';
+    const request = {
+      ...manifest,
+      displayFacts: { ...manifest.displayFacts!, requesterName },
+      preparedAuthoring: {
+        ...manifest.preparedAuthoring,
+        composer: { ...manifest.preparedAuthoring.composer!, text: prompt },
+      },
+    };
+    const ui = createEphemeralRunnerTerminalUi({
+      activation: { ...manifest.binding, creatorAccountId: 'alice\u0007-account' },
+      locale: 'en',
+      interactive: true,
+      write: value => writes.push(value),
+      readInput: async () => 'a',
+    });
+    ui.present({ phase: 'connecting', connection: 'connected' });
+    await expect(ui.reviewAndRequestConsent({
+      review: { manifest: request, launchManifestCommitment: 'c', authoringCommitment: 'a', directory: '/review' },
+      pluginInstallation: null,
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ allow: true });
+    const output = writes.join('');
+    expect(output).not.toMatch(/[\u0007\r\u001b\u202e]/u);
+    expect(output).toContain('alice -account');
+    expect(output).toMatch(/Amélie +🌍/u);
+    expect(output).toContain('Résumé \nÉtape 🧪');
+
+    writes.length = 0;
+    ui.present({ phase: 'running', connection: 'connected' });
+    expect(writes.join('')).toMatch(/Amélie +🌍/u);
+    expect(writes.join('')).not.toMatch(/[\u0007\u001b\u202e]/u);
+    expect(request.displayFacts.requesterName).toBe(requesterName);
+    expect(request.preparedAuthoring.composer.text).toBe(prompt);
+  });
+
   it('defaults consent and active-close choices to the safe non-effect choices', async () => {
     const answers = ['d', 'k'];
     const ui = createEphemeralRunnerTerminalUi({
@@ -367,7 +406,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       readInput: vi.fn(async (prompt: string) => { prompts.push(prompt); return answers.shift() ?? ''; }),
     });
     const optionalHostAccess = [
-      { id: 'clipboard.write', capability: 'clipboard', reason: 'Copies results', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
+      { id: 'clipboard.write', capability: 'clipboard', reason: 'Copies\u0007 results', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
       { id: 'network.fetch', capability: 'network', reason: 'Fetches docs', authorizationClass: 'hostResourceSelection', normalizedScope: {} },
     ];
 
@@ -400,6 +439,7 @@ describe('ephemeral Runner terminal endpoint presentation', () => {
       { accessId: 'network.fetch', selected: false },
     ] });
     expect(prompts.filter((prompt) => prompt.includes('optional'))).toHaveLength(2);
+    expect(prompts.join('')).not.toContain('\u0007');
   });
 
   it('asks for a private registry sign-in with a hidden token, and declines by default', async () => {

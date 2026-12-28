@@ -1,3 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 
-export const terminalText = (value: string) => stripVTControlCharacters(value).replace(/\p{Cc}/gu, ' ');
+export function terminalText(value: string, options?: { preserveLineBreaks: boolean }): string {
+  return stripVTControlCharacters(value).replace(/[\p{Cc}\p{Bidi_Control}]/gu,
+    character => options?.preserveLineBreaks && character === '\n' ? '\n' : ' ');
+}

@@ -6,6 +6,7 @@ import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace
 
 import type { PluginRegistryProfileRequirement } from '@/plugins/daemon/changeContract';
 
+import { terminalText } from '@/cli/output/terminalText';
 import { promptInput, promptSecretInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
@@ -1032,7 +1033,8 @@ export function createEphemeralRunnerTerminalUi(input: Readonly<{
 }>): EphemeralRunnerEndpointUi<RunnerLaunchManifestV1> {
   const locale = resolveEphemeralRunnerEndpointLocale({ locale: input.locale });
   const t = createEndpointTranslator(locale);
-  const write = input.write ?? ((value: string) => process.stdout.write(value));
+  const writeOutput = input.write ?? ((value: string) => process.stdout.write(value));
+  const write = (value: string) => writeOutput(terminalText(value, { preserveLineBreaks: true }));
   const readInput = input.readInput ?? promptInput;
   const readSecret = input.readSecret ?? promptSecretInput;
   const interactive = input.interactive ?? isInteractiveTerminal();
@@ -1062,7 +1064,7 @@ export function createEphemeralRunnerTerminalUi(input: Readonly<{
     defaultId: TId;
     options: ReadonlyArray<Readonly<{ id: TId; keys: readonly string[]; short: string }>>;
     signal: AbortSignal;
-  }>): Promise<TId> => await promptMultipleChoice(params.message, params.options, {
+  }>): Promise<TId> => await promptMultipleChoice(terminalText(params.message, { preserveLineBreaks: true }), params.options, {
     defaultId: params.defaultId,
     promptInputFn: (message, options) => readInput(message, { ...options, signal: params.signal }),
   });

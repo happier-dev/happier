@@ -1,4 +1,3 @@
-import { stripVTControlCharacters } from 'node:util';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -12,6 +11,7 @@ import axios from '@/api/client/credentialAxios';
 import { classifyActionTransportFailure } from '@/api/client/classifyServerEndpointError';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
+import { terminalText } from '@/cli/output/terminalText';
 import { hasStoredSessionCredentialProvenance, sameStoredCredentials, type StoredCredentials } from '@/persistence';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { describeActionSummaryPrompt } from '../approvalPrompt';
@@ -89,7 +89,7 @@ export function createCliCertificateIdentityPorts(target: Readonly<{
         throw createActionExecuteFailureError(result);
       }
       if (!target.approve) {
-        const name = stripVTControlCharacters(result.displayName ?? '').replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim();
+        const name = terminalText(result.displayName ?? '').trim();
         const subject = name ? `the verified certificate for ${name}` : 'this verified certificate';
         const question = parsed.data.intent === 'replace'
           ? `Replace the linked certificate with ${subject}?` : `Link ${subject} to this Account?`;
