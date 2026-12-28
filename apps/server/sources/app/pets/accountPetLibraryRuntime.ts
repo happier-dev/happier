@@ -1,5 +1,8 @@
 import { readPetsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import type { RetentionRule } from "@/app/retention/runtime/retentionRuleRegistry";
 import { accountPetPrivateFiles, createAccountPetPrivateFileKey } from "@/storage/blob/files";
+import { db } from "@/storage/db";
+import { log } from "@/utils/logging/log";
 
 import { createPrismaAccountPetLibraryPersistence } from "./accountPetLibraryPersistence";
 import { createAccountPetLibraryServices, type AccountPetLibraryServices } from "./accountPetLibraryService";
@@ -51,4 +54,37 @@ export function getDefaultAccountPetLibraryServices() {
 
 export async function deleteDefaultAccountPetPrivateObject(objectKey: string): Promise<void> {
     await accountPetPrivateFiles.deletePrivateFile(objectKey);
+}
+
+export function createDeletedPetAssetCleanupRule(): RetentionRule {
+    const id = "deletedPetAssets";
+    let afterId: string | undefined;
+    return {
+        id,
+        scheduledMaintenance: true,
+        async run({ batchSize, shouldContinue }) {
+            const assets = await db.accountPetAsset.findMany({
+                where: { id: { gt: afterId }, petPackage: { deletedAt: { not: null } } },
+                orderBy: { id: "asc" },
+                take: batchSize,
+                select: { id: true, objectKey: true },
+            });
+            let candidatesExamined = 0;
+            let deleted = 0;
+            let failed = 0;
+            for (const asset of assets) {
+                if (shouldContinue && !shouldContinue()) break;
+                afterId = asset.id;
+                candidatesExamined++;
+                try {
+                    await deleteDefaultAccountPetPrivateObject(asset.objectKey);
+                    deleted += (await db.accountPetAsset.deleteMany({ where: { id: asset.id } })).count;
+                } catch {
+                    failed++;
+                }
+            }
+            if (failed > 0) log({ module: "pets", level: "warn", failed }, "Could not reclaim deleted pet assets");
+            return { id, deleted, candidatesExamined, hasMore: candidatesExamined < assets.length || assets.length === batchSize };
+        },
+    };
 }
