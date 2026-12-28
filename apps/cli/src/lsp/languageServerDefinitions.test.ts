@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedContributionRegistry, ResolvedLanguageServerContribution } from '@/plugins/projection/registry/types';
-import { createLanguageServerDefinitions } from './languageServerDefinitions';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { getFileLanguageFromPath } from '@happier-dev/protocol/machines/fileLanguage';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { readBundledPluginManifest } from '@/plugins/projection/registry/builtIn/locators';
+import { createLanguageServerDefinitions, resolveLanguageServerDocumentLanguageId } from './languageServerDefinitions';
 
 function contribution(pluginId: string, localId: string, definition: Partial<ResolvedLanguageServerContribution['definition']> = {}): ResolvedLanguageServerContribution {
     return { provenance: 'external', source: { kind: 'path' }, pluginId, pluginVersion: '1.2.3',
@@ -45,6 +49,26 @@ describe('language-server definitions', () => {
         expect(definitions.findDefinitionsForDocument({ languageId: null, path: 'src/file.example.backup' })).toEqual([]);
         expect(definitions.findDefinitionsForDocument({ languageId: 'toString', path: 'src/no-extension' })).toEqual([]);
         expect(definitions.findDefinitionsForDocument({ languageId: 'example', path: 'src/no-extension' })).toHaveLength(2);
+    });
+
+    it.each([
+        'docs/guide.markdown', 'docs/guide.MARKDOWN', 'docs\\guide.mdown', 'docs\\guide.MDOWN', 'guide.md',
+    ])('classifies %s as Markdown and selects the bundled Marksman server', path => {
+        const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === 'happier.language.markdown');
+        if (!locator) throw new Error('Expected the bundled Markdown plugin');
+        const manifest = PluginManifestV2Schema.parse(readBundledPluginManifest(locator));
+        const declared = manifest.contributes.languageServers.find(candidate => candidate.id === 'markdown');
+        if (!declared) throw new Error('Expected the bundled Markdown language server');
+        const markdown = contribution(manifest.id, declared.id, declared);
+        const definitions = createLanguageServerDefinitions({
+            readCurrentContributionRegistry: () => createResolvedContributionRegistry({ languageServers: [markdown] }),
+        });
+
+        const languageId = getFileLanguageFromPath(path);
+        expect(languageId).toBe('markdown');
+        const matches = definitions.findDefinitionsForDocument({ languageId, path });
+        expect(matches.map(definition => definition.id)).toEqual(['happier.language.markdown/markdown']);
+        expect(resolveLanguageServerDocumentLanguageId(matches[0]!, languageId)).toBe('markdown');
     });
 
     it('does not guess a language for a pattern matched document with multiple distinct LSP ids', () => {

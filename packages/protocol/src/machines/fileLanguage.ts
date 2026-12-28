@@ -21,6 +21,8 @@ const FILE_LANGUAGE_BY_EXTENSION: Record<string, string> = {
     jsonc: 'jsonc',
     json5: 'json',
     md: 'markdown',
+    markdown: 'markdown',
+    mdown: 'markdown',
     mdx: 'mdx',
     xml: 'xml',
     svg: 'xml',
