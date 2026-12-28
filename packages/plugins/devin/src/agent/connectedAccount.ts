@@ -39,7 +39,7 @@ export function createDevinConnectedAccountLaunch(platform = process.platform): 
         if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
         // The native ACP session/load remains the Session-id authority in this
         // SQLite store. The host verifies the declared companion database exists.
-        const result = await sessionFiles.verifyDeclaredPaths({ paths: [{ path: 'devin/cli/sessions.db', kind: 'file' }] });
+        const result = await sessionFiles.verifyDeclaredPaths({ paths: [{ path: 'devin/cli/sessions.db', kind: 'sqlite_database' }] });
         return result.found ? { ok: true } : { ok: false, reason: 'devin_session_state_not_found', proof: 'conversation_gone' };
       },
     },
