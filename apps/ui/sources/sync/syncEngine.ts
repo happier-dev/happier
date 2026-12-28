@@ -366,9 +366,10 @@ import {
 import { buildMachineDisplayCacheEntryFromRenderable, readWarmMachineDisplays } from './domains/state/machineDisplayWarmCacheAdapters';
 import {
     initializeTracking,
+    trackLogout,
     tracking,
 } from '@/track';
-import { applyCrashReportsOptOut, captureExceptionIfEnabled } from '@/utils/system/sentry';
+import { applyCrashReportsOptOut, captureExceptionIfEnabled, resetCrashReportsOnLogout } from '@/utils/system/sentry';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
@@ -3124,9 +3125,6 @@ class Sync {
         }
         this.anonID = encryption?.anonID ?? '';
         this.serverID = accountId;
-        if (this.anonID) {
-            initializeTracking(this.anonID);
-        }
         setWarmCacheAccountScope(this.serverID);
         this.hydrateWarmCachesForActiveServer({
             serverId: appliedServerTarget.serverId,
@@ -3386,9 +3384,6 @@ class Sync {
         }
         this.anonID = encryption?.anonID ?? '';
         this.serverID = accountId;
-        if (this.anonID) {
-            initializeTracking(this.anonID);
-        }
         setWarmCacheAccountScope(this.serverID);
         this.hydrateWarmCachesForActiveServer({
             serverId: appliedServerTarget.serverId,
@@ -4331,9 +4326,18 @@ class Sync {
         };
     }
 
+    /** Analytics and crash reports wait again: the next Account's choice is unknown until its own settings are read. */
+    private forgetPrivacyChoices(): void {
+        trackLogout();
+        resetCrashReportsOnLogout();
+    }
+
     public async switchServer(credentials: AuthCredentials, target?: SyncServerTarget): Promise<void> {
         const encryptionTarget = target ?? getActiveServerSnapshot();
         assertSyncServerTargetCurrent(target);
+        const outgoingServerId = this.getAppliedTransportTarget()?.serverId;
+        if (outgoingServerId && !(areServerProfileIdentifiersEquivalent(outgoingServerId, encryptionTarget.serverId)
+            && this.parseAccountIdForSettingsScope(credentials, 'switch') === this.serverID)) this.forgetPrivacyChoices();
         // Retire the outgoing Home before acquiring its replacement material:
         // a same-Home switch must not retire the owner it just acquired.
         this.resetServerScopedRuntimeState();
@@ -4368,6 +4372,7 @@ class Sync {
         const disconnectedTarget = this.getAppliedTransportTarget();
         this.appliedServerTarget = null;
         const serverId = disconnectedTarget?.serverId ?? '';
+        if (disconnectedTarget) this.forgetPrivacyChoices();
         this.resetServerScopedRuntimeState(disconnectedTarget);
         this.credentials = null;
         // Signed-out is a transient availability state, not evidence that this Account's last
@@ -4405,6 +4410,11 @@ class Sync {
         if (!this.updatesSubscribed) {
             this.subscribeToUpdates();
             this.updatesSubscribed = true;
+        }
+
+        // The Account's own settings are active here, so nothing of the Account before is published under this id.
+        if (this.anonID) {
+            initializeTracking(this.anonID);
         }
 
         // Stored settings decide telemetry only once this device has read them from the Home;
