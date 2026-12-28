@@ -5677,7 +5677,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(reopened.findByTestId(`${field}-error`)).not.toBeNull();
         await reopened.pressByTestIdAsync('workflow-editor-step-io-close');
         await reopened.pressByTestIdAsync('workflow-editor-save');
-        expect(reopened.findByTestId('workflow-editor-validity')?.props.accessibilityLabel)
+        expect(reopened.findByTestId('workflow-editor-save-reason')?.props.children)
             .toContain(t('workflows.issue.invalid_max_concurrent'));
         expect(boundary.updates).toHaveLength(0);
         await reopened.unmount();

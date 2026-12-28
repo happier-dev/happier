@@ -2594,6 +2594,26 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-step-io-step-analyze-issue')).not.toBeNull();
     });
 
+    it.each([
+        ['with a save line', { onSave: () => {} }],
+        ['after a save that failed', { onSave: () => {}, saveStatus: { kind: 'failed', reason: 'The Home was away.' } }],
+        ['on a page without a save line', { onDuplicate: () => {} }],
+    ] as const)('names the one thing to fix under the band, where it has room, %s', async (_page, page) => {
+        const harness = await loadHarness();
+        viewport.window = { width: 1440, height: 900 };
+        const screen = await renderBody(harness, {
+            draft: harness.updateWorkflowBlock(buildDraft(harness, { text: '' }), 'analyze', (block) => ({ ...block, name: 'Review changes' })),
+            projectTarget: { machineId: 'machine-1', directory: '/Users/me/project' },
+            onRunNow: () => {},
+            ...page,
+        });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        const reason = [screen.findHostByTestId('workflow-editor-save-reason')?.props.children].flat().join('');
+        expect(reason).toContain('Review changes');
+        expect(reason).toContain('workflows.issue.emptyPrompt');
+        expect(screen.findHostByTestId('workflow-editor-validity')?.props.accessibilityLabel).not.toContain('Review changes');
+    });
+
     it('says a missing prompt under the prompt and a missing Agent under the Agent picker', async () => {
         const harness = await loadHarness();
         viewport.window = { width: 390, height: 844 };
@@ -4479,7 +4499,8 @@ describe('workflow editor body', () => {
         if (errors.length > 1) {
             expect(readout).toBe(`workflows.page.issuesToFix:${JSON.stringify({ count: errors.length, saveBlocked: true })}`);
         } else {
-            expect(readout).toContain('workflows.issue.unsupported_persisted_attachment');
+            expect([screen.findHostByTestId('workflow-editor-save-reason')?.props.children].flat().join(''))
+                .toContain('workflows.issue.unsupported_persisted_attachment');
         }
         expect(onSave).not.toHaveBeenCalled();
         expect(onRunNow).not.toHaveBeenCalled();

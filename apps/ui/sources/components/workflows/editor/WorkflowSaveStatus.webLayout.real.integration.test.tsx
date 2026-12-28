@@ -35,7 +35,7 @@ afterEach(async () => {
 const ISSUES = '2 things to fix before this can run';
 
 /** `ready`: the quiet readout; `issues`: the readout that leads to the first issue. */
-async function measureLine(width: number, readout: 'ready' | 'issues', inHeader = false): Promise<WebLayoutMeasurement> {
+async function measureLine(width: number, readout: 'ready' | 'issues', inHeader = false, issues = ISSUES): Promise<WebLayoutMeasurement> {
     const { WorkflowSaveStatus, WorkflowStatusReadout } = await import('./WorkflowSaveStatus');
     const { Text } = await import('@/components/ui/text/Text');
     const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
@@ -52,7 +52,7 @@ async function measureLine(width: number, readout: 'ready' | 'issues', inHeader 
             onSaveAsCopy: () => {},
             readout: readout === 'ready'
                 ? React.createElement(Text, { testID: 'readout' }, 'Ready')
-                : React.createElement(WorkflowStatusReadout, { testID: 'readout', text: ISSUES, onPress: () => {} }),
+                : React.createElement(WorkflowStatusReadout, { testID: 'readout', text: issues, onPress: () => {} }),
             testIDPrefix: 'editor',
         });
         root!.render(inHeader
@@ -101,6 +101,16 @@ describe('the save/readout line, as a browser lays it out', () => {
             expect(words.some((word) => sameLine(word, dot) && word.right <= dot.left + 1)).toBe(true);
             expect(words.some((word) => sameLine(word, dot) && word.left >= dot.right - 1)).toBe(true);
         }
+    });
+
+    it('keeps a long repair inside a phone page', async () => {
+        const layout = await measureLine(350, 'issues', false,
+            'Notify me · Uses Summary from Summarize findings, which that step no longer returns.');
+        const line = layout.rect('editor-save-status');
+        const readout = layout.rect('readout');
+        expect(readout.left).toBeGreaterThanOrEqual(line.left - 6);
+        expect(readout.right).toBeLessThanOrEqual(line.right + 6);
+        expect(line.left).toBeGreaterThanOrEqual(0);
     });
 
     it.each([390, 600])('keeps the document and title in place when the header readout wraps to two lines (%spx)', async width => {

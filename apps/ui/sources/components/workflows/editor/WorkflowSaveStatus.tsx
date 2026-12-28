@@ -80,6 +80,8 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default('regular'),
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+        flexShrink: 1,
+        minWidth: 0,
     },
     separator: {
         ...Typography.default('regular'),
@@ -91,6 +93,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         columnGap: theme.space.s4,
+        maxWidth: '100%',
     },
     action: {
         flexDirection: 'row',
@@ -100,6 +103,8 @@ const styles = StyleSheet.create((theme) => ({
         // The press frame (padding and its ring's border) reaches into the line's gaps instead of
         // widening them, so every "·" sits the same distance from the words on both sides.
         marginHorizontal: -(theme.space.s4 + 1),
+        flexShrink: 1,
+        minWidth: 0,
         borderRadius: theme.borderRadius.sm,
         borderWidth: 1,
         borderColor: 'transparent',

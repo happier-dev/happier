@@ -1834,13 +1834,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <RoundButton testID={`${testIDPrefix}-duplicate`} display="secondary"
             title={t('common.duplicate')} onPress={props.onDuplicate} />
     );
+    // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
+    const toolBand = !phoneNavigation && hasPageCommands;
     // A single repair can lead directly to its step. Several repairs lead to the List that names them.
+    const onlyIssueText = errorCount === 1
+        ? joinWorkflowMeta([commandFacts.blockingIssueStepName, commandFacts.blockingIssueText ?? undefined]) : null;
     const validityNode = !issuesRevealed || errorCount === 0
         || (canvasShown && errorCount === 1 && commandFacts.blockingIssueNeedsDefaultAgent) ? null : (
-        <WorkflowStatusReadout testID={`${testIDPrefix}-validity`} link={errorCount > 1}
-            text={errorCount === 1 ? joinWorkflowMeta([
-                commandFacts.blockingIssueStepName, commandFacts.blockingIssueText ?? undefined,
-            ]) : t('workflows.page.issuesToFix', { count: errorCount, saveBlocked: onSave !== undefined && commandFacts.saveBlockedReason !== null })}
+        <WorkflowStatusReadout testID={`${testIDPrefix}-validity`} link={errorCount > 1 || toolBand}
+            text={onlyIssueText !== null && !toolBand ? onlyIssueText : t('workflows.page.issuesToFix', { count: errorCount, saveBlocked: onSave !== undefined && commandFacts.saveBlockedReason !== null })}
             onPress={errorCount === 1 ? focusFirstIssue : openIssueList} />
     );
     // A phone has no line under a band, so its save line itself says a name is missing.
@@ -1849,8 +1851,6 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     ) : validityNode;
     // Run now is the page's one primary and Save is the status line's own action (07 §3 "One primary per view",
     // lab `editor-E1`), at every width. A phone has no bar of its own: the shell's tab bar keeps the bottom (owner 25).
-    // Wide editors with page commands draw the tool band (lab workflow-canvas-v2 `wc-eh`); phones keep the page header.
-    const toolBand = !phoneNavigation && hasPageCommands;
     const saveStatusNode = props.onDuplicate !== undefined ? null : (
         <WorkflowEditorSaveStatus
             draftStore={draftStore}
@@ -1979,10 +1979,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const band = !toolBand ? null : {
         facts: bandFacts,
         status: headerStatus,
-        // The band has one facts line: a save that failed, or that needs a name first, says why under the band,
-        // never as a second line inside it.
-        reason: saveStatusNode === null || props.saveConflict ? null
-            : nameRequiredReason ?? (props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
+        // The band has one facts line: a save that failed, that needs a name first or has one thing to fix, says why under
+        // the band, never as a second line inside it.
+        reason: props.saveConflict ? null : nameRequiredReason ?? (validityNode === null ? null : onlyIssueText)
+            ?? (saveStatusNode !== null && props.saveStatus?.kind === 'failed' ? props.saveStatus.reason : null),
         // The view switch takes the band's free room and stands against the commands (lab `wc-eh`).
         views: bandFolded ? null : (
             <WorkflowPageNavigation navigation={navigation} phone={false} onSelect={selectNavigation}
