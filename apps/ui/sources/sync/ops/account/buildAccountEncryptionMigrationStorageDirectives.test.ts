@@ -3,7 +3,7 @@ import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV
 import { admitItemRecipientsV1, buildItemSharesKvKeyV1, emptyItemSharesV1, ItemSharesV1Schema, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { openManagedMachinePresetRecipientProjectionWithDataKeyV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -1177,6 +1177,23 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             contentBodyVersion: row.bodyVersion + 1 }, { artifactId, header: openedHeader,
             body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 } }))
             .toMatchObject({ ok: true, content });
+    });
+
+    it('keeps the owner as the author of a saved Domain when encryption is switched on', async () => {
+        const targetEncryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const artifactId = '22222222-2222-4222-8222-222222222222';
+        const migrated = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories, machines: [], todos: [], sessions: [],
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption, targetAccountRecipient: await targetRecipient(7),
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            artifacts: [{ id: artifactId, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+                header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title: 'app.example.com' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ hostname: 'app.example.com' }) }),
+                headerVersion: 1, bodyVersion: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [] }],
+            readArtifactRecipients: async () => ({ artifactId, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] }),
+        });
+        if (migrated.artifacts.action !== 'migrate') throw new Error('Missing Domain directive');
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(migrated.artifacts.items[0]!.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
     });
 
     it('preserves unknown Artifact kinds and malformed required fields while canonicalizing readable Workflow headers across Account modes', async () => {

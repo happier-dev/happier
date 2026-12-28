@@ -181,7 +181,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         if (policy.domain) {
             if (!input.readPreviewDomain) return { kind: 'refused', reason: 'deployment_unavailable' };
             const domain = await input.readPreviewDomain({ serverId: input.templateRef.serverId,
-                templateEnvironmentId: template.environment.id, selection: policy.domain, pullRequestNumber: effectiveEvent.number });
+                templateEnvironmentId: template.environment.id, templateEnvironmentOwner: template.environment.owner,
+                selection: policy.domain, pullRequestNumber: effectiveEvent.number });
             blocks.push(...previewDomainBlocks({ serverId: input.templateRef.serverId, requestKey, environmentId,
                 content: domain.content, prerequisites, ...(domainRevision === undefined ? {} : { domainRevision }) }));
         }

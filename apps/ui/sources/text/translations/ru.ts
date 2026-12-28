@@ -8624,6 +8624,7 @@ export const ru: TranslationStructure = {
     workflowTriggerTargetSaveRequired: "Откройте триггер и сохраните его.",
     workflowPreviewSaveRequired: "Откройте окружение и измените настройку превью, например выключите превью и включите снова.",
     environmentAuthorshipRequired: "Happier не может подтвердить, что вы сохранили это окружение. Создайте его заново.",
+    domainAuthorshipRequired: "Happier не может подтвердить, что вы сохранили этот домен. Добавьте его заново в разделе «Домены».",
     presetAuthorshipRequired: "Happier не может подтвердить, что вы сохранили эту предустановку. Откройте и сохраните её один раз.",
     pluginArchiveAuthorshipRequired: "Happier не может подтвердить, что вы опубликовали этот архив плагина. Опубликуйте его снова с обновлённого устройства.",
     savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `Сначала завершите обновление этого устройства. ${recovery}`,

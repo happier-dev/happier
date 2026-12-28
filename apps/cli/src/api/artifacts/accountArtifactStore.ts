@@ -40,7 +40,7 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
   isHostedDeploymentArtifactKindV1, readPlainDeploymentArtifactHeaderKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { artifactReadWithoutCurrentCensusV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -2176,7 +2176,8 @@ export function createAccountArtifactStore(params: Readonly<{
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
         sealAsOwner: input.sealAsOwner !== false
           && (!input.owner || (input.owner.kind === 'account' && input.owner.accountId === contentAccountId)) && (input.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 || input.header.kind === REVIEW_ARTIFACT_KIND_V1
-          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1),
+          || input.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || input.header.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
+          || input.header.kind === DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1),
         readAccountRecipient: readCreateOwnerSealRecipient });
     if (codec.mode === 'e2ee' && !contentCredentials.encryption && !params.reviewKey && !questions && isApproval)
       ownQuestions.set(artifactId, { dataKey: codec.dataKey, dataEncryptionKey: codec.dataEncryptionKey });

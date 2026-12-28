@@ -9237,6 +9237,7 @@ const enErrors = {
   workflowTriggerTargetSaveRequired: "Open the Trigger and save it.",
   workflowPreviewSaveRequired: "Open the Environment and change a Previews setting, for example turn Previews off and on.",
   environmentAuthorshipRequired: "Happier can't confirm that you saved this Environment. Create it again.",
+  domainAuthorshipRequired: "Happier can't confirm that you saved this Domain. Add it again from Domains.",
   presetAuthorshipRequired: "Happier can't confirm that you saved this Preset. Open it and save it once.",
   pluginArchiveAuthorshipRequired: "Happier can't confirm that you published this plugin archive. Publish it again from your updated device.",
   savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `Finish updating this device first. ${recovery}`,

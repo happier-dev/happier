@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { startGitSmartHttpFixture } from '@/testkit/scm/gitSmartHttpFixture';
 import { GITHUB_PLUGIN } from '../../../../../../packages/plugins/scm-github/src/manifest';
 import type { DeploymentEnvironmentDetailV1, EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readPreviewDomainForHost } from '../../previewDomainForHost';
+import type { OpenedDomainArtifact } from '../../readDomainForHost';
 import type { OwnServerDeploymentReceipt } from './ownServerDeploymentTarget';
 import type { ServerProfile } from '@/server/serverProfiles';
 import { EnvironmentVariableBindingV1Schema } from '@happier-dev/deployments/contracts/v1';
@@ -854,12 +854,12 @@ describe('own-server installed host acquisition', () => {
                 ...(kind === 'previewDomain' ? { readReferenceEnvironment: async (reference: { environmentId: string }) => {
                     if (reference.environmentId !== 'template') throw Object.assign(new Error('reference_unavailable'), { code: 'reference_unavailable' });
                     return template;
-                }, readPreviewDomain: (input: Parameters<typeof readPreviewDomainForHost>[0]) => readPreviewDomainForHost(input, {
+                }, readPreviewDomain: input => readPreviewDomainForHost(input, {
                     readMetadata: async operand => (await axios.request<unknown>({ method: 'GET',
                         url: `https://home.test/v1/deployments/environments/${operand.environmentId}/domains/${operand.domainId}` })).data,
-                    open: async artifactId => (await axios.request<{ artifact: DeploymentArtifactDocumentV1 }>({ method: 'GET',
+                    open: async artifactId => (await axios.request<{ artifact: OpenedDomainArtifact & { access: 'owner' } }>({ method: 'GET',
                         url: `https://home.test/v1/artifacts/${artifactId}` })).data.artifact,
-                }) } : {}),
+                }, input.context) } : {}),
             });
             try {
                 expect(materializations).toEqual([kind === 'review' ? { kind: 'review', contentArtifactId: 'candidate-artifact' }

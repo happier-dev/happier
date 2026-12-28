@@ -949,7 +949,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             return readPreviewDomainForHost(request, {
                 readMetadata: operand => storage('deployments.domains.get', operand, request.context),
                 open: id => open(id, request.context),
-            });
+            }, request.context);
         },
         settlePrivateWorkloadFirewall: createPrivateServicePublicationSettlementForHost({ ...host,
             readMachine: (machineId, options) => readOwnMachine(machineId, options?.signal) }),
@@ -1385,11 +1385,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const plan = preview.nativeTemplate ?? { name: content.name, definition: content.definition,
                 data: [], preparations: [], selections: [] };
             const domain = preview.domain && preview.provenance ? await readPreviewDomainForHost({ serverId: prepared.serverId,
-                templateEnvironmentId: preview.provenance.templateEnvironmentId, selection: preview.domain,
-                pullRequestNumber: preview.provenance.pullRequestNumber }, {
+                templateEnvironmentId: preview.provenance.templateEnvironmentId, templateEnvironmentOwner: preview.templateEnvironmentOwner,
+                selection: preview.domain, pullRequestNumber: preview.provenance.pullRequestNumber }, {
                     readMetadata: input => storage('deployments.domains.get', input, context),
                     open: artifactId => open(artifactId, context),
-                }) : undefined;
+                }, context) : undefined;
             return prepareForkPreviewCreateForHost({ prepared, content, context, checkCurrentBeforeReview, bindings: plan.explicitBindings,
                 ...(domain ? { domain: { ...domain, domainId: preview.domain!.domainId } } : {}) }, { storage,
                 readEnvironment: request => readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, open, assertCurrent }),
@@ -1974,7 +1974,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.deploymentChild?.kind === 'prepare'
         && context.externalActionExecutionAuthorization?.binding.machineId === environment.environment.controllerMachineId;
     const prepareDeploymentUrlFacts = async (request: Readonly<{ environmentId: string; targetLinkId: string;
-        context: ActionExecutorContext; sourceIntent?: DeploymentSourceIntentV1 }>, content: OpenedDeploymentEnvironmentDetailV1['content']) => {
+        context: ActionExecutorContext; sourceIntent?: DeploymentSourceIntentV1 }>, content: OpenedDeploymentEnvironmentDetailV1['content'],
+        actionId: string, environmentOwner: DeploymentEnvironmentDetailV1['environment']['owner']) => {
         const selected = request.context.invocationServices;
         const sources = content.bindings.map(binding => binding.source);
         if (content.previewProvenance || selected?.deploymentPreviewDomain) {
@@ -1992,6 +1993,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         const domainUrlFacts = selected?.deploymentDomainUrlFacts ?? await readDeploymentDomainUrlFactsForHost({
             serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId,
             sources, primaryService, signal: request.context.signal,
+            actionId, context: request.context, environmentOwner,
             open: id => open(id, request.context),
             ...(request.context.externalActionExecutionAuthorization ? {} : { openMany: (ids: readonly string[]) => openMany(ids, request.context) }),
             list: async (query, signal) => {
@@ -2046,7 +2048,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const link = selectedLink;
             const machineResults = link.members.map(pendingMemberResult);
             const assertCandidateCurrent = () => assertCurrent(request.context);
-            const urlFacts = await prepareDeploymentUrlFacts(request, environment.content);
+            const urlFacts = await prepareDeploymentUrlFacts(request, environment.content, 'deployments.deploy', environment.environment.owner);
             if (builder !== host.machineId) {
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
                     ...urlFacts,
@@ -3858,7 +3860,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!content.previewDomain && !content.domainUrlFacts && !nativeCandidate.ownServer) {
                     const urlFacts = await prepareDeploymentUrlFacts({ environmentId: request.input.environmentId,
                         targetLinkId: selectedLink.id, context: request.context, sourceIntent: content.sourceIntent },
-                    candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content);
+                    candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content, request.actionId, metadata.environment.owner);
                     if (urlFacts.previewDomain || urlFacts.domainUrlFacts) content = { ...content, ...urlFacts };
                 }
                 if (!isDeepStrictEqual(content, candidate.content)) {

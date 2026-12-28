@@ -2727,7 +2727,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } catch (error) {
         claim.signal?.throwIfAborted();
         const previewFailure = savedPreview ? parseActionExecuteFailure(error) : null;
-        if (previewFailure) return refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details);
+        if (previewFailure) return {
+          ...refuse('preview_source', previewFailure.errorCode, undefined, previewFailure.details),
+          ...(previewFailure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED ? { message: previewFailure.error } : {}),
+        };
         return refuseSourceRead('source', error);
       }
       if (!source || claim.causeWorkDepth === undefined

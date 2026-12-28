@@ -16,7 +16,7 @@ import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailure
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipKindSchema, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { APP_CANNOT_RUN_CREATION_SETUP } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
@@ -1189,6 +1189,23 @@ export function resolvePluginEventSourceFailureCopy(failure: Readonly<{
         ?? (Object.hasOwn(PLUGIN_RUNTIME_KEYS, failure.reason) ? resolveKnownMessage('pluginRuntime', failure.reason) : null);
 }
 
+export function describeSavedContentAuthorshipRefusal(code: unknown, details: unknown): string | null {
+    if (code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED || !details || typeof details !== 'object') return null;
+    const kind = SavedContentAuthorshipKindSchema.safeParse('savedContentKind' in details ? details.savedContentKind : undefined).data;
+    if (!kind) return null;
+    const keys = {
+        workflow: 'errors.workflowAuthorshipRequired',
+        environment: 'errors.environmentAuthorshipRequired',
+        domain: 'errors.domainAuthorshipRequired',
+        preset: 'errors.presetAuthorshipRequired',
+        pluginArchive: 'errors.pluginArchiveAuthorshipRequired',
+    } as const satisfies Record<SavedContentAuthorshipKind, string>;
+    const message = t(keys[kind]);
+    return 'finishDeviceUpdate' in details && details.finishDeviceUpdate === true
+        ? t('errors.savedContentAuthorshipUpdateFirst', { recovery: message })
+        : message;
+}
+
 /**
  * The ONE reason-code → product-copy mapper. Maps a known internal reason code
  * to a localized, user-facing message. Unknown codes fall back to a generic
@@ -1231,7 +1248,8 @@ export function resolveReasonCopy(input: Readonly<{
     const machineCause = input.kind === 'pluginRuntime' && rawCode === 'target_unavailable'
         ? resolveMachineTargetUnavailableReasonCopy(input.details) : null;
     const known = accountActivationRefused ? t('pluginRuntime.accountActivationRefused')
-        : machineCause ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
+        : machineCause ?? describeSavedContentAuthorshipRefusal(rawCode, input.details)
+            ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
     const prerequisite = input.kind === 'localServiceAction' && rawCode === 'native_tool_unavailable' ? input.prerequisite : undefined;
     const failure = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed'
         ? input.establishmentFailure : undefined;

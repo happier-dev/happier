@@ -59,7 +59,7 @@ export function createDeploymentTargetRoleExecEnvironmentForHost(input: Readonly
                 const environmentContent = requireOpenedDeploymentEnvironmentForHost(admission.environment).content;
                 const material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: source.environmentId,
                     machineId: placement.machineId, installationId: placement.installationId,
-                    installationXWingSeed: seed, phase, bindings: environmentContent.bindings, grants: custody.grants,
+                    installationXWingSeed: seed, phase, bindings: environmentContent.bindings, grants: custody.grants, requiredGrantAnchor: custody.requiredGrantAnchor,
                     assertCurrent: async () => { signal.throwIfAborted(); await source.assertCurrent(); },
                     async resolveNonSecret(binding) {
                         if (binding.kind === 'deploymentFact') return resolveEnvironmentDeploymentFactForHost(binding.fact, {

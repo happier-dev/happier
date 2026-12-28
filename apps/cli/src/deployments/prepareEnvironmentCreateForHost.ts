@@ -62,6 +62,7 @@ export type EnvironmentCreateHost = Readonly<{
 export type EnvironmentCreatePreviewResolution = Readonly<{
     input: DeploymentEnvironmentCreateIntentInputV1; provenance?: DeploymentPreviewProvenanceV1;
     templateEnvironmentName?: string;
+    templateEnvironmentOwner?: import('@happier-dev/protocol/artifacts/artifactOwnerV1').ArtifactOwnerV1;
     fork?: boolean;
     /** The Team computers a person already sent the template's secrets to; a fork gets none of either. */
     confirmedSecretRecipients?: DeploymentEnvironmentContentV1['confirmedSecretRecipients'];
@@ -173,7 +174,8 @@ export async function resolveEnvironmentCreatePreviewForHost(
             firstTargetLink: { machines: runtime.members.map(member => ({ machineId: member.machineId, installationId: member.installationId })) },
             controllerMachineId,
             ...(template.environment.buildMachineId === undefined ? {} : { buildMachineId: template.environment.buildMachineId }) },
-            provenance: preview.provenance, templateEnvironmentName: template.content.name, fork: admission.fork, dataTargetLinks, ...confirmed,
+            provenance: preview.provenance, templateEnvironmentName: template.content.name, templateEnvironmentOwner: template.environment.owner,
+            fork: admission.fork, dataTargetLinks, ...confirmed,
             ...(template.content.previewTemplate!.domain ? { domain: template.content.previewTemplate!.domain } : {}),
             ...(nativeTemplate ? { nativeTemplate } : {}) };
     } catch (error) {

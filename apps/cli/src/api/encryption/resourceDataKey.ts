@@ -41,6 +41,7 @@ export class ResourceDataKeyUnavailableError extends Error {
 const savedContentAuthorshipRecovery = {
   workflow: "Happier can't confirm that you saved this Workflow. Copy it (Copy to → Yours) and use the copy.",
   environment: "Happier can't confirm that you saved this Environment. Create it again.",
+  domain: "Happier can't confirm that you saved this Domain. Add it again from Domains.",
   preset: "Happier can't confirm that you saved this Preset. Open it and save it once.",
   pluginArchive: "Happier can't confirm that you published this plugin archive. Publish it again from your updated device.",
 } satisfies Record<SavedContentAuthorshipKind, string>;

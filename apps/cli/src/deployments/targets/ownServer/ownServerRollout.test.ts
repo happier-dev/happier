@@ -1628,9 +1628,16 @@ it('parallelizes fleet observe dispatches into one wave and passes admitted inpu
     expect(admittedOnRemote.every(value => value === undefined)).toBe(true);
 });
 
-it.each(['successorLinkFleetAdd', 'reinstallSuccessorLink'] as const)(
-    'retains joinOnly serving attestation for %s only when active serving members remain on the successor Link',
-    async scenario => {
+it.each([
+    { scenario: 'successorLinkFleetAdd' },
+    { scenario: 'reinstallSuccessorLink' },
+    { scenario: 'successorLinkFleetAdd', savedContentKind: 'domain' },
+    { scenario: 'reinstallSuccessorLink', savedContentKind: 'environment' },
+] as const)(
+    'retains joinOnly serving attestation for $scenario (authorship refusal: $savedContentKind)',
+    async input => {
+        const { scenario } = input;
+        const savedContentKind = 'savedContentKind' in input ? input.savedContentKind : undefined;
         const isReinstall = scenario === 'reinstallSuccessorLink';
         const environment = createDeploymentEnvironmentDetailV1();
         const link = environment.targetLinks[0].targetLink;
@@ -1740,6 +1747,8 @@ it.each(['successorLinkFleetAdd', 'reinstallSuccessorLink'] as const)(
             },
             async enrollMemberRoutes() {
                 dispatched.push('enroll');
+                if (savedContentKind) return { ok: false, errorCode: 'saved_content_authorship_required',
+                    error: 'saved_content_authorship_required', effectAttempted: false, details: { savedContentKind } };
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' as const };
             },
@@ -1766,13 +1775,20 @@ it.each(['successorLinkFleetAdd', 'reinstallSuccessorLink'] as const)(
                 contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
             receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'queued' },
-            context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
+            context: { authority: 'account_automation', operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
         };
         const outcome = await executeOwnServerRollout(host, request, {
             environment, link, receipt, servingReceipt: serving,
             retainedSourceIntent: serving.content.sourceIntent,
             signal: new AbortController().signal,
         });
+        if (savedContentKind) {
+            expect(outcome).toMatchObject({ ok: true, state: 'failed' });
+            expect(receipt.content.failure).toMatchObject({
+                code: 'saved_content_authorship_required', phase: 'activate', savedContentKind,
+            });
+            return;
+        }
         expect(outcome).toMatchObject({ ok: true, state: 'succeeded' });
         const proof = readDeploymentUniformTargetLinkRevisionV1({
             deploymentId: receipt.deployment.id,

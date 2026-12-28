@@ -1,5 +1,13 @@
 # Compatibility and version skew
 
+## Deploy receipts for saved content (unreleased 0.3)
+
+A failed Deploy receipt can carry an optional `savedContentKind` in its failure
+facts. This lets History name the Domain or Environment and show how to recover.
+Current readers accept older receipts without the field. Earlier strict 0.3
+development readers reject receipts that carry it. Use matching App, Home and
+daemon builds to read new receipts. No data migration is needed.
+
 ## Email replies to native permission prompts (unreleased 0.3)
 
 The Session owner includes an optional `startingInputId` in the binding-scoped

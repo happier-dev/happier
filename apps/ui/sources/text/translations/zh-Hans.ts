@@ -8604,6 +8604,7 @@ export const zhHans: TranslationStructure = {
     workflowTriggerTargetSaveRequired: "打开触发器并保存。",
     workflowPreviewSaveRequired: "打开环境并更改一项预览设置，例如关闭预览后再开启。",
     environmentAuthorshipRequired: "Happier 无法确认此环境是由你保存的。请重新创建。",
+    domainAuthorshipRequired: "Happier 无法确认此域名是由你保存的。请在「域名」中重新添加。",
     presetAuthorshipRequired: "Happier 无法确认此预设是由你保存的。请打开并保存一次。",
     pluginArchiveAuthorshipRequired: "Happier 无法确认此插件归档是由你发布的。请从已更新的设备重新发布。",
     savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `请先完成此设备的更新。 ${recovery}`,

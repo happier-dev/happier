@@ -144,7 +144,7 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                 if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
                 return result.result;
             }, open,
-        }),
+        }, context),
         readNativeDataPlacements: request => preparePreviewNativeDataPlacementsForHost({ ...request, context }, {
             credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
         }),

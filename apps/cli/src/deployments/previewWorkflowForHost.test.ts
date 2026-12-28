@@ -150,10 +150,10 @@ describe('saved deployment preview Workflow composition', () => {
             pullRequestNumber: 12, selection: { domainId: domain.id, templateSlug: 'app',
                 hostnamePattern: 'pr-{number}-{template-slug}' } }, {
             readMetadata: async () => ({ ok: true, environmentId: domain.environmentId, revision: 1, domain }),
-            open: async artifactId => ({ artifactId, header: { kind: 'deployment-domain.v1', title: 'Preview' },
-                revision: { headerVersion: 1, bodyVersion: 1 },
+            open: async artifactId => ({ artifactId, access: 'owner', encryptionMode: 'plain',
+                header: { kind: 'deployment-domain.v1', title: 'Preview' }, revision: { headerVersion: 1, bodyVersion: 1 },
                 body: JSON.stringify({ hostname: '*.preview.test', target: { service: 'app', containerPort: 8080 } }) }),
-        })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
+        }, { authority: 'account_automation' })).rejects.toMatchObject({ errorCode: 'deployment_content_unavailable' });
     });
     it.each([undefined, 7])('activates the planned preview Domain after Deploy using the selected fresh runtime Link (retained revision: %s)', async domainRevision => {
         const current = fixture(neon);

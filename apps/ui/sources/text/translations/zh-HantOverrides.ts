@@ -7702,6 +7702,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         workflowTriggerTargetSaveRequired: "開啟觸發條件並儲存。",
         workflowPreviewSaveRequired: "開啟環境並變更一項預覽設定，例如關閉預覽後再開啟。",
         environmentAuthorshipRequired: "Happier 無法確認此環境是由你儲存的。請重新建立。",
+        domainAuthorshipRequired: "Happier 無法確認此網域是由你儲存的。請在「網域」中重新新增。",
         presetAuthorshipRequired: "Happier 無法確認此預設是由你儲存的。請開啟並儲存一次。",
         pluginArchiveAuthorshipRequired: "Happier 無法確認此外掛封存檔是由你發布的。請從已更新的裝置重新發布。",
         savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `請先完成此裝置的更新。 ${recovery}`,

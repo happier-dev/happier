@@ -9194,6 +9194,7 @@ localTailscale: {
     workflowTriggerTargetSaveRequired: "トリガーを開いて保存してください。",
     workflowPreviewSaveRequired: "環境を開いてプレビューの設定を変更してください。たとえば、プレビューをオフにしてからオンに戻します。",
     environmentAuthorshipRequired: "この環境をあなたが保存したことを Happier で確認できません。環境を作り直してください。",
+    domainAuthorshipRequired: "このドメインをあなたが保存したことを Happier で確認できません。「ドメイン」から追加し直してください。",
     presetAuthorshipRequired: "このプリセットをあなたが保存したことを Happier で確認できません。開いて一度保存してください。",
     pluginArchiveAuthorshipRequired: "このプラグインアーカイブをあなたが公開したことを Happier で確認できません。更新済みのデバイスから再公開してください。",
     savedContentAuthorshipUpdateFirst: ({ recovery }: { recovery: string }) => `先にこのデバイスの更新を完了してください。 ${recovery}`,

@@ -29,6 +29,15 @@ once, copy the Workflow using **Copy to → Yours** and use the copy, or create
 the Environment again. The creating device chooses the Environment ID
 before sealing the header. Older clients may omit the ID at creation.
 
+An automatic own-server Deploy requires the Account's authorship proof when it
+activates an encrypted personal Domain or uses its URL in Environment variables.
+The Domain's private header names the Environment it was saved for. Happier
+preserves the proof when it settles the Domain after activation. Removal and
+its verification can finish for older Domains, including when a pull request
+closes and Happier tears down its preview. To publish an older Domain again,
+add it again from Domains. Pressed Deploys, Team Domains and plain Accounts
+use their existing admission paths.
+
 Root-holding writers use SELF for new personal content and new hosted plugin
 UI archives. Turning encryption on also uses SELF for the owner’s existing
 personal Workflows, Machine Presets and Deployment Environments. A paired

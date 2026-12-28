@@ -19,6 +19,15 @@ it('presents the recorded interruption reason on the receipt and its history row
     });
 });
 
+it.each([
+    ['domain', 'errors.domainAuthorshipRequired'],
+    ['environment', 'errors.environmentAuthorshipRequired'],
+] as const)('shows which saved content stopped the automatic Deploy in History (%s)', (savedContentKind, copy) => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    const failure = { code: 'saved_content_authorship_required', phase: 'activate' as const, savedContentKind };
+    expect(deploymentHistoryLead(receipt, failure)).toEqual({ tone: 'danger', text: t(copy) });
+});
+
 it('says that the migration failed, not that the new version did', () => {
     const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
     const failure = { code: 'deployment_migration_failed', phase: 'activate' as const };

@@ -140,6 +140,9 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     const validation = readDeploymentOutputValidation(result);
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data
         ?? (result.errorCode === 'provider_request_failed' ? DeploymentFailureRecoveryV1Schema.safeParse(authorDetails).data : undefined);
+    const savedContentKind = result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && isRecord(result.details)
+        ? DeploymentFailureRecoveryV1Schema.shape.savedContentKind.safeParse(result.details.savedContentKind).data
+        : undefined;
     const rawNativeCompose = recovery?.nativeCompose
         ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
     const nativeCompose = rawNativeCompose ? stripDeploymentNativeComposeStderrTail(rawNativeCompose) : undefined;
@@ -147,6 +150,7 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
         phase: phase.success ? phase.data : fallbackPhase,
         ...recovery,
         ...(nativeCompose ? { nativeCompose } : {}),
+        ...(savedContentKind ? { savedContentKind } : {}),
         ...(validation ? { validation } : {}),
         ...(sourceAdmission.success ? { sourceAdmission: sourceAdmission.data } : {}),
         failureCause: result.failureCause ?? normalizeActionExecutorThrownError(result, `deployment.${fallbackPhase}`).failureCause,

@@ -2,6 +2,7 @@ import { readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecovery
   type DeploymentFailureRecoveryPresentationV1, type DeploymentRecoverySentenceV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 import { t } from '@/text';
+import { describeSavedContentAuthorshipRefusal } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 type RecoveryArgs = Parameters<typeof readDeploymentFailureRecoveryV1>;
 
@@ -17,6 +18,8 @@ export function readDeploymentRefusalRecoveryText(
 ): DeploymentFailureRecoveryPresentationV1 | null {
   const args: RecoveryArgs = [errorCode, details, request, cause];
   const recovery = readDeploymentRefusalRecoveryV1(...args);
+  const authorship = describeSavedContentAuthorshipRefusal(errorCode, details);
+  if (authorship) return { ...readDeploymentFailureRecoveryV1(...args), remedy: authorship };
   return recovery && say(recovery, args, context);
 }
 
@@ -33,7 +36,7 @@ function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryAr
   }
   return { ...recovery,
     // Without an identity the text was written elsewhere (a provider, an older Machine): it is the detail, shown as it is.
-    remedy: remedy ? remedyText(remedy) : recovery.remedy,
+    remedy: describeSavedContentAuthorshipRefusal(args[0], args[1]) ?? (remedy ? remedyText(remedy) : recovery.remedy),
     nextAction: action ? { ...recovery.nextAction, label: t(`deploymentRecovery.action.${action.id}`) } : recovery.nextAction };
 }
 

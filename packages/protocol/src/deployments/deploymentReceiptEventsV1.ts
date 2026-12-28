@@ -63,6 +63,7 @@ export const DeploymentReceiptFailureV1Schema = lazyZodSchema(() => z.strictObje
   nativeCompose: DeploymentFailureRecoveryV1Schema.shape.nativeCompose,
   nativeActivation: DeploymentFailureRecoveryV1Schema.shape.nativeActivation,
   statefulService: DeploymentFailureRecoveryV1Schema.shape.statefulService,
+  savedContentKind: DeploymentFailureRecoveryV1Schema.shape.savedContentKind,
   nativeCleanupWarnings: z.optional(z.array(receiptResult.DeploymentNativeCleanupWarningV1Schema)),
   effectAttempted: z.optional(z.boolean()),
 }));
