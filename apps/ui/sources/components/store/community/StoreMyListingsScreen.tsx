@@ -456,22 +456,25 @@ function draftOf(listing: MyListing): DetailsDraft {
 /** Only the fields the person changed; the listing's kind and versions are never part of a details save. */
 function patchOf(
   listing: MyListing,
+  baseline: DetailsDraft,
   draft: DetailsDraft,
+  tags: readonly string[],
 ): CommunityIndexMetadataPatchV1 | null {
   const patch: {
     -readonly [
       K in keyof CommunityIndexMetadataPatchV1
     ]: CommunityIndexMetadataPatchV1[K];
   } = {};
-  const title = draft.title.trim();
+  const title = draft.title === baseline.title ? listing.title : draft.title.trim();
   if (title !== listing.title) patch.title = title;
-  if (draft.summary.trim() !== listing.summary)
-    patch.summary = draft.summary.trim();
+  const summary = draft.summary === baseline.summary ? listing.summary : draft.summary.trim();
+  if (summary !== listing.summary) patch.summary = summary;
   if (draft.description !== listing.markdownDescription)
     patch.markdownDescription = draft.description;
-  const tags = readStoreListingTags(draft.tags);
-  if (tags.join('\n') !== listing.tags.join('\n')) patch.tags = tags;
-  const category = draft.category?.trim() || null;
+  if (tags !== listing.tags && (tags.length !== listing.tags.length || tags.some((tag, index) => tag !== listing.tags[index]))) {
+    patch.tags = [...tags];
+  }
+  const category = draft.category === baseline.category ? listing.category : draft.category?.trim() || null;
   if (category !== listing.category) patch.category = category;
   const { cover, galleryKeys, galleryMedia } = storeGalleryMetadata(draft.gallery);
   if (galleryKeys.join('\n') !== listing.galleryKeys.join('\n')) {
@@ -483,7 +486,7 @@ function patchOf(
   if (galleryMedia) patch.galleryMedia = galleryMedia;
   const license = storePublishLicenceName(draft);
   if (license !== listing.license) patch.license = license;
-  const byline = draft.byline.trim();
+  const byline = draft.byline === baseline.byline ? listing.publisherByline : draft.byline.trim();
   if (byline !== listing.publisherByline) patch.publisherByline = byline;
   if (!title || !license || !byline) return null;
   return Object.keys(patch).length > 0 ? patch : null;
@@ -561,9 +564,8 @@ function ListingDetail(
 ) {
   const { destination, listing, onChange } = props;
   const { theme } = useUnistyles();
-  const [draft, setDraft] = React.useState<DetailsDraft>(() =>
-    draftOf(listing),
-  );
+  const baseline = React.useMemo(() => draftOf(listing), [listing]);
+  const [draft, setDraft] = React.useState(baseline);
   const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
   const [edit, setEdit] = React.useState<ListingDetailEdit | null>(null);
   const toggleEdit = (field: ListingDetailEdit) => setEdit(current => current === field ? null : field);
@@ -585,7 +587,8 @@ function ListingDetail(
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
   }, []);
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
-  const patch = patchOf(listing, draft);
+  const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags);
+  const patch = patchOf(listing, baseline, draft, draftTags);
   const current = currentVersion(listing);
   const live = listing.status === 'live';
   const listingTarget = usePublishedListingTarget(live && current ? {
@@ -601,7 +604,6 @@ function ListingDetail(
   const galleryUnavailable = listing.status === 'restricted' && listing.galleryKeys.some(key => !restrictedGallery.has(key));
   const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
-  const draftTags = readStoreListingTags(draft.tags);
   const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
     const title = t(`capabilities.store.community.publish.${field}Label`);
     return <ListingDetailField key={field} {...rowEditProps(field)} title={title} summary={summary ?? draft[field] ?? undefined}>

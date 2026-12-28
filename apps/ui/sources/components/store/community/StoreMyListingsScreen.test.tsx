@@ -346,6 +346,37 @@ describe('Store → My listings', () => {
     }
   });
 
+  it('preserves stored summary and tags across a title-only listing edit', async () => {
+    const summary = '  A calm editorial system.  ';
+    const tags = ['Editorial, Print', 'PAPER'];
+    const listings = [listing({ summary, tags })];
+    const { screen, writes } = await open('warm-paper', false, undefined, listings);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.edit.title')).not.toBeNull());
+      await screen.pressByTestIdAsync('store.mine.details.edit.title');
+      await act(async () => screen.changeTextByTestId('store.mine.details.title', 'Warm Paper Revised'));
+      await screen.pressByTestIdAsync('store.mine.details.save');
+      await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull());
+      expect.soft(writes.map(write => write.body)).toEqual([{ title: 'Warm Paper Revised' }]);
+    } finally {
+      await screen.unmount();
+      await disposeServedHome();
+    }
+
+    const { screen: reopened, writes: laterWrites } = await open('warm-paper', false, undefined, listings);
+    try {
+      await vi.waitFor(() => expect(reopened.getTextContent()).toContain('Warm Paper Revised'));
+      expect.soft(listings[0]).toMatchObject({ summary, tags });
+      expect.soft(reopened.getTextContent()).toContain('Editorial, Print');
+      await reopened.pressByTestIdAsync('store.mine.details.edit.tags');
+      await act(async () => reopened.changeTextByTestId('store.mine.details.tags', ' PAPER, Print, paper '));
+      await reopened.pressByTestIdAsync('store.mine.details.save');
+      await vi.waitFor(() => expect(laterWrites.map(write => write.body)).toEqual([{ tags: ['paper', 'print'] }]));
+    } finally {
+      await reopened.unmount();
+    }
+  });
+
   it('saves and reopens restricted listing metadata with the same status and version', async () => {
     const publisherListings = [listing({ status: 'restricted', restrictionReason: 'Copyright review' })];
     const { screen, writes } = await open('warm-paper', false, undefined, publisherListings);
