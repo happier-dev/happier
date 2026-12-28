@@ -41,10 +41,16 @@ export function railwayGraphql(context: RailwayAccountIo): ReturnType<typeof cre
 export function projectRailwayFailure(
   error: unknown, context: Pick<RailwayAccountIo, 'signal'>, phase: string, effect: boolean | 'scope-create' = false,
 ): never {
+  throw classifyRailwayFailure(error, context, phase, effect);
+}
+
+export function classifyRailwayFailure(
+  error: unknown, context: Pick<RailwayAccountIo, 'signal'>, phase: string, effect: boolean | 'scope-create' = false,
+): PluginError {
   context.signal.throwIfAborted();
   const effectAttempted = effect !== false;
   const classified = projectDeploymentTargetHttpFailureV1(error, effectAttempted ? 'write' : 'read', phase);
-  if (isPluginError(classified)) throw classified;
+  if (isPluginError(classified)) return classified;
   const native = error instanceof RailwayNativeError ? error : null;
   const status = native?.status;
   const graphqlCode = native?.nativeErrorCode;
@@ -68,12 +74,12 @@ export function projectRailwayFailure(
     : undefined;
   if (refusal) {
     const remedy = phase === 'send' ? native?.validationMessage : undefined;
-    throw new PluginError({ code: refusal, retryable: false,
+    return new PluginError({ code: refusal, retryable: false,
       details: remedy ? { requiredFact: 'deploymentActionResult', remedy } : { phase }, failureCause });
   }
-  if (effectAttempted) throw new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase }, failureCause });
+  if (effectAttempted) return new PluginError({ code: 'outcome_unknown', retryable: false, details: { phase }, failureCause });
   const code = native?.code === 'railway_invalid_response' ? 'provider_response_invalid'
     : phase === 'options' && native?.code === 'railway_graphql_unavailable' && graphqlCode === 'INTERNAL_SERVER_ERROR'
       ? 'railway_options_unavailable' : 'provider_unavailable';
-  throw new PluginError({ code, retryable: true, details: { phase }, ...(failureCause ? { failureCause } : {}) });
+  return new PluginError({ code, retryable: true, details: { phase }, ...(failureCause ? { failureCause } : {}) });
 }

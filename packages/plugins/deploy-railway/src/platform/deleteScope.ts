@@ -1,9 +1,8 @@
 import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
-import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { isMachineProvisionerCreateRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
-import { projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest } from './account.js';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createRailwayProjectOperations } from '@happier-dev/railway-api';
+import { classifyRailwayFailure, projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest } from './account.js';
 
 type AccountAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 type Selection = Parameters<ReturnType<typeof createRailwayProjectOperations>['readScopeInventory']>[0];
@@ -43,18 +42,6 @@ function inventoryStillReviewed(current: Inventory, reviewed: Preview): boolean 
       const names = new Map(reviewed[key].map(({ id, name }) => [id, name]));
       return current[key].every(({ id, name }) => names.get(id) === name);
     });
-}
-
-function throwIfMutationRefused(error: unknown, context: PluginAccountActionContext): void {
-  context.signal.throwIfAborted();
-  if (isPluginError(error) && error.code !== 'plugin_fetch_response_too_large') throw error;
-  if (!(error instanceof RailwayNativeError)) return;
-  const { code, status, nativeErrorCode } = error;
-  if (!isMachineProvisionerCreateRefusal(status) && (!nativeErrorCode || nativeErrorCode === 'INTERNAL_SERVER_ERROR')) return;
-  const denied = code === 'credential_unavailable' || nativeErrorCode === 'FORBIDDEN' || nativeErrorCode === 'UNAUTHENTICATED';
-  throw new PluginError({ code: denied ? 'deployment_access_denied' : nativeErrorCode ?? code, retryable: false,
-    failureCause: { ...projectActionFailureCauseV1(error, 'deployment.railway.scope.delete', { allowUnknownErrorCode: true }),
-      ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }) } });
 }
 
 function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAction> {
@@ -100,7 +87,8 @@ function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAc
         try {
           if (await operations.deleteScope(input)) return { status: 'removed' };
         } catch (error) {
-          throwIfMutationRefused(error, context);
+          const failure = classifyRailwayFailure(error, context, 'scope.delete', true);
+          if (failure.code !== 'outcome_unknown') throw failure;
         }
         const absent = await operations.observeScopeAbsent(input).catch(() => {
           context.signal.throwIfAborted();

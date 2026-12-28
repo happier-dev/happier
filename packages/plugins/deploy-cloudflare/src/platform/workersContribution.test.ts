@@ -45,6 +45,12 @@ it('activates prepare/link and exact-SHA lifecycle roles using the captured cano
     expect(await kit.invokeAction('workers-inspect', { ...preparation, repository: input.repository }))
       .toMatchObject({ preparedNative: { triggerUuid } });
     requests.length = 0;
+    const upload = await invoke('workers-inspect', { ...preparation, repository: input.repository, sourceMethod: 'upload' });
+    expect(upload).toMatchObject({ preparedNative: { reviewNotice: 'Uploads build on the selected Machine.' } });
+    expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
+      ['GET', '/client/v4/accounts/' + accountId + '/workers/workers/' + workerTag],
+    ]);
+    requests.length = 0;
     const prepared = await invoke('workers-inspect', input);
     expect(prepared).toMatchObject({ credentialPrincipal: preparation.credentialPrincipal,
       providerIdentity: preparation.providerIdentity, repositoryAccess: { status: 'ready' },

@@ -15,12 +15,11 @@ import type {
   DeploymentTargetVariablesSyncResultV1,
 } from '@happier-dev/plugin-sdk/deployment-targets';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { createRailwayProjectOperations, RailwayNativeError } from '@happier-dev/railway-api';
-import { projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
+import { classifyRailwayFailure, projectRailwayFailure, railwayAccountAction, railwayGraphql, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayRoleInput, readRailwayCoordinates } from './coordinates.js';
 
 type Read = DeploymentTargetVariablesReadInputV1;
@@ -97,10 +96,15 @@ async function read(input: Read, context: RailwayAccountIo): Promise<DeploymentT
   return { v: 1, variables: projectDeploymentTargetVariablesV1([...snapshot.values()], input.owned) };
 }
 
-function mutationFailureCode(error: unknown): FailureCode {
-  const status = error instanceof RailwayNativeError ? error.status
-    : isPluginError(error) ? error.data.failureCause?.httpStatus : undefined;
-  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 ? 'provider_request_failed' : 'outcome_unknown';
+function mutationFailureCode(error: unknown, context: VariablesContext): FailureCode {
+  const failure = classifyRailwayFailure(error, context, 'variables.sync', true);
+  switch (failure.code) {
+    case 'deployment_conflict': return 'deployment_conflict';
+    case 'provider_request_failed':
+    case 'deployment_access_denied':
+    case 'deployment_unavailable': return 'provider_request_failed';
+    default: return 'outcome_unknown';
+  }
 }
 
 async function sync(input: Sync, context: VariablesContext): Promise<SyncResult> {
@@ -119,7 +123,7 @@ async function sync(input: Sync, context: VariablesContext): Promise<SyncResult>
       await effect();
       return { ok: true };
     } catch (error) {
-      return { ok: false, failureCode: mutationFailureCode(error) };
+      return { ok: false, failureCode: mutationFailureCode(error, context) };
     }
   }
 

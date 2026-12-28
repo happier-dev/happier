@@ -127,7 +127,7 @@ it('deletes only the reviewed environment even when a reviewed child has disappe
   },
 ));
 
-it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor refused'] as const)(
+it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor refused', 'semantic refusal'] as const)(
   'settles project deletion with %s', outcome => {
     let attempted = false;
     return withVendor(request => {
@@ -135,6 +135,7 @@ it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor ref
         attempted = true;
         if (outcome === 'lost acknowledgement') throw new Error('Transport disconnected after send');
         if (outcome === 'vendor refused') return { errors: [{ extensions: { code: 'FORBIDDEN' } }] };
+        if (outcome === 'semantic refusal') return { data: null, errors: [{ message: 'Not Authorized' }] };
         return { data: { projectDelete: false } };
       }
       if (!attempted) return { data: vendorInventory(request) };
@@ -150,12 +151,15 @@ it.each(['absent', 'present', 'read failed', 'lost acknowledgement', 'vendor ref
         ...(review as typeof environmentReview) });
       if (outcome === 'vendor refused') {
         await expect(result).rejects.toMatchObject({ code: 'deployment_access_denied', data: { failureCause: { nativeErrorCode: 'FORBIDDEN' } } });
+      } else if (outcome === 'semantic refusal') {
+        await expect(result).rejects.toMatchObject({ code: 'provider_request_failed',
+          data: { failureCause: { errorCode: 'railway_graphql_access_denied' } } });
       } else {
         await expect(result).resolves.toEqual({ status: outcome === 'absent' || outcome === 'lost acknowledgement' ? 'removed' : 'kept-unchecked' });
       }
       const effectRequests = requests.slice(previewRequests);
       expect(effectRequests.find(request => request.query.includes('mutation'))?.variables).toEqual({ id: project.id });
-      expect(effectRequests).toHaveLength(previewRequests + 1 + Number(outcome !== 'vendor refused'));
+      expect(effectRequests).toHaveLength(previewRequests + 1 + Number(outcome !== 'vendor refused' && outcome !== 'semantic refusal'));
     });
   },
 );

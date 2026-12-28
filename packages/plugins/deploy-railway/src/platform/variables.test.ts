@@ -152,6 +152,23 @@ it.each(['unacknowledged write', 'failed metadata read', 'missing key after ackn
   },
 );
 
+it.each([
+  [null, 'provider_request_failed'],
+  [{ variableCollectionUpsert: true }, 'outcome_unknown'],
+])('distinguishes GraphQL validation rejection from partial data (%j)', async (data, code) => {
+  const h = boundary([response(page([])), {
+    status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      data, errors: [{ message: 'Invalid variable', extensions: { code: 'BAD_USER_INPUT' } }],
+    })),
+  }]);
+  const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { http: h.http } });
+  try {
+    expect(await kit.invokeAction('variables-sync', { ...syncInput, set: [binding('REGION')] }))
+      .toMatchObject({ failures: [{ key: 'REGION', code }] });
+    expect(h.requests).toHaveLength(2);
+  } finally { await kit.dispose(); }
+});
+
 it('refuses to mutate when Railway does not confirm the exact environment and project', async () => {
   const before = page([variable('KEEP', 'keep-id')]);
   const h = boundary([response({ environment: { ...before.environment, projectId: 'another-project' } })]);
