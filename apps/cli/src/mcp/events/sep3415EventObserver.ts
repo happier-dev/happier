@@ -1,4 +1,4 @@
-import { ProtocolError, SdkHttpError, type Client } from '@/mcp/sdk/client';
+import type { Client, ProtocolError } from '@/mcp/sdk/client';
 import { getOutboundMcpListen } from '@/mcp/bridges/outboundMcpListen';
 import type { OutboundMcpHttpTransport } from '@/mcp/bridges/outboundMcpHttpTransport';
 import type { AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -166,7 +166,7 @@ type RegisteredStreamCallbacks = Readonly<{
   onHeartbeat?: (heartbeat?: Sep3415EventStreamHeartbeatInfo) => Promise<void> | void;
   onTruncated?: (cursor?: string | null) => void;
   onRecoverableError?: (error: Sep3415EventStreamRecoverableErrorInfo) => void;
-  onTerminated?: (reason?: string, error?: ProtocolError) => void;
+  onTerminated?: (reason?: string, code?: number) => void;
   onError?: (error: unknown) => void;
   cleanup: () => void;
 }>;
@@ -372,10 +372,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
           ?? (nested?.code !== undefined ? String(nested.code) : undefined);
         const safeReason = outputRedaction && reason !== undefined ? outputRedaction.redact(reason) : reason;
         if (stream.onTerminated) {
-          const error = typeof nested?.code === 'number'
-            ? ProtocolError.fromError(nested.code, safeReason ?? 'MCP event stream terminated')
-            : undefined;
-          stream.onTerminated(safeReason, error);
+          stream.onTerminated(safeReason, typeof nested?.code === 'number' ? nested.code : undefined);
         } else {
           stream.onError?.(new Error(safeReason ?? 'MCP event stream terminated'));
         }
@@ -410,6 +407,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
     async openEventStream(params, handlers, signal) {
       if (!signal.aborted) watchEventList(true);
       await prepareArgumentHeaders(params.arguments, signal);
+      const { ProtocolError } = await import('@/mcp/sdk/client');
       ensureNotificationHandlers();
 
       const registeredRequestIds = new Set<string>();
@@ -428,7 +426,11 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
         onHeartbeat: handlers.onHeartbeat,
         onTruncated: handlers.onTruncated,
         onRecoverableError: handlers.onRecoverableError,
-        onTerminated: handlers.onTerminated,
+        onTerminated: handlers.onTerminated && ((reason, code) => {
+          handlers.onTerminated?.(reason, code === undefined
+            ? undefined
+            : ProtocolError.fromError(code, reason ?? 'MCP event stream terminated'));
+        }),
         onError: handlers.onError,
         cleanup: () => cleanup(),
       };
@@ -624,7 +626,9 @@ export type Sep3415AdmittedOccurrenceInput = Readonly<{
 
 type AdmissionSourceStatus = Extract<AutomationEventSourceStatusReportV1, { kind: 'source' }>;
 
-function readPeerRefusal(error: unknown): AdmissionSourceStatus['code'] | undefined {
+async function readPeerRefusal(error: unknown): Promise<AdmissionSourceStatus['code'] | undefined> {
+  if (!(error instanceof Error)) return undefined;
+  const { ProtocolError, SdkHttpError } = await import('@/mcp/sdk/client');
   if (error instanceof SdkHttpError) {
     if (error.status === 401 || error.status === 403) return 'access_denied';
     if (error.status === 429) return 'rateLimited';
@@ -917,7 +921,7 @@ export function createSep3415EventObserverManager(
       return pendingGapStatus;
     }
     function reportObservationFailure(
-      refusal: ReturnType<typeof readPeerRefusal>,
+      refusal: AdmissionSourceStatus['code'] | undefined,
       retryCode: AdmissionSourceStatus['code'],
     ) {
       if (!refusal) {
@@ -1132,7 +1136,7 @@ export function createSep3415EventObserverManager(
             if (!truncated) void reportStatus({ state: 'observing', cursor: lastCursor });
           }
 
-          let refusal: ReturnType<typeof readPeerRefusal>;
+          let refusal: AdmissionSourceStatus['code'] | undefined;
           try {
             await loadPosition();
             const handle = await openEventStream(
@@ -1217,9 +1221,9 @@ export function createSep3415EventObserverManager(
             signalInitialReady();
             armHeartbeatWatchdog();
 
-            refusal = readPeerRefusal(await streamEnded);
+            refusal = await readPeerRefusal(await streamEnded);
           } catch (error) {
-            refusal = positionLoaded ? readPeerRefusal(error) : undefined;
+            refusal = positionLoaded ? await readPeerRefusal(error) : undefined;
             signalInitialReady();
           } finally {
             clearHeartbeatTimer();
@@ -1316,7 +1320,7 @@ export function createSep3415EventObserverManager(
             } catch (error) {
               if (signal.aborted) break;
               const gapReport = reportObservationFailure(
-                pollCompleted || !positionLoaded ? undefined : readPeerRefusal(error),
+                pollCompleted || !positionLoaded ? undefined : await readPeerRefusal(error),
                 pollCompleted || !positionLoaded ? 'admissionUnavailable' : MCP_EVENT_SOURCE_UNAVAILABLE,
               );
               if (gapReport) await gapReport;

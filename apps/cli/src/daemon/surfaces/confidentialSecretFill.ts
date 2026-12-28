@@ -3,7 +3,7 @@ import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/proto
 import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec } from '@happier-dev/protocol/actions';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { registerSensitiveDiagnosticValues, redactBugReportSensitiveText,

@@ -1,3 +1,5 @@
+import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -153,7 +155,7 @@ import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from
 import { createRetainedAccountExecutionRuntime, type RetainedAccountExecutionRuntime,
   type AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
-import { createSessionMcpStdioRuntime } from '@/mcp/runtime/createSessionMcpStdioRuntime';
+import type { createSessionMcpStdioRuntime } from '@/mcp/runtime/createSessionMcpStdioRuntime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
@@ -1262,6 +1264,9 @@ async function runHostedSessionRuntime(
   const providerBindingMetadataUpdate = providerBindingHandoff?.sessionBindingMetadata
     ?? (launchModelRef?.providerConnectionId === null || launchTeamBinding ? null : undefined);
   let disposeAgentSessionRealtimeVoiceRpc: (() => void) | null = null;
+  const reportTeardownFailure = (error: unknown) => {
+    logger.warn(`${config.uiLogPrefix} Session teardown failed`, readUnexpectedActionErrorDiagnosticV1(error));
+  };
   let disposeSessionFollowWake: (() => void) | null = null;
   try {
   const sessionTag = runtimeOpts.sessionCreationTag
@@ -3412,14 +3417,17 @@ async function runHostedSessionRuntime(
     });
     const isolatedIdentity = isolatedMaterial?.identity;
     const managedHappierBinaryPath = isolatedMaterial?.target ? launch?.agentIsolationManagedHappierBinaryPath : undefined;
-    if (isolatedMaterial?.target) nativeMcpRuntime = createSessionMcpStdioRuntime({
-      target: isolatedMaterial.target, nativeIdentity: isolatedMaterial.identity,
-      // Only the canonical native HOME and existing public executable search
-      // path aid authored command resolution; no Account/provider environment.
-      environment: Object.freeze({ HOME: isolatedMaterial.identity.home,
-        ...(sessionEnvironment.PATH === undefined ? {} : { PATH: sessionEnvironment.PATH }) }),
-      directory: runtimeDirectory, signal: startupRegistrationLifetime.signal,
-    });
+    if (isolatedMaterial?.target) {
+      const { createSessionMcpStdioRuntime } = await import('@/mcp/runtime/createSessionMcpStdioRuntime');
+      nativeMcpRuntime = createSessionMcpStdioRuntime({
+        target: isolatedMaterial.target, nativeIdentity: isolatedMaterial.identity,
+        // Only the canonical native HOME and existing public executable search
+        // path aid authored command resolution; no Account/provider environment.
+        environment: Object.freeze({ HOME: isolatedMaterial.identity.home,
+          ...(sessionEnvironment.PATH === undefined ? {} : { PATH: sessionEnvironment.PATH }) }),
+        directory: runtimeDirectory, signal: startupRegistrationLifetime.signal,
+      });
+    }
     if (isolatedMaterial?.target && nativeExecutionSource.kind === 'requester'
       && nativeExecutionSource.identity.kind === 'isolated') nativeAttachmentRequester = Object.freeze({
         // The native material owner above bound this captured nonempty Home.
@@ -5078,16 +5086,18 @@ async function runHostedSessionRuntime(
         startRemoteModeStaticControlFn: deps.startRemoteModeStaticControlFn ?? deps.sessionLoopLifecycleDeps?.startRemoteModeStaticControlFn,
         remoteOnlyTerminalDisplayComponent: deps.remoteOnlyTerminalDisplayComponent ?? deps.sessionLoopLifecycleDeps?.remoteOnlyTerminalDisplayComponent,
         onBeforeSessionClose: async (params) => {
-          startupRegistrationLifetime.abort();
-          // Let the journal take custody before the Session client closes.
-          await publishStartupSkillNotices?.();
-          modelChangeSubscription?.dispose();
-          await runtimeModelsPublisher?.stopAndDrain();
-          await runtimeModesPublisher?.stopAndDrain();
-          await deps.sessionLoopLifecycleDeps?.onBeforeSessionClose?.(params);
+          await runCleanupSteps([
+            () => startupRegistrationLifetime.abort(),
+            // Let the journal take custody before the Session client closes.
+            () => publishStartupSkillNotices?.(),
+            () => modelChangeSubscription?.dispose(),
+            () => runtimeModelsPublisher?.stopAndDrain(),
+            () => runtimeModesPublisher?.stopAndDrain(),
+            () => deps.sessionLoopLifecycleDeps?.onBeforeSessionClose?.(params),
+          ]);
         },
         runPermissionModePromptLoopFn: async (loopParams) => {
-          void publishStartupSkillNotices?.();
+          void publishStartupSkillNotices?.().catch(reportTeardownFailure);
           await (deps.runPermissionModePromptLoopFn ?? runPermissionModePromptLoop)({
             ...loopParams,
             inputConsumer,
@@ -5104,26 +5114,28 @@ async function runHostedSessionRuntime(
       },
     });
   } finally {
-    modelChangeSubscription?.dispose();
-    idleCompactionScheduler?.dispose();
-    await modelTransitionCoordinator.dispose();
-    modelTransitionOwnerCurrent = false;
-    modelTransitionCoordinator = null;
-    unbindProviderInputOutcome();
-    clearAcceptedEffects();
-    currentLifecycleSession.setSessionRuntimeControls(null);
-    config.onAfterStart = originalOnAfterStart;
-    sessionStateMetadataObserver.dispose();
-    disposeRuntimeModelsPublisher();
-    unsubscribeExecutionRunActivity?.();
-    runtimeActivityProjection?.dispose();
-    unsubscribePendingQueueDeliveryTiming();
-    unsubscribeSessionLiveWork();
-    unsubscribeRuntimePublication();
-    await publishStartupSkillNotices?.();
-    if (!startupCoordinatorStart) {
-      await startupBootstrapCleanup?.();
-    }
+    await runCleanupSteps([
+      () => modelChangeSubscription?.dispose(),
+      () => idleCompactionScheduler?.dispose(),
+      () => modelTransitionCoordinator?.dispose(),
+      () => {
+        modelTransitionOwnerCurrent = false;
+        modelTransitionCoordinator = null;
+      },
+      unbindProviderInputOutcome,
+      clearAcceptedEffects,
+      () => currentLifecycleSession.setSessionRuntimeControls(null),
+      () => { config.onAfterStart = originalOnAfterStart; },
+      () => sessionStateMetadataObserver.dispose(),
+      disposeRuntimeModelsPublisher,
+      () => unsubscribeExecutionRunActivity?.(),
+      () => runtimeActivityProjection?.dispose(),
+      unsubscribePendingQueueDeliveryTiming,
+      unsubscribeSessionLiveWork,
+      unsubscribeRuntimePublication,
+      () => publishStartupSkillNotices?.(),
+      () => startupCoordinatorStart ? undefined : startupBootstrapCleanup?.(),
+    ]).catch(reportTeardownFailure);
   }
   } catch (error) {
     modelTransitionRpc.settle(null);
@@ -5138,7 +5150,7 @@ async function runHostedSessionRuntime(
       || isRetryableMcpServerCatalogUnavailableError(error)
       || (error instanceof Error && error.cause instanceof HomeReadPreparationError);
     if (!lifecycleOwnsConstructionResources) {
-      await publishStartupSkillNotices?.();
+      await publishStartupSkillNotices?.().catch(reportTeardownFailure);
       if (hostOwnsSessionConstructionCleanup) {
         const startupIssue = !runtimeStopRequested ? classifyPrimarySessionRuntimeIssue({
           cause: 'session_error', error: startupInputRefusal ?? error, provider: policyAgentId, startupPhase: 'client_start',
@@ -5262,11 +5274,13 @@ async function runHostedSessionRuntime(
     throw error;
   }
   } finally {
-    disposeSessionFollowWake?.();
-    workerUpdatePublication?.dispose();
-    startupRegistrationLifetime.abort();
-    await sessionAccountRuntime?.dispose();
-    disposeAgentSessionRealtimeVoiceRpc?.();
+    await runCleanupSteps([
+      () => disposeSessionFollowWake?.(),
+      () => workerUpdatePublication?.dispose(),
+      () => startupRegistrationLifetime.abort(),
+      () => sessionAccountRuntime?.dispose(),
+      () => disposeAgentSessionRealtimeVoiceRpc?.(),
+    ]).catch(reportTeardownFailure);
   }
 }
 
