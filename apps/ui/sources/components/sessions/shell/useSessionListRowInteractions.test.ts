@@ -638,6 +638,50 @@ describe('useSessionListRowInteractions', () => {
         }
     });
 
+    it.each(['reorder', 'leave viewport'] as const)('refreshes the held pointer cue before release (%s)', async (ending) => {
+        const second = twoSessionListItems[2]!;
+        if (second.type !== 'session') throw new Error('Expected a Session fixture');
+        const setOrder = vi.fn(async (_next: Record<string, string[]>) => {});
+        const source = { ...second, sessionId: 's3' };
+        const hook = await renderInteractions({ listItems: [...twoSessionListItems, source],
+            setSessionListGroupOrderV1: setOrder });
+        const serverId = ACTIVE_SCOPE.serverId;
+        const sessionKey = sessionAddressKey({ serverId, sessionId: 's3' });
+        const runtime = hook.getCurrent().entityDragDrop.runtime;
+        let offset = 0;
+        const scroll = (y: number) => {
+            offset = y;
+            hook.getCurrent().handleTreeScroll({ nativeEvent: { contentOffset: { y } } });
+        };
+        try {
+            await act(async () => {
+                hook.getCurrent().handleTreeViewportMeasure({ measureInWindow: callback => callback(0, 0, 300, 240) });
+                for (const [id, y] of [['s1', 100], ['s2', 160], ['s3', 220]] as const) {
+                    hook.getCurrent().registerTreeRowBounds(treeRowId.session(serverId, id),
+                        { measureInWindow: callback => callback(0, y - offset, 300, 40) });
+                }
+                hook.getCurrent().handleDragStart(sessionKey);
+            });
+            act(() => { hook.getCurrent().resolveDropResult({ sessionKey, groupKey: 'project-a', pointer: { x: 10, y: 105 } }); });
+            expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(99);
+            act(() => scroll(57));
+            expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+            expect(hook.getCurrent().dropOverlayShared.overlayTop.value).toBe(102);
+            if (ending === 'leave viewport') {
+                act(() => scroll(400));
+                expect(hook.getCurrent().dropOverlayShared.overlayVisible.value).toBe(0);
+            }
+            await act(async () => { await runtime.release(); });
+            if (ending === 'reorder') {
+                expect(setOrder.mock.calls[0]?.[0]['project-a']).toEqual(['s1', 's3', 's2'].map(sessionId =>
+                    sessionAddressKey({ serverId, sessionId })));
+            } else {
+                expect(setOrder).not.toHaveBeenCalled();
+            }
+        } finally { await hook.unmount(); }
+    });
+
     it('re-measures stationary later rows when an earlier row resizes mid-drag, keeping the lifted source slot', async () => {
         const serverId = ACTIVE_SCOPE.serverId;
         const sessionTemplate = twoSessionListItems[2]!;

@@ -514,7 +514,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             return resolveTreeDropVisualGeometry({ visual, rows: content.rows,
                 dropZones: [...content.dropZones, ...implicit], viewport });
         },
-        onKeyboardGeometry: geometry => writeSessionListDropOverlayGeometry(dropOverlayShared, geometry),
+        onDropGeometry: geometry => writeSessionListDropOverlayGeometry(dropOverlayShared, geometry),
         onCarryDispatched: () => {
             // The committed placement glides (P5 §6): the rows are captured where the frozen drag list shows them.
             if (Platform.OS === 'web' && !reducedMotion) captureSessionListPlacementFlight();
@@ -672,7 +672,11 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
                 carryRef.current = null;
                 clearDragState();
             }
-            const scroll = snapshot.phase === 'carrying' && snapshot.targetId === entityDragDrop.targetId && snapshot.admission?.status === 'allowed';
+            const pointer = entityDragRuntime.getPointer();
+            const scroll = snapshot.phase === 'carrying' && snapshot.targetId === entityDragDrop.targetId && pointer !== null;
+            if (lastScroll && !scroll) {
+                writeSessionListDropOverlayGeometry(dropOverlayShared, IDLE_RESOLVED_DROP.geometry);
+            }
             if (scroll && !stopPointer) {
                 stopPointer = entityDragRuntime.subscribePointer(updatePointer);
             } else if (!scroll && stopPointer) {
@@ -682,7 +686,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             if (scroll || lastScroll) {
                 lastScroll = scroll;
                 autoscrollActive.value = scroll;
-                autoscrollPointerY.value = scroll ? entityDragRuntime.getPointer()?.y ?? null : null;
+                autoscrollPointerY.value = scroll ? pointer.y : null;
             }
         };
         const semantic = (entityDragRuntime.subscribeSnapshot ?? entityDragRuntime.subscribe)(update);
@@ -694,7 +698,7 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
             autoscrollActive.value = false;
             autoscrollPointerY.value = null;
         };
-    }, [autoscrollActive, autoscrollPointerY, clearDragState, entityDragDrop.targetId, entityDragRuntime]);
+    }, [autoscrollActive, autoscrollPointerY, clearDragState, dropOverlayShared, entityDragDrop.targetId, entityDragRuntime]);
 
     return {
         activeDragSnapshot,
