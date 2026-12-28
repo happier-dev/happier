@@ -250,6 +250,14 @@ function managedPolicyRefusal(error: unknown): Extract<MachineElevatedResultV1, 
     return undefined;
 }
 
+/** The sudoers owner decides which administrators an Ask rule can name. */
+function askPolicyRefusal(daemonUsername: string, policy: MachineAdminAccessV1): Extract<MachineElevatedResultV1, { outcome: 'not_applied' }> | undefined {
+    try {
+        buildManagedSudoersSteps({ daemonUsername, previousPolicy: { version: 1, mode: 'none' }, policy });
+        return undefined;
+    } catch (error) { return managedPolicyRefusal(error) ?? { outcome: 'not_applied', reasonCode: 'denied' }; }
+}
+
 /** Only this exact admitted policy transition may use its previous authority. */
 export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAccessTransitionInput,
     dependencies: Omit<MachineElevationDependencies, 'verifyCurrent'>): Promise<MachineElevatedResultV1> {
@@ -265,6 +273,11 @@ export async function runElevatedAdminAccessTransition(input: RunElevatedAdminAc
         if (!current) return { outcome: 'not_applied', reasonCode: 'plan_stale' };
         if (observation.reasonCode === 'platformUnsupported') return { outcome: 'not_applied', reasonCode: 'platform_unsupported' };
         if (policy.mode === 'none' && observation.managedDropIn === 'absent') return { outcome: 'applied', observation };
+        // A saved Ask choice the sudoers owner refuses was never installed. What is installed is what came before it.
+        if (previousPolicy.mode === 'ask' && observation.daemonUsername
+            && askPolicyRefusal(observation.daemonUsername, previousPolicy)) {
+            previousPolicy = { version: 1, mode: resolveNativePreauthorization(observation).kind === 'authorized' ? 'preauthorized' : 'none' };
+        }
         if (previousPolicy.mode === 'none' && policy.mode === 'none') {
             // None was saved before its grant was removed, and the removal didn't finish. The only grant that
             // still works unattended is Happier's Preauthorized file; the file owner removes exactly those bytes.
@@ -383,11 +396,10 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     if (ask) {
         if (!observation.daemonUsername) return nativeRefused(rememberNativeFailure('native_check_unavailable',
             'required_fact_unavailable', 'daemonUsername'));
-        try {
-            // The policy producer owns the same native identity constraint at
-            // creation, transition and invocation of an already-saved policy.
-            buildManagedSudoersSteps({ daemonUsername: observation.daemonUsername, previousPolicy: { version: 1, mode: 'none' }, policy });
-        } catch (error) { return managedPolicyRefusal(error) ?? refused('denied'); }
+        // The policy producer owns the same native identity constraint at
+        // creation, transition and invocation of an already-saved policy.
+        const refusal = askPolicyRefusal(observation.daemonUsername, policy);
+        if (refusal) return refusal;
     }
     if (ask && !dependencies.prompt) return { outcome: 'needs_attendance', operationId: input.operationId,
         prompt: { kind: 'sudo.password', adminUsername: policy.administratorUsername } };

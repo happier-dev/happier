@@ -52,6 +52,22 @@ it.each([
     expect(prompt).not.toHaveBeenCalled();
 });
 
+it.each(['ubuntu', 'ALL'])('offers the setup command for another administrator after a refused Ask choice of %s', async administratorUsername => {
+    // The refused choice stays saved, but its sudo rule was never installed.
+    const previousPolicy = { version: 1, mode: 'ask', administratorUsername } as const;
+    const [step] = buildManagedSudoersSteps({ daemonUsername: 'ubuntu', previousPolicy: { version: 1, mode: 'none' }, policy: requestedAsk });
+    if (step?.content?.kind !== 'literal') throw new Error('Expected the Ask recipe');
+    const spawn = vi.fn<MachineElevationSpawn>();
+    const result = await runElevatedAdminAccessTransition({ machineId: 'machine-a', operationId: 'correct-ask',
+        previousPolicy, policy: requestedAsk, verifyCurrent: async () => true }, {
+        installationId: 'installation', installedCli: '/managed/happier', readPolicy: async () => requestedAsk, prompt: vi.fn(), spawn,
+        observe: async () => ({ ...observation, daemonUsername: 'ubuntu', passwordlessSudoToRoot: 'denied', managedDropIn: 'unknown' }),
+    });
+    expect(result).toMatchObject({ outcome: 'not_applied', failure: { requiredFact: 'managedAskSudoersInstallation',
+        remedy: expect.stringContaining(step.content.value) } });
+    expect(spawn).not.toHaveBeenCalled();
+});
+
 function spawnRootInterpreter(runNative: (input: machineSetup.MachineSetupNativeCommand) => Promise<machineSetup.MachineSetupNativeCommandResult>): MachineElevationSpawn {
     return launch => {
         const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
