@@ -25,6 +25,7 @@
  * bounded `read` at a time, so neither side is buffered whole in the tab.
  */
 
+import { awaitIrohOperation, irohAbortReason } from './awaitIrohOperation';
 import type { HomeCarrierBeforeIssue } from '../homeCarrier';
 import type { BrowserIrohStream } from './endpointClient';
 import { BROWSER_IROH_STREAM_CHUNK_BYTES } from './protocol';
@@ -204,7 +205,7 @@ export function createBrowserIrohHttpConnectionRequester(options: Readonly<{
         const request = canonicalizeRequest(input, init);
         const url = resolveRequestUrl(request);
         const signal = request.signal;
-        if (signal.aborted) return await fail(abortReason(signal));
+        if (signal.aborted) return await fail(irohAbortReason(signal));
 
         let complete!: () => void;
         let rejectComplete!: (error: unknown) => void;
@@ -215,28 +216,22 @@ export function createBrowserIrohHttpConnectionRequester(options: Readonly<{
         responseConsumed.catch(() => {});
         ready = responseConsumed;
 
-        let detachAbort: (() => void) | null = null;
-        const aborted = new Promise<never>((_resolve, reject) => {
-            const onAbort = () => {
-                const error = abortReason(signal);
-                terminalError = error;
-                rejectComplete(error);
-                reject(error);
-                void dispose('cancel');
-            };
-            signal.addEventListener('abort', onAbort, { once: true });
-            detachAbort = () => signal.removeEventListener('abort', onAbort);
-        });
-        aborted.catch(() => {});
-        const untilAborted = async <T>(operation: Promise<T>): Promise<T> =>
-            await Promise.race([operation, aborted]);
+        const onAbort = () => {
+            const error = irohAbortReason(signal);
+            terminalError = error;
+            rejectComplete(error);
+            void dispose('cancel').catch(() => undefined);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        const detachAbort = () => signal.removeEventListener('abort', onAbort);
+        const untilAborted = <T>(operation: Promise<T>): Promise<T> => awaitIrohOperation(signal, operation);
 
         const finishResponse = async (): Promise<void> => {
-            detachAbort?.();
+            detachAbort();
             complete();
         };
         const failResponse = async (error?: unknown): Promise<void> => {
-            detachAbort?.();
+            detachAbort();
             const failure = error ?? new BrowserIrohHttpError(
                 'connection_not_reusable',
                 'Browser Iroh HTTP response was not fully consumed',
@@ -320,7 +315,7 @@ export function createBrowserIrohHomeHttpRequester(
         const request = canonicalizeRequest(input, init);
         const url = resolveRequestUrl(request);
         const signal = request.signal;
-        if (signal.aborted) throw abortReason(signal);
+        if (signal.aborted) throw irohAbortReason(signal);
 
         const stream = await options.openStream(signal);
         return await carryRequest({
@@ -414,28 +409,15 @@ async function carryRequest(
         );
     }
 
-    const aborted = new Promise<never>((_resolve, reject) => {
-        const onAbort = () => {
-            reject(abortReason(signal));
-            void dispose('cancel');
-        };
-        if (signal.aborted) {
-            onAbort();
-            return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-        detachAbort = () => signal.removeEventListener('abort', onAbort);
-    });
-    // Nothing awaits this until it is raced, and an abort before then would
-    // otherwise be an unhandled rejection.
-    aborted.catch(() => {});
-
-    const untilAborted = async <T>(operation: Promise<T>): Promise<T> =>
-        await Promise.race([operation, aborted]);
+    const onAbort = () => { void dispose('cancel'); };
+    signal.addEventListener('abort', onAbort, { once: true });
+    detachAbort = () => signal.removeEventListener('abort', onAbort);
+    const untilAborted = <T>(operation: Promise<T>): Promise<T> => awaitIrohOperation(signal, operation);
 
     try {
+        if (signal.aborted) throw irohAbortReason(signal);
         const body = await resolveRequestBody(request);
-        if (signal.aborted) throw abortReason(signal);
+        if (signal.aborted) throw irohAbortReason(signal);
         beforeIssue?.(request.headers);
         await untilAborted(stream.write(buildRequestHead(request, url, body !== null, 'close')));
         if (body !== null) {
@@ -484,14 +466,6 @@ async function carryRequest(
         await dispose('cancel');
         throw error;
     }
-}
-
-function abortReason(signal: AbortSignal): unknown {
-    const reason: unknown = (signal as AbortSignal & { reason?: unknown }).reason;
-    if (reason !== undefined) return reason;
-    const fallback = new Error('The browser Iroh request was aborted');
-    fallback.name = 'AbortError';
-    return fallback;
 }
 
 function buildRequestHead(

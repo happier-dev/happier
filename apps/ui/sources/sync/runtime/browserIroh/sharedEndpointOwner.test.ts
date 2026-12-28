@@ -1,4 +1,7 @@
+import { getEventListeners } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 
 import {
@@ -891,10 +894,9 @@ describe('sync/runtime/browserIroh/sharedEndpointOwner', () => {
         // cancel loses the race, reports `cancelled`, and the cleanup custody
         // the owner already had still closes the stream exactly once.
         const invocations: string[] = [];
-        let releaseRead: (() => void) | null = null;
-        const readGate = new Promise<void>((resolve) => {
-            releaseRead = resolve;
-        });
+        const readGate = createDeferred<void>();
+        const readStarted = createDeferred<void>();
+        let parkRead = false;
         const owner = createBrowserIrohSharedEndpointOwner({
             randomBytes: (length) => new Uint8Array(length).fill(7),
             bindEndpoint: async () => ({
@@ -905,8 +907,11 @@ describe('sync/runtime/browserIroh/sharedEndpointOwner', () => {
                     remoteEndpointId: endpointId,
                     observedPath: 'relay',
                     read: async () => {
-                        invocations.push('read');
-                        await readGate;
+                        if (parkRead) {
+                            invocations.push('read');
+                            readStarted.resolve();
+                            await readGate.promise;
+                        }
                         return { bytes: new Uint8Array([9]), done: false };
                     },
                     write: async () => {
@@ -937,15 +942,33 @@ describe('sync/runtime/browserIroh/sharedEndpointOwner', () => {
             relayUrls: [RELAY_A],
         });
 
-        const reading = owner.readStream({ clientId: 'tab-a', streamId: stream.streamId, maxBytes: 16 });
-        await vi.waitFor(() => expect(invocations).toContain('read'));
-        await owner.cancelStream({ clientId: 'tab-a', streamId: stream.streamId });
-
-        await expect(reading).rejects.toMatchObject({ code: 'cancelled' });
-        releaseRead!();
-
-        await owner.closeStream({ clientId: 'tab-a', streamId: stream.streamId });
-        await owner.closeStream({ clientId: 'tab-a', streamId: stream.streamId });
+        const read = () => owner.readStream({ clientId: 'tab-a', streamId: stream.streamId, maxBytes: 16 });
+        const registrations = vi.spyOn(AbortSignal.prototype, 'addEventListener');
+        let idleBefore: number | undefined;
+        let idleAfter: number | undefined;
+        let parked: number | undefined;
+        let afterCancel: number | undefined;
+        try {
+            await read();
+            const signal = registrations.mock.contexts[0] as AbortSignal | undefined;
+            idleBefore = signal && getEventListeners(signal, 'abort').length;
+            registrations.mockRestore();
+            for (let chunk = 0; chunk < 2_048; chunk += 1) await read();
+            idleAfter = signal && getEventListeners(signal, 'abort').length;
+            parkRead = true;
+            const reading = expect(read()).rejects.toMatchObject({ code: 'cancelled' });
+            await readStarted.promise;
+            parked = signal && getEventListeners(signal, 'abort').length;
+            await owner.cancelStream({ clientId: 'tab-a', streamId: stream.streamId });
+            await reading;
+            afterCancel = signal && getEventListeners(signal, 'abort').length;
+        } finally {
+            registrations.mockRestore();
+            readGate.resolve();
+            await owner.closeStream({ clientId: 'tab-a', streamId: stream.streamId });
+            await owner.closeStream({ clientId: 'tab-a', streamId: stream.streamId });
+        }
         expect(invocations).toEqual(['read', 'cancel', 'close']);
+        expect([idleBefore, idleAfter, parked, afterCancel]).toEqual([0, 0, 1, 0]);
     });
 });
