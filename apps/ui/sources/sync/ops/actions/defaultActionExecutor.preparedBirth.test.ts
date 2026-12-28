@@ -164,7 +164,8 @@ it.each([
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'restricted', expected: 'access_denied' },
     { recoveryKey: 'replaced', target: 'persistent', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
-    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
+    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
+    { recoveryKey: 'unenrolled', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
 ] as const)('starts on the person\'s own Machine only in a key format it can open ($recoveryKey/$target/$accessClass)', async ({ recoveryKey, target, accessClass, expected }) => {
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'e2ee' });
@@ -177,10 +178,10 @@ it.each([
     const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
     const locatorFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: {
-        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true,
+        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        ...(recoveryKey !== 'unenrolled' ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: 12 } : {}),
         ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: locatorFingerprint, contentKeyFingerprint: locatorFingerprint,
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey),
-            accountScopedWriteV2At: 12 } : {}),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey) } : {}),
     } });
     await homes.switchAccount(serverId, 'recipient', credentials);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {

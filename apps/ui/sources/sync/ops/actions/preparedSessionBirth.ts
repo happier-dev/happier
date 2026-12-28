@@ -162,12 +162,10 @@ export async function readUiPreparedBirthTarget(account: LazyActionAccountContex
     account.assertCurrent();
     if (!recipient) return null;
     if (machine.access?.sessionStart === 'scoped') return 'scoped';
-    // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
-    // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
+    // The person's own encrypted Full Cloud Machine holds the Account content root, like an ordinary paired Machine.
     const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
         && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
-        && (!machine.managedMachineRef || (machine.accessClass === 'full'
-            && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
+        && (!machine.managedMachineRef || machine.accessClass === 'full');
     const writesSessionSelf = accountMode === 'e2ee'
         && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
     if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
