@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { SystemTaskEventSchema, SystemTaskResultSchema, type SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -45,8 +46,8 @@ const { runHsetupCli } = await import('../../../../../bootstrap/src/bin/hsetup')
 
 const origin = 'https://ssh-approval.example.test';
 const homeServerIdentityId = 'srv_ssh_approval';
-const descriptor = { v: 1, homeServerIdentityId, canonicalServerUrl: origin, revision: 1,
-    endpoints: [{ kind: 'https', url: origin }] } as const;
+const descriptor: HomeConnectionDescriptorV1 = { v: 1, homeServerIdentityId, canonicalServerUrl: origin, revision: 1,
+    endpoints: [{ kind: 'https', url: origin }] };
 describe.each(['plain', 'e2ee'] as const)('desktop SSH approval Account (%s)', (encryptionMode) => {
     afterEach(() => {
         vi.clearAllMocks();
