@@ -1,4 +1,5 @@
-import type { RequestedSecretAnswerV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -98,10 +99,15 @@ export type RequesterAccountActionContext = Readonly<{
 export type RequesterReviewKey = Readonly<{
   dataKey: Uint8Array;
   dataEncryptionKey: string;
+  recipientFingerprint: string;
   /** Present only on the admitted, initial Review start on a Full Machine. */
   runSignIns?: WorkflowRunSignInsV1;
   reviewRoles?: RequesterRolesV1;
 }>;
+export function projectRequesterReviewKey(birth: RestrictedReviewBirthV1): RequesterReviewKey {
+  return { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey,
+    recipientFingerprint: birth.recipientFingerprint };
+}
 const requesterReviewKeys = new WeakMap<ExternalActionExecutionAuthorizationV1, RequesterReviewKey>();
 export function retainRequesterReviewKey(authorization: ExternalActionExecutionAuthorizationV1, key: RequesterReviewKey): void {
   requesterReviewKeys.set(authorization, key);

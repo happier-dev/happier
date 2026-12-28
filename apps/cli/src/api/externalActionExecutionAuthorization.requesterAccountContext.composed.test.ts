@@ -59,6 +59,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encryptWithDataKey } from '@/api/encryption';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -459,8 +460,10 @@ it.each([
   const events: string[] = [];
   const paths: string[] = [];
   const receiver = await createSignedFixtureInstallation();
+  const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeIdentityId);
   const target = await home('e2ee', events, { originalOwnAction: REVIEW_START_ACTION_ID_V1,
-    reviewInstallation: receiver.installation, publishedMachineContent: true, switchedRequesterFingerprint, requesterSettingsCiphertext, onRequestPath: path => { if (path) paths.push(path); } });
+    reviewInstallation: receiver.installation, publishedMachineContent: true, switchedRequesterFingerprint, requesterSettingsCiphertext,
+    sealCurrentness, onRequestPath: path => { if (path) paths.push(path); } });
   const result = await dispatchOriginalAccountAction({
     actionId: REVIEW_START_ACTION_ID_V1,
     input: { target: { kind: 'detached' }, scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }],
@@ -484,6 +487,8 @@ it.each([
   const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
     installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
     serverIdentityId: homeIdentityId });
+  expect(opened?.restrictedReviewBirth?.recipientFingerprint)
+    .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
   // The other computer cannot read the requester's Settings, so it must receive their decision.
   expect(opened?.invocation?.requesterPolicy).toMatchObject({ actionId: REVIEW_START_ACTION_ID_V1,
     requestId: 'request-1', approvalRequired: expect.any(Boolean) });
@@ -613,8 +618,10 @@ it('tells the receiving computer that an agent Session’s Review was decided at
   const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
   const secret = new Uint8Array(32).fill(23);
   const receiver = await createSignedFixtureInstallation();
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } };
+  const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, homeIdentityId);
   const target = await home('e2ee', [], { originalOwnAction: REVIEW_START_ACTION_ID_V1,
-    reviewInstallation: receiver.installation, publishedMachineContent: true });
+    reviewInstallation: receiver.installation, publishedMachineContent: true, sealCurrentness });
   const caller = { kind: 'session' as const, sessionId: 'bob-agent-session', starterDepth: 0, turnDepth: 1 };
   const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({
     actionId: REVIEW_START_ACTION_ID_V1,
@@ -622,8 +629,8 @@ it('tells the receiving computer that an agent Session’s Review was decided at
       cwd: '/work/repository', permissionMode: 'read_only', instructions: 'Review the work without edits.' },
     requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' }, machineId: 'alice-machine',
     sourceMachineId: 'bob-machine', installationId: 'bob-installation', privateKey: new Uint8Array([...new Uint8Array(32).fill(7), ...ed25519.getPublicKey(new Uint8Array(32).fill(7))]),
-    accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: token(),
-    credentials: { token: token(), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret } },
+    accountId: 'bob', accountEncryptionMode: 'e2ee', tokenEpochHint: 7, token: credentials.token,
+    credentials,
     actionCrypto: { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: projectExternalActionAccountMaterialV2({ type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }) },
     serverId: 'home', serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url,
@@ -633,6 +640,8 @@ it('tells the receiving computer that an agent Session’s Review was decided at
   const opened = await openManagedControllerActionCodecV1({ authorization: prepared.authorization, includeInvocation: true,
     installationXWing: receiver.opener, machineId: 'alice-machine', installationId: 'alice-installation',
     serverIdentityId: homeIdentityId });
+  expect(opened?.restrictedReviewBirth?.recipientFingerprint)
+    .toBe(projectVerifiedOtherResourceRecipientV1(sealCurrentness.signedXWingRecipient!.binding).bindingFingerprint);
   expect(opened?.invocation).toMatchObject({ surface: 'agent', caller,
     requesterPolicy: { actionId: REVIEW_START_ACTION_ID_V1, requestId: 'request-1', approvalRequired: false } });
 });

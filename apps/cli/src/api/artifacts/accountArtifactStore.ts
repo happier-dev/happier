@@ -420,8 +420,8 @@ async function openCodec(credentialsInput: ContentEncryption, dataEncryptionKey:
 const readAuthoredBy = (codec: Codec, header: Readonly<Record<string, unknown>>): 'account' | undefined =>
   isArtifactAuthoredByOwnKeyCopyV1(codec.ownCopyPurpose, header) ? 'account' : undefined;
 
-function codecForArtifactDataKey(key: Uint8Array, dataEncryptionKey: string): Codec {
-  return { mode: 'e2ee', dataKey: key, dataEncryptionKey,
+function codecForArtifactDataKey(key: Uint8Array, dataEncryptionKey: string, recipientFingerprint?: string): Codec {
+  return { mode: 'e2ee', dataKey: key, dataEncryptionKey, recipientFingerprint,
     encode: (value) => encodeBase64(encryptWithDataKey(value, key), 'base64'),
     decode: (value) => decryptWithDataKey(decodeBase64(value), key) };
 }
@@ -708,7 +708,7 @@ type DeploymentReceiptCustody = Readonly<{ accountId: string; encryption: NonNul
 
 export function createAccountArtifactStore(params: Readonly<{
   /** One admitted Review's or carried Ask's data key, already wrapped by its requester. Never an Account key. */
-  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string; artifactId?: string;
+  reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string; artifactId?: string; recipientFingerprint?: string;
     /** A carried Ask opens only at the revision and ciphertext its requester's App showed, then at this store's own writes. */
     expected?: Readonly<{ artifactId: string; headerVersion: number; bodyVersion: number; bodySha256: string }> }>;
   /** A guest's Run on this computer keeps its questions with the key their device gave it for them, base64. */
@@ -2179,7 +2179,7 @@ export function createAccountArtifactStore(params: Readonly<{
         key => deriveAccountPrivateArtifactCreateIdentityV1(contentAccountId, creationSource, key), input));
     } else artifactId = input.artifactId ?? randomUUID();
     const codec = params.reviewKey
-      ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey)
+      ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey, params.reviewKey.recipientFingerprint)
       : await createCodec({ credentials: contentCredentials, mode,
         dataKey: receipts ? deriveReceiptDataKey(receipts, artifactId)
           : questions ? deriveQuestionDataKey(questions.key, artifactId)

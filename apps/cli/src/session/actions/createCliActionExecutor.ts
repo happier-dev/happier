@@ -1,4 +1,4 @@
-import { readRequesterReviewKey, readRequesterWorkspaceSyncRows, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -628,7 +628,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       serverIdentityId: authorization.binding.serverIdentityId,
       installationPrivateKey: typeof privateKey === 'string' ? decodeBase64(privateKey, 'base64url') : privateKey });
     const birth = opened?.restrictedReviewBirth;
-    return birth ? { dataKey: decodeBase64(birth.reviewDataKey), dataEncryptionKey: birth.dataEncryptionKey } : undefined;
+    return birth ? projectRequesterReviewKey(birth) : undefined;
   };
   const resolveContext = async (context: RpcActionExecutorContext | undefined, invocation?: Readonly<{ actionId: ActionId; input: unknown }>) => {
     const currentWorkspaceWrites = harness.deps.getCurrentWorkspaceWrites?.();

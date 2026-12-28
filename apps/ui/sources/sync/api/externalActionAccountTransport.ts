@@ -85,7 +85,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { deriveApprovalRequestSourceIdFromIdentityV1 } from '@happier-dev/protocol/approvals/creation';
 import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
-import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createGuestReviewBirth } from './createGuestReviewBirth';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -1574,10 +1574,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 );
                 if (!contentRoot) return failure('requester_account_material_unavailable');
                 const dataKey = restrictedSessionDataKey ?? getRandomBytes(32);
-                const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: encryptedForeignReview ? resolveArtifactDataKeyPurposeV1(REVIEW_ARTIFACT_KIND_V1) : 'workflow-run',
-                    contentRoot, dataKey, randomBytes: getRandomBytes }));
                 if (encryptedForeignReview) {
-                    restrictedReviewBirth = { reviewDataKey: encodeBase64(dataKey), dataEncryptionKey };
+                    restrictedReviewBirth = await createGuestReviewBirth({
+                        contentRoot, dataKey, randomBytes: getRandomBytes, request: account.request,
+                        homeId: root.serverIdentityId, accountId: root.accountId, signal: params.signal, assertCurrent: account.assertCurrent,
+                    });
                     if (installationRecipient.accessClass === 'full' && !root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const { readInitialReviewRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
@@ -1594,6 +1595,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         }
                     }
                 } else {
+                    const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'workflow-run', contentRoot, dataKey, randomBytes: getRandomBytes,
+                    }));
                     // The other computer opens neither this person's Settings nor their saved Workflows, so this start brings both.
                     if (!confirmedRun?.success) return failure('invalid_parameters');
                     const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);

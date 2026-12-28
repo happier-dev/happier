@@ -2389,6 +2389,16 @@ describe('captured Account Action response decoding', () => {
         if (!captured) throw new Error('Expected captured encrypted Account');
         const machineId = 'machine-1';
         const installationId = 'guest-review-installation';
+        const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
+        const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+        const { projectVerifiedOtherResourceRecipientV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+        const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+            homeId: binding.serverIdentityId, accountId: binding.accountId, recoverySecret: secret, randomBytes: getRandomBytes,
+        });
+        homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(captured.credentials),
+            signedXWingRecipient, accountScopedWriteV2At: 1,
+        } });
         const custodian = { accountId: 'custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
         const priorStorage = storage.getState();
@@ -2445,6 +2455,8 @@ describe('captured Account Action response decoding', () => {
                 installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true,
             });
             if (!opened?.restrictedReviewBirth) throw new Error('Expected the Review-specific key');
+            expect(opened.restrictedReviewBirth.recipientFingerprint)
+                .toBe(projectVerifiedOtherResourceRecipientV1(signedXWingRecipient.binding).bindingFingerprint);
             expect(opened.runSignIns).toEqual({ defaultsByAgentTargetKey: {}, accounts: [] });
             expect(opened.reviewRoles).toEqual({ changes: { status: 'ready', overrides: { reviewer: changedReviewer } },
                 own: { status: 'ready', entries: [] }, leftOut: [] });

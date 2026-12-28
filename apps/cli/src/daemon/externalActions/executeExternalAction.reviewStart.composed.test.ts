@@ -30,7 +30,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFailed, onT
 import { ActionsSettingsV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createActionExecutor, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1, sealExternalActionRequesterAccountContextV1, sealRestrictedReviewBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ReviewArtifactBodyV1Schema, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -211,11 +211,9 @@ async function startReview(request: ReviewRequest = {}) {
     // The requester's Account root is used here, on the sending side, to wrap the Review key.
     const invocationMaterial = material ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : null;
     const reviewKey = material ? randomBytes(32) : null;
-    const restrictedReviewBirth = material?.contentRoot && reviewKey ? {
-      reviewDataKey: reviewKey.toString('base64'),
-      dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact',
-        dataKey: reviewKey, contentRoot: material.contentRoot, randomBytes })).toString('base64'),
-    } : undefined;
+    const restrictedReviewBirth = material?.contentRoot && reviewKey ? await sealRestrictedReviewBirthV1({
+      accountId: requesterId, homeId, contentRoot: material.contentRoot, dataKey: reviewKey, currentness, randomBytes,
+    }) : undefined;
     const authentication = { kind: request.guestSignIn ? 'terminal' as const : 'account' as const, tokenEpoch: 7 };
     const binding = { accountId: requesterId, authentication,
       serverIdentityId: homeId, actionId, requestId: 'review-request', target };

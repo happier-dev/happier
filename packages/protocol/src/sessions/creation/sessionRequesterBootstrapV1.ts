@@ -31,6 +31,11 @@ import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
+import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import type { AccountEncryptionCurrentnessResponse } from '../../account/encryptionMode.js';
+import { requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
@@ -547,13 +552,16 @@ const WorkflowReplaySourceKeyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowReplaySourceKeyV1 = Readonly<z.infer<typeof WorkflowReplaySourceKeyV1Schema>>;
 
-const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
+const reviewDataKeyShape = () => ({
   dataEncryptionKey: z.string().check(z.refine(value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG)),
   reviewDataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+});
+const RestrictedReviewBirthV1Schema = lazyZodSchema(() => z.strictObject({
+  ...reviewDataKeyShape(), recipientFingerprint: ContentPublicKeyFingerprintSchema,
 }));
 /** One Discussion's key for the Review that runs on the other computer; it counts for this Discussion only. */
 export const ReviewRunKeyV1Schema = lazyZodSchema(() => z.strictObject({
-  discussionId: z.string().check(z.minLength(1)), ...RestrictedReviewBirthV1Schema.shape,
+  discussionId: z.string().check(z.minLength(1)), ...reviewDataKeyShape(),
 }));
 export type ReviewRunKeyV1 = Readonly<z.infer<typeof ReviewRunKeyV1Schema>>;
 
@@ -644,6 +652,26 @@ const RestrictedSessionBirthV1Schema = lazyZodSchema(() => z.strictObject({
 export type RestrictedSessionBirthV1 = Readonly<z.infer<typeof RestrictedSessionBirthV1Schema>>;
 
 export type RestrictedReviewBirthV1 = Readonly<z.infer<typeof RestrictedReviewBirthV1Schema>>;
+
+/** Bind the self-sealed Review key to the Home's current proof for the same local Account root. */
+export async function sealRestrictedReviewBirthV1(input: Readonly<{
+  accountId: string;
+  homeId: string;
+  contentRoot: Uint8Array;
+  dataKey: Uint8Array;
+  currentness: Pick<AccountEncryptionCurrentnessResponse, 'mode' | 'recipientEnvelopeReadiness' | 'signedXWingRecipient'>;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<RestrictedReviewBirthV1> {
+  const { accountId, homeId, contentRoot, dataKey, currentness, randomBytes } = input;
+  const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
+  const xWingPublicKey = await deriveAccountXWingDraft11PublicKey(contentRoot);
+  const { recipient } = await requireOwnAccountSealRecipientV1({ signedXWingRecipient, homeId, own: { accountId, xWingPublicKey } });
+  return {
+    reviewDataKey: encodeBase64(dataKey),
+    dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'review', contentRoot, dataKey, randomBytes })),
+    recipientFingerprint: recipient.bindingFingerprint,
+  };
+}
 
 const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(), purpose: z.strictObject({ kind: z.literal('managed_controller_codec') }),

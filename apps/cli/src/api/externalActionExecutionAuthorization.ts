@@ -159,11 +159,10 @@ import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMod
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { fetchAccountEncryptionCurrentness, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -174,11 +173,10 @@ import { z } from 'zod/mini';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { REVIEW_ARTIFACT_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealRestrictedReviewBirthV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
@@ -1410,10 +1408,19 @@ async function readTelemetryCollectorKeyPins(authorization: ExternalActionExecut
 /** A Session invocation's one-request key stays in this process between its Home mint and delivery. */
 const sessionInvocationTransportMaterial = new WeakMap<ExternalActionRequestEnvelope, Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>>();
 
-function createRestrictedReviewBirth(contentRoot: Uint8Array, reviewDataKey: Uint8Array = randomBytes(32)) {
-  return { reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-    suite: 'self', purpose: resolveArtifactDataKeyPurposeV1(REVIEW_ARTIFACT_KIND_V1), contentRoot, dataKey: reviewDataKey, randomBytes,
-  })) };
+async function createRestrictedReviewBirth(input: Readonly<{
+  contentRoot: Uint8Array;
+  dataKey?: Uint8Array;
+  accountId: string;
+  homeId: string;
+  token: string;
+  serverBaseUrl: string;
+  signal?: AbortSignal;
+}>) {
+  const currentness = await fetchAccountSealEncryptionCurrentness(input);
+  const birth = await sealRestrictedReviewBirthV1({ ...input, dataKey: input.dataKey ?? randomBytes(32), currentness, randomBytes });
+  input.signal?.throwIfAborted();
+  return birth;
 }
 
 type OriginalAccountActionPreparation = ActionExecuteResult | Readonly<{
@@ -2530,8 +2537,11 @@ async function prepareOriginalAccountAction(
       if (!startRecipient || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
       try {
         const account = await phase('account_write_currentness', readAccountStorage);
-        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot || !await isCurrent()) return fail('requester_account_material_unavailable');
-        restrictedReviewBirth = createRestrictedReviewBirth(account.material.contentRoot, restrictedSessionDataKey);
+        if (account.mode !== 'e2ee' || !('contentRoot' in account.material) || !account.material.contentRoot) return fail('requester_account_material_unavailable');
+        restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
+          dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
+          token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
+        if (!await isCurrent()) return fail('requester_account_material_unavailable');
       } catch (error) { return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable'); }
     }
     if (encryptedForeignRun) {
@@ -3816,7 +3826,11 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         if (!contentRoot) return refused('preparation', 'account_encryption_material');
         reviewInstalled = installed.machine;
         reviewMaterial = { type: 'dataKey', machineKey: randomBytes(32) };
-        restrictedReviewBirth = createRestrictedReviewBirth(contentRoot);
+        try {
+          restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot,
+            accountId: input.accountId, homeId: input.serverIdentityId, token: input.token,
+            serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal });
+        } catch { return refused('preparation', 'account_encryption_material'); }
       }
     }
     const telemetry = sessionActionOrigin && input.sourceMachineId !== input.machineId && input.target.kind === 'machine' && !input.target.project
