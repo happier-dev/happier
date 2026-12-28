@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -44,12 +45,18 @@ vi.mock('socket.io-client', async importOriginal => {
 afterEach(() => { network.connect = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const runId = 'guest-run';
-const keptRun = ExecutionRunGetResponseSchema.parse({ run: {
+const keptRunState = {
   runId, callId: 'run-call', sidechainId: 'run-sidechain', intent: 'agent',
   backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
-  retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'cancelled',
-  lifecycle: { v: 1, state: 'recoverable' }, startedAtMs: 1, finishedAtMs: 2,
-} });
+  backendId: 'claude', instructions: 'One thing', sessionId: null, depth: 0,
+  retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'cancelled',
+  startedAtMs: 1, finishedAtMs: 2,
+} as const;
+const keptRun = ExecutionRunGetResponseSchema.parse({ run: projectExecutionRunPublicState({
+  ...keptRunState, resumeHandle: {
+    kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(keptRunState.backendTarget), providerSessionId: 'provider-session-1',
+  },
+}) });
 const hostAnswer = { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' } as const;
 
 const keptRunReadPaths = ['/v1/actions/execution.run.get/execution-authorization', '/v1/actions/execution.run.get'];
@@ -70,6 +77,7 @@ function answerKeptRunAction(params: {
   machineId: string;
   installationId: string;
   key: ReturnType<typeof tweetnacl.sign.keyPair>;
+  keptRunResult?: typeof keptRun;
   recordRunResume(): void;
 }) {
   const { pathname, body, sessionId, hostUp, machineOff, mode, signIn, tokenEpoch, custodianAccountId,
@@ -99,7 +107,7 @@ function answerKeptRunAction(params: {
     }) };
   }
   const runInput = { sessionId, runId };
-  const execution = actionId === EXECUTION_RUN_GET_ACTION_ID_V1 ? { ok: true, result: keptRun } : hostAnswer;
+  const execution = actionId === EXECUTION_RUN_GET_ACTION_ID_V1 ? { ok: true, result: params.keptRunResult ?? keptRun } : hostAnswer;
   if (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1) {
     expect(executionAuthorization?.binding).toMatchObject({ accountId: 'guest', custodianAccountId, actionId });
   }
@@ -465,6 +473,7 @@ it.each(['account', 'terminal'] as const)(
       const session: Record<string, unknown> = { ...createSessionNotificationContextFixture(sessionId), active: false, encryptionMode: 'plain',
         metadataLayoutVersion: 0, metadata: JSON.stringify(metadata), machineId, dataEncryptionKey: null };
       let computerOff: boolean | 'after the start was signed' = false, custodian = 'owner', mintRefusal: object | undefined;
+      let keptRunResult = keptRun;
       const keptAtHome: unknown[] = [];
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const { pathname } = new URL(String(url), home);
@@ -495,7 +504,7 @@ it.each(['account', 'terminal'] as const)(
         asked.push(pathname);
         const runAction = answerKeptRunAction({ pathname, body, sessionId, hostUp: session.active === true,
           machineOff: computerOff === true, mode: 'plain', signIn, tokenEpoch: 0, custodianAccountId: custodian,
-          serverIdentityId, machineId, installationId, key,
+          serverIdentityId, machineId, installationId, key, keptRunResult,
           recordRunResume: () => routed.push({ method: `${sessionId}:${EXECUTION_RUN_ENSURE_ACTION_ID_V1}`, hostUp: session.active }) });
         if (runAction) return runAction;
         if (pathname === '/v1/actions/session.open/execution-authorization') {
@@ -555,6 +564,24 @@ it.each(['account', 'terminal'] as const)(
       const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop', executionAuthority: 'present_user',
         requestId: 'person-stop', requestedAtMs: 1 });
       if (hold.kind !== 'hold') throw new Error('Expected this person\'s own Stop');
+      if (signIn === 'account') {
+        const stoppedWithoutCheckpoint = ExecutionRunGetResponseSchema.parse({ run: projectExecutionRunPublicState(keptRunState) });
+        for (const [run, errorCode] of [[keptRun, 'execution_run_resume_required'],
+          [stoppedWithoutCheckpoint, 'execution_run_not_running']] as const) {
+          keptRunResult = run;
+          Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, sessionExplicitStopV1: hold.stop }) });
+          asked.length = 0;
+          const send = await executor.execute('session.message.send', { sessionId, message: 'One more thing', reply: 'none',
+            recipient: { kind: 'execution_run', runId } }, person);
+          expect.soft(send).toMatchObject({ ok: true, result: { status: 'rejected', failureCause: { errorCode } } });
+          expect.soft(asked).toEqual(keptRunReadPaths);
+          const ensured = await executor.execute(EXECUTION_RUN_ENSURE_ACTION_ID_V1, { sessionId, runId, resume: true },
+            { ...person, actionRequestId: randomUUID() });
+          expect.soft(ensured).toMatchObject(run === keptRun ? hostAnswer : { ok: false, errorCode: 'execution_run_not_running' });
+          expect.soft(session.active).toBe(run === keptRun);
+        }
+        keptRunResult = keptRun;
+      }
       for (const stopped of [{}, { sessionExplicitStopV1: hold.stop }]) {
         for (const [actionId, input] of work) {
           Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });

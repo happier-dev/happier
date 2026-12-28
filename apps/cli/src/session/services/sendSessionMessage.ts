@@ -40,7 +40,7 @@ import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/mes
 import { isPreDispatchInputRejectionCodeV1, SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, SessionInputAdmissionRejectionCodeV1Schema, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { isExecutionRunTerminalStatus, isExecutionRunWaitingForReopen } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { readExecutionRunInputRefusal, type ExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionTurnWorkflowInvocationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
@@ -739,10 +739,10 @@ function projectBlockedPromptDelivery(
 }
 
 /** A Run that has finished hands its input back: the sender hears that cause instead of only that the target is unavailable. */
-export function refuseFinishedExecutionRunInput(localId: string): Extract<SendSessionMessageResult, { ok: false }> {
+export function refuseFinishedExecutionRunInput(localId: string, errorCode: ExecutionRunInputRefusal): Extract<SendSessionMessageResult, { ok: false }> {
   const { sendResult } = projectBlockedPromptDelivery({ kind: 'blocked', reason: 'session_input_target_unavailable' }, localId);
   return { ...sendResult, admissionResult: rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
-    phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null,
+    phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode, httpStatus: null,
   } }) };
 }
 
@@ -2863,17 +2863,20 @@ export async function sendSessionMessage(
     ? { mode: 'plain', ctx: null }
     : { mode: 'e2ee', ctx: sessionTarget.ctx };
 
+  const readFinishedRunInputRefusal = async () => {
+    if (!executionRunRecipient || params.startsExecutionRun || params.replyIntent || requestedAction.kind === 'recover_execution_run'
+      || (!params.readExecutionRun && params.resolveAuthorizationHeaders)) return null;
+    const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
+    // The Run may have taken this input before it finished.
+    if (!run || readExecutionRunInputTurnOutcome({ run, localId }) !== null) return null;
+    const refusal = readExecutionRunInputRefusal(run);
+    return refusal ? refuseFinishedExecutionRunInput(localId, refusal) : null;
+  };
+
   if (!params.wait) {
     // The host of a finished Run returns the message, so a sender who watches for no answer hears it here.
-    if (executionRunRecipient && !params.startsExecutionRun && !params.replyIntent && requestedAction.kind !== 'recover_execution_run'
-      && (params.readExecutionRun || !params.resolveAuthorizationHeaders)) {
-      const run = await readTargetExecutionRun({ ...params, sessionId, runId: executionRunRecipient.runId, crypto }).catch(() => null);
-      // It may also have taken this message first and finished with it.
-      const reopens = run?.lifecycle?.state === 'recoverable' && isExecutionRunWaitingForReopen(run);
-      if (run && !reopens && isExecutionRunTerminalStatus(run.status) && readExecutionRunInputTurnOutcome({ run, localId }) === null) {
-        return refuseFinishedExecutionRunInput(localId);
-      }
-    }
+    const refusal = executionRunRecipient ? await readFinishedRunInputRefusal() : null;
+    if (refusal) return refusal;
     return {
       ok: true,
       sessionId,
@@ -2920,6 +2923,10 @@ export async function sendSessionMessage(
       };
     }
     if (typeof turnOutcome === 'object' && turnOutcome?.kind === 'blocked') {
+      if (turnOutcome.reason === 'session_input_target_unavailable' && !turnOutcome.inputDeliveryIssue && !turnOutcome.runtimeIssueV1) {
+        const refusal = await readFinishedRunInputRefusal();
+        if (refusal) return refusal;
+      }
       return projectBlockedPromptDelivery(turnOutcome, localId).sendResult;
     }
     if (turnOutcome) {

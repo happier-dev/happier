@@ -810,19 +810,23 @@ describe('happier session send truthfulness over the canonical admission status'
     }
   });
 
-  it('shows how to resume a stopped kept Run when the send is refused', async () => {
+  it.each([
+    ['execution_run_resume_required', 'happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume'],
+    ['execution_run_not_running', 'Start a new Run'],
+    ['execution_run_input_required', 'Use Resume conversation in the App'],
+  ])('shows the next step for a refused Run send (%s)', async (errorCode, nextStep) => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
     execute.mockResolvedValueOnce({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable',
-      failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: 'execution_run_not_running', httpStatus: null } } });
+      failureCause: { phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode, httpStatus: null } } });
     const text = captureConsoleText();
     try {
       await handleSessionCommand(['run', 'send', 'sess-1', 'run-1', 'hello'], credentials);
     } finally {
       text.restore();
     }
-    expect(text.text()).toMatch(/run has already finished/i);
     expect(text.text()).toMatch(/not sent/i);
-    expect(text.text()).toContain('happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume');
+    expect(text.text()).toContain(nextStep);
+    if (errorCode !== 'execution_run_resume_required') expect(text.text()).not.toContain('session run ensure');
     expect(text.text()).not.toContain('session_input_target_unavailable');
     expect(process.exitCode).toBe(1);
   });

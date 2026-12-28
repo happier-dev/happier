@@ -1,4 +1,5 @@
 import { projectRetainedRunWaitSnapshot } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { readExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
@@ -727,7 +728,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       input: { ...request, sessionId: transport.sessionId }, context: opts.runtimeAccountContext, signal: opts.signal });
   };
 
-  const resumeForeignRun = async (transport: ResolvedSessionTransport, runId: string, opts?: ExecutionRunActionTransportOptions) => {
+  const resumeForeignRun = async (transport: ResolvedSessionTransport, runId: string,
+    operation: 'input' | 'resume', opts?: ExecutionRunActionTransportOptions) => {
     const context = opts?.runtimeAccountContext;
     const machineId = readExecutionRunTransportMachineId(transport);
     if (!machineId || !context || context.surface !== 'cli' || !isPresentUserHostInvocation(context)
@@ -748,11 +750,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     }
     const kept = ExecutionRunGetResponseSchema.safeParse(read.result);
     if (!kept.success) return executionRunActionFailure('execution_run_not_found', 'Run not found.');
+    if (operation === 'input') {
+      const refusal = readExecutionRunInputRefusal(kept.data.run);
+      if (refusal) return executionRunActionFailure(refusal);
+    }
     if (kept.data.run.lifecycle?.state === 'recoverable_with_input') {
       return executionRunActionFailure('execution_run_input_required', 'This Run needs input to resume.');
     }
     if (kept.data.run.lifecycle?.state !== 'recoverable') {
-      return executionRunActionFailure('execution_run_not_running', 'This Run cannot resume without input or has ended.');
+      return executionRunActionFailure('execution_run_not_running', 'This Run can no longer resume. Start a new Run.');
     }
     return await host.dispatchOriginalAccountMachineAction({
       actionId: EXECUTION_RUN_ENSURE_ACTION_ID_V1, machineId,
@@ -1014,7 +1020,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         }), undefined, true);
       }
       if (request.resume === true) {
-        const resumed = await resumeForeignRun(transport, request.runId, opts);
+        const resumed = await resumeForeignRun(transport, request.runId, 'resume', opts);
         if (resumed) return resumed.ok ? { ok: true, data: resumed.result } : resumed;
         const refused = await startRunSession(transport, 'execution.run.ensure', opts);
         if (refused) return refused;
@@ -1302,7 +1308,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     reopenRunForTerminalMessage: async (sessionId, runId, context) => {
       const transport = await resolveTransportForSession(sessionId, context.signal);
       if (!transport.ok || transport.rawSession.active !== false) return null;
-      return await resumeForeignRun(transport, runId, buildExecutionRunCallOptions(
+      return await resumeForeignRun(transport, runId, 'input', buildExecutionRunCallOptions(
         context.authority, context.serverId ?? params.serverId ?? null, context.signal, undefined, undefined, undefined, undefined,
         { ...context, actionRequestId: randomUUID() },
       ));

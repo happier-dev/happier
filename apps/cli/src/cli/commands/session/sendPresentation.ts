@@ -133,8 +133,12 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         ? 'Your message was not sent. This conversation was started outside Happier: take it over in the app first, then send it again.'
         : unregisteredComputer
         ? `Your message was not sent. ${unregisteredComputer}`
+        : cause === 'execution_run_resume_required'
+        ? 'The Run is stopped, so your message was not sent. Use `happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume` and send again.'
+        : cause === 'execution_run_input_required'
+        ? 'Your message was not sent. Use Resume conversation in the App, when offered, to continue with a message. You can also start a new Run.'
         : cause === 'execution_run_not_running'
-        ? 'The Run has already finished, so your message was not sent. If you stopped a kept Run, use `happier session run ensure --session-id SESSION_ID --run-id RUN_ID --resume` and send again. For a Review, ask for a follow-up.'
+        ? 'Your message was not sent. This Run can no longer resume. Start a new Run. For a Review, ask for a follow-up.'
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'
