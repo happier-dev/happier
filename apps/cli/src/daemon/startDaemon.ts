@@ -13,7 +13,6 @@ import { createManagedCheckoutOccupancyQuery, readManagedCheckoutAccountUse, typ
 import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createArchivedManagedCheckoutExitRetry } from './sessions/subscribeArchivedManagedCheckoutCleanup';
-import { retireManagedSessionCheckout } from '@/scm/workspace/retireManagedSessionCheckout';
 import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { readRequesterAccountActionContext } from './sessionEncryption/requesterAccountActionContext';
@@ -4099,6 +4098,7 @@ export async function startDaemon(
           logger.warn('[DAEMON RUN] Archived managed checkout retained', { sessionId, reason: 'checkout_use_unproven' });
           return;
         }
+        const { retireManagedSessionCheckout } = await import('@/scm/workspace/retireManagedSessionCheckout');
         const target = await managedMachinePolicyAdapter.openProjectWorkspaceTarget({
           workspace, requesterAccountId: requester.bootstrap.attribution.accountId,
           lifetime: AbortSignal.any([lifetime.signal, homeTransportCancellation.signal]),
