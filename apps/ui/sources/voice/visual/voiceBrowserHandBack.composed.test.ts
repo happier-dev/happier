@@ -436,13 +436,24 @@ describe('shared Browser work in a Hosted call', () => {
                             expect.stringContaining(currentRecipient),
                         ])));
                         expect(submissions).toEqual([]);
-                        const question = 'review-question';
-                        const before = call.speaker.sources.length;
-                        call.beginReply(question);
-                        call.playReply(question);
-                        call.endReply(question);
-                        await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(before));
-                        for (const playback of call.speaker.sources.slice(before)) playback.onended?.();
+                        const readQuestion = async (question: string) => {
+                            const before = call.speaker.sources.length;
+                            call.beginReply(question);
+                            call.playReply(question);
+                            call.endReply(question);
+                            await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(before));
+                            return () => { for (const playback of call.speaker.sources.slice(before)) playback.onended?.(); };
+                        };
+                        // The person says yes over the question the model reads, past its first moment: it is asked again.
+                        await readQuestion('review-question');
+                        await new Promise(resolve => setTimeout(resolve, 1_200));
+                        const asked = call.replyRequests();
+                        await call.askFor('Yes, please send it now', 'approval_request_decide', { artifactId, decision: 'approve' });
+                        expect(submissions).toEqual([]);
+                        await vi.waitFor(() => expect(call.replyRequests()).toBe(asked + 2));
+                        const finishQuestion = await readQuestion('review-question-again');
+                        finishQuestion();
+                        await settleHostedVoiceEvents();
                         expect(await call.askFor('Yes', 'approval_request_decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: true });
                         expect(submissions).toEqual([currentRecipient]);
                         return;

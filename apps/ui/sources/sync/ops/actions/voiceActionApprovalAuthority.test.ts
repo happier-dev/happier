@@ -48,6 +48,50 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.canDecide('approval:ask-2', 'person', turn3)).toBe(false);
   });
 
+  it('takes a yes to what cannot be undone only after the whole question, beside an ordinary request of the same reply', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    for (const [artifactId, actionId] of [['ordinary', 'session.spawn_new'], ['final', 'scm.stash.drop']]) {
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+        ok: true, result: { artifactId, request: { status: 'open', actionId } },
+      });
+    }
+    const reply = ledger.snapshotPendingReadout();
+    ledger.markReadoutBegun(reply);
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:ordinary', 'person', during)).toBe(true);
+    expect(ledger.canDecide('approval:final', 'person', during)).toBe(false);
+    expect(ledger.consumeDecision('approval:ordinary', 'person', during)).toBe(true);
+
+    ledger.markReadoutFinished(reply);
+    expect(ledger.canDecide('approval:final', 'person', ledger.currentPersonTurnSeq())).toBe(false);
+    const after = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision('approval:final', 'person', after)).toBe(true);
+    expect(ledger.consumeDecision('approval:final', 'person', after)).toBe(false);
+  });
+
+  it.each(['reply', 'announcement'] as const)('takes a no over the question that is still being read as an answer, not a listening noise (%s)', from => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const asked = ledger.beginPersonTurn();
+    if (from === 'reply') ledger.recordRequestObserved('approval:final', { created: true, requiresCompletion: true });
+    else ledger.reserveReadout('approval:final', true);
+    ledger.markReadoutBegun();
+    if (from === 'reply') expect(ledger.canAnswerPresentedRequest(asked)).toBe(false);
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canAnswerPresentedRequest(during)).toBe(true);
+    expect(ledger.canDecide('approval:final', 'person', during)).toBe(false);
+  });
+
+  it.each([['scm.change.discard', false], ['scm.commit.create', true]] as const)('takes a yes during the question of %s: %s', (actionId, counts) => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, actionId, { ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'asked', actionId } });
+    const reply = ledger.snapshotPendingReadout();
+    ledger.markReadoutBegun(reply);
+    expect(ledger.canDecide('approval:asked', 'person', ledger.beginPersonTurn())).toBe(counts);
+    ledger.markReadoutFinished(reply);
+    expect(ledger.canDecide('approval:asked', 'person', ledger.beginPersonTurn())).toBe(true);
+  });
+
   it('requires the refreshed question to drain even after its previous version was heard', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const key = 'approval:browser_review:send';

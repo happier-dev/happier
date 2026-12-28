@@ -318,7 +318,10 @@ describe('native Voice permission input', () => {
       if (playback) {
         await playback.started;
         expect(expoSpeechSpeak).toHaveBeenLastCalledWith(question, expect.any(Object));
-        expect(speak).toHaveBeenCalledOnce();
+        expect(ledger.consumeDecision(requestKey, 'person', ledger.beginPersonTurn())).toBe(false);
+        expect(speak).not.toHaveBeenCalled();
+        playback();
+        await vi.waitFor(() => expect(speak).toHaveBeenCalledOnce());
       } else {
         await vi.waitFor(() => expect(presented).toHaveBeenCalledOnce());
         expect(expoSpeechSpeak).not.toHaveBeenCalled();
@@ -328,7 +331,6 @@ describe('native Voice permission input', () => {
       const answer = ledger.beginPersonTurn();
       expect(ledger.consumeDecision(requestKey, 'person', answer)).toBe(true);
       expect(ledger.consumeDecision(requestKey, 'person', answer)).toBe(false);
-      playback?.();
     } finally { playback?.(); await lifecycle.stop(controlSessionId); }
   });
 

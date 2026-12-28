@@ -383,9 +383,11 @@ export type VoiceRealtimeCanonicalEvent =
         itemId?: string;
     }>
     | Readonly<{ type: 'response_created'; responseId: string }>
-    | Readonly<{ type: 'response_finished'; responseId: string }>
+    /** `textOnly`: the service itself says that this reply was written, with nothing to hear. */
+    | Readonly<{ type: 'response_finished'; responseId: string; textOnly?: true }>
     | Readonly<{ type: 'assistant_output_started'; itemId?: string; responseId?: string }>
-    | Readonly<{ type: 'assistant_output_stopped'; responseId?: string }>
+    /** `interrupted`: the sound ended before the reply was heard in full. */
+    | Readonly<{ type: 'assistant_output_stopped'; responseId?: string; interrupted?: true }>
     | Readonly<{ type: 'transcript'; event: VoiceTranscriptCanonicalEvent }>
     | Readonly<{
         type: 'tool_calls';

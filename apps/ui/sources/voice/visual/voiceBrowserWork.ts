@@ -214,7 +214,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         // A handback resumes the same open send, whose id is already in the conversation.
         const id = (delivery === 'announce' ? next.reviewId : undefined) ?? `${REVIEW_ID_PREFIX}${randomUUID()}`;
         const review = { id, form, changed, spoken: false };
-        const heard = delivery === 'announce' ? reserveActiveVoiceSpokenRequestReadout(`approval:${id}`) : undefined;
+        const heard = delivery === 'announce' ? reserveActiveVoiceSpokenRequestReadout(`approval:${id}`, true) : undefined;
         submit = { ...next, reviewId: id, reviewedForm: form };
         patch({ phase: 'review', review, messages: [] });
         const presented = host.present();
@@ -226,6 +226,8 @@ export function createVoiceBrowserWork(host: Readonly<{
                 heard();
                 markReviewSpoken(review, question.voiceApprovalGuidance);
             };
+            // A tap while the question is still being read is told to the call too.
+            reportTap(question.voiceApprovalGuidance);
             host.announceReview(question, current.selection.signal, isWanted, acknowledge, () => {
                 if (isWanted() && question.voiceApprovalGuidance !== 'tap_required') handReviewToVoice(review);
             }, presented ? acknowledge : undefined);
@@ -233,10 +235,10 @@ export function createVoiceBrowserWork(host: Readonly<{
         return delivery === 'reply' ? handReviewToVoice(review) : { ok: true, result: null };
     }
 
-    /** Voice reads this review out; the ledger admits a yes only in a later turn, once that read-out begins. */
+    /** Voice reads this review out; the ledger admits a yes only in a later turn, once it was heard to its end. */
     function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
         const question = reviewQuestion(open);
-        recordActiveVoiceSpokenRequestObserved(`approval:${open.id}`, { created: true });
+        recordActiveVoiceSpokenRequestObserved(`approval:${open.id}`, { created: true, requiresCompletion: true });
         markReviewSpoken(open, question.voiceApprovalGuidance);
         return question;
     }
@@ -245,10 +247,12 @@ export function createVoiceBrowserWork(host: Readonly<{
         open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>,
         guidance: VoiceApprovalGuidance | undefined,
     ): void {
-        if (guidance === 'spoken_decision') {
-            answerReview ??= (result, by) => { if (by === 'tap') host.reportReview(result); };
-        }
+        reportTap(guidance);
         patch({ review: { ...open, spoken: true } });
+    }
+
+    function reportTap(guidance: VoiceApprovalGuidance | undefined): void {
+        if (guidance === 'spoken_decision') answerReview ??= (result, by) => { if (by === 'tap') host.reportReview(result); };
     }
 
     function reviewQuestion({ id, form, changed }: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {

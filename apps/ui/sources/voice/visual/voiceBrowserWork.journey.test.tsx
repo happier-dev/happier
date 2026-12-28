@@ -239,7 +239,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         askToSend: () => call('browser.automation.click', { timeoutMs: 2_000,
             payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'whatever Voice thinks' } } } }),
         answer: (artifactId: string, decision: 'approve' | 'reject' = 'approve') => call('approval.request.decide', { artifactId, decision }),
-        readOut: () => ledger.markReadoutBegun(),
+        /** The person hears the question to its end. */
+        readOut: () => ledger.markReadoutFinished(),
         /** The person hears the question begin and talks over it. */
         startsReading: () => ledger.markReadoutBegun(ledger.snapshotPendingReadout()),
         personSpeaks,
@@ -378,7 +379,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 if (spoken) {
                     await expect(pending).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: id,
                         browserForm: { fields: expect.arrayContaining([expect.objectContaining({ label: 'To', value: 'nora@example.test' })]) } } });
-                    local.ledger.markReadoutBegun();
+                    local.ledger.markReadoutFinished();
                     if (decision === 'tap after a spoken question') {
                         await press('voice-browser-work-send');
                         await vi.waitFor(() => expect(draft.heard).toEqual([{ text: expect.stringContaining('Message sent'), continues: false }]));
@@ -768,7 +769,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ errorCode: 'approval_not_found' });
     });
 
-    it('repeats the form question after early speech and accepts a yes after playback starts', async () => {
+    it('sends the form only on a yes after its question was heard to the end', async () => {
         allowSpokenApproval(true);
         const { tool, sent, work } = draft;
         const hideCard = registerVoiceGlancePresentation(() => {});
@@ -788,7 +789,14 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             draft.startsReading();
             await draft.personSpeaks();
             await decide(first, 'approve');
+            expect(sent).toEqual([]);
+            expect(work.read()?.review?.id).toBe(first);
+            draft.readOut();
+            await draft.personSpeaks();
+            await decide(first, 'approve');
             expect(sent).toEqual(['nora@example.test']);
+            await decide(first, 'approve');
+            expect(sent).toHaveLength(1);
         } finally { hideCard(); }
         expect(work.read()?.review).toBeNull();
     });
@@ -2026,6 +2034,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(await draft.call('browser.automation.press', { payload: { key: 'Tab' } })).toMatchObject({ ok: true });
             expect(draft.asks).toEqual([]);
             expect(home.artifacts(draft.serverId).list()).toEqual([]);
+
+            allowSpokenApproval(true);
+            const { artifactId } = await draft.askToSend();
+            draft.readOut();
+            await draft.personSpeaks();
+            await draft.answer(artifactId);
+            expect(draft.sent).toEqual(['nora@example.test']);
+            const clicks = machineEffect.mock.calls.map(([request]) => BrowserAutomationActionRequestV1Schema.parse(request))
+                .filter(request => request.actionKind === 'click');
+            expect(clicks).toEqual([expect.objectContaining({ requestedBy: 'agent', requesterRef: { kind: 'account', id: 'alice' } })]);
         } finally {
             draft.endVoice();
             draft.page.dispose();

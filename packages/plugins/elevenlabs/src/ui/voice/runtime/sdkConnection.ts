@@ -201,6 +201,9 @@ export function createElevenLabsSdkConnection(input: Readonly<{
             case 'mode':
               onControl({ type: 'elevenlabs.mode', mode: event.data.mode });
               return;
+            case 'interruption':
+              onControl({ type: 'elevenlabs.interruption' });
+              return;
             case 'debug':
               // SDK 1.18.0 completes clientTools before its asynchronous WebRTC
               // publishData settles. LiveKit reconnects without onDisconnect;

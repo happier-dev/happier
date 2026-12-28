@@ -334,11 +334,16 @@ type Attempt = {
   unregisterDecisionLedger: () => void;
   pendingReadoutForReply: ReadonlySet<string> | null;
   replyIdForReadout: string | null;
+  /** The requests that the reply being heard now reads out. */
+  playingReadout: ReadonlySet<string> | null;
+  /** The person turn in which a reply without a name was cut off: sound left over from it reads nothing out. */
+  readoutCutOffAtTurn: number | null;
 };
 
 function invalidatePendingReadout(attempt: Attempt): void {
   attempt.pendingReadoutForReply = null;
   attempt.replyIdForReadout = null;
+  attempt.playingReadout = null;
 }
 
 function readResponseStop(attempt: Attempt, responseId: string): AbortController {
@@ -986,6 +991,17 @@ export function createVoiceConversationController(
           // A delayed stop for a previous response cannot end the current playback.
           if (event.type === 'assistant_output_stopped' && event.responseId
             && attempt.outputResponseId && event.responseId !== attempt.outputResponseId) continue;
+          if (event.type === 'assistant_output_stopped') {
+            const readout = attempt.playingReadout;
+            if (readout && !event.interrupted) attempt.decisionLedger.markReadoutFinished(readout);
+            if (attempt.replySign === 'response') attempt.playingReadout = null;
+            else if (event.interrupted) {
+              // Without a reply name the sound may stop first, and only then the service says that it was cut off.
+              if (readout) attempt.decisionLedger.takeBackReadoutFinished(readout);
+              attempt.playingReadout = null;
+              attempt.readoutCutOffAtTurn = attempt.decisionLedger.currentPersonTurnSeq();
+            }
+          }
           if (event.type === 'input_speech_stopped') attempt.silentSince = Date.now();
           if (event.type === 'input_speech_started' || event.type === 'assistant_output_started') attempt.silentSince = null;
           // The end of words that the person spoke over: the silence begins only here.
@@ -1014,10 +1030,16 @@ export function createVoiceConversationController(
           if (event.type === 'assistant_output_started' && event.responseId) attempt.responseInputs.get(event.responseId)?.followUp?.noteTold();
           if (event.type === 'assistant_output_started') {
             if (attempt.replySign !== 'response') {
-              attempt.decisionLedger.markReadoutBegun();
+              // It was only a pause: the same reply goes on.
+              if (attempt.playingReadout) attempt.decisionLedger.takeBackReadoutFinished(attempt.playingReadout, true);
+              const readout = attempt.decisionLedger.snapshotPendingReadout();
+              attempt.decisionLedger.markReadoutBegun(readout);
+              attempt.playingReadout = attempt.readoutCutOffAtTurn === attempt.decisionLedger.currentPersonTurnSeq() ? null : readout;
             } else if (attempt.pendingReadoutForReply && (event.responseId === undefined || event.responseId === attempt.replyIdForReadout)) {
-              attempt.decisionLedger.markReadoutBegun(attempt.pendingReadoutForReply);
+              const readout = attempt.pendingReadoutForReply;
+              attempt.decisionLedger.markReadoutBegun(readout);
               invalidatePendingReadout(attempt);
+              attempt.playingReadout = readout;
             }
           }
           if (event.type === 'response_created') {
@@ -1049,6 +1071,10 @@ export function createVoiceConversationController(
             if (isStopped(attempt, event.responseId)) continue;
             // It may have been text alone, gone on to another tool, or failed: it is not asked for again.
             input?.followUp?.noteTold();
+            if (event.textOnly && attempt.replyIdForReadout === event.responseId && attempt.pendingReadoutForReply) {
+              // The whole reply stands in the conversation at once.
+              attempt.decisionLedger.markReadoutFinished(attempt.pendingReadoutForReply);
+            }
             if (attempt.activeToolResponseIds.has(event.responseId)) {
               if (attempt.replyIdForReadout === event.responseId) invalidatePendingReadout(attempt);
             } else if (!isAnswering()) {
@@ -1073,6 +1099,7 @@ export function createVoiceConversationController(
           if (event.type === 'tool_calls') {
             const barrier = attempt.toolBarrier;
             if (!barrier) throw new Error('voice_tool_barrier_unavailable');
+            attempt.readoutCutOffAtTurn = null;
             const responseId = event.responseId ?? event.calls[0]?.responseId;
             // A stopped reply's calls run nothing, yet the provider waits for their results.
             if (!responseId) continue;
@@ -1232,6 +1259,8 @@ export function createVoiceConversationController(
       unregisterDecisionLedger: () => {},
       pendingReadoutForReply: null,
       replyIdForReadout: null,
+      playingReadout: null,
+      readoutCutOffAtTurn: null,
     };
     attempt.unregisterDecisionLedger = registerActiveVoiceDecisionLedger(attempt.decisionLedger);
     const claiming = claimAttemptOwnership(attempt);

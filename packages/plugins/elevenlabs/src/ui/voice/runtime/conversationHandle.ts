@@ -31,6 +31,7 @@ export type ElevenLabsConversationHandleEvent =
     | Readonly<{ type: 'error'; error: Parameters<NonNullable<Callbacks['onError']>>[0]; context?: unknown }>
     | Readonly<{ type: 'status'; data: { status: Status } }>
     | Readonly<{ type: 'mode'; data: { mode: Mode } }>
+    | Readonly<{ type: 'interruption' }>
     | Readonly<{ type: 'debug'; message: Parameters<NonNullable<Callbacks['onDebug']>>[0] }>
     | Readonly<{ type: 'tool_call'; call: VoiceRealtimeToolCall }>;
 
@@ -186,6 +187,11 @@ export function createElevenLabsConversationHandle(params: Readonly<{
         onModeChange: (data) => {
             if (!isCurrentStartSequence(startSequence)) return;
             emit({ type: 'mode', data });
+        },
+        // The mode alone turns to listening the same way after a reply that was heard and one that was cut off.
+        onInterruption: () => {
+            if (!isCurrentStartSequence(startSequence)) return;
+            emit({ type: 'interruption' });
         },
         onDebug: (message) => {
             if (!isCurrentStartSequence(startSequence)) return;

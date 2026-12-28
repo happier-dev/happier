@@ -359,6 +359,7 @@ async function dispatchVoiceTextTurn(
           onSpeaking: () => {
             if (pendingReadoutAtStreamStart) {
               decisionLedger.markReadoutBegun(pendingReadoutAtStreamStart);
+              streamedReadout = pendingReadoutAtStreamStart;
               pendingReadoutAtStreamStart = null;
             }
             seedReplyTtsGuard(chunk.text);
@@ -371,6 +372,7 @@ async function dispatchVoiceTextTurn(
       };
 
       let pendingReadoutAtStreamStart: ReadonlySet<string> | null = null;
+      let streamedReadout: ReadonlySet<string> | null = null;
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
         currentOutputTurnId = turnId;
@@ -379,6 +381,7 @@ async function dispatchVoiceTextTurn(
         canonicalTurnFinalized = false;
         canonicalTurnCancelled = false;
         pendingReadoutAtStreamStart = null;
+        streamedReadout = null;
         speakHandle = null;
         streamingGroupId = `${sessionId}#${playbackEpoch}#${turnId}`;
         queuedChunkCount = 0;
@@ -454,6 +457,8 @@ async function dispatchVoiceTextTurn(
         flushPendingChunks(false);
       };
 
+      const isPlaybackUninterrupted = () => !params.signal?.aborted && params.playbackController.isEpochCurrent(playbackEpoch);
+
       // Mark the end of the streamed turn and wait for the queue to drain. If
       // every real chunk was already emitted eagerly, enqueue a terminal sentinel
       // (empty text → playback no-ops) so the group retires and the
@@ -485,8 +490,10 @@ async function dispatchVoiceTextTurn(
           if (streamingPlaybackError !== null) {
             throw streamingPlaybackError;
           }
+          if (streamedReadout && !canonicalTurnCancelled && isPlaybackUninterrupted()) decisionLedger.markReadoutFinished(streamedReadout);
         } finally {
           pendingReadoutAtStreamStart = null;
+          streamedReadout = null;
           speakHandle = null;
           clearStreamingStopper();
         }
@@ -555,7 +562,12 @@ async function dispatchVoiceTextTurn(
         _turnIndex: number,
         assistantEntryId: string | null,
       ) => {
-        if (!autoSpeak || !assistantText.trim()) return;
+        if (!assistantText.trim()) return;
+        if (!autoSpeak) {
+          // The whole reply stands in the conversation at once.
+          decisionLedger.markReadoutFinished();
+          return;
+        }
         if (streamingSpeechEnabled && currentOutputTurnId && canonicalTurnFinalized) return;
         noteAssistantFinal(assistantEntryId);
         if (streamingSpeechEnabled && currentOutputTurnId) {
@@ -570,6 +582,7 @@ async function dispatchVoiceTextTurn(
         throwIfAborted();
         if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
         const pendingAtSpeakStart = decisionLedger.snapshotPendingReadout();
+        let started = false;
         await speakAssistantText({
           sessionId,
           text: assistantText,
@@ -577,11 +590,13 @@ async function dispatchVoiceTextTurn(
           networkTimeoutMs,
           registerPlaybackStopper,
           onSpeaking: () => {
+            started = true;
             decisionLedger.markReadoutBegun(pendingAtSpeakStart);
             seedReplyTtsGuard(assistantText);
             voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
           },
         });
+        if (started && isPlaybackUninterrupted()) decisionLedger.markReadoutFinished(pendingAtSpeakStart);
       };
 
       await runVoiceAgentTurnWithTools({

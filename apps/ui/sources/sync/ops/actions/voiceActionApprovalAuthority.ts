@@ -6,6 +6,8 @@ import {
   SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { asksDespiteTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -18,18 +20,25 @@ export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalG
 
 export type VoiceSpokenTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
+/** `requiresCompletion`: a yes counts only once the question was heard to its end, not from its first word. */
+type VoiceRequestObservation = Readonly<{ created?: boolean; requiresCompletion?: boolean }>;
+
 export type VoiceSpokenDecisionLedger = Readonly<{
   /** Host-only: advances only when a new person utterance/text turn enters this conversation. */
   beginPersonTurn(): number;
   currentPersonTurnSeq(): number;
-  /** Records a request observed by Voice at the current turn; still unanswerable until playback begins. */
-  recordRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void;
+  /** Records a request observed by Voice at the current turn; still unanswerable until it is read out. */
+  recordRequestObserved(requestKey: string, options?: VoiceRequestObservation): void;
   /** Reserves the read-out for host playback, outside ordinary model replies. */
-  reserveReadout(requestKey: string): () => void;
+  reserveReadout(requestKey: string, requiresCompletion?: true): () => void;
   /** Host-only: captures which pending requests exist when a spoken reply starts. */
   snapshotPendingReadout(): ReadonlySet<string>;
   /** Host-only: the spoken reply that reads these out can be heard now. */
   markReadoutBegun(keys?: ReadonlySet<string>): void;
+  /** Host-only: the reply that reads these out was heard to its end, or shows them in full as text. */
+  markReadoutFinished(keys?: ReadonlySet<string>): void;
+  /** Host-only: that end was none. `goesOn`: the reply is heard again, so a turn that came in between keeps its answer. */
+  takeBackReadoutFinished(keys: ReadonlySet<string>, goesOn?: true): void;
   hasObservedRequest(requestKey: string): boolean;
   heardOnlyAnother(requestKey: string, family: string): boolean;
   canAnswerPresentedRequest: (personTurnSeq: number | undefined) => boolean;
@@ -44,10 +53,24 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   const presentedAtTurn = new Map<string, number>();
   /** From before a newer request: a yes now is for the newer one, until this one is asked again. */
   const superseded = new Set<string>();
+  const heardToTheEnd = new Set<string>();
   const consumedTurns = new Set<number>();
-  const supersedeReadOut = () => {
-    for (const key of presentedAtTurn.keys()) superseded.add(key);
-    presentedAtTurn.clear();
+  /** Requests of the same reply (`together`) stay answerable beside each other. */
+  const supersedeReadOut = (together?: ReadonlySet<string>) => {
+    for (const key of presentedAtTurn.keys()) {
+      if (together?.has(key)) continue;
+      superseded.add(key);
+      presentedAtTurn.delete(key);
+    }
+  };
+  const markReadOut = (keys: ReadonlySet<string> | undefined, isReadOut: (key: string) => boolean) => {
+    const targets = [...(keys ?? pendingReadout.keys())].filter(key => typeof pendingReadout.get(key) === 'number' && isReadOut(key));
+    if (targets.length === 0) return;
+    supersedeReadOut(keys);
+    for (const key of targets) {
+      presentedAtTurn.set(key, currentTurnSeq);
+      pendingReadout.delete(key);
+    }
   };
 
   const hasObservedRequest = (requestKey: string) => pendingReadout.has(requestKey) || presentedAtTurn.has(requestKey) || superseded.has(requestKey);
@@ -76,6 +99,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;
+      if (options?.requiresCompletion) heardToTheEnd.add(requestKey);
       // List/get observes the open request without changing which question was asked.
       if (options?.created) {
         superseded.delete(requestKey);
@@ -92,7 +116,8 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
         pendingReadout.set(requestKey, currentTurnSeq);
       }
     },
-    reserveReadout(requestKey) {
+    reserveReadout(requestKey, requiresCompletion) {
+      if (requiresCompletion) heardToTheEnd.add(requestKey);
       presentedAtTurn.delete(requestKey);
       superseded.delete(requestKey);
       const heard = () => {
@@ -110,19 +135,23 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     hasObservedRequest,
     heardOnlyAnother: (requestKey, family) => !presentedAtTurn.has(requestKey) && !superseded.has(requestKey)
       && [...presentedAtTurn.keys(), ...superseded].some(key => key.startsWith(family)),
-    markReadoutBegun(keys) {
-      if (pendingReadout.size === 0) return;
-      const targets = [...(keys ?? pendingReadout.keys())].filter(key => typeof pendingReadout.get(key) === 'number');
-      if (targets.length === 0) return;
-      supersedeReadOut();
-      for (const key of targets) {
-        presentedAtTurn.set(key, currentTurnSeq);
-        pendingReadout.delete(key);
+    markReadoutBegun: keys => markReadOut(keys, key => !heardToTheEnd.has(key)),
+    markReadoutFinished: keys => markReadOut(keys, () => true),
+    takeBackReadoutFinished(keys, goesOn) {
+      for (const key of keys) {
+        if (!heardToTheEnd.has(key) || !presentedAtTurn.has(key)) continue;
+        if (goesOn && presentedAtTurn.get(key) !== currentTurnSeq) continue;
+        presentedAtTurn.delete(key);
+        pendingReadout.set(key, currentTurnSeq);
       }
     },
     canAnswerPresentedRequest: personTurnSeq => {
       for (const key of presentedAtTurn.keys()) {
         if (canDecide(key, 'person', personTurnSeq)) return true;
+      }
+      // A question that must be heard to its end is still pending while it is read, and a no counts already.
+      for (const [key, observed] of pendingReadout) {
+        if (heardToTheEnd.has(key) && (typeof observed !== 'number' || observed < (personTurnSeq ?? 0))) return true;
       }
       return false;
     },
@@ -190,15 +219,15 @@ export function readLocalVoiceSpokenDecisionLedger(fallbackOwner?: object): Voic
   return fallbackOwner ? readOrCreateVoiceSpokenDecisionLedger(fallbackOwner) : undefined;
 }
 
-export function recordActiveVoiceSpokenRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void {
+export function recordActiveVoiceSpokenRequestObserved(requestKey: string, options?: VoiceRequestObservation): void {
   if (!requestKey) return;
   for (const ledger of activeVoiceDecisionLedgers.keys()) {
     ledger.recordRequestObserved(requestKey, options);
   }
 }
 
-export function reserveActiveVoiceSpokenRequestReadout(requestKey: string): () => void {
-  const readouts = [...activeVoiceDecisionLedgers.keys()].map(ledger => ledger.reserveReadout(requestKey));
+export function reserveActiveVoiceSpokenRequestReadout(requestKey: string, requiresCompletion?: true): () => void {
+  const readouts = [...activeVoiceDecisionLedgers.keys()].map(ledger => ledger.reserveReadout(requestKey, requiresCompletion));
   return () => { for (const heard of readouts) heard(); };
 }
 
@@ -255,20 +284,20 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
   const result = readRecord(execution.result);
   if (result.kind === 'approval_request_created') {
     const artifactId = readTrimmedId(result.artifactId);
-    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`, { created: true });
+    if (artifactId) ledger.recordRequestObserved(`approval:${artifactId}`, { created: true, requiresCompletion: requiresCompletedReadout(result) });
     return;
   }
   if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {
     const request = readRecord(result.request);
     const id = readTrimmedId(result.artifactId) || readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-    if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
+    if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`, { requiresCompletion: requiresCompletedReadout(request) });
     return;
   }
   if (actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1 && Array.isArray(result.items)) {
     for (const entry of result.items) {
       const request = readRecord(entry);
       const id = readTrimmedId(request.artifactId) || readTrimmedId(request.id);
-      if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`);
+      if (id && request.status === 'open') ledger.recordRequestObserved(`approval:${id}`, { requiresCompletion: requiresCompletedReadout(request) });
     }
     return;
   }
@@ -280,6 +309,12 @@ export function recordVoiceSpokenDecisionRequestsFromResult(
       if (sessionId && requestId) ledger.recordRequestObserved(`permission:${sessionId}:${requestId}`);
     }
   }
+}
+
+/** A form that sends something, an Action that can't be undone, or one whose question says what is lost or allowed. */
+function requiresCompletedReadout(request: Readonly<Record<string, unknown>>): boolean {
+  const actionId = readTrimmedId(request.actionId);
+  return request.browserForm !== undefined || findActionSpec(actionId)?.irreversible === true || asksDespiteTypedCommandV1(actionId);
 }
 
 export function readVoiceApprovalGuidance(value: unknown): VoiceApprovalGuidance | undefined {

@@ -735,4 +735,38 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     }
   });
 
+  it.each(['finished', 'interrupted', 'written'] as const)('lets a yes do what cannot be undone only after the whole question (%s)', async heard => {
+    await establishProductionBinding();
+    const { readOrCreateVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const playbackController = makePlaybackController();
+    const ledger = readOrCreateVoiceSpokenDecisionLedger(voiceAgentSessions);
+    const key = `approval:final-request-${heard}`;
+    ledger.recordRequestObserved(key, { requiresCompletion: true });
+    streamDeltas.current = ['Shall I drop the stash? ', 'It cannot come back.'];
+    const settings = buildAccountSettings();
+    if (heard === 'written') {
+      const config = readLocalConversationVoiceSettings(settings.voice);
+      settings.voice.providers.local_conversation = { schemaVersion: 1, config: { ...config, tts: { ...config.tts, autoSpeakReplies: false } } };
+      settings.voice.spokenReplies = 'off';
+    }
+    const releaseFirst = heard === 'written' ? null : speechBoundary.holdNextPlayback('device');
+    const turn = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings,
+      userText: 'drop the stash',
+      playbackController,
+      voiceAgentSessions,
+    });
+    if (releaseFirst) {
+      await releaseFirst.started;
+      expect(ledger.canDecide(key, 'person', ledger.beginPersonTurn())).toBe(false);
+      if (heard === 'interrupted') playbackController.interrupt();
+      releaseFirst();
+    }
+    await turn;
+    const answer = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision(key, 'person', answer)).toBe(heard !== 'interrupted');
+    if (heard === 'interrupted') expect(ledger.hasObservedRequest(key)).toBe(true);
+  });
+
 });

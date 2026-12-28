@@ -113,6 +113,8 @@ describe('createElevenLabsProtocolAdapter', () => {
       .toEqual([{ type: 'assistant_output_started' }]);
     expect(runtime.adapter.decodeControl({ type: 'elevenlabs.mode', mode: 'listening' }))
       .toEqual([{ type: 'assistant_output_stopped' }]);
+    expect(runtime.adapter.decodeControl({ type: 'elevenlabs.interruption' }))
+      .toEqual([{ type: 'assistant_output_stopped', interrupted: true }]);
     expect(runtime.adapter.decodeControl({ type: 'elevenlabs.output_audio' })).toEqual([]);
     expect(runtime.adapter.decodeControl({
       type: 'future.provider.event', token: 'sentinel-secret-token', transcript: 'sentinel-private-transcript',

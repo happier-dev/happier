@@ -1069,6 +1069,7 @@ async function readNativeTurnMessage(
   onStarted: () => void,
   playbackEpoch = playbackController.captureEpoch(),
   onTextOnly?: () => void,
+  onCompleted?: () => void,
 ): Promise<void> {
   const sessionId = captureAttempt.controlSessionId;
   const isCurrent = () => isPromptCurrent() && isCaptureAttemptCurrent(admission, captureAttempt);
@@ -1108,6 +1109,7 @@ async function readNativeTurnMessage(
         voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
       },
     });
+    if (spoken && !interrupted && isCurrent() && playbackController.isEpochCurrent(playbackEpoch)) onCompleted?.();
   } catch (error) {
     if (!isCurrent() || interrupted) return;
     // Only speech failed. Keep the native turn and its pending request alive
@@ -1698,8 +1700,8 @@ export function announceLocalVoiceAgentAssistantText(sessionId: string, text: st
     if (shouldSpeak?.() === false || exact?.signal.aborted) return;
     if (await activeNativePermissionInput?.waitForPendingReadout()) return;
     await readNativeTurnMessage(admission, admission.captureAttempt, text, true,
-      () => !exact || !exact.signal.aborted && shouldSpeak?.() !== false, exact?.heard ?? (() => {}),
-      waited ? playbackController.captureEpoch() : requestedEpoch, exact?.shownOnCard);
+      () => !exact || !exact.signal.aborted && shouldSpeak?.() !== false, () => {},
+      waited ? playbackController.captureEpoch() : requestedEpoch, exact?.shownOnCard, exact?.heard);
   });
   announcementTail = announcement.catch(() => {});
   fireAndForget(announcement, { tag: 'voice.nativeSession.announce' });

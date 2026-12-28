@@ -161,7 +161,9 @@ export function createElevenLabsProtocolAdapter(input: Readonly<{
           : record.mode === 'listening'
             ? { type: 'assistant_output_stopped' as const }
             : null
-        : null;
+        : record.type === 'elevenlabs.interruption'
+          ? { type: 'assistant_output_stopped' as const, interrupted: true as const }
+          : null;
       return [
         ...(userTranscript && transcript?.text.trim()
           ? [{ type: 'input_transcript_finished' as const }] : []),

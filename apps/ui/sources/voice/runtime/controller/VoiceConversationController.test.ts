@@ -2905,6 +2905,70 @@ describe('VoiceConversationController', () => {
     expect(ledger.consumeDecision('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(true);
     expect(ledger.canDecide('approval:req-mid', 'person', ledger.currentPersonTurnSeq())).toBe(false);
 
+    // What can't be undone waits for the end of the reply that asks, unless it was cut off.
+    recordActiveVoiceSpokenRequestObserved('approval:req-final', { requiresCompletion: true });
+    const answerAfter = async (responseId: string, stopped: { interrupted?: true }) => {
+      await emitAndFlush({ type: 'response_created', responseId });
+      await emitAndFlush({ type: 'assistant_output_started', responseId });
+      await emitAndFlush({ type: 'response_finished', responseId });
+      await emitAndFlush({ type: 'input_transcript_finished' });
+      expect(ledger.canDecide('approval:req-final', 'person', ledger.currentPersonTurnSeq())).toBe(false);
+      await emitAndFlush({ type: 'assistant_output_stopped', responseId, ...stopped });
+      await emitAndFlush({ type: 'input_transcript_finished' });
+      return ledger.canDecide('approval:req-final', 'person', ledger.currentPersonTurnSeq());
+    };
+    expect(await answerAfter('r-cut-off', { interrupted: true })).toBe(false);
+    expect(await answerAfter('r-whole', {})).toBe(true);
+
+    await controller.stop();
+  });
+
+  // This service names no replies, and its mode turns to listening as soon as the person is the louder one.
+  it.each([
+    { name: 'heard to its end', signs: ['speaking', 'listening', 'yes'], counts: true },
+    { name: 'cut off, the mode first', signs: ['speaking', 'listening', 'interruption', 'yes'], counts: false },
+    { name: 'cut off, the interruption first', signs: ['speaking', 'interruption', 'listening', 'yes'], counts: false },
+    { name: 'cut off, the words first', signs: ['speaking', 'listening', 'yes', 'interruption'], counts: false },
+    { name: 'cut off, with sound left over', signs: ['speaking', 'interruption', 'listening', 'speaking', 'listening', 'yes'], counts: false },
+    { name: 'answered after a pause, while it goes on', signs: ['speaking', 'listening', 'speaking', 'yes'], counts: false },
+    { name: 'heard to its end after a pause', signs: ['speaking', 'listening', 'speaking', 'listening', 'yes'], counts: true },
+    { name: 'answered, and Voice speaks again', signs: ['speaking', 'listening', 'yes', 'speaking'], counts: true },
+    { name: 'cut off, then asked again', signs: ['speaking', 'listening', 'interruption', 'yes', 'speaking', 'listening', 'yes'], counts: true },
+    { name: 'cut off, then asked again after a tool', signs: ['speaking', 'interruption', 'listening', 'tool', 'speaking', 'listening', 'yes'], counts: true },
+  ])('reads a final question from the mode of the service: $name', async ({ signs, counts }) => {
+    const { createElevenLabsProtocolAdapter } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/protocol');
+    const { createElevenLabsEventMapper } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/eventMapper');
+    const { recordActiveVoiceSpokenRequestObserved } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const eventMapper = createElevenLabsEventMapper();
+    eventMapper.beginConversation();
+    const service = createElevenLabsProtocolAdapter({ eventMapper }).adapter;
+    const fixture = createConnectionFixture('sdk_handle');
+    let ledger!: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger;
+    const controller = createVoiceConversationController({
+      adapter: createAdapter({ decodeControl: raw => service.decodeControl(raw) as readonly VoiceRealtimeCanonicalEvent[] }),
+      machine: createMachineFixture().machine,
+      createConnection: async () => fixture.connection,
+      isSelectionCurrent: () => true,
+      onCanonicalEvent: async () => {},
+      createToolBarrier: ({ decisionLedger }) => {
+        ledger = decisionLedger;
+        return { run: async () => ({ status: 'submitted' as const }), cancel: () => {}, dispose: () => {} };
+      },
+    });
+    await controller.start({ controlSessionId: 'mode-only' });
+    recordActiveVoiceSpokenRequestObserved('approval:final', { requiresCompletion: true });
+    let eventId = 0;
+    for (const sign of signs) {
+      eventId += 1;
+      fixture.emitControl(sign === 'yes'
+        ? { type: 'elevenlabs.user_transcript', message: { role: 'user', message: 'Yes', event_id: eventId } }
+        : sign === 'tool'
+          ? { type: 'elevenlabs.client_tool_call', call: { v: 1, callId: `call-${eventId}`, responseId: `call-${eventId}`, toolName: 'one', order: 0, arguments: {} } }
+          : sign === 'interruption' ? { type: 'elevenlabs.interruption' } : { type: 'elevenlabs.mode', mode: sign });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    expect(ledger.currentPersonTurnSeq()).toBe(signs.filter(sign => sign === 'yes').length);
+    expect(ledger.canDecide('approval:final', 'person', ledger.currentPersonTurnSeq())).toBe(counts);
     await controller.stop();
   });
 

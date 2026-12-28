@@ -233,16 +233,16 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return result!;
         },
         /** Emits the event order around playback, with an optional speech onset. */
-        async reads({ over = false, before = false, wordEnds = false, lastMoment = false, silent = false } = {}) {
+        async reads({ over = false, before = false, wordEnds = false, lastMoment = false, silent = false, written = false, cutOff = false } = {}) {
             const wordId = `reply-${reply}`;
             const responseId = `reply-${++reply}`;
             deliver({ type: 'response_created', responseId });
             if (before) deliver({ type: 'input_speech_started' });
-            if (!silent) deliver({ type: 'assistant_output_started', responseId });
-            deliver({ type: 'response_finished', responseId });
+            if (!silent && !written) deliver({ type: 'assistant_output_started', responseId });
+            deliver({ type: 'response_finished', responseId, ...(written ? { textOnly: true } : {}) });
             if (wordEnds) deliver({ type: 'assistant_output_stopped', responseId: wordId });
             if (over || lastMoment) deliver({ type: 'input_speech_started' });
-            if (!silent) deliver({ type: 'assistant_output_stopped', responseId });
+            if (!silent && !written) deliver({ type: 'assistant_output_stopped', responseId, ...(cutOff ? { interrupted: true } : {}) });
             await new Promise(resolve => setTimeout(resolve, 0));
         },
         tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
@@ -592,6 +592,82 @@ describe('What Voice asks aloud before it does something', () => {
             expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
             expect(git_('show', 'HEAD:login.txt')).toBe('after');
             expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+        });
+
+        describe('when it cannot be undone', () => {
+            const stashes = () => git_('stash', 'list').split('\n').filter(Boolean).length;
+            const asksToDrop = async () => {
+                git_('stash');
+                await begin(shares, SESSION);
+                showCard();
+                const asked = await asks('scm.stash.drop', { stashRef: 'stash@{0}' });
+                expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } } });
+                return asked;
+            };
+
+            it.each([['over the question', { over: true }], ['after it was cut off', { over: true, cutOff: true }], ['before any sound', { silent: true }]] as const)(
+                'does nothing on a yes %s, asks again, and does it once after the whole question', async (_when, early) => {
+                    const asked = await asksToDrop();
+                    await call.reads(early);
+                    call.personSpeaks();
+                    expect(await says(idOf(asked))).toMatchObject({ status: 'success', summary: asked.summary });
+                    expect(stashes()).toBe(1);
+                    expect(call.requests()).toMatchObject([{ status: 'open' }]);
+
+                    await call.reads();
+                    call.personSpeaks();
+                    expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+                    expect(stashes()).toBe(0);
+                    expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+                });
+
+            it('keeps the changes of a file until the question about losing them was heard', async () => {
+                await begin(shares, SESSION);
+                showCard();
+                const asked = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+                await call.reads({ over: true });
+                call.personSpeaks();
+                expect(await says(idOf(asked))).toMatchObject({ status: 'success', summary: asked.summary });
+                expect(git_('status', '--porcelain')).toContain('login.txt');
+
+                await call.reads();
+                call.personSpeaks();
+                expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+                expect(git_('status', '--porcelain')).toBe('');
+            });
+
+            it('commits on a yes over the question', async () => {
+                await begin(shares, SESSION);
+                const asked = await asks('scm.commit.create', { message: 'Fix the login button', scope: { kind: 'all-pending' } });
+                await call.reads({ over: true });
+                call.personSpeaks();
+                expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+                expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
+            });
+
+            it('takes a yes to the question it only wrote', async () => {
+                const asked = await asksToDrop();
+                await call.reads({ written: true });
+                call.personSpeaks();
+                expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+                expect(stashes()).toBe(0);
+                expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+            });
+
+            it('takes a no over the question, and a tap', async () => {
+                const asked = await asksToDrop();
+                await call.reads({ over: true, cutOff: true });
+                call.personSpeaks();
+                expect(await says(idOf(asked), 'reject')).toMatchObject({ status: 'success' });
+                expect(call.requests()).toMatchObject([{ status: 'rejected' }]);
+                expect(stashes()).toBe(1);
+
+                await asks('scm.stash.drop', { stashRef: 'stash@{0}' });
+                await call.reads({ over: true, cutOff: true });
+                const open = call.requests().find(request => request.status === 'open')!;
+                expect(await call.tap(open.id)).toMatchObject({ ok: true });
+                expect(stashes()).toBe(0);
+            });
         });
 
         it('says which remote and branch a push goes to, read from the repository, and pushes there', async () => {

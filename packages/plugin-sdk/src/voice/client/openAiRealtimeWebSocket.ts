@@ -263,9 +263,10 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
             const responseId = record(parsed.response)?.id ?? parsed.response_id;
             // Both a drained tail and a locally cleared tail have stopped
             // playing. A retired transport cannot publish an output edge.
-            void playback?.waitForDrain(handlers.signal).then(() => {
+            void playback?.waitForDrain(handlers.signal).then(drain => {
               if (!closing && !handlers.signal.aborted) {
                 handlers.onControl({ type: 'output_audio_buffer.stopped', event_id: eventId,
+                  ...(drain === 'cancelled' || record(parsed.response)?.status === 'cancelled' ? { interrupted: true } : {}),
                   ...(typeof responseId === 'string' && responseId ? { response_id: responseId } : {}) });
               }
             }, () => {});

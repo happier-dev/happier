@@ -59,6 +59,15 @@ export function decodeOpenAiRealtimeToolCall(
   }
 }
 
+/** A reply names every part it consists of, so one with sound is never taken for a written one. */
+function isTextOnlyOutput(output: unknown): boolean {
+  const parts = (Array.isArray(output) ? output : []).flatMap(item => {
+    const content = record(item)?.content;
+    return Array.isArray(content) ? content : [];
+  });
+  return parts.length > 0 && parts.every(part => record(part)?.type === 'output_text');
+}
+
 export function decodeOpenAiRealtimeResponseTools(
   output: unknown, responseId: string, wrappedArguments = false,
 ): readonly VoiceRealtimeToolCallV1[] {
@@ -157,7 +166,7 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         const itemId = readId(event.item_id);
         const started = { type: 'input_speech_started' as const, ...(itemId ? { itemId } : {}) };
         return options.stopOutput('speech_started')
-          ? [started, { type: 'assistant_output_stopped' }]
+          ? [started, { type: 'assistant_output_stopped', interrupted: true }]
           : [started];
       }
       case 'input_audio_buffer.speech_stopped': {
@@ -180,7 +189,8 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
         // A short reply can stop playing after the next one began, so a stop that names its reply keeps the name.
         const responseId = readId(event.response_id);
         return options.stopOutput('provider') || responseId
-          ? [{ type: 'assistant_output_stopped', ...(responseId ? { responseId } : {}) }] : [];
+          ? [{ type: 'assistant_output_stopped', ...(responseId ? { responseId } : {}),
+            ...(event.type === 'output_audio_buffer.cleared' || event.interrupted === true ? { interrupted: true } : {}) }] : [];
       }
       case 'response.done': {
         const response = record(event.response);
@@ -204,7 +214,8 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
           const calls = decodeResponseToolGroup(response?.output, responseId, Boolean(xai), pending);
           if (calls.length) events.push({ type: 'tool_calls', responseId, calls: Object.freeze(calls) });
         }
-        events.push({ type: 'response_finished', responseId });
+        events.push({ type: 'response_finished', responseId,
+          ...(status === 'completed' && isTextOnlyOutput(response?.output) ? { textOnly: true } : {}) });
         return events;
       }
       default:

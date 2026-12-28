@@ -2224,15 +2224,9 @@ export function createBundledRealtimeProviderRuntime(
           askModel();
           return;
         }
-        let started = false;
-        const onStarted = () => {
-          if (started || exact.signal.aborted) return;
-          started = true;
-          acknowledge();
-        };
-        fireAndForget(config.playHostText({ text, signal: exact.signal, onStarted }).then(({ status }) => {
-          if (status === 'completed') onStarted();
-          else if (status === 'unavailable' && !started) askModel();
+        fireAndForget(config.playHostText({ text, signal: exact.signal }).then(({ status }) => {
+          if (status === 'completed') acknowledge();
+          else if (status === 'unavailable') askModel();
         }), { tag: 'VoiceConversation.exactAnnouncement' });
         return;
       }
