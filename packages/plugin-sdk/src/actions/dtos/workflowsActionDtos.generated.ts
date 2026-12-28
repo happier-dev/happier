@@ -206,8 +206,8 @@ export type WorkflowsActionInputById = {
         limit?: number | undefined;
         starter?: 'current_account' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
-        sourceArtifactId?: string | undefined;
         originSessionId?: string | undefined;
+        sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
         includeTriggerDispositions?: true | undefined;
@@ -578,8 +578,8 @@ export type WorkflowsActionInputById = {
         actionApproval?: 'ask' | 'automatic' | undefined;
         display?: ActionDtoShape_54a00f4925a8002f;
         approvalProfileId?: null | string | undefined;
-        inputs?: Record<string, unknown> | undefined;
         executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+        inputs?: Record<string, unknown> | undefined;
         privateProvisionArm?: ActionDtoShape_1f0542d576754806;
         privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
         visibleTeamId?: null | string | undefined;
@@ -696,8 +696,8 @@ export type WorkflowsActionInputById = {
             onComplete?: ActionDtoShape_14ebf96cff2efd0c;
             display?: ActionDtoShape_54a00f4925a8002f;
             approvalProfileId?: null | string | undefined;
-            inputs?: Record<string, unknown> | undefined;
             executionTarget?: ActionDtoShape_00862a2afd61ff5b;
+            inputs?: Record<string, unknown> | undefined;
             privateProvisionArm?: ActionDtoShape_1f0542d576754806;
             privateGscSchedule?: ActionDtoShape_c87df72c5a7799a7;
             visibleTeamId?: null | string | undefined;
