@@ -873,7 +873,7 @@ const NEW_ACCOUNT_KIND_LABELS = { e2ee: 'with end-to-end encryption', plain: 'wi
 /** Without --mode the Home's own offer for this link decides; a person at a keyboard chooses when it allows both kinds. */
 async function chooseNewAccountMode(input: Readonly<{
   captured: CapturedNativeAttempt;
-  admission: Readonly<{ kind: 'native_email_verification' | 'invitation'; token: string }>;
+  admission: Readonly<{ kind: 'native_email_verification'; token: string } | { kind: 'invitation'; token: string }>;
   interactive: boolean;
   signal?: AbortSignal;
 }>): Promise<'plain' | 'e2ee'> {
