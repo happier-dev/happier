@@ -5421,8 +5421,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.actions.workflows.group.active'
     | 'plugins.github.actions.workflows.group.off'
     | 'plugins.github.actions.workflows.label'
+    | 'plugins.github.actions.workflows.more'
+    | 'plugins.github.actions.workflows.noLoadedMatch'
     | 'plugins.github.actions.workflows.noMatch'
     | 'plugins.github.actions.workflows.noMatch.description'
+    | 'plugins.github.actions.workflows.window'
     | 'plugins.github.automation.checksCompleted.title'
     | 'plugins.github.automation.checksFailed.title'
     | 'plugins.github.automation.checksPassed.title'
@@ -10855,6 +10858,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.column.where'
     | 'plugins.triage.surface.comparisonUnavailable'
     | 'plugins.triage.surface.detail.accountError.description'
+    | 'plugins.triage.surface.detail.accountError.notShared'
     | 'plugins.triage.surface.detail.accountError.permanent'
     | 'plugins.triage.surface.detail.accountError.title'
     | 'plugins.triage.surface.detail.activity.agentState'
@@ -17237,8 +17241,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.actions.workflows.group.active",
   "plugins.github.actions.workflows.group.off",
   "plugins.github.actions.workflows.label",
+  "plugins.github.actions.workflows.more",
+  "plugins.github.actions.workflows.noLoadedMatch",
   "plugins.github.actions.workflows.noMatch",
   "plugins.github.actions.workflows.noMatch.description",
+  "plugins.github.actions.workflows.window",
   "plugins.github.automation.checksCompleted.title",
   "plugins.github.automation.checksFailed.title",
   "plugins.github.automation.checksPassed.title",
@@ -22671,6 +22678,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.column.where",
   "plugins.triage.surface.comparisonUnavailable",
   "plugins.triage.surface.detail.accountError.description",
+  "plugins.triage.surface.detail.accountError.notShared",
   "plugins.triage.surface.detail.accountError.permanent",
   "plugins.triage.surface.detail.accountError.title",
   "plugins.triage.surface.detail.activity.agentState",
