@@ -307,7 +307,8 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
     && sameStrictJsonValue(change.posture, readObservedInitialPosture(reviewedNative));
   const reviewFirewall = change?.kind === 'posture'
     && (sshChanged || change.posture.management.publicSsh.kind === 'closed' && !settingsOnlyFirstSave);
-  if (inspectCurrentPosture && !reviewCurrentPosture || unchangedFirstSave) {
+  const inspectPrivateNetwork = actionId === 'machines.reachability.inspect' && change?.kind === 'privateNetwork';
+  if ((inspectCurrentPosture || inspectPrivateNetwork) && !reviewCurrentPosture || unchangedFirstSave) {
     const published = deps.readPublishedReachability?.();
     const publishedNative = published?.nativeFirewall;
     if (unchangedFirstSave) {
