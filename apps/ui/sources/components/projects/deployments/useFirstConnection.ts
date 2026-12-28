@@ -29,7 +29,7 @@ export function useFirstConnection(
   onConnected: (account: QualifiedConnectedAccountRef) => void,
   initialMachineTarget?: ConnectSheetAccountRequest['initialMachineTarget'],
   teamCredentialCatalog?: Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'current' | 'condition'>,
-  addressed?: Readonly<{ accounts: AccountProfile['connectedAccountsV4'] | undefined; retry: () => void }>,
+  addressed?: Readonly<{ accounts: Readonly<AccountProfile['connectedAccountsV4']> | undefined; retry: () => void }>,
 ) {
   const hasEntitledTeamResource = Boolean(
     service && teamCredentialCatalog
