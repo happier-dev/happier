@@ -2757,7 +2757,6 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     { name: 'account credits were exhausted', data: { limit: null, limit_remaining: null }, recovered: false,
       failureLimitId: 'openrouter_credits' },
     { name: 'waiting turn continues', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'resume' },
-    { name: 'queued message goes first', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'queued' },
     { name: 'pool probe finds the stopped account usable', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same' },
     { name: 'pool probe publishes its account reading', data: { limit: null, limit_remaining: null }, recovered: true, poolProbe: true },
   ])('publishes OpenRouter key quota and reconciles active pools ($name)', async scenario => {
@@ -2879,14 +2878,14 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     if (scenario.wake) {
       const sessionId = 'openrouter-waiting';
       const otherAccountSessionId = 'other-account-waiting';
-      const queuedMessages = scenario.wake === 'queued' ? ['next user message'] : [];
       const sent: string[] = [];
       const dispatcher = createConnectedServiceContinuationMessageDispatcher({
         credentials,
         sendMessage: async input => {
-          const queued = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedMessages.shift() : undefined;
-          sent.push(queued ?? input.message);
-          return { ok: true, sessionId: input.idOrPrefix, localId: input.localId!, waited: false, ...(queued !== undefined ? { suppressed: true as const } : {}) };
+          // The interrupted turn continues ahead of queued messages.
+          expect(input.pendingAdmissionMode).toBeUndefined();
+          sent.push(input.message);
+          return { ok: true, sessionId: input.idOrPrefix, localId: input.localId!, waited: false };
         },
       });
       const scheduler = new RuntimeAuthRecoveryScheduler({
@@ -2938,8 +2937,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' })).resolves.toBe('ready');
       }
       await Promise.all(wakes);
-      const expectedMessage = scenario.wake === 'queued' ? 'next user message' : GENERIC_CONTINUATION_RESUME_PROMPT;
-      expect(sent).toEqual([expectedMessage]);
+      expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
       expect(scheduler.read(sessionId)).toMatchObject(scenario.wake === 'same'
         ? { status: 'resumed_awaiting_proof' }
         : { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup' });
@@ -2949,7 +2947,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       vi.setSystemTime(now);
       await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
       await Promise.all(wakes);
-      expect(sent).toEqual([expectedMessage]);
+      expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
       return;
     }
 
