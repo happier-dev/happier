@@ -147,6 +147,20 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         });
         params.signal?.throwIfAborted();
         if (!resolution) return null;
+        return await admitResolvedBinding(adapterId, resolution, existing, params);
+    };
+
+    const admitResolvedBinding = async (
+        adapterId: string,
+        resolution: VoiceConversationBindingResolution & { carrierPreparation?: VoiceCarrierPreparation },
+        existing: VoiceSessionBinding | null,
+        params: Readonly<{
+            signal?: AbortSignal;
+            deferPersistence?: boolean;
+            onConversationSelection?: (selection: VoiceConversationSelection) => void;
+        }>,
+    ) => {
+        const { controlSessionId } = resolution;
         const persisted = readVoiceConversationBindingMetadata(
             resolution.conversationSessionId,
             readVoiceSessionOwnerMetadataFromState(storage.getState(), resolution.conversationSessionAddress),
@@ -208,6 +222,21 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         }
 
         return admitted;
+    };
+
+    const replaceConversation = async (params: Readonly<{
+        controlSessionId: string;
+        conversationSessionAddress: SessionAddress;
+        signal?: AbortSignal;
+    }>) => {
+        params.signal?.throwIfAborted();
+        const existing = store.getState().getByControlSessionId(params.controlSessionId);
+        if (!existing) return null;
+        return await admitResolvedBinding(existing.adapterId, {
+            ...existing,
+            conversationSessionId: params.conversationSessionAddress.sessionId,
+            conversationSessionAddress: params.conversationSessionAddress,
+        }, existing, params);
     };
 
     /**
@@ -324,6 +353,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
     return {
         ensureBound,
         ensureBoundForOpenConversation,
+        replaceConversation,
         syncTargetSession,
         getByConversationSessionId: (conversationSessionId: string) => store.getState().getByConversationSessionId(conversationSessionId),
         getByControlSessionId: (controlSessionId: string) => store.getState().getByControlSessionId(controlSessionId),

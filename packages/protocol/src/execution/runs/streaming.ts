@@ -11,6 +11,7 @@ import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 export { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 
 export {
+  EXECUTION_RUN_TURN_STREAM_READ_MAX_EVENTS,
   ExecutionRunTurnStreamReadRequestSchema,
   type ExecutionRunTurnStreamReadRequest,
 } from './runPrimitives.js';

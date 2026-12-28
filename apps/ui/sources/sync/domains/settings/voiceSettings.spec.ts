@@ -52,7 +52,7 @@ describe('voiceSettings', () => {
     expect(config.networkTimeoutMs).toBe(500);
     // Blocking stream reads retired the polling delay (e7ce1707cea).
     expect(resolveVoiceTurnStreamReadConfig(config)).toEqual({
-      maxEvents: 512,
+      maxEvents: 256,
     });
   });
 

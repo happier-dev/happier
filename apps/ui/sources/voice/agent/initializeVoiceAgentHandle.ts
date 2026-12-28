@@ -24,7 +24,7 @@ import type {
     VoiceAgentStartParams,
 } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { takeVoiceCarrierPreparation } from '@/voice/binding/voiceConversationBindingRuntime';
+import { takeVoiceCarrierPreparation, voiceSessionBindingManager } from '@/voice/binding/voiceConversationBindingRuntime';
 import { ensureVoiceConversationRuntime, ensureVoiceConversationSessionId, readVoiceCarrierProjectionInputs, resolveVoiceConversationBackendTarget, type VoiceCarrierPreparation } from '@/voice/persistence/voiceConversationSession';
 import {
     doesVoiceAgentRunMetadataMatchBackendTarget,
@@ -964,6 +964,14 @@ async function initializeVoiceAgentHandleWithAccount(
 
     try {
         assertWelcomeInputsCurrent();
+        if (sessionId === VOICE_AGENT_GLOBAL_SESSION_ID && boundConversationSessionId && rpcSessionId !== boundConversationSessionId) {
+            await voiceSessionBindingManager.replaceConversation({
+                controlSessionId: sessionId,
+                conversationSessionAddress: { serverId: accountLifetime.scope.serverId, sessionId: rpcSessionId },
+                signal,
+            });
+            assertWelcomeInputsCurrent();
+        }
     } catch (error) {
         // Preparation may already be cancelled while its acknowledged run
         // still needs retirement. The coalesced Stop owns that cleanup's

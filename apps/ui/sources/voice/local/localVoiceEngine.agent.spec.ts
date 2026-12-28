@@ -20,6 +20,7 @@ import {
     expoSpeechSpeak,
     flushMicrotasks,
     getStorage,
+    createVoiceConversationSessionFixture,
     loadLocalVoiceEngineWithCompatState,
     installLocalVoiceAccountHarness,
     setLocalVoiceHttpResponder,
@@ -241,7 +242,7 @@ async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment, ses
 }
 
 describe('local voice engine agent behavior', () => {
-    registerLocalVoiceEngineHarnessHooks();
+    registerLocalVoiceEngineHarnessHooks({ alternateMachineId: 'machine-2' });
 
     beforeEach(async () => {
         configureSessionRpcObservers();
@@ -2216,6 +2217,62 @@ describe('local voice engine agent behavior', () => {
             expect(navigation.pathname).toBe(`/session/${destinationId}`);
             expect(areServerProfileIdentifiersEquivalent(navigation.searchParams.get('serverId'), second.id)).toBe(true);
         }
+    });
+
+    it('replays the old carrier and sends the next Voice turn to the Machine that actually started', async () => {
+        const storage = await getStorage();
+        const { settings, machines } = storage.getState();
+        const firstMachine = machines['machine-1'];
+        if (!firstMachine?.metadata) throw new Error('Expected the first Machine');
+        const secondMachineId = 'machine-2';
+        const firstCarrier = 'voice-home-session';
+        const secondCarrier = 'voice-recovery-session';
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ machines: { ...machines, [secondMachineId]: { ...firstMachine, id: secondMachineId,
+            metadata: { ...firstMachine.metadata, host: 'second-computer' } } }, settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', spokenReplies: 'always', executionMachine: { mode: 'auto' },
+            welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent', stt: { ...local.stt, provider: 'device' },
+                agent: { ...local.agent, rootSessionPolicy: 'new', transcript: { persistenceMode: 'persistent', epoch: 0 } },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: false },
+            } } },
+        } } });
+        const machineRpc = machineRpcWithServerScope.getMockImplementation();
+        if (!machineRpc) throw new Error('Expected the Machine Socket boundary');
+        machineRpcWithServerScope.mockImplementation((request: MachineRequest) => {
+            if (request.method === RPC_METHODS.SESSION_SPAWN_NEW
+                && SessionSpawnNewInputV2Schema.parse(request.payload).executionTarget.machineId === secondMachineId) {
+                return createVoiceConversationSessionFixture(request.payload, secondCarrier);
+            }
+            return machineRpc(request);
+        });
+        ensureAgentRpc.mockResolvedValueOnce({ ok: false, error: 'Machine offline', errorCode: 'target_unavailable',
+            details: withExecutionRunStartFailureDetails({ machineAvailability: {
+                reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+            } }, 'noRunCreated') });
+        speechRecStart.mockImplementation(() => { emitSpeechRecEvent('start'); emitSpeechRecEvent('audiostart'); });
+        speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+        expoSpeechSpeak.mockImplementation((_, options) => { options.onStart?.(); options.onDone?.(); });
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        await localVoiceEngine.toggleLocalVoiceTurn(control);
+        await voiceAgentSessions.ensureRunning(control);
+        const starts = ensureAgentRpc.mock.calls.map(([request]) => request);
+        const { readVoiceAutoTargetMachineId } = await import('@/voice/persistence/voiceAutoTargetMachineSettings');
+        expect(readVoiceAutoTargetMachineId(storage.getState())).toBe(secondMachineId);
+        expect(machineRpcWithServerScope.mock.calls.flatMap(([request]) => request.method === RPC_METHODS.SESSION_SPAWN_NEW
+            ? [SessionSpawnNewInputV2Schema.parse(request.payload).executionTarget.machineId] : [])).toEqual(['machine-1', secondMachineId]);
+        expect(starts.map(request => request.sessionId)).toEqual([firstCarrier, secondCarrier]);
+        expect(starts[1]?.payload).toMatchObject({ start: { replay: { previousSessionId: firstCarrier } } });
+
+        const answer = 'The second computer answered.';
+        readTurnRpc.mockResolvedValue(createTurnReadReply({ assistantText: answer }));
+        await localVoiceEngine.sendLocalVoiceAgentTextTurn(control, 'Send this on the recovered computer.');
+        expect(localVoicePendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual([secondCarrier]);
+        expect(startTurnRpc.mock.calls.map(([request]) => request.sessionId)).toEqual([secondCarrier]);
+        expect(expoSpeechSpeak).toHaveBeenCalledWith(answer, expect.anything());
     });
 
     it.each(['current', 'background'] as const)('speaks the owed answer once from a muted %s Session after a non-waiting send', async target => {

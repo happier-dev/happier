@@ -182,11 +182,13 @@ export function readRunScopedExecutionPermissionRequestIdentity(requestId: strin
 }
 
 // Action inputs share this request without importing Voice-dependent stream events.
+export const EXECUTION_RUN_TURN_STREAM_READ_MAX_EVENTS = 256;
+
 export const ExecutionRunTurnStreamReadRequestSchema = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
   streamId: z.string().check(z.minLength(1)),
   cursor: z.number().check(z.int(), z.minimum(0)),
-  maxEvents: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(256))),
+  maxEvents: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(EXECUTION_RUN_TURN_STREAM_READ_MAX_EVENTS))),
   /** Hold an empty read until this cursor has events or the stream becomes terminal. */
   waitForEvents: z.optional(z.boolean()),
 }));
