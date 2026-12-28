@@ -796,7 +796,7 @@ describe('daemon Home startup verification', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     axiosGet.mockResolvedValue({ status: 200 });
-    const warnings = vi.spyOn(logger, 'warn');
+    const warnings = vi.spyOn(logger, 'warnLocalFile');
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('Unexpected daemon exit'); });
     let dials = 0;
     const ok = (result: unknown) => JSON.stringify({ ok: true, result });
