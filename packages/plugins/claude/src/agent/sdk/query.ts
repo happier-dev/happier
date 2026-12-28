@@ -352,15 +352,15 @@ function formatProcessExitFailure(result: ClaudeSdkExecResult, initializing: boo
     return createClaudeSdkNoResultError(result, initializing);
 }
 
-function isInitializeWriteClosed(error: unknown): boolean {
+function isClosedControlWrite(error: unknown, acceptInputOnlyClosure = false): boolean {
     if (!(error instanceof Error)) return false;
     const code = 'code' in error ? error.code : undefined;
-    return code === 'PLUGIN_EXEC_CLIENT_EXITED' || code === 'EPIPE'
+    return code === 'PLUGIN_EXEC_CLIENT_EXITED' || (acceptInputOnlyClosure && code === 'EPIPE')
         || (code === 'PLUGIN_EXEC_CLIENT_DISPOSED' && (
             (isPluginError(error) && isRecord(error.details) && error.details.jsonStreamCloseReason === 'eof')
-            || isInitializeWriteClosed(error.cause)
+            || isClosedControlWrite(error.cause, acceptInputOnlyClosure)
         ))
-        || (code === 'PLUGIN_EXEC_CLIENT_WRITE_FAILED' && isInitializeWriteClosed(error.cause));
+        || (code === 'PLUGIN_EXEC_CLIENT_WRITE_FAILED' && isClosedControlWrite(error.cause, acceptInputOnlyClosure));
 }
 
 class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
@@ -735,7 +735,14 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         recordPhase('sdk_client_ready', clientStartedAt);
         this.handle = handle;
         this.unsubscribe = handle.client.subscribe((record) => {
-            void this.handleRecord(record);
+            // Keep reading native cancellation while a control callback waits.
+            void this.handleRecord(record).catch((error: unknown) => {
+                if (!this.unsubscribe) return;
+                const failure = error instanceof Error ? error : new Error(String(error));
+                this.closePromptSubmissions(failure);
+                this.rejectPendingControlResponses(failure);
+                this.messages.fail(failure);
+            });
         });
         let initializing = Boolean(options.onSessionHook);
         handle.process.exit.then(
@@ -914,7 +921,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }, { signal }).catch((error: unknown) => {
                 // A closed child pipe can reject the write before stderr and the exit status
                 // arrive. Initialization already waits on the child exit through its response.
-                if (request.subtype !== 'initialize' || !isInitializeWriteClosed(error)) throw error;
+                if (request.subtype !== 'initialize' || !isClosedControlWrite(error, true)) throw error;
             });
             const [, result] = await Promise.all([written, response]);
             return result;
@@ -950,49 +957,49 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         const controller = new AbortController();
         this.controlControllers.set(record.request_id, controller);
         try {
-            if (record.request.subtype === 'hook_callback'
-                && record.request.callback_id === CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID && isRecord(record.request.input)
-                && record.request.input.hook_event_name === 'UserPromptSubmit') {
-                try { await this.config.options?.beforePromptGeneration?.({ signal: controller.signal }); }
-                catch (error) {
-                    if (controller.signal.aborted) return;
-                    // Ordinary hook control errors are non-blocking in Claude. Stop the
-                    // accepted input explicitly before generation if its Home publication fails.
-                    await this.writeRecordOrThrow(handle.client, { type: 'control_response', response: {
-                        subtype: 'success', request_id: record.request_id,
-                        response: { continue: false, stopReason: 'Happier could not publish the accepted Turn.' },
-                    } });
-                    this.messages.fail(error instanceof Error ? error : new Error('Accepted Turn publication failed'));
-                    return;
+            let publicationFailure: Error | undefined;
+            let response: ControlResponseRecord['response'];
+            try {
+                if (record.request.subtype === 'hook_callback'
+                    && record.request.callback_id === CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID && isRecord(record.request.input)
+                    && record.request.input.hook_event_name === 'UserPromptSubmit') {
+                    try {
+                        await this.config.options?.beforePromptGeneration?.({ signal: controller.signal });
+                    } catch (error) {
+                        publicationFailure = error instanceof Error ? error : new Error('Accepted Turn publication failed');
+                    }
                 }
-            }
-            const response = await this.processControlRequest(record, controller.signal);
-            // Native cancellation has abandoned this callback; it expects no late reply.
-            if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
-            await this.writeRecordOrThrow(handle.client, {
-                type: 'control_response',
-                response: {
+                response = {
                     subtype: 'success',
                     request_id: record.request_id,
-                    response,
-                },
-            });
-        } catch (error) {
-            // Disposed while the question was open: this process can no longer answer Claude.
-            if (this.unsubscribe === null) return;
-            if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
-            await this.writeRecordOrThrow(handle.client, {
-                type: 'control_response',
-                response: {
+                    // A hook error is non-blocking in Claude. Refuse generation explicitly
+                    // when the accepted Turn could not be published.
+                    response: publicationFailure
+                        ? { continue: false, stopReason: 'Happier could not publish the accepted Turn.' }
+                        : await this.processControlRequest(record, controller.signal),
+                };
+            } catch (error) {
+                response = {
                     subtype: 'error',
                     request_id: record.request_id,
-                    // Observation failures used to remain inside the loopback consumer. Do not
-                    // copy its private error text into native hook output or persisted transcripts.
+                    // Keep private observation errors out of native hook output and transcripts.
                     error: record.request.subtype === 'hook_callback'
                         ? 'Claude SDK session hook observation failed.'
                         : error instanceof Error ? error.message : String(error),
-                },
-            });
+                };
+            }
+            // Native cancellation has abandoned this callback; it expects no late reply.
+            if (!this.unsubscribe) return;
+            if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
+            try {
+                await this.writeRecordOrThrow(handle.client, { type: 'control_response', response });
+            } catch (error) {
+                // Exit or stdout EOF hands settlement to the child exit handler. A broken
+                // stdin alone can occur while Claude is still alive and waiting for input.
+                if (handle.status === 'exited' || isClosedControlWrite(error)) return;
+                throw error;
+            }
+            if (publicationFailure) throw publicationFailure;
         } finally {
             this.controlControllers.delete(record.request_id);
         }
