@@ -40,7 +40,7 @@ import { useActiveHomeUnavailable, useReportedHomeServerId } from '@/components/
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { refreshOrdinarySessionList } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { summarizeMachinesNeedingAttention, useMachinesNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
@@ -216,7 +216,7 @@ function useHomesNotAnswering(): AttentionItem[] {
             home: resolveHomeDisplayLabel(getServerProfileById(serverId), t('settingsAccount.thisHome')),
         }),
         actionLabel: t('common.retry'),
-        onAction: () => fireAndForget(refreshOrdinarySessionList(serverId), { tag: 'HubAttentionSection.retryHome' }),
+        onAction: () => fireAndForget(retrySessionListQueryHome(serverId), { tag: 'HubAttentionSection.retryHome' }),
     })), [homeInUse, homeInUseUnavailable, theme.colors.text.secondary, unavailableServerIds]);
 }
 
