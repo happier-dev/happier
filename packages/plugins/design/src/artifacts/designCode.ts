@@ -298,7 +298,7 @@ function inlineStylesOnly(frame: DesignFrameV1): ReadonlyMap<string, DesignStyle
     return out;
 }
 
-type ParsedCascadeDecl = Readonly<{ prop: string; value: string; important: boolean }>;
+type ParsedCascadeDecl = Readonly<{ prop: string; value: string; important: boolean; order: number }>;
 type ParsedCascadeSelector = Readonly<{
     selector: Selector[];
     cacheKey: string;
@@ -315,6 +315,7 @@ const parsedCascadeCache = new Map<string, readonly ParsedCascadeRule[]>();
 
 function extractCascadeRules(stylesheet: postcss.Root): readonly ParsedCascadeRule[] {
     const rules: ParsedCascadeRule[] = [];
+    let order = 0;
     stylesheet.walkRules(rule => {
         if (rule.parent?.type !== 'root') return;
         let parsedSelectors: Selector[][];
@@ -322,7 +323,7 @@ function extractCascadeRules(stylesheet: postcss.Root): readonly ParsedCascadeRu
         catch { return; }
         const decls: ParsedCascadeDecl[] = [];
         rule.walkDecls(declaration => {
-            decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important === true });
+            decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important === true, order: order++ });
         });
         if (decls.length === 0) return;
         const single = parsedSelectors.length === 1;
@@ -394,7 +395,7 @@ function applyDesignCascadeRules(
     if (rules.length === 0) return inlineStylesOnly(frame);
     const domIndex = indexDesignDom(frame.layerTree);
     const { elements } = domIndex;
-    const matchesById = new Map<string, Map<string, { weight: Specificity; value: string }>>();
+    const matchesById = new Map<string, Map<string, { weight: Specificity; value: string; order: number }>>();
     for (let r = 0; r < rules.length; r += 1) {
         const { selectors, decls } = rules[r]!;
         for (let i = 0; i < selectors.length; i += 1) {
@@ -416,7 +417,7 @@ function applyDesignCascadeRules(
                     const weight = declaration.important ? importantWeight : normalWeight;
                     const previous = properties.get(declaration.prop);
                     if (!previous || compare(previous.weight, weight) <= 0) {
-                        properties.set(declaration.prop, { value: declaration.value, weight });
+                        properties.set(declaration.prop, { value: declaration.value, weight, order: declaration.order });
                     }
                 }
             }
@@ -431,15 +432,18 @@ function applyDesignCascadeRules(
             continue;
         }
         if (layer.kind === 'element') {
+            let order = 0;
             for (const property in layer.styles) {
                 if (!Object.hasOwn(layer.styles, property)) continue;
                 if ((properties.get(property)?.weight[0] ?? 0) < 2) {
-                    properties.set(property, { value: layer.styles[property]!, weight: [1, 0, 0, 0] });
+                    properties.set(property, { value: layer.styles[property]!, weight: [1, 0, 0, 0], order: order++ });
                 }
             }
         }
+        // Emit lower precedence first so winning longhands can override shorthands.
+        const ordered = [...properties].sort(([, a], [, b]) => compare(a.weight, b.weight) || a.order - b.order);
         const merged: DesignStylesV1 = {};
-        for (const [property, declaration] of properties) {
+        for (const [property, declaration] of ordered) {
             merged[property] = declaration.value;
         }
         out.set(id, merged);

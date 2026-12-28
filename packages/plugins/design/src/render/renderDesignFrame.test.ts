@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createElement, type CSSProperties } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -751,6 +753,26 @@ it.each(['ISC', 'MIT', 'CC0', 'Not stated'])('retains %s icon attribution withou
   expect(code).toContain('data-design-credit="Icon Author"');
   expect(code).not.toContain('<figcaption');
 });
+describe.each(['react-inline', 'react-tailwind'] as const)('%s export', format => {
+  it.each([
+    ['source order', '.card { padding-left: 4px; padding: 8px; padding-left: 24px; }'],
+    ['selector specificity', '#hero { padding-left: 24px; } .card { padding: 8px; }'],
+  ])('renders the winning left inset by %s', (_reason, stylesheet) => {
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['card'], nodes: {
+      card: el('section', [], { attributes: { class: 'card', id: 'hero' } }),
+    } });
+    const { code } = exportDesignCode(format, {
+      frame: frame(tree, { stylesheet }), viewport: { width: 120, height: 80 }, tokens: {},
+    });
+    const style = /<section[^>]*\bstyle=\{(\{[^}]*\}) as CSSProperties\}/u.exec(code)?.[1];
+    if (!style) throw new Error('Expected the exported section styles');
+    const container = document.createElement('div');
+    container.innerHTML = renderToStaticMarkup(createElement('section', { style: JSON.parse(style) as CSSProperties }));
+    expect(container.querySelector('section')?.style.paddingLeft).toBe('24px');
+    expect(container.querySelector('section')?.style.paddingRight).toBe('8px');
+  });
+});
+
 it('includes required vector credits in SVG-only exports through the HTML branch', () => {
   const tree = DesignLayerTreeV1Schema.parse({ roots: ['icon'], nodes: {
     icon: el('svg', [], { namespace: 'svg', attributes: { 'data-design-credit': 'Icon Author', 'data-design-rights': 'CC-BY 4.0' } }),
