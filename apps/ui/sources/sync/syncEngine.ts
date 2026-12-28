@@ -4382,13 +4382,12 @@ class Sync {
 
     /**
      * Encrypt a secret value into an encrypted-at-rest container.
-     * Used for transient persistence (e.g. local drafts) where plaintext must never be stored.
+     * Preserves the exact nonempty value for transient persistence such as local drafts.
      */
     public encryptSecretValue(value: string): import('./encryption/secretSettings').SecretString | null {
-        const v = typeof value === 'string' ? value.trim() : '';
-        if (!v) return null;
+        if (typeof value !== 'string' || value.length === 0) return null;
         if (!this.settingsSecretsKey) return null;
-        return { _isSecretValue: true, encryptedValue: encryptSecretString(v, this.settingsSecretsKey) };
+        return { _isSecretValue: true, encryptedValue: encryptSecretString(value, this.settingsSecretsKey) };
     }
 
     /**

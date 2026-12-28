@@ -98,7 +98,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
                 const inner: Record<string, string | null> = {};
                 for (const [envVarName, enc] of Object.entries(byEnv as Record<string, unknown>)) {
                     const decrypted = enc ? sync.decryptSecretValue(enc as never) : null;
-                    if (typeof decrypted === 'string' && decrypted.trim().length > 0) {
+                    if (typeof decrypted === 'string' && decrypted.length > 0) {
                         inner[envVarName] = decrypted;
                     }
                 }
