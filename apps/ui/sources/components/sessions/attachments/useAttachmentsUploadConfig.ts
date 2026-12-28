@@ -1,7 +1,10 @@
 import * as React from 'react';
 
-import { storage, useSetting } from '@/sync/domains/state/storage';
-import type { Settings } from '@/sync/domains/settings/settings';
+import { SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { storage } from '@/sync/domains/state/storage';
+import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { DEFAULT_ATTACHMENT_UPLOAD_MAX_FILE_BYTES_V1 } from '@happier-dev/protocol/transfers/attachments/attachmentLimitsV1';
 
@@ -12,7 +15,7 @@ export function resolveAttachmentsUploadConfig(settings: AttachmentUploadSetting
     const uploadLocation = settings.attachmentsUploadsUploadLocation === 'os_temp' ? 'os_temp' : 'workspace';
     const workspaceRelativeDir = typeof settings.attachmentsUploadsWorkspaceRelativeDir === 'string'
         && settings.attachmentsUploadsWorkspaceRelativeDir.trim().length > 0
-        ? settings.attachmentsUploadsWorkspaceRelativeDir.trim() : '.happier/uploads';
+        ? settings.attachmentsUploadsWorkspaceRelativeDir.trim() : SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT;
     const vcsIgnoreStrategy = settings.attachmentsUploadsVcsIgnoreStrategy === 'gitignore' || settings.attachmentsUploadsVcsIgnoreStrategy === 'none'
         ? settings.attachmentsUploadsVcsIgnoreStrategy : 'git_info_exclude';
     return { uploadLocation, workspaceRelativeDir, vcsIgnoreStrategy,
@@ -25,21 +28,15 @@ export function readAttachmentsUploadConfig(): AttachmentsUploadConfig {
     return resolveAttachmentsUploadConfig(storage.getState().settings);
 }
 
-export function useAttachmentsUploadConfig(): AttachmentsUploadConfig {
-    const attachmentsUploadsUploadLocation = useSetting('attachmentsUploadsUploadLocation');
-    const attachmentsUploadsWorkspaceRelativeDir = useSetting('attachmentsUploadsWorkspaceRelativeDir');
-    const attachmentsUploadsVcsIgnoreStrategy = useSetting('attachmentsUploadsVcsIgnoreStrategy');
-    const attachmentsUploadsVcsIgnoreWritesEnabled = useSetting('attachmentsUploadsVcsIgnoreWritesEnabled');
-    const attachmentsUploadsMaxFileBytes = useSetting('attachmentsUploadsMaxFileBytes');
+const attachmentUploadSettings = [
+    'attachmentsUploadsUploadLocation',
+    'attachmentsUploadsWorkspaceRelativeDir',
+    'attachmentsUploadsVcsIgnoreStrategy',
+    'attachmentsUploadsVcsIgnoreWritesEnabled',
+    'attachmentsUploadsMaxFileBytes',
+] as const satisfies readonly (keyof AttachmentUploadSettings)[];
 
-    return React.useMemo(() => resolveAttachmentsUploadConfig({
-        attachmentsUploadsUploadLocation, attachmentsUploadsWorkspaceRelativeDir, attachmentsUploadsVcsIgnoreStrategy,
-        attachmentsUploadsVcsIgnoreWritesEnabled, attachmentsUploadsMaxFileBytes,
-    }), [
-        attachmentsUploadsMaxFileBytes,
-        attachmentsUploadsUploadLocation,
-        attachmentsUploadsVcsIgnoreStrategy,
-        attachmentsUploadsVcsIgnoreWritesEnabled,
-        attachmentsUploadsWorkspaceRelativeDir,
-    ]);
+export function useAttachmentsUploadConfig(scope?: ServerAccountScope | null): AttachmentsUploadConfig {
+    const { settings } = useScopedAccountSettingsValues(scope, attachmentUploadSettings);
+    return React.useMemo(() => resolveAttachmentsUploadConfig(settings ?? settingsDefaults), [settings]);
 }

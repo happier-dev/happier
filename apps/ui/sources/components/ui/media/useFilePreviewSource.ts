@@ -31,7 +31,7 @@ export type ResourceFilePreviewSource = Readonly<{
 export type FilePreviewSource =
     | Readonly<{ kind: 'workspace'; scope: WorkspaceScopeBase; filePath: string }>
     | Readonly<{ kind: 'session'; sessionId: string; serverId?: string | null; filePath: string }>
-    | Readonly<{ kind: 'attachment'; handle: SessionAttachmentHandleV1; fileName: string }>
+    | Readonly<{ kind: 'attachment'; handle: SessionAttachmentHandleV1; fileName: string; lifetime?: ServerAccountScopeLifetime }>
     | Readonly<{ kind: 'composerStage'; handle: ComposerContentHandleV1 }>
     | Readonly<{ kind: 'bytes'; bytes: Uint8Array; name: string }>
     | ResourceFilePreviewSource
@@ -110,8 +110,9 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const directUri = source.kind === 'uri' ? source.uri : null;
     // A retained preview is private to the Account that opened it and leaves the shared cache with it. A resource
     // names its own lifetime; without an Account (signed out, or not signed in yet) nothing is retained.
-    const accountLifetime = useActiveServerAccountScopeLifetime(enabled && kind !== 'resource' && kind !== 'uri');
-    const lifetime = source.kind === 'resource' ? source.lifetime : accountLifetime;
+    const boundLifetime = source.kind === 'resource' || source.kind === 'attachment' ? source.lifetime : undefined;
+    const accountLifetime = useActiveServerAccountScopeLifetime(enabled && !boundLifetime && kind !== 'uri');
+    const lifetime = boundLifetime ?? accountLifetime;
     const filePath = source.kind === 'workspace' || source.kind === 'session' ? source.filePath
         : source.kind === 'attachment' ? source.fileName
         : source.kind === 'composerStage' ? source.handle.name
@@ -123,7 +124,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const normalizedMaxBytes = maxBytes === null ? null : typeof maxBytes === 'number' && Number.isFinite(maxBytes) ? Math.max(0, maxBytes) : 0;
     const retryCount = input.retryCount ?? 0;
     const cacheScopeId = !enabled ? '' : input.cacheScopeId?.trim() || (attachment
-        ? JSON.stringify(['session-attachment', attachment.sessionId, attachment.id])
+        ? JSON.stringify(['session-attachment', source.kind === 'attachment' ? source.lifetime?.scope : null, attachment.sessionId, attachment.id])
         : stage ? JSON.stringify(['composer-stage', stage.executionTarget.serverId, stage.executionTarget.machineId, stage.owner.pluginId, stage.owner.localId, stage.id])
         : scope ? buildWorkspacePreviewIdentity(scope, filePath, sizeBytes, null).cacheScopeId
         : source.kind === 'session' ? source.serverId ? JSON.stringify([source.serverId, source.sessionId]) : source.sessionId
@@ -217,7 +218,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     : current.kind === 'composerStage'
                     ? await createComposerStagedMediaPreviewSource({ handle: current.handle, maxBytes: normalizedMaxBytes, signal })
                     : current.kind === 'attachment'
-                    ? await createSessionAttachmentPreviewSource({ handle: current.handle, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress })
+                    ? await createSessionAttachmentPreviewSource({ handle: current.handle, lifetime: current.lifetime, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress })
                     : current.kind === 'bytes'
                     ? await createBytesPreviewSource({ bytes: current.bytes, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
                     : await createSessionFilePreviewSource({ scope: scope!, filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress });

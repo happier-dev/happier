@@ -1,3 +1,5 @@
+import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyDirectoryTreeEntry } from '@/hooks/ui/filesystem/lazyDirectoryTreeTypes';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -15,6 +17,7 @@ export type GalleryMediaItem = Readonly<{
     sizeBytes?: number;
     modifiedMs?: number;
     messageLocalId?: string;
+    attachment?: Readonly<{ handle: SessionAttachmentHandleV1; lifetime: ServerAccountScopeLifetime }>;
 }>;
 
 export type GalleryDaySection = Readonly<{ day: string | null; items: readonly GalleryMediaItem[] }>;

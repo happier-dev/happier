@@ -4,6 +4,7 @@ import type { ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import type { NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
@@ -316,6 +317,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
 /** Attachment preview uses issued custody, never the Message's advisory filesystem path. */
 export async function createSessionAttachmentPreviewSource(input: Readonly<{
     handle: SessionAttachmentHandleV1;
+    lifetime?: ServerAccountScopeLifetime;
     fileName: string;
     mimeType: string;
     maxBytes: number | null;
@@ -332,7 +334,9 @@ export async function createSessionAttachmentPreviewSource(input: Readonly<{
         onProgress: input.onProgress ?? null,
         load: async ({ destination, signal, maxBytes, onProgress }) => {
             const { downloadDaemonSessionAttachmentToDestination } = await import('@/sync/domains/transfers/runtime/transferRuntime');
-            const context = (await import('@/sync/sync')).sync.getSessionAttachmentTransferContext(input.handle.sessionId, { purpose: 'attachmentPreview' });
+            if (input.lifetime && !input.lifetime.isCurrent()) return { ok: false, error: 'Session attachment scope is unavailable' };
+            const target = input.lifetime && { ...input.lifetime.scope, sessionId: input.handle.sessionId };
+            const context = (await import('@/sync/sync')).sync.getSessionAttachmentTransferContext(input.handle.sessionId, { purpose: 'attachmentPreview', target });
             if (!context) return { ok: false, error: 'Session attachment scope is unavailable' };
             const download = await downloadDaemonSessionAttachmentToDestination({
                 transferContext: context,

@@ -3227,13 +3227,13 @@ class Sync {
     }
 
     public getSessionAttachmentTransferContext(sessionId: string, options?:
-        | Readonly<{ purpose: 'attachmentPreview' }>
+        | Readonly<{ purpose: 'attachmentPreview'; target?: ExactSessionMachineTargetIdentity }>
         | Readonly<{ purpose: 'attachmentUpload'; target: ExactSessionMachineTargetIdentity }>
     ): SessionAttachmentTransferContext | undefined {
         const scope = this.embedSessionScope;
         if (!scope) {
             if (isEmbedWindowContext()) return undefined;
-            const target = options?.purpose === 'attachmentUpload' ? options.target : null;
+            const target = options?.target;
             if ((!target && options?.purpose !== 'attachmentPreview') || !this.credentials?.token) return undefined;
             if (target ? target.sessionId !== sessionId : !storage.getState().sessions[sessionId]) return undefined;
             const current = this.createServerScopeGuard();
@@ -3253,7 +3253,7 @@ class Sync {
             } };
         }
         if (scope.scope.sessionId !== sessionId || !scope.isCurrent()) return undefined;
-        if (options?.purpose === 'attachmentUpload'
+        if (options?.target
             && (options.target.accountId !== scope.accountId
                 || !areServerProfileIdentifiersEquivalent(options.target.serverId, scope.endpointUrl))) return undefined;
         return {

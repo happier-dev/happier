@@ -30,7 +30,7 @@ export function SessionGalleryDetailsView(
   const { openFiles } = useSessionFilePaneNavigation({
     scopeId: props.scopeId, sessionId: props.sessionId, serverId: props.serverId,
   });
-  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId);
+  const target = useSessionWorkspaceTarget(props.sessionId, props.serverId, { includeOffline: true });
   const scope = React.useMemo(
     () =>
       target

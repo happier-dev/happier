@@ -16,6 +16,7 @@ export function resolveWorkspaceScopeForSession(sessionId: string): WorkspaceSco
 export function useWorkspaceScopeForSession(
     sessionId: string | null | undefined,
     serverId?: string | null,
+    options?: Readonly<{ includeOffline?: boolean }>,
 ): WorkspaceTargetForSession | null {
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
     const normalizedServerId = typeof serverId === 'string' ? serverId.trim() : '';
@@ -32,6 +33,7 @@ export function useWorkspaceScopeForSession(
         return resolveWorkspaceTargetForSessionFromState(
             state,
             normalizedServerId ? { sessionId: normalizedSessionId, serverId: normalizedServerId } : normalizedSessionId,
+            options,
         );
     });
     const workspaceState = typeof storage === 'function'
