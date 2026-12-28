@@ -145,7 +145,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     // The launcher can supply Session previews even when the Machine inventory is unavailable.
     const { refreshState, generatedAt } = feeds.inventoryState;
     const inventoryRefused = refreshState === 'unavailable' && generatedAt === null;
-    const inventoryStatus = refreshState === 'error' || refreshState === 'unavailable'
+    // A guest can't read the inventory; their Session summary answers instead.
+    const inventoryStatus = inventoryRefused && props.summary ? 'ready' : refreshState === 'error' || refreshState === 'unavailable'
         ? 'error' : generatedAt === null ? 'loading' : 'ready';
     const refreshRequested = React.useRef(false);
     const refresh = feeds.refresh;

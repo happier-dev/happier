@@ -202,6 +202,52 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
     });
 
+    it('shows both Session preview ports and clears the guest notice when private work ends', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const ports = [4321, 4322];
+        buildRowsMock.mockReturnValue(ports.map(port => {
+            const target = launchTargetFixture({
+                id: `inventory:listener-${port}`, title: `Preview ${port}`, source: 'inventory_entry',
+                sourceClass: { kind: 'inventory_entry', inventoryEntryId: `listener-${port}` }, actions: ['open_preview'],
+            });
+            return {
+                id: target.id, scope: 'thisSession', title: target.title, status: 'running', scheme: 'http',
+                port, portLabel: `:${port}`, host: 'localhost', workspaceLabel: '/guest',
+                processLabel: null, reasonCode: null, sourceLabel: 'localServices.source.detected',
+                primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+            } satisfies ServiceRow;
+        }));
+        const panel = (open: boolean) => <SessionHeaderRunningProgramsPill
+            sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1"
+            available open={open} fromOverflow={false} onOpenChange={() => {}} />;
+        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports });
+        const screen = await renderScreen(panel(false));
+        expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 3, ports: ':4321 :4322' }));
+        await screen.update(panel(true));
+        for (const port of ports) {
+            expect(screen.findByTestId(`session-program-row-inventory:listener-${port}`)).not.toBeNull();
+        }
+        expect(screen.findByTestId('session-running-programs-unlisted')).not.toBeNull();
+
+        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports });
+        await screen.update(panel(true));
+        expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+    });
+
+    it.each([true, false])('tells a guest that nothing runs once their own summary is known: %s', async (known) => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        sessionSummaryMock.mockReturnValue(known ? { runningCount: 0, ports: [] } : null);
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />,
+        );
+        expect(screen.findByTestId('session-running-programs-empty') !== null).toBe(known);
+        expect(screen.getTextContent().includes(t('localServices.inventory.errorTitle'))).toBe(!known);
+    });
+
     it.each([false, true])('explains the guest’s hidden worker with a listener present: %s', async (withListener) => {
         inventoryGeneration = null;
         inventoryRefreshState = 'unavailable';
