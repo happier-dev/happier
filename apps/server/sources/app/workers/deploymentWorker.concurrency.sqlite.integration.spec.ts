@@ -1,3 +1,6 @@
+import { fork } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -15,12 +18,52 @@ import { readHostedDeploymentReceipt } from '@/app/deployments/deploymentHostedO
 import { readPlainDeploymentReceiptContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { createBrokerTestAccount } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { startSplitRoleWakes } from '@/app/automations/automationScheduleWake';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+const duplicateWakeConnection = vi.hoisted(() => vi.fn());
+
+vi.mock('@/storage/redis/redis', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/storage/redis/redis')>(),
+    getRedisClient: () => ({ duplicate: duplicateWakeConnection }),
+}));
+
+async function deployFromOtherApi(request: Readonly<{ url: string; bearer: string; payload: Record<string, unknown> }>) {
+    const child = fork(fileURLToPath(new URL('./deploymentWorkerWakeApi.child.ts', import.meta.url)), [], {
+        execArgv: [
+            '--conditions=happier-source',
+            '--import', new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href,
+            '--import', 'tsx',
+        ],
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    const publishedChannels: string[] = [];
+    type HttpResponse = { statusCode: number; body: string };
+    let receivedResponse: HttpResponse | undefined;
+    let stderr = '';
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
+    child.on('message', (message: { publishedChannel: string } | HttpResponse) => {
+        if ('publishedChannel' in message) publishedChannels.push(message.publishedChannel);
+        else receivedResponse = message;
+    });
+    const response = await new Promise<HttpResponse | undefined>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code) => {
+            if (code === 0) resolve(receivedResponse);
+            else reject(new Error(`Deployment API fixture exited with code ${code}: ${stderr}`));
+        });
+        child.send(request, error => { if (error) reject(error); });
+    });
+    if (!response) throw new Error('Deployment API did not return an HTTP response');
+    expect(response.statusCode, response.body).toBe(200);
+    expect(publishedChannels).toEqual(['happier:home-deployments:changed']);
+    return (JSON.parse(response.body) as { deploymentId: string }).deploymentId;
+}
 
 const activeCheckCounter = vi.hoisted(() => ({ count: 0 }));
 
@@ -91,6 +134,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
     async function withHostedEnvironments(
         verify: (ctx: Readonly<{
             accountId: string;
+            bearer: string;
             createHostedEnv: (name: string) => Promise<Readonly<{
                 environmentId: string;
                 targetLinkId: string;
@@ -217,9 +261,85 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 return { environmentId: env.environmentId, targetLinkId, path, buildIntent, deployRaw, deploy };
             }
 
-            await verify({ accountId: account.id, createHostedEnv });
+            await verify({ accountId: account.id, bearer, createHostedEnv });
         }, { authentication: 'real' });
     }
+
+    function refuseFirstWakeSubscription() {
+        const subscribe = vi.fn<(channel: string) => Promise<number>>()
+            .mockRejectedValueOnce(new Error('Redis temporarily refused SUBSCRIBE'))
+            .mockResolvedValue(1);
+        const connection = Object.assign(new EventEmitter(), {
+            status: 'ready',
+            subscribe,
+            options: { retryStrategy: () => 50 },
+            disconnect: vi.fn(),
+        });
+        duplicateWakeConnection.mockReturnValueOnce(connection);
+        return connection;
+    }
+
+    it('starts exactly one deployment committed by another API during ready-link SUBSCRIBE refusal', async () => {
+        await withHostedEnvironments(async ({ bearer, createHostedEnv }) => {
+            const env = await createHostedEnv('missed-wake');
+            const url = `${env.path}/deploy`;
+            const payload = await env.buildIntent();
+            vi.stubEnv('REDIS_URL', 'redis://localhost:6379');
+            const connection = refuseFirstWakeSubscription();
+            const broker = vi.fn<typeof fetch>(async input => {
+                expect(String(input)).toBe(`${privateOrigin}${DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1}`);
+                return Response.json({
+                    ok: true,
+                    environmentId: env.environmentId,
+                    result: { v: 1, state: 'succeeded', providerDeploymentId: 'dpl_missed_wake', observedAtMs: Date.now() },
+                });
+            });
+            vi.stubGlobal('fetch', broker);
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const worker = startDeploymentWorker({ redisEnabled: true });
+            try {
+                await worker.settled();
+                expect(connection.subscribe).toHaveBeenCalledTimes(1);
+
+                const id = await deployFromOtherApi({ url, bearer, payload });
+                expect(await db.deployment.findUnique({ where: { id }, select: { state: true } })).toEqual({ state: 'queued' });
+                expect(broker).not.toHaveBeenCalled();
+
+                await vi.advanceTimersByTimeAsync(50);
+                await worker.settled();
+                expect(broker).toHaveBeenCalledTimes(1);
+                expect(await db.deployment.findUnique({ where: { id }, select: { state: true } })).toEqual({ state: 'succeeded' });
+            } finally {
+                await worker.stop();
+                vi.useRealTimers();
+            }
+        });
+    });
+
+    it('cancels the last deployment listener’s retry without cancelling due-work recovery', async () => {
+        const deploymentConnection = refuseFirstWakeSubscription();
+        const dueWorkConnection = refuseFirstWakeSubscription();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const worker = startDeploymentWorker({ redisEnabled: true });
+        const scanVoice = vi.fn();
+        const dueWork = startSplitRoleWakes('test-home', scanVoice);
+        try {
+            await worker.settled();
+            expect(deploymentConnection.subscribe).toHaveBeenCalledTimes(1);
+            expect(dueWorkConnection.subscribe).toHaveBeenCalledTimes(1);
+            expect(scanVoice).not.toHaveBeenCalled();
+
+            await worker.stop();
+            await vi.advanceTimersByTimeAsync(50);
+            expect(deploymentConnection.disconnect).toHaveBeenCalledTimes(1);
+            expect(deploymentConnection.subscribe).toHaveBeenCalledTimes(1);
+            expect(scanVoice).toHaveBeenCalledTimes(1);
+        } finally {
+            await worker.stop();
+            await dueWork.stop();
+            vi.useRealTimers();
+        }
+    });
 
     it('claims and completes an independent Environment while another Environment is blocked in a slow broker call, bounded by concurrency', async () => {
         await withHostedEnvironments(async ({ createHostedEnv }) => {

@@ -43,37 +43,62 @@ type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish'
 let hostedPresetPublisher: HostedPresetRedisClient | undefined;
 let hostedPresetSubscriber: ReturnType<HostedPresetRedisClient['duplicate']> | null = null;
 let hostedPresetSubscribed = false;
-const subscriptionRetries = new Map<string, ReturnType<typeof setTimeout>>();
+type WakeSubscriber = NonNullable<typeof hostedPresetSubscriber>;
+const subscriptionRetries = new WeakMap<WakeSubscriber, Map<string, () => void>>();
 
-function cancelSubscriptionRetry(channel: string): void {
-    clearTimeout(subscriptionRetries.get(channel));
-    subscriptionRetries.delete(channel);
+export function cancelWakeSubscriptions(connection: WakeSubscriber, channel?: string): void {
+    const retries = subscriptionRetries.get(connection);
+    if (!retries) return;
+    if (channel === undefined) {
+        for (const cancel of retries.values()) cancel();
+        retries.clear();
+    } else {
+        retries.get(channel)?.();
+        retries.delete(channel);
+    }
 }
 
-function subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }: {
-    connection: NonNullable<typeof hostedPresetSubscriber>;
+function cancelSubscriptionRetry(channel: string): void {
+    if (hostedPresetSubscriber) cancelWakeSubscriptions(hostedPresetSubscriber, channel);
+}
+
+export function subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }: {
+    connection: WakeSubscriber;
     channel: string;
     wanted: () => boolean;
     subscribed: () => void;
     failed: () => void;
-}, attempt = 1): void {
-    const active = () => connection === hostedPresetSubscriber && wanted();
-    if (!active()) return;
-    cancelSubscriptionRetry(channel);
-    void connection.subscribe(channel).then(() => {
-        if (active() && connection.status === 'ready') subscribed();
-    }, () => {
+}): void {
+    if (!wanted()) return;
+    const retries = subscriptionRetries.get(connection) ?? new Map<string, () => void>();
+    subscriptionRetries.set(connection, retries);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => clearTimeout(timer);
+    retries.get(channel)?.();
+    retries.set(channel, cancel);
+
+    const active = () => retries.get(channel) === cancel && wanted();
+    function subscribe(attempt: number): void {
         if (!active()) return;
-        if (attempt === 1) failed();
-        // The connection's ready event owns reconnect. Command refusal on a
-        // healthy link uses the same retry strategy to restore the subscription.
-        if (connection.status !== 'ready') return;
-        const delay = connection.options.retryStrategy?.(attempt);
-        if (typeof delay !== 'number') return;
-        const retry = setTimeout(() => subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }, attempt + 1), delay);
-        retry.unref();
-        subscriptionRetries.set(channel, retry);
-    });
+        void connection.subscribe(channel).then(() => {
+            if (!active()) return;
+            retries.delete(channel);
+            if (connection.status === 'ready') subscribed();
+        }, () => {
+            if (!active()) return;
+            if (attempt === 1) failed();
+            // The connection's ready event owns reconnect. Command refusal on a
+            // healthy link uses the same retry strategy to restore the subscription.
+            const delay = connection.status === 'ready' ? connection.options.retryStrategy?.(attempt) : undefined;
+            if (typeof delay !== 'number') {
+                retries.delete(channel);
+                return;
+            }
+            timer = setTimeout(() => subscribe(attempt + 1), delay);
+            timer.unref();
+        });
+    }
+    subscribe(1);
 }
 
 function wakeHostedPresetRedisListeners(hint?: HostedPresetWakeHint): void {
@@ -90,7 +115,7 @@ function subscribeHostedPresetChannel(connection: NonNullable<typeof hostedPrese
     subscribeWakeChannel({
         connection,
         channel: hostedPresetChannel,
-        wanted: () => hostedPresetRedisListeners.size > 0,
+        wanted: () => connection === hostedPresetSubscriber && hostedPresetRedisListeners.size > 0,
         subscribed: () => {
             setHostedPresetSubscribed(true);
             wakeHostedPresetRedisListeners();
@@ -254,7 +279,7 @@ function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubs
     subscribeWakeChannel({
         connection,
         channel: current.channel,
-        wanted: () => dueWake === current,
+        wanted: () => connection === hostedPresetSubscriber && dueWake === current,
         subscribed: () => {
             if (worker.initial(true)) return;
             // A subscriber that missed hints rejoins the existing durable scans.
@@ -281,7 +306,7 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
     });
     connection.on('close', () => {
         if (connection !== hostedPresetSubscriber) return;
-        for (const channel of subscriptionRetries.keys()) cancelSubscriptionRetry(channel);
+        cancelWakeSubscriptions(connection);
         setHostedPresetSubscribed(false);
         dueWake?.worker?.initial(false);
     });
@@ -336,6 +361,7 @@ function closeWakeSubscriberIfIdle(): void {
     const connection = hostedPresetSubscriber;
     hostedPresetSubscriber = null;
     hostedPresetPublisher = undefined;
+    cancelWakeSubscriptions(connection);
     connection.disconnect();
 }
 

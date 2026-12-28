@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { publishWorkerWake } from '@/app/automations/automationScheduleWake';
+import { cancelWakeSubscriptions, publishWorkerWake, subscribeWakeChannel } from '@/app/automations/automationScheduleWake';
 import { getRedisClient } from '@/storage/redis/redis';
 import { warn } from '@/utils/logging/log';
 
@@ -27,12 +27,13 @@ function wakeRemoteListeners(channel: string, runId?: string): void {
 }
 
 function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, channel: string): void {
-    void connection.subscribe(channel).then(() => {
-        // A new or reconnected subscriber can have missed a commit. Each owner
-        // reads its durable state once after subscription acknowledgement.
-        if (connection === subscriber) wakeRemoteListeners(channel);
-    }, () => {
-        if (connection === subscriber) warn({ module: 'home-workers', channel }, 'Could not subscribe for Home worker wakes');
+    subscribeWakeChannel({
+        connection,
+        channel,
+        wanted: () => connection === subscriber && hasRemoteListeners(channel),
+        // The channel can have missed a commit. Each owner reads its durable state.
+        subscribed: () => wakeRemoteListeners(channel),
+        failed: () => warn({ module: 'home-workers', channel }, 'Could not subscribe for Home worker wakes'),
     });
 }
 
@@ -62,6 +63,7 @@ export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => 
         const connection = getRedisClient().duplicate({ autoResubscribe: false });
         subscriber = connection;
         connection.on('error', () => warn({ module: 'home-workers' }, 'Home worker wake transport unavailable'));
+        connection.on('close', () => cancelWakeSubscriptions(connection));
         connection.on('ready', () => {
             for (const name of listeners.keys()) if (hasRemoteListeners(name)) subscribeToChannel(connection, name);
         });
@@ -86,6 +88,7 @@ export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => 
         if (!channelListeners.delete(listener)) return;
         if (channelListeners.size === 0) listeners.delete(channel);
         if (!redisEnabled || !subscriber || hasRemoteListeners(channel)) return;
+        cancelWakeSubscriptions(subscriber, channel);
         if (![...listeners.keys()].some(hasRemoteListeners)) {
             subscriber.disconnect();
             subscriber = null;
