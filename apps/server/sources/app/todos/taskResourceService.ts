@@ -14,7 +14,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEn
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, projectResourceRecipientEnvelope,
-    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision } from '@/app/teams/resourceGrantAccess';
 import type { Prisma } from '@prisma/client';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
@@ -87,14 +87,14 @@ async function readTaskCallerInTx(tx: Tx, actorAccountId: string, requiresCurren
 }
 
 function projectTaskForCaller(context: TaskContext, actor?: TaskCallerReadiness | null,
-    projection = projectTaskContent(context), recipientEnvelopeUse: ResourceRecipientEnvelopeUse = 'current_only'): TaskResult<TaskResourceV1> {
+    projection = projectTaskContent(context)): TaskResult<TaskResourceV1> {
     const { row, access } = context;
     const content = projection?.content;
     if (!content || !access.encryptionMode) return { ok: false, error: 'task_content_unavailable' };
     let encryptedDataKey: string | null = null;
     if (content.t === 'encrypted' && 'k' in content && content.k === 'task') {
         const envelope = row.keyEnvelopes[0];
-        const key = actor && envelope ? projectResourceRecipientEnvelope(actor.account, envelope, actor.readiness, actor.currentRecipient, recipientEnvelopeUse) : null;
+        const key = actor && envelope ? projectResourceRecipientEnvelope(actor.account, envelope, actor.readiness, actor.currentRecipient) : null;
         if (!key) return { ok: false, error: 'task_content_unavailable' };
         encryptedDataKey = privacyKit.encodeBase64(key);
     } else if (content.t === 'encrypted' && access.level !== 'owner') {
@@ -114,7 +114,7 @@ export async function readTaskResourceInTx(tx: Tx, input: TaskActorInput): Promi
     const actor = context.access.encryptionMode === 'e2ee'
         ? await readTaskCallerInTx(tx, input.actorAccountId,
             context.row.keyEnvelopes[0]?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) : null;
-    return projectTaskForCaller(context, actor, undefined, 'ordinary_read');
+    return projectTaskForCaller(context, actor);
 }
 
 /** Candidate selection and one captured readiness row avoid per-task database reads. */
@@ -157,7 +157,7 @@ export async function listTaskResourcesInTx(tx: Tx, actorAccountId: string, sele
         const access = admitted.value;
         const context = { row, access };
         const projection = projectTaskContent(context);
-        const result = projectTaskForCaller(context, actor, projection, 'ordinary_read');
+        const result = projectTaskForCaller(context, actor, projection);
         if (result.ok) tasks.push(result.value);
         else {
             if (access.level === 'owner' && !projection) return result;

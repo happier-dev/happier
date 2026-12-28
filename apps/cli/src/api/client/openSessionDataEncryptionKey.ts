@@ -78,7 +78,7 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
   session?: ServedSessionKeyRow;
   admittedSessionDataKey?: AdmittedSessionDataKey;
-  /** Only a read passes the Account's recovery history; a key it opens is never used to write. */
+  /** The caller supplies recovery history when its admitted operation can open a historical copy. */
   history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ key: Uint8Array; custody: SessionKeyCustody; authoredBy?: 'account' }> | null> {
   const { credential, session, admittedSessionDataKey, history } = params;

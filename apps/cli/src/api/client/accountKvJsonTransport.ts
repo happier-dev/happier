@@ -97,8 +97,8 @@ export async function readCliAccountPredecessorHistory(
 }
 
 /**
- * Runs one read operation with its lazy recovery-history lease: nothing is read until a record current custody
- * cannot open asks for it, at most one read happens, and the lease ends with the operation. Nothing it opens writes.
+ * Runs an operation with its lazy recovery-history lease: nothing is read until a record current custody
+ * cannot open asks for it, at most one read happens, and the lease ends with the operation.
  */
 export async function withCliReadRecoveryHistory<T>(
   params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{

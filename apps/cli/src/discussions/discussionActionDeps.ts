@@ -36,7 +36,7 @@ import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { DiscussionInitialParticipantsV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
-import type { ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { hasResourceAccessLevelV1, type ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ActionExecutorContext, ActionExecutorDeps, FeatureDecision } from '@happier-dev/protocol';
@@ -274,8 +274,9 @@ export function createDiscussionActionDeps(options: Readonly<{
   }
 
   function withDiscussionReadHistory<T>(transport: ReturnType<typeof createTransport>, signal: AbortSignal | undefined,
-    use: (history: ResourceDataKeyHistory) => Promise<T>) {
-    return withCliReadRecoveryHistory({ credentials: options.credentials, serverBaseUrl: serverUrl, signal,
+    use: (history: ResourceDataKeyHistory) => Promise<T>,
+    admittedCurrentness?: Parameters<typeof withCliReadRecoveryHistory>[0]['admittedCurrentness']) {
+    return withCliReadRecoveryHistory({ credentials: options.credentials, serverBaseUrl: serverUrl, signal, admittedCurrentness,
       resolveAuthorizationHeaders: () => {
         const authorization = transport.authorizationFor('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1);
         return authorization.ok ? authorization.headers : null;
@@ -410,18 +411,29 @@ export function createDiscussionActionDeps(options: Readonly<{
         method: 'PUT', path: DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes.replace(':discussionId', encodeURIComponent(discussionId)), body,
       }));
     /**
-     * Opens a Discussion to write or share it. When the owner's own key copy only opens through recovery history, it is
-     * resealed to their current key first. Reads never do this, and signed requests keep their refusal.
+     * Opens a Discussion to write or share it. An admitted recipient can use their stored copy.
+     * An owner's historical copy is resealed to their current key before use.
      */
     async function openKeyForWrite(row: DiscussionSummaryV1): Promise<ResourceDataKey> {
       await admitCliDiscussionForMutation({ credentials: options.credentials, row, serverUrl, signal, ownRequester: actsForOwnAccount,
         readMessages: bound => request(bound, undefined, undefined, { stage: 'messages' }) });
       try { return await openKey(row); }
       catch (error) {
+        if (!(error instanceof DiscussionRequestError) || error.code !== 'encryption_material_unavailable'
+          || signedBinding || context.externalActionCredential) throw error;
+        if (row.access !== 'owner') {
+          if (!hasResourceAccessLevelV1(row.access, isPost ? 'comment' : 'edit')
+            || readAccountE2eeCustody(options.credentials) !== 'active') throw error;
+          const currentness = await fetchAccountEncryptionCurrentness({
+            token: options.credentials.token, credentials: options.credentials, serverBaseUrl: serverUrl,
+            ...(signal ? { signal } : {}),
+          });
+          if (currentness.mode !== 'e2ee') throw error;
+          return await withDiscussionReadHistory(transport, signal, history => openDiscussionKey(row, history), currentness);
+        }
         const { dataEncryptionKey } = row;
         const accountId = readAccountIdFromToken(options.credentials.token);
-        if (!(error instanceof DiscussionRequestError) || error.code !== 'encryption_material_unavailable' || !dataEncryptionKey
-          || row.access !== 'owner' || !accountId || signedBinding || context.externalActionCredential) throw error;
+        if (!dataEncryptionKey || !accountId) throw error;
         return await withDiscussionReadHistory(transport, signal, async history => {
           const key = await openDiscussionKey(row, history);
           if (key.mode !== 'e2ee' || !key.historical) throw error;

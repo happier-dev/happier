@@ -135,8 +135,7 @@ function projectTaskRecipientCensusFromFacts(input: Readonly<{
     const ownerKey = ownerEnvelope?.encryptedDataKey ?? new Uint8Array();
     const caller = projectedAccounts.find(item => item.account.id === actorAccountId);
     const callerEnvelope = envelopes.find(envelope => envelope.recipientAccountId === actorAccountId);
-    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient,
-        'ordinary_read') : null;
+    const callerKey = caller && callerEnvelope ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient) : null;
     if (access.encryptionMode === 'e2ee' && classification.domain !== 'generic'
         && classification.representation !== 'current_resource_encrypted' && access.level === 'owner') {
         return { ok: true, value: { ownerAccountId: access.ownerAccountId, taskId,

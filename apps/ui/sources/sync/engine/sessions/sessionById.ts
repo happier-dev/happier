@@ -836,6 +836,8 @@ async function fetchAndApplySessionByIdWithHistory(
       sessionId,
       shouldContinue: isHydrationCurrent,
       mayRefreshOwnKey: () => viewerRole === 'owner',
+      mayWriteHistoricalRecipientKey: () => params.sessionKey === undefined
+        && access?.role === 'recipient' && access.capabilities.submitAgentInput,
     }));
     if (initializedScope) capturedEncryptionGeneration = initializedScope;
     if (!isHydrationCurrent()) return staleResult();

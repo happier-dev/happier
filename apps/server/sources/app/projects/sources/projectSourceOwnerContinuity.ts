@@ -5,7 +5,7 @@ import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/en
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readArtifactHeadersForCallerInTx, resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
-import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectCurrentResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -59,7 +59,7 @@ async function recipientsReadyBatchInTx(
     if (uniqueAudience.length === 0) return [];
 
     const e2eeRecipients = new Map<string, Readonly<{
-        account: Parameters<typeof projectResourceRecipientEnvelope>[0] & { name: string | null; username: string | null };
+        account: Parameters<typeof projectCurrentResourceRecipientEnvelope>[0] & { name: string | null; username: string | null };
         readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>;
     }>>();
     const plainAccountIds = new Set<string>();
@@ -151,11 +151,11 @@ async function recipientsReadyBatchInTx(
                 continue;
             }
             const envelope = envelopesByArtifactAndAccount.get(`${artifactId}\0${accountId}`);
-            if (!envelope || !projectResourceRecipientEnvelope(account, envelope, readiness, current)) return null;
+            if (!envelope || !projectCurrentResourceRecipientEnvelope(account, envelope, readiness, current, true)) return null;
             if (ownerKeys.provenanceDataEncryptionKey !== null && (envelope.encryptedProvenanceDataKey === null
-                || !projectResourceRecipientEnvelope(account, {
+                || !projectCurrentResourceRecipientEnvelope(account, {
                     ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey,
-                }, readiness, current))) return null;
+                }, readiness, current, true))) return null;
         }
     }
     return [...awaitingSignIn.values()];

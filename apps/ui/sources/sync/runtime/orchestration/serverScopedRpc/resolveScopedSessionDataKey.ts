@@ -16,7 +16,7 @@ import {
   type SessionDataKeyHydrationState,
 } from '@/sync/encryption/sessionDataKeyHydration';
 import { deriveSessionContentAvailability, readBlockedSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
-import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -25,7 +25,7 @@ import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpComp
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
-import type { Encryption } from '@/sync/encryption/encryption';
+import type { Encryption, SessionEncryptionScopeInput } from '@/sync/encryption/encryption';
 import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
@@ -54,6 +54,7 @@ export type ScopedSessionCryptoContext =
       encryptionMode: 'e2ee';
       sessionDataKey: Uint8Array;
       viewerRole: 'owner' | 'recipient';
+      mayWriteHistoricalRecipientKey?: true;
       ownerMetadata?: V2SessionByIdResponse['session']['ownerMetadata'];
       metadataLayoutVersion?: V2SessionByIdResponse['session']['metadataLayoutVersion'];
       authoredBy?: 'account';
@@ -106,14 +107,16 @@ export async function initializeScopedSessionReader(params: Readonly<{
   serverId: string;
   context: ScopedSessionCryptoContext;
   encryption: Readonly<{
-    initializeSessions: (keys: Map<string, Uint8Array | null>, scope?: Readonly<{ serverId?: string; mayRefreshOwnKey?: (sessionId: string) => boolean }>) => Promise<unknown>;
+    initializeSessions: (keys: Map<string, Uint8Array | null>, scope?: SessionEncryptionScopeInput) => Promise<unknown>;
   }>;
 }>): Promise<boolean> {
   if (params.context.encryptionMode !== 'e2ee' && params.context.encryptionMode !== 'legacy_fallback') return false;
   const mayRefreshOwnKey = params.context.encryptionMode === 'e2ee' && params.context.viewerRole === 'owner';
   await params.encryption.initializeSessions(
     new Map([[params.sessionId, params.context.sessionDataKey]]),
-    { serverId: params.serverId, ...(mayRefreshOwnKey ? { mayRefreshOwnKey: () => true } : {}) },
+    { serverId: params.serverId, ...(mayRefreshOwnKey ? { mayRefreshOwnKey: () => true } : {}),
+      ...(params.context.encryptionMode === 'e2ee' && params.context.mayWriteHistoricalRecipientKey
+        ? { mayWriteHistoricalRecipientKey: () => true } : {}) },
   );
   return true;
 }
@@ -175,13 +178,15 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
         )?.encryptionMode === 'e2ee'
       ),
     });
+    const access = normalizeSessionAccessProjection(session, { allowLegacy: true });
     const crypto = await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode,
       dataEncryptionKey: session.dataEncryptionKey,
-      viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
+      viewerRole: access?.role === 'owner' ? 'owner' : 'recipient',
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
       isCurrent: () => !params.signal?.aborted });
     return crypto.encryptionMode === 'e2ee' ? { ...crypto, ownerMetadata: session.ownerMetadata,
-      metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey) }
+      metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey),
+      ...(access?.role === 'recipient' && access.capabilities.submitAgentInput ? { mayWriteHistoricalRecipientKey: true } : {}) }
       : crypto;
   } catch (error) {
     if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError

@@ -315,6 +315,17 @@ describe('Home Account encryption material lifetime', () => {
                     } });
                     expect(requests.splice(before), 'recipient-only demand opens its independently admitted key from the verified history')
                         .toEqual([]);
+                    const { hasSessionAgentInputAccess } = await import('@/sync/engine/sessions/normalizeSessionAccessProjection');
+                    const viewer = await open(recipient, envelope(), true);
+                    const editor = createPlainSessionByIdResponseFixture(createSessionFixture({
+                        id: 'retained-recipient-editor', metadataVersion: 3, access: createSessionAccessFixture('edit'), agentState: null,
+                    })).session;
+                    const editable = await open(editor, envelope(), true);
+                    expect(editable).toMatchObject({ ok: true, session: { ...readable, access: { role: 'recipient' } } });
+                    expect(hasSessionAgentInputAccess(viewer.session!)).toBe(false);
+                    expect.soft(hasSessionAgentInputAccess(editable.session!)).toBe(true);
+                    await expect(encryption.getSessionEncryption(editor.id)?.encryptRaw({ text: 'New message' }))
+                        .resolves.toEqual(expect.any(String));
                 } finally {
                     dataKey.fill(0);
                 }

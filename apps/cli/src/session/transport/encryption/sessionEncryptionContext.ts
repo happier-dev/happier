@@ -251,7 +251,7 @@ export async function openSessionEncryptionContextFromCredentials(
   credentials: StoredCredentials,
   rawSession?: SessionEncryptionContextSource,
   admittedSessionDataKey?: AdmittedSessionDataKey,
-  /** Only a read passes the Account's recovery history. */
+  /** Supplied for operations admitted to open a historical Session key. */
   history?: ResourceDataKeyHistory,
 ): Promise<SessionEncryptionContext | null> {
   return (await openSessionEncryptionResolution(credentials, rawSession, admittedSessionDataKey, history)).ctx;
@@ -285,7 +285,7 @@ async function openSessionEncryptionResolution(
 }
 
 /**
- * The served opener tries current custody once, using the read's history only when current custody cannot open the key.
+ * The served opener tries current custody once, using the operation's history only when current custody cannot open the key.
  */
 export async function openSessionReadEncryptionContext(
   credentials: StoredCredentials,

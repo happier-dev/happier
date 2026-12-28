@@ -117,6 +117,7 @@ export type SessionEncryptionScopeInput = EncryptionScopeInput & Readonly<{
     isSessionCurrent?: (sessionId: string) => boolean;
     /** Whether a write may refresh this Session's key copy; only its owner's copy can be. */
     mayRefreshOwnKey?: (sessionId: string) => boolean;
+    mayWriteHistoricalRecipientKey?: (sessionId: string) => boolean;
 }>;
 
 /** Reseals the owner's own copy of a Session key that opened only through recovery history. */
@@ -381,10 +382,6 @@ export class Encryption {
     /** Kept keys of an Account that left E2EE open older Session content and never seal a new one. */
     restrictToReading(): void {
         this.readingOnly = true;
-    }
-
-    private isReadOnlyDataKey(dataKey: Uint8Array): boolean {
-        return this.readingOnly || this.historicalDataKeys.has(dataKey);
     }
 
     private isAccountMaterialCurrent(): boolean {
@@ -704,6 +701,7 @@ export class Encryption {
         dataEncryptionKey: Uint8Array | null,
         scopeInput: EncryptionScopeInput = {},
         isReaderCurrent?: () => boolean,
+        mayEncrypt = dataEncryptionKey === null || (!this.readingOnly && !this.historicalDataKeys.has(dataEncryptionKey)),
         refreshOwnKey?: () => Promise<boolean>,
     ): Promise<Encryptor & Decryptor & Partial<Base64Decryptor>> {
         if (!dataEncryptionKey) {
@@ -729,7 +727,7 @@ export class Encryption {
             batchConcurrencyLimit: this.aesBatchConcurrencyLimit,
             nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(scopeInput, isReaderCurrent),
         });
-        if (!this.isReadOnlyDataKey(dataEncryptionKey)) return cipher;
+        if (mayEncrypt) return cipher;
         return {
             encrypt: async data => {
                 // The key stays the same, so the write goes on once the owner's own copy is current.
@@ -778,13 +776,16 @@ export class Encryption {
                 ? previousScope.accountId !== scope.accountId || previousScope.serverId !== scope.serverId
                 : false;
             // Skip only when both key and owner scope are unchanged; scope changes need a fresh native binding.
-            const ownKeyRefresh: OwnSessionKeyRefresh | undefined = dataKey && this.historicalDataKeys.has(dataKey)
+            const historical = dataKey !== null && this.historicalDataKeys.has(dataKey);
+            const ownKeyRefresh: OwnSessionKeyRefresh | undefined = dataKey && historical && !this.readingOnly
                 && this.ownSessionKeyRefresh && scopeInput.mayRefreshOwnKey?.(sessionId) ? {
                     isOwed: () => this.historicalDataKeys.has(dataKey),
                     run: () => this.refreshOwnSessionKey(sessionId, dataKey),
                 } : undefined;
-            const historicalReadOnly = !ownKeyRefresh
-                && (dataKey ? this.isReadOnlyDataKey(dataKey) : this.readingOnly || this.fallbackEncryption === null);
+            const mayEncrypt = !this.readingOnly && (dataKey
+                ? !historical || scopeInput.mayWriteHistoricalRecipientKey?.(sessionId) === true
+                : this.fallbackEncryption !== null);
+            const historicalReadOnly = !mayEncrypt && !ownKeyRefresh;
             if (existing && existingFingerprint === fingerprint && !scopeChanged
                 && existing.historicalReadOnly === historicalReadOnly
                 && existing.isOwnKeyRefreshOwed === (ownKeyRefresh !== undefined)) {
@@ -797,6 +798,7 @@ export class Encryption {
                 dataKey,
                 scope,
                 () => reader.current !== null && this.sessionEncryptions.get(sessionId) === reader.current,
+                mayEncrypt,
                 ownKeyRefresh?.run,
             );
             if (!shouldContinue()) return null;

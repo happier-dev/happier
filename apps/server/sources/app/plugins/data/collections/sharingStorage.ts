@@ -7,7 +7,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { projectResourceGrantRows, resourceGrantCallerTeams, resolveResourceGrantAccessFromFacts, withoutRefusedTeamGrants, resolveResourceGrantAudienceInTx, resolveResourceGrantAudienceFromFacts,
     projectResourceRecipientEnvelope, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter,
-    type ResourceRecipientEnvelopeStorageAdapter, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 import { findSignInTeamId, readRefusedTeamCredentialsInTx, type SessionAccessAuthentication, type TeamCredentialRefusal } from '@/app/session/access/sessionAccessAuthentication';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -357,7 +357,6 @@ export const collectionRecipientEnvelopeStorageAdapter: ResourceRecipientEnvelop
 export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; actorAccountId: string; pluginId: string; collectionId: string; rowIds: readonly string[];
     recipient?: Readonly<{ account: AccountRecipientEnvelopeReadinessRow; readiness: AccountRecipientEnvelopeReadiness }>;
-    recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>) {
     if (!input.rowIds.length) return new Map<string, string>();
     const uniqueRowIds = [...new Set(input.rowIds)];
@@ -393,7 +392,7 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     const currentRecipient = envelopes.some(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
         ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     return new Map(envelopes.flatMap(envelope => {
-        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, input.recipientEnvelopeUse);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

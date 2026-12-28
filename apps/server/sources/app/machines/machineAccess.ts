@@ -620,7 +620,7 @@ async function accessFromFactsInTx(tx: Tx, row: MachineAccessFactInput, actorAcc
         } else {
             const callerKey = row.dataEncryptionKey && recipient
                 ? readMachineRecipientEnvelope(recipient, envelopes.get(row.id) ?? null, computeMachineOwnerEnvelopeFingerprintV1(row.dataEncryptionKey),
-                    readiness ?? undefined, currentRecipient, 'ordinary_read')
+                    readiness ?? undefined, currentRecipient)
                 : null;
             if (callerKey) accessState = 'ready';
             else if (readiness?.status === 'available' || currentRecipient) {

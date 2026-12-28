@@ -2347,7 +2347,7 @@ async function fetchAndApplySessionsWithOwnerContent(
     const canPublish = (id: string) => isSessionCurrent(id) && (!inlineIds || inlineIds.has(id));
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
-    const ownSessionIds = new Set(rows.filter(row => readSessionAccessRole(row, { allowLegacy: true }) === 'owner').map(row => row.id));
+    const accessById = new Map(rows.map(row => [row.id, readRowAccess(row)]));
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
         // Retaining a previously opened key is not current consumer demand.
         // Reconcile changed envelopes when the row is demanded again.
@@ -2355,7 +2355,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             id: session.id,
             encryptionMode: session.encryptionMode,
             dataEncryptionKey: session.dataEncryptionKey,
-            viewerRole: ownSessionIds.has(session.id) ? 'owner' : 'recipient',
+            viewerRole: accessById.get(session.id)?.role === 'owner' ? 'owner' : 'recipient',
         })),
         credentialKind: readSessionDataKeyCredentialKind(credentials),
         sessionDataKeys: stagedKeys,
@@ -2402,7 +2402,11 @@ async function fetchAndApplySessionsWithOwnerContent(
                     signal: dataKeyHydrationSignal,
                     shouldContinue: isDataKeyHydrationCurrent,
                     isSessionCurrent,
-                    mayRefreshOwnKey: id => ownSessionIds.has(id),
+                    mayRefreshOwnKey: id => accessById.get(id)?.role === 'owner',
+                    mayWriteHistoricalRecipientKey: id => {
+                        const access = accessById.get(id);
+                        return access?.role === 'recipient' && access.capabilities.submitAgentInput;
+                    },
                 }),
             );
             if (initializedScope) capturedEncryptionGeneration = initializedScope;

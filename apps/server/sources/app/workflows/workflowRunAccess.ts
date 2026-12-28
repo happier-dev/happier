@@ -19,7 +19,7 @@ import { artifactTeamAudienceMembershipWhere, artifactTeamAudiencePairKey, readA
 import { resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "@/app/teams/memberships/effectiveMembership";
 import { qualifyTeamProjectionReadAuthenticationsInTx, resolveTeamActorContextsInTx,
     type TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { projectResourceCensusAccount, projectResourceCensusContentKey, projectResourceRecipientEnvelope } from "@/app/teams/resourceGrantAccess";
+import { projectCurrentResourceRecipientEnvelope, projectResourceCensusAccount, projectResourceCensusContentKey, projectResourceRecipientEnvelope } from "@/app/teams/resourceGrantAccess";
 import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
@@ -590,11 +590,11 @@ function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
                 }
                 if (isCaller) callerDataEncryptionKey = encryptedDataKey;
             } else {
-                const currentKey = projectResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed, 'current_only');
+                const currentKey = projectCurrentResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed, true);
                 encryptedDataKey = currentKey ? privacyKit.encodeBase64(currentKey) : null;
                 if (isCaller) {
                     const storedKey = currentKey ? null
-                        : projectResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed, 'ordinary_read');
+                        : projectResourceRecipientEnvelope(recipientAccount, envelope, readiness, signed);
                     callerDataEncryptionKey = storedKey ? privacyKit.encodeBase64(storedKey) : encryptedDataKey;
                 }
             }

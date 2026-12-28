@@ -283,12 +283,13 @@ their existing Task recipient envelope, then use the Task key to unwrap the
 Discussion key. New Team members receive the Task envelope through the existing
 owed-key delivery. The thread adds no startup owed-key read.
 
-After recovery-key replacement, ordinary Task and Discussion reads return the
-stored recipient envelope for the Account that still has access. The client
-uses its authenticated Account recovery history to open retained content.
-The Inbox uses the same read rules for unread comments and reports incomplete
-results if a required envelope is missing. Edits, grants and recipient repair
-still require current recipient custody.
+After recovery-key replacement, an Account that still has access to a shared
+item receives its stored recipient envelope. A client with active encrypted
+custody can use its Account recovery history to keep editing or posting when
+the grant permits it, even while the owner is offline. The recipient still
+needs an updated copy, and any newly sealed copy uses the recipient's current
+key. The Inbox uses the same read rules for unread comments and reports
+incomplete results if a required envelope is missing.
 
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task

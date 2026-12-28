@@ -4,8 +4,8 @@ import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { TeamRoleV1 } from '@happier-dev/protocol/teams';
-import { iterateResourceGrantPrincipalAccountIdsFromFacts, projectResourceRecipientEnvelope,
-    type ResourceGrantPrincipalFacts, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+import { iterateResourceGrantPrincipalAccountIdsFromFacts, projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope,
+    type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -148,20 +148,24 @@ type RecipientEnvelope = Readonly<{
 }>;
 
 /** Machine copies belong to the current owner envelope. */
-export function readMachineRecipientEnvelope(
-    account: RecipientReadinessRow,
-    envelope: RecipientEnvelope | null,
-    ownerFingerprint: string | null,
-    readiness: AccountRecipientEnvelopeReadiness | undefined,
-    currentRecipient: CurrentAccountResourceRecipient | undefined,
-    use: ResourceRecipientEnvelopeUse,
-): Uint8Array<ArrayBuffer> | null {
+function selectBoundMachineRecipientEnvelope(envelope: RecipientEnvelope | null, ownerFingerprint: string | null) {
     if (!envelope?.encryptedDataKey || !envelope.recipientContentPublicKeyFingerprint
         || envelope.machineOwnerEnvelopeFingerprint !== ownerFingerprint) return null;
-    return projectResourceRecipientEnvelope(account, {
-        encryptedDataKey: envelope.encryptedDataKey,
-        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
-    }, readiness, currentRecipient, use, use === 'current_only' ? 'other' : undefined);
+    return { encryptedDataKey: envelope.encryptedDataKey,
+        recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
+}
+
+export function readMachineRecipientEnvelope(account: RecipientReadinessRow, envelope: RecipientEnvelope | null,
+    ownerFingerprint: string | null, readiness: AccountRecipientEnvelopeReadiness | undefined,
+    currentRecipient: CurrentAccountResourceRecipient | undefined): Uint8Array<ArrayBuffer> | null {
+    const bound = selectBoundMachineRecipientEnvelope(envelope, ownerFingerprint);
+    return bound ? projectResourceRecipientEnvelope(account, bound, readiness, currentRecipient) : null;
+}
+
+function readCurrentMachineRecipientEnvelope(account: RecipientReadinessRow, envelope: RecipientEnvelope | null,
+    ownerFingerprint: string | null, currentRecipient: CurrentAccountResourceRecipient | undefined): Uint8Array<ArrayBuffer> | null {
+    const bound = selectBoundMachineRecipientEnvelope(envelope, ownerFingerprint);
+    return bound ? projectCurrentResourceRecipientEnvelope(account, bound, undefined, currentRecipient) : null;
 }
 
 /** One binding/envelope predicate for summary and paged recipient projections. */
@@ -169,7 +173,7 @@ function projectMachineRecipientWork(account: RecipientReadinessRow, envelope: R
     ownerFingerprint: string | null, readiness: AccountRecipientEnvelopeReadiness,
     currentRecipient: CurrentAccountResourceRecipient | undefined): Recipient {
     const publicFingerprint = readiness.status === 'available' ? readiness.binding.contentPublicKeyFingerprint : null;
-    const currentKey = readMachineRecipientEnvelope(account, envelope, ownerFingerprint, readiness, currentRecipient, 'current_only');
+    const currentKey = readCurrentMachineRecipientEnvelope(account, envelope, ownerFingerprint, currentRecipient);
     const current = currentKey !== null;
     return { recipientAccountId: account.id, contentKey: projectRecipientContentKey(account, readiness),
         contentPublicKeyFingerprint: publicFingerprint, current,
@@ -226,8 +230,8 @@ export async function readMachineRecipientWorkSummariesInTx(tx: Tx, input: Recip
             if (summary.pending || !isEffectiveKeyAudienceRecipient(row)) continue;
             const current = currentByMachine.get(row.machineId) ?? new Set<string>();
             if (current.has(row.id)) continue;
-            summary.pending = readMachineRecipientEnvelope(row, row, input.ownerFingerprints.get(row.machineId) ?? null,
-                undefined, otherRecipients.get(row.id), 'current_only') === null;
+            summary.pending = readCurrentMachineRecipientEnvelope(row, row, input.ownerFingerprints.get(row.machineId) ?? null,
+                otherRecipients.get(row.id)) === null;
             if (!summary.pending) {
                 current.add(row.id);
                 currentByMachine.set(row.machineId, current);

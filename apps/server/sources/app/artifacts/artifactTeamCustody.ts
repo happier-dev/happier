@@ -108,11 +108,11 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
             const recipient = current.get(wrap.recipientAccountId);
             if (!account || !recipient) continue;
             const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (!projectResourceRecipientEnvelope(account, wrap, readiness, recipient, 'ordinary_read', 'other')) continue;
+            if (!projectResourceRecipientEnvelope(account, wrap, readiness, recipient, 'other')) continue;
             if (artifact.provenanceDataEncryptionKey !== null && (!wrap.encryptedProvenanceDataKey
                 || !projectResourceRecipientEnvelope(account, {
                     ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey,
-                }, readiness, recipient, 'ordinary_read', 'other'))) continue;
+                }, readiness, recipient, 'other'))) continue;
             if (departingAccounts?.has(wrap.recipientAccountId)) departingWrap = true;
             else survivingWrap = true;
             if (survivingWrap) break;
