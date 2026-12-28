@@ -104,7 +104,7 @@ export default {
             { at: 0.2, actor: 'store', set: { chip: 'Shared, and says so', chipN: 'Shared' } },
             { at: 1.8, actor: 'ari', set: { chipN: '', chip: 'Has the value' } },
           ],
-          shot: { lab: 'secrets/share-secret', size: [2880, 1880], crop: '920,560,1050,540', alt: 'Sharing the Registry token: Studio and Ari Rahman have the value; Let them use it is for accounts and service keys only; Give them the value: their devices get their own copy.' },
+          shot: { lab: 'secrets/share-token', size: [2880, 1880], crop: '920,560,1050,540', alt: 'Sharing the Registry token: Studio and Ari Rahman have the value; Let them use it is for accounts and service keys only; Give them the value: their devices get their own copy.' },
           cap: 'The share sheet says what a copy means before you give one.',
         } },
     ],

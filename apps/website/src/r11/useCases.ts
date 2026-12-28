@@ -1532,7 +1532,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 disc: '0.7,0.2,0.96',
                 shot: {
                     kind: 'lab',
-                    id: 'secrets/share-secret',
+                    id: 'secrets/share-token',
                     size: [2880, 1880],
                     crop: [880, 130, 1120, 1000],
                     alt: 'Happier credentials settings sharing an end-to-end encrypted token with a team.',
