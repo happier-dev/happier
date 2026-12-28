@@ -4,13 +4,14 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
+import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
-import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 export const analyticsDatabaseDefinition = {
@@ -223,7 +224,8 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             const limit = input.limit ?? webVitalPageSize;
             const deployment = input.groupBy === 'page' ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
                 THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END`;
-            const rows = await database.query<WebVitalsRow>(`
+            const order = 'at, metric, path NULLS LAST, deploymentId NULLS LAST';
+            const rows = await database.query<WebVitalsRow & { hasOlder: 0 | 1 }>(`
                 WITH samples AS (
                     SELECT ${bucketExpression('at', input.bucketMs)} AS bucket, path,
                         json_extract(properties, '$.metric') AS metric,
@@ -242,12 +244,15 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                         MAX(CASE WHEN position = (samples - 1) * 3 / 4 THEN value END) AS lowerValue,
                         MAX(CASE WHEN position = ((samples - 1) * 3 + 3) / 4 THEN value END) AS upperValue
                     FROM ranked GROUP BY bucket, metric, path, deploymentId, samples
+                ), candidates AS (
+                    SELECT bucket AS at, metric, path, deploymentId, samples,
+                        lowerValue + (upperValue - lowerValue) * (percentileRank - CAST(percentileRank AS INTEGER)) AS p75
+                    FROM bounds ORDER BY ${order} LIMIT ? OFFSET ?
                 )
-                SELECT bucket AS at, metric, path, deploymentId, samples,
-                    lowerValue + (upperValue - lowerValue) * (percentileRank - CAST(percentileRank AS INTEGER)) AS p75
-                FROM bounds ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT ? OFFSET ?`,
-            [input.bucketMs, input.bucketMs, ...params, input.metric ?? null, input.metric ?? null, limit + 1, input.offset ?? 0]);
-            return projectWebVitalsPage(rows, limit);
+                ${sizedCapturePage(['at', 'metric', 'path', 'deploymentId', 'samples', 'p75'], '?', order)}`,
+            [input.bucketMs, input.bucketMs, ...params, input.metric ?? null, input.metric ?? null,
+                limit + 1, input.offset ?? 0, Math.min(limit, limits.maximumResultRows), limits.maximumResultBytes]);
+            return { rows: rows.map(({ hasOlder, ...row }) => row), hasMore: Boolean(rows[0]?.hasOlder) };
         },
         async queryReferralChannels(input) {
             const { attribution } = input;

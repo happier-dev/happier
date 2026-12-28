@@ -10,7 +10,8 @@ export function sizedCapturePage(fields: readonly string[], pageLimit: string, o
   `CASE WHEN typeof(${field}) IN ('integer', 'real') THEN 25 ELSE length(CAST(json_quote(${field}) AS BLOB)) END`);
  return `, sized AS (
  SELECT *, row_number() OVER pageOrder AS position,
- sum(${[syntaxBytes, ...bytes].join(' + ')} + 1) OVER pageOrder - 1 AS pageBytes,
+ -- Each row contributes a comma. The two array brackets replace the trailing comma.
+ sum(${[syntaxBytes, ...bytes].join(' + ')} + 1) OVER pageOrder + 1 AS pageBytes,
  count(*) OVER () AS candidateCount
  FROM candidates WINDOW pageOrder AS (ORDER BY ${order} ROWS UNBOUNDED PRECEDING)
 ), selected AS MATERIALIZED (
