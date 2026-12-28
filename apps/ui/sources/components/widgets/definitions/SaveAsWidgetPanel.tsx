@@ -99,12 +99,12 @@ export function SaveAsWidgetPanel(props: Readonly<{
         const remaining = await placeWhereReady({ places, definition, instance: props.instance, itemId: props.itemId, candidate,
             current, providedContext: props.providedContext ?? {}, attempts: placementAttempts, testID: props.testID });
         inFlight.current = false;
-        AccessibilityInfo.announceForAccessibility?.(t('widgetDefinition.savedAsYours', { name: trimmed }));
+        AccessibilityInfo.announceForAccessibility?.(t('widgetDefinition.savedAsYours', { name: definition.name }));
         if (remaining.needsSetup.length > 0) { props.onSaved(definition, remaining.needsSetup, placementAttempts); return; }
         if (places.length > 0) {
             publishPresentationNotice({ key: `widget-save:${props.itemId}`, severity: 'info', message: remaining.approvalPending
                 ? `${t('widgetDefinition.savedButNotPlaced')} ${t('widgetAdd.areaApprovalPending')}`
-                : t('widgetAdd.justAdded', { widget: trimmed }) });
+                : t('widgetAdd.justAdded', { widget: definition.name }) });
         }
         props.onDone();
     }, [account, attempt, candidate, chosen, current, destinations, placementAttempts, props, session, state, trimmed]);
