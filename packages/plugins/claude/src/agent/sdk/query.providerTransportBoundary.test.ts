@@ -135,7 +135,7 @@ describe('Claude plugin SDK provider transport boundary', () => {
             await transport.emit(result);
             await expect(sdkQuery.next()).resolves.toEqual({ done: false, value: result });
             expect(outcome).toEqual({ kind: 'accepted' });
-            expect(onMessageReceived).toHaveBeenCalledWith(result);
+            expect(onMessageReceived).toHaveBeenCalledWith(result, false);
         } finally {
             transport.write.resolve({ kind: 'written' });
             await sdkQuery.dispose();
@@ -283,7 +283,7 @@ describe('Claude plugin SDK provider transport boundary', () => {
         await expect(transportOutcome).resolves.toEqual({ kind: 'accepted' });
         expect(attemptedRecord).toMatchObject({ uuid: 'initial-prompt' });
         // Subscribers retain the provider record for their existing protocol observations.
-        expect(onMessageReceived).toHaveBeenCalledWith(echo);
+        expect(onMessageReceived).toHaveBeenCalledWith(echo, false);
         await sdkQuery.dispose();
     });
 
