@@ -461,7 +461,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     /** Extract an ACP message chunk's vendor-native launch ID, if any. */
     readMessageLaunchToolCallId?(update: unknown): string | null;
     /** Identify a native background reply in the notification envelope for session-scoped publication. */
-    readBackgroundReplyId?(notification: unknown): string | null;
+    readBackgroundReplyId?(notification: unknown, context?: Readonly<{ betweenPrompts: boolean }>): string | null;
     /** Identify the end of a reply named by `readBackgroundReplyId`, independently of the prompt RPC. */
     backgroundReplyCompletion?: Readonly<{
       methods: readonly string[];

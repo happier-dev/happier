@@ -39,6 +39,12 @@ export const KILO_ACP_RUNTIME_DEFINITION = Object.freeze({
   toolNameInference: KILO_ACP_TOOL_NAME_INFERENCE,
   stderrRules: KILO_ACP_STDERR_RULES,
   sessionUpdates: {
+    readBackgroundReplyId(notification, context) {
+      if (!context?.betweenPrompts || !isRecord(notification)) return null;
+      const { update } = notification;
+      return isRecord(update) && update.sessionUpdate === 'agent_message_chunk'
+        ? readNonBlankOpaqueIdentifier(update.messageId) : null;
+    },
     readCompletedChildReplay(result) {
       if (!isRecord(result)) return null;
       const output = typeof result.output === 'string' ? result.output : '';

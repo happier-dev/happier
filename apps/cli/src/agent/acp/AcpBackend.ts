@@ -16,7 +16,7 @@ import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/n
 
 import type { AcpProviderJournalFollower } from '@/plugins/runtime/context/transcripts/acpProviderJournal';
 import { AcpProviderTurns, type AcpProviderTurnLifecycle } from './turn/providerTurns';
-import type { AgentAcpProviderTurnSourceFactory, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpProviderTurnSourceFactory, AgentAcpRuntimeDefinition, AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readDistinctNativeForkChildSessionId } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ChildProcess } from 'node:child_process';
@@ -471,7 +471,7 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
-  readBackgroundReplyId?: (notification: unknown) => string | null;
+  readBackgroundReplyId?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['readBackgroundReplyId'];
   observeAssistantHistory?: boolean;
   readNativeChildLaunchToolCallId?: (update: unknown) => string | null;
 
@@ -790,7 +790,7 @@ export class AcpBackend implements CatalogAcpBackend {
           this.waitingForResponse = true;
           this.responseCompletionError = null;
           this.sawSessionUpdateSincePrompt = false;
-          this.sawAssistantMessageSincePrompt = false;
+          this.lastAssistantMessageSincePrompt = null;
           this.lastSelectedPermissionOptionIdByToolCallId.clear();
           this.clearTurnTimers();
           this.clearResponseCompletionTimeout();
@@ -2354,8 +2354,10 @@ export class AcpBackend implements CatalogAcpBackend {
       const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
         || this.dropPromptTurnUpdatesUntilPromptResponse;
-      const backgroundReplyId = source === 'live' && !foreign && this.acpSessionId !== null
-        ? this.options.readBackgroundReplyId?.(params) : null;
+      const replyId = source === 'live' && !foreign && this.acpSessionId !== null
+        ? this.options.readBackgroundReplyId?.(params, { betweenPrompts: dropClosedTurnUpdates }) : null;
+      const backgroundReplyId = dropClosedTurnUpdates && replyId === this.lastAssistantMessageSincePrompt?.nativeMessageId
+        ? null : replyId;
       if (!foreign && !needsTurnUpdateFiltering && !this.options.nativeChildCapabilities && !backgroundReplyId) return params;
       const distinctChild = foreign && this.options.hasDistinctChildSessions
         ? this.toolCalls.readRunningNativeChild(params.sessionId) : null;
@@ -2504,8 +2506,11 @@ export class AcpBackend implements CatalogAcpBackend {
         this.bumpResponseCompletionTimeout();
         this.bumpTurnInactivityTimeout();
       },
-      onAssistantMessageObserved: () => {
-        this.sawAssistantMessageSincePrompt = true;
+      onAssistantMessageObserved: (nativeMessageId) => {
+        const last = this.lastAssistantMessageSincePrompt ??= {};
+        if (nativeMessageId && this.waitingForResponse && !foreign && !replayCapture) {
+          last.nativeMessageId = nativeMessageId;
+        }
       },
       observeAssistantHistory: this.options.observeAssistantHistory === true
         && source === 'live' && !replayCapture && params.sessionId === this.acpSessionId,
@@ -2774,7 +2779,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private postIdleWithoutAssistantMessageTimeout: NodeJS.Timeout | null = null;
   private sawSessionUpdateSincePrompt = false;
   private sawPromptTurnEffectSincePrompt = false;
-  private sawAssistantMessageSincePrompt = false;
+  private lastAssistantMessageSincePrompt: { nativeMessageId?: string } | null = null;
   private pendingPromptSubmissionTurnGeneration: number | null = null;
   private pendingPromptSubmissionEffectResolver: ((evidence: 'provider-effect' | 'completion' | 'custody-unknown') => void) | null = null;
   private promptTransportWriteWaiters: Array<{
@@ -3012,6 +3017,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.idleStatusDeferredUntilPromptResponse = false;
     this.waitingForResponse = true;
     this.responseCompletionError = null;
+    this.lastAssistantMessageSincePrompt = null;
     this.emit({ type: 'status', status: 'running' });
     void held.response.then(async (answer) => {
       if ('error' in answer) {
@@ -3382,7 +3388,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.responseCompletionError = null;
     this.sawSessionUpdateSincePrompt = false;
     this.sawPromptTurnEffectSincePrompt = false;
-    this.sawAssistantMessageSincePrompt = false;
+    this.lastAssistantMessageSincePrompt = null;
     this.pendingPromptSubmissionTurnGeneration = null;
     this.pendingPromptSubmissionEffectResolver = null;
     this.clearResponseCompletionTimeout();
@@ -4099,7 +4105,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const idleWithoutAssistantMessageTimeoutMs = resolveIdleWithoutAssistantMessageTimeoutMs(this.transport);
     const shouldDelayIdleResolution =
       this.waitingForResponse
-      && !this.sawAssistantMessageSincePrompt
+      && !this.lastAssistantMessageSincePrompt
       && idleWithoutAssistantMessageTimeoutMs > 0;
 
     if (shouldDelayIdleResolution) {
@@ -4114,7 +4120,7 @@ export class AcpBackend implements CatalogAcpBackend {
         if (this.responseCompletionError) return;
         if (!this.waitingForResponse) return;
         if (this.toolCalls.activeCalls().length > 0) return;
-        if (this.sawAssistantMessageSincePrompt) return;
+        if (this.lastAssistantMessageSincePrompt) return;
         logger.debug('[AcpBackend] Assistant message still absent after idle grace; finalizing idle status');
         this.finalizeIdleStatus();
       }, idleWithoutAssistantMessageTimeoutMs);

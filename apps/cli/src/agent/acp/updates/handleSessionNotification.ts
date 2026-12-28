@@ -74,7 +74,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   sessionUpdateShapeLogger?: Readonly<{ log?: (shape: string, payload: unknown) => void }> | null;
   waitingForResponse: boolean;
   onResponseTrafficObserved: (observedPromptTurnEffect: boolean) => void;
-  onAssistantMessageObserved: () => void;
+  onAssistantMessageObserved: (nativeMessageId: string | null) => void;
   observeAssistantHistory?: boolean;
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
   nativeChildUpdates?: ReadonlyMap<unknown, AcpNativeChildUpdateContext>;
@@ -148,7 +148,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
       sessionUpdateType === 'agent_message_chunk'
       || (update.messageChunk && typeof update.messageChunk.textDelta === 'string' && update.messageChunk.textDelta.length > 0)
     )) {
-      params.onAssistantMessageObserved();
+      params.onAssistantMessageObserved(readNonBlankOpaqueIdentifier(update.messageId));
     }
 
     if (params.replayCapture) {
