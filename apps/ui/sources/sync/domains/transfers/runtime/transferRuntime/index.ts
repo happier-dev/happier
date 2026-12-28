@@ -13,6 +13,8 @@ export { createTransferFinalizeRecovery, isTransferFinalizeRecoveryFailure, reta
     settleTransferFinalizeRecovery, type TransferFinalizeRecoveryFailure,
     type TransferFinalizeRecoveryAction, type TransferFinalizeRecoveryActionResult,
     type TransferFinalizeRecoveryContinuation } from './plumbing/directTransferFinalizeRecovery';
+export { DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE,
+    DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE } from './plumbing/directTransferImportClient';
 export type { BulkTransferFileDestination } from './plumbing/bulkTransferFileDestination';
 export { classifyTransferFailure, readTransferFailureCode, type TransferFailureReason } from './plumbing/transferFailureCode';
 export { observeTransferOperation } from './plumbing/observeTransferOperation';
