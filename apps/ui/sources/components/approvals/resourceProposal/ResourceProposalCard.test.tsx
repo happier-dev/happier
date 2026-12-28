@@ -1237,7 +1237,7 @@ describe('resource proposal card', () => {
     await screen.unmount();
   });
 
-  it('retries only the failed item from a compact Trash receipt with freshly checked operands', async () => {
+  it.each(['safe', 'keep'] as const)('retries only the failed item from a compact Trash receipt when the fresh verdict is %s', async verdict => {
     const decision = { kind: 'approve', decidedAtMs: 2 } as const;
     const pending = proposal({ status: 'executing', decision, updatedAtMs: 2, preview: { purpose: 'private' } });
     const execution = { executedAtMs: 3, ok: true, result: PileApplyResultV1Schema.parse({
@@ -1251,7 +1251,26 @@ describe('resource proposal card', () => {
     expect(screen.findByTestId('resource-proposal-retry-wt-merged')).toBeNull();
     expect(screen.findByTestId('resource-proposal-retry-playwright')).toBeNull();
     checkExpect = itemId => `refreshed-${itemId}`;
+    if (verdict === 'keep') {
+      const incumbent = daemonRpc.getMockImplementation()!;
+      daemonRpc.mockImplementation(async call => {
+        const result = await incumbent(call);
+        if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+        const review = PileReviewV1Schema.parse(result);
+        return { ...review, items: review.items.map(item => ({
+          ...item, verdict, reason: { code: 'user_protected' }, loses: [{ code: 'user_protected' }],
+        })) };
+      });
+    }
     await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
+    if (verdict === 'keep') {
+      await waitForHomeGovernance(() => {
+        expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(0);
+        expect(screen.findByTestId('resource-proposal-include-old-wt')).not.toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('machineStorage.loses.user_protected');
+      await screen.pressByTestIdAsync('resource-proposal-include-old-wt');
+    }
     await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
     expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
       refs: [{ itemId: 'old-wt', path: ref('old-wt').path }],

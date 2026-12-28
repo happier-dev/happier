@@ -149,7 +149,7 @@ const ProposalRow = React.memo(function ProposalRow(
     onToggle?: (key: string) => void;
     onConfirmKeep?: (key: string) => void;
     /** Settled: invoke the Action again for this skipped item (a new UI invocation, re-checked). */
-    onRetry?: ((key: string) => unknown) | null;
+    onRetry?: ResourceProposalController['retryItem'];
     /** Stopped: the process owner's Start again. */
     onStartAgain?: ((key: string) => unknown) | null;
     startedAgain?: boolean;
@@ -254,9 +254,11 @@ const ProposalRow = React.memo(function ProposalRow(
   } else if (!row.selectable) {
     lead = <Icon name="lock" size={14} color={theme.colors.text.tertiary} />;
   }
-  const rowAction = skipped && props.onRetry ? (
+  const rowAction = skipped && props.onRetry && !(revealLoss && row.needsConfirm) ? (
     <HappierPressable testID={`resource-proposal-retry-${row.item.key}`} accessibilityRole="button" 
-      onPress={() => { void props.onRetry?.(row.item.key); }}>
+      onPress={async () => {
+        if (await props.onRetry?.(row.item.key) === 'confirm_keep') setRevealLoss(true);
+      }}>
       <Text style={styles.link}>{t('resourceProposal.tryAgain')}</Text>
     </HappierPressable>
   ) : props.outcome?.status === 'done' && props.onStartAgain ? (
@@ -328,7 +330,7 @@ const ProposalRow = React.memo(function ProposalRow(
             </View>
           </View>
         }
-        bottomElementOutsidePressable={Boolean(rowAction)}
+        bottomElementOutsidePressable={Boolean(rowAction || (skipped && revealLoss && row.needsConfirm))}
         // Try again / Start again belong to the row's words: they start under its title, not under its glyph.
         bottomElementInset="text"
         bottomElement={
@@ -353,7 +355,12 @@ const ProposalRow = React.memo(function ProposalRow(
                     size="small"
                     display="secondary"
                     title={t('resourceProposal.includeAnyway')}
-                    onPress={() => props.onConfirmKeep?.(row.item.key)}
+                    onPress={() => {
+                      if (skipped && props.onRetry) {
+                        setRevealLoss(false);
+                        void props.onRetry(row.item.key, row);
+                      } else props.onConfirmKeep?.(row.item.key);
+                    }}
                   />
                 </View>
               ) : null}

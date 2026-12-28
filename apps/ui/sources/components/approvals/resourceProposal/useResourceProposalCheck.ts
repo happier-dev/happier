@@ -32,6 +32,7 @@ import {
   selectAllSafeResourceProposal,
   toggleResourceProposalSelectAll,
   readResourceProposalPileResult,
+  readResourceProposalCheckFacts,
   deriveResourceProposalTrashReceipt,
   resourceProposalDisplayWithTrashReceipt,
   resourceProposalTrashBytes,
@@ -83,7 +84,7 @@ export type ResourceProposalController = Readonly<{
   /** Reopened: run the same Action from the UI as a new invocation. */
   runFromUi: (() => Promise<boolean>) | null;
   /** After a run: invoke the Action again for one skipped item. */
-  retryItem: ((key: string) => Promise<boolean>) | null;
+  retryItem: ((key: string, confirmedRow?: ResourceProposalRow) => Promise<'confirm_keep' | void>) | null;
   retried: ReadonlyMap<string, ResourceProposalOutcome>;
   /** After a stop: the process owner's Start again. */
   startAgain: ((key: string) => Promise<boolean>) | null;
@@ -92,6 +93,20 @@ export type ResourceProposalController = Readonly<{
   /** One receipt per retry that moved something: its own batch, with Undo and Empty now. */
   retryReceipts: readonly ResourceProposalRetryReceipt[];
 }>;
+
+function isSameKeep(
+  before: ResourceProposalItemFacts | null | undefined,
+  after: ResourceProposalItemFacts | undefined,
+): boolean {
+  if (!before || !after || after.status !== 'present' || after.verdict !== 'keep') return false;
+  return before.verdict === after.verdict
+    && sameStrictJsonValue(before.expect, after.expect, { omitUndefinedObjectMembers: true })
+    && sameStrictJsonValue(before.reason, after.reason, { omitUndefinedObjectMembers: true })
+    && sameStrictJsonValue(before.loses, after.loses, { omitUndefinedObjectMembers: true })
+    && before.keptByGuard?.ref === after.keptByGuard?.ref
+    && before.keptByGuard?.label === after.keptByGuard?.label
+    && before.keptByGuard?.reason === after.keptByGuard?.reason;
+}
 
 type CheckClients = Readonly<{
   serverId: string | null;
@@ -397,14 +412,7 @@ export function useResourceProposalCheck(
             setConfirmedKeep(current => new Set([...current].filter(key => {
               const before = previousFacts.get(key);
               const after = facts.get(key);
-              if (!before || !after || after.status !== 'present' || after.verdict !== 'keep') return false;
-              return before.verdict === after.verdict
-                && sameStrictJsonValue(before.expect, after.expect, { omitUndefinedObjectMembers: true })
-                && sameStrictJsonValue(before.reason, after.reason, { omitUndefinedObjectMembers: true })
-                && sameStrictJsonValue(before.loses, after.loses, { omitUndefinedObjectMembers: true })
-                && before.keptByGuard?.ref === after.keptByGuard?.ref
-                && before.keptByGuard?.label === after.keptByGuard?.label
-                && before.keptByGuard?.reason === after.keptByGuard?.reason;
+              return isSameKeep(before, after);
             })));
             // A changed item keeps its tick only while it is still something the person can approve.
             setSelection(
@@ -532,24 +540,11 @@ export function useResourceProposalCheck(
     (retriedOutcomes.get(key) ?? outcomes?.get(key))?.status === 'skipped').map(({ key }) => key));
   const stale = display.kind === 'ask' && display.stale;
   const approveWithheld = selectedCount === 0 || stale || check.kind !== 'ready';
-  const runFromUi = async (keys: ReadonlySet<string> | null): Promise<boolean> => {
-    let selectedRows = rowsRef.current.filter((row) => row.selected);
-    if (keys) {
-      const retryModel = { ...model, items: model.items.filter(item => keys.has(item.key) && retryKeys.has(item.key)) };
-      if (retryModel.items.length === 0) return false;
-      runRef.current?.abort();
-      const controller = new AbortController();
-      runRef.current = controller;
-      // A settled receipt has no live check on remount (Delete now has no claimed verdict).
-      // Refresh only the selected original operands before narrowing a new UI Action invocation.
-      const read = model.kind === 'storage' ? checkStorage : checkProcesses;
-      const facts = await read(retryModel, { serverId, signal: controller.signal }).catch(() => null);
-      if (!facts || controller.signal.aborted) return false;
-      selectedRows = describeResourceProposalRows(retryModel,
-        { kind: 'ready', facts, checkedAt: Date.now(), acknowledged: true }, keys, confirmedKeep)
-        .filter(row => row.selectable);
-    }
-    const input = buildResourceProposalNarrowedInput(model, selectedRows.map((row) => ({ ...row, selected: true })));
+  const runFromUi = async (
+    selectedRows: readonly ResourceProposalRow[],
+    keys: ReadonlySet<string> | null,
+  ): Promise<boolean> => {
+    const input = buildResourceProposalNarrowedInput(model, selectedRows);
     if (!input) return false;
     const outcome = await runResourceProposalFromUi(model, input, serverId,
       keys && localRunRef.current === null && artifactId && approval.v === 2 && !isHistoricalPublishApprovalRequestV2(approval) && approval.status === 'executed'
@@ -564,6 +559,33 @@ export function useResourceProposalCheck(
     }
     setLocalRun(outcome);
     return true;
+  };
+  const retryItem = async (key: string, confirmedRow?: ResourceProposalRow): Promise<'confirm_keep' | void> => {
+    if (!retryKeys.has(key)) return;
+    const keys = new Set([key]);
+    if (confirmedRow) {
+      // The inline confirmation applies to the exact facts the person saw.
+      await runFromUi([{ ...confirmedRow, selected: true }], keys);
+      return;
+    }
+    const retryModel = { ...model, items: model.items.filter(item => item.key === key) };
+    runRef.current?.abort();
+    const controller = new AbortController();
+    runRef.current = controller;
+    // A settled receipt has no live check on remount. Refresh only the skipped operand.
+    const read = model.kind === 'storage' ? checkStorage : checkProcesses;
+    const facts = await read(retryModel, { serverId, signal: controller.signal }).catch(() => null);
+    if (!facts?.has(key) || controller.signal.aborted) return;
+    const previous = rowsRef.current.find(row => row.item.key === key)?.facts;
+    const confirmed = confirmedKeep.has(key) && isSameKeep(previous, facts.get(key)) ? confirmedKeep : new Set<string>();
+    const checked = { kind: 'ready', facts, checkedAt: Date.now(), acknowledged: true } as const;
+    const [row] = describeResourceProposalRows(retryModel, checked, keys, confirmed);
+    if (row?.needsConfirm) {
+      setConfirmedKeep(current => new Set([...current].filter(itemKey => itemKey !== key)));
+      setCheck(current => ({ ...checked, facts: new Map([...readResourceProposalCheckFacts(current) ?? [], ...facts]) }));
+      return 'confirm_keep';
+    }
+    if (row?.selected) await runFromUi([row], keys);
   };
   const endedKeys = display.kind === 'stopped'
     ? display.result.outcomes.filter((outcome) => outcome.outcome === 'ended').map((outcome) => outcome.ref) : [];
@@ -584,9 +606,8 @@ export function useResourceProposalCheck(
     decisionOptions,
     reopened: reopened && settledDeclined && !localRun,
     reopen: settledDeclined && !reopened ? () => { setReopened(true); runCheck(true); } : null,
-    runFromUi: reopened && settledDeclined && !localRun && !approveWithheld ? () => runFromUi(null) : null,
-    retryItem: retryKeys.size > 0
-      ? (key: string) => runFromUi(new Set([key])) : null,
+    runFromUi: reopened && settledDeclined && !localRun && !approveWithheld ? () => runFromUi(rowsRef.current.filter(row => row.selected), null) : null,
+    retryItem: retryKeys.size > 0 ? retryItem : null,
     retried: retriedOutcomes,
     startAgain: model.actionId === 'machines.processes.stop' && endedKeys.length > 0 && serverId
       ? async (key: string) => {
