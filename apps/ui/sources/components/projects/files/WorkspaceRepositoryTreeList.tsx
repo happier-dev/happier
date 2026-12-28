@@ -125,10 +125,13 @@ type WorkspaceRepositoryTreeListProps = Readonly<{
     pathMapping?: RepositoryTreePathMapping;
     /** Trailing per-row actions; the row reveals them (hover/focus/selected; long press on touch). */
     renderRowActions?: ((node: WorkspaceRepositoryTreeNode, control: FilesystemBrowserRowActionsControl) => React.ReactNode) | null;
-    /** Permanent trailing metadata, visible without hover or opening the row's actions. */
-    renderRowMetadata?: ((node: WorkspaceRepositoryTreeNode) => React.ReactNode) | null;
+    /**
+     * Permanent trailing metadata, visible without hover or opening the row's actions. `sizeAndDateWidth`
+     * is what the row's own size and date columns take beside it, 0 when they are off.
+     */
+    renderRowMetadata?: ((node: WorkspaceRepositoryTreeNode, sizeAndDateWidth: number) => React.ReactNode) | null;
     /** A second line under the name (a Code folder page on a phone: the entry's latest commit subject). */
-    renderRowSubtitle?: ((node: WorkspaceRepositoryTreeNode) => React.ReactNode) | null;
+    renderRowSubtitle?: ((node: WorkspaceRepositoryTreeNode, sizeAndDateWidth: number) => React.ReactNode) | null;
     showInlineLoadingHeader?: boolean;
     /**
      * A reload of a root already listed (a refresh): the toolbar's View menu shows it. The first load is the
@@ -222,6 +225,9 @@ function buildWebDropTarget(
     };
 }
 
+/** The columns "Size and date" adds to a row on the web. */
+const SIZE_COLUMN_WIDTH = 74;
+const DATE_COLUMN_WIDTH = 132;
 const NO_CHANGED_FILES: readonly never[] = [];
 const NO_CLOSED_PATHS: ReadonlySet<string> = new Set();
 
@@ -551,7 +557,8 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                 ? formatWithCachedDateTimeFormatter(node.modifiedMs, undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
                 : '';
 
-        const metadata = rowState.renderRowMetadata?.(node);
+        const sizeAndDateWidth = showDetailsInline ? theme.space.s10 + SIZE_COLUMN_WIDTH + theme.space.s12 + DATE_COLUMN_WIDTH : 0;
+        const metadata = rowState.renderRowMetadata?.(node, sizeAndDateWidth);
         const liveWrite = node.type === 'file' && workspacePath !== null ? rowState.liveFileWrites.get(workspacePath) : undefined;
         // Spins in the change mark's slot while the write runs, then the letter returns (lab FB1 `.fl-wspin`).
         const writingMark = liveWrite ? (
@@ -566,7 +573,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 }}>
                         <Text
                             style={{
-                                width: 74,
+                                width: SIZE_COLUMN_WIDTH,
                                 textAlign: 'right',
                                 fontSize: 12,
                                 color: rowState.theme.colors.text.secondary,
@@ -578,7 +585,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
                         </Text>
                         <Text
                             style={{
-                                width: 132,
+                                width: DATE_COLUMN_WIDTH,
                                 textAlign: 'right',
                                 fontSize: 12,
                                 color: rowState.theme.colors.text.secondary,
@@ -631,7 +638,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
             </View>
         ) : undefined;
 
-        const subtitle = rowState.renderRowSubtitle?.(node) ?? (() => {
+        const subtitle = rowState.renderRowSubtitle?.(node, sizeAndDateWidth) ?? (() => {
             if (node.type === 'info') return undefined;
             if (!rowState.detailsMode || Platform.OS === 'web') return undefined;
             const parts: string[] = [];

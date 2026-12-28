@@ -176,28 +176,30 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
         const next = Math.round(event.nativeEvent.layout.width);
         setTableWidth((previous) => (previous === next ? previous : next));
     }, []);
-    const historyColumnsWidth = tableWidth ? Math.round(tableWidth * CODE_HISTORY_COLUMNS_SHARE) : null;
     // Names win: a table too narrow for the name column beside the commit columns (a phone, the
     // Overview widget in a narrow column) stacks each row as the phone does — name, time at the end,
-    // subject under the name — instead of squeezing names to a letter.
-    const stackedRows = phone || (tableWidth !== null && tableWidth < CODE_TABLE_COLUMNS_MIN_WIDTH_PX);
+    // subject under the name — instead of squeezing names to a letter. The row's own size and date
+    // columns take their room first.
+    const isStacked = React.useCallback((sizeAndDateWidth: number) =>
+        phone || (tableWidth !== null && tableWidth - sizeAndDateWidth < CODE_TABLE_COLUMNS_MIN_WIDTH_PX), [phone, tableWidth]);
     // Not a Git checkout (or history otherwise unknowable here): the table keeps the names and drops
     // the commit columns; the strip says why once (lab p-code STATES 2).
     // A folder no commit touches says "No commits yet" once in the strip; its rows don't repeat it.
     const historyColumns = history != null && history.current.kind !== 'unavailable' && history.current.kind !== 'none';
-    const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode) => {
+    const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode, sizeAndDateWidth: number) => {
         const current = historyRef.current;
         if (!current || (node.type !== 'file' && node.type !== 'directory')) return null;
-        return <CodeEntryHistoryCells testID={`${testID}-history-${node.path}`} state={current.entry(node.path)} layout={stackedRows ? 'time' : 'columns'} columnsWidth={historyColumnsWidth} />;
+        return <CodeEntryHistoryCells testID={`${testID}-history-${node.path}`} state={current.entry(node.path)} layout={isStacked(sizeAndDateWidth) ? 'time' : 'columns'}
+            columnsWidth={tableWidth ? Math.round((tableWidth - sizeAndDateWidth) * CODE_HISTORY_COLUMNS_SHARE) : null} />;
         // `historyRevision` re-mints the renderer so the browser's row extraData changes with each answer.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [historyRevision, stackedRows, testID, historyColumnsWidth]);
-    const renderRowSubtitle = React.useCallback((node: LazyDirectoryTreeNode) => {
+    }, [historyRevision, isStacked, testID, tableWidth]);
+    const renderRowSubtitle = React.useCallback((node: LazyDirectoryTreeNode, sizeAndDateWidth: number) => {
         const current = historyRef.current;
-        if (!stackedRows || !current || (node.type !== 'file' && node.type !== 'directory')) return null;
+        if (!isStacked(sizeAndDateWidth) || !current || (node.type !== 'file' && node.type !== 'directory')) return null;
         return <CodeEntryHistoryCells state={current.entry(node.path)} layout="subject" />;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [historyRevision, stackedRows]);
+    }, [historyRevision, isStacked]);
     const folderPage = React.useMemo(() => (location.kind === 'folder' ? {
         path: location.path,
         onOpenFolder: openFolder,

@@ -327,7 +327,7 @@ export async function listMachineFileBrowserDirectoryEntries(input: {
             path: entry.path,
             type: entry.type,
             sizeBytes: typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0 ? Math.floor(entry.size) : undefined,
-            modifiedMs: typeof entry.modified === 'number' && Number.isFinite(entry.modified) && entry.modified >= 0 ? Math.floor(entry.modified) : undefined,
+            modifiedMs: typeof entry.modified === 'number' && Number.isFinite(entry.modified) ? Math.floor(entry.modified) : undefined,
         } satisfies MachineFileBrowserEntry];
     }));
 

@@ -145,7 +145,7 @@ async function fetchWorkspaceRepositoryDirectoryEntries(input: Readonly<{
         const sizeBytes = typeof entry.size === 'number' && Number.isFinite(entry.size) && entry.size >= 0
             ? Math.floor(entry.size)
             : undefined;
-        const modifiedMs = typeof entry.modified === 'number' && Number.isFinite(entry.modified) && entry.modified >= 0
+        const modifiedMs = typeof entry.modified === 'number' && Number.isFinite(entry.modified)
             ? Math.floor(entry.modified)
             : undefined;
         entries.push({ name, type: entry.type, sizeBytes, modifiedMs,
