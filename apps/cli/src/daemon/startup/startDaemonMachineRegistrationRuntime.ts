@@ -94,6 +94,7 @@ export function startDaemonMachineRegistrationRuntime(
       | 'takeoverRequested'
       | 'connectedServiceRefreshLoopHandle'
       | 'connectedServiceQuotasLoopHandle'
+      | 'isDaemonShuttingDown'
     >;
     onMachineSyncRuntime: Parameters<typeof startDaemonMachineRegistration>[0]['onMachineSyncRuntime'];
     onRegistrationSettled?: Parameters<typeof startDaemonMachineRegistration>[0]['onRegistrationSettled'];
@@ -168,6 +169,7 @@ export function startDaemonMachineRegistrationRuntime(
     machineRegistrationRetryWakeSource,
     bootstrapRuntime: {
       ...params.bootstrapRuntime,
+      isDaemonShuttingDown: params.isShuttingDown,
       preferredHost: params.preferredHost,
       happyHomeDir: configuration.happyHomeDir,
       happyLibDir: projectPath(),

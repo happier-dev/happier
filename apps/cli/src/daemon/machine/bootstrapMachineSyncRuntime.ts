@@ -375,6 +375,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   acquireWorkspaceSyncMachineIngress?: BootstrapMachineSyncRuntimeParams['acquireWorkspaceSyncMachineIngress'];
   acquireLocalServicePreviewApplication?: BootstrapMachineSyncRuntimeParams['acquireLocalServicePreviewApplication'];
   resolveServiceExport?: BootstrapMachineSyncRuntimeParams['resolveServiceExport'];
+  isDaemonShuttingDown?: BootstrapMachineSyncRuntimeParams['isDaemonShuttingDown'];
   onServiceExportTunnelsReady?: BootstrapMachineSyncRuntimeParams['onServiceExportTunnelsReady'];
   resolvePeerMediationTrustRoots?: BootstrapMachineSyncRuntimeParams['resolvePeerMediationTrustRoots'];
   resolveCurrentMachineExecutionOriginContext?: BootstrapMachineSyncRuntimeParams['resolveCurrentMachineExecutionOriginContext'];
@@ -396,6 +397,7 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
     tunnel: {
       ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
       ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+      ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
       ...(params.acquireLocalServicePreviewApplication ? { acquirePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
       ...(params.voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer: params.voiceBinaryAppendConsumer } : {}),
       ...(params.voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer: params.voiceBinaryTerminalConsumer } : {}),
@@ -654,6 +656,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   machineIrohRuntime?: DaemonMachineIrohRuntime;
   acquireLocalServicePreviewApplication?: import('../local/services/preview/routes').LocalServicePreviewRoutes['acquireNativeApplication'];
   resolveServiceExport?: import('../peer/mediation/tunnel/open').OpenPeerTcpTunnelInput['resolveServiceExport'];
+  isDaemonShuttingDown?: () => boolean;
   onServiceExportTunnelsReady?: import('../peer/mediation/tunnel/registerRoutes').RegisterPeerTcpTunnelLoopbackRoutesOptions['onServiceExportTunnelsReady'];
   resolveLocalServicePreviewApplication?: import('../local/services/preview/routes').LocalServicePreviewRoutes['resolveApplication'];
   prepareServerTransportForReconnect?: () => Promise<ReadinessProbeResult>;
@@ -1626,6 +1629,7 @@ export async function bootstrapMachineSyncRuntime(
         directPeerServerLifecycle: params.directPeerServerLifecycle,
         ...(params.acquireLocalServicePreviewApplication ? { acquireLocalServicePreviewApplication: params.acquireLocalServicePreviewApplication } : {}),
         ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
+        ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
         ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
         ...(params.acquireWorkspaceSyncMachineIngress
           ? { acquireWorkspaceSyncMachineIngress: params.acquireWorkspaceSyncMachineIngress }
