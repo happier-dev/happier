@@ -544,6 +544,7 @@ function QueueTab(props: TabProps): ReactElement {
       renderDetail={() => {
         const post = detailPost;
         return !post ? null : <QueuedPostDetail
+          key={post.id}
           post={post}
           published={published}
           clock={clock}
@@ -765,6 +766,7 @@ function PublishedTab(props: TabProps): ReactElement {
         const post = byKey.get(String(key));
         return post === undefined ? null : (
           <PublishedPostDetail
+            key={post.recordId}
             post={post}
             clock={clock}
             intents={intents}
@@ -843,7 +845,7 @@ function CalendarTab(props: TabProps): ReactElement {
             <QueuedPostDetail key={`${queued.id}:${selection?.proposedDay ?? ''}`} post={queued} published={published} clock={props.clock}
               intents={props.intents} mark={props.networkMark} narrow={props.narrow} proposedLocalDay={selection?.proposedDay} />
           </> : (
-            <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
+            <PublishedPostDetail key={published!.recordId} post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
           )}
         </Stack>
       ) : null}
@@ -983,6 +985,7 @@ function RepliesTab(props: TabProps): ReactElement {
           const entry = byKey.get(String(key));
           return entry === undefined ? null : (
             <PublishedPostDetail
+              key={entry.post.recordId}
               post={entry.post}
               replyPostId={entry.reply.postId}
               clock={clock}

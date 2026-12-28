@@ -126,6 +126,7 @@ async function mount(
   element: () => ReactNode,
   platform: 'web' | 'ios' = 'web',
   translations?: Readonly<Record<string, string>>,
+  detailsPane = false,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -138,7 +139,7 @@ async function mount(
         platform,
         ...(translations === undefined ? {} : { translations }),
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(detailsPane ? { detailsPane: { available: true } } : {}),
     });
   });
   mounted.push(fixture);
@@ -1279,6 +1280,8 @@ async function postsPage(
     media?: SocialComposerDraft['media'];
     cloudSites?: readonly { id: string; displayName: string }[];
     extraIntents?: Partial<SocialPostIntents>;
+    /** The App shows an opened post in its pane beside the page, so the next post opens from the same list. */
+    detailsPane?: boolean;
   }> = {},
 ) {
   const calls: Called = [];
@@ -1315,6 +1318,8 @@ async function postsPage(
       />
     ),
     options.platform,
+    undefined,
+    options.detailsPane,
   );
   return { page, calls };
 }
@@ -1444,6 +1449,57 @@ describe('Growth → Social → Posts', () => {
     expect(calls).toEqual([
       ['cancel', queue.find((post) => post.id === 'launch-thread')],
     ]);
+  });
+
+  /** The browser's own measurement: jsdom lays nothing out, and beside its list a post opens only on a wide page. */
+  function widePage() {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(900);
+    onTestFinished(() => { width.mockRestore(); height.mockRestore(); });
+  }
+
+  it('closes the editor of one post when another opens, so its text never reaches the other post', async () => {
+    widePage();
+    const saved = vi.fn(async () => true as const);
+    const launch = queue.find((post) => post.id === 'launch-thread')!;
+    const posts = [
+      { ...launch, revision: 1, parts: [{ text: 'Copy of the first post' }] },
+      { ...launch, id: 'second-post', revision: 1, parts: [{ text: 'Copy of the second post' }] },
+    ];
+    const { page } = await postsPage({ posts, detailsPane: true, extraIntents: { saveScheduled: saved } });
+    const editor = () => document.querySelector<HTMLTextAreaElement>('[aria-label="Text for part 1"]');
+    await page.press(await buttonNamed(page, 'Copy of the first post'));
+    await page.press(await page.findByRole('button', { name: 'Edit post…' }));
+    await enterText('Text for part 1', 'Meant for the first post only');
+
+    await page.press(await buttonNamed(page, 'Copy of the second post'));
+    expect(byTestId('social.post.detail.second-post')).not.toBeNull();
+    expect(editor()).toBeNull();
+    await page.press(await page.findByRole('button', { name: 'Edit post…' }));
+    expect(editor()?.value).toBe('Copy of the second post');
+    await page.press(await page.getByRole('button', { name: 'Save changes' }));
+    expect(saved.mock.calls).toEqual([[posts[1], { expectedRevision: 1, parts: [{ text: 'Copy of the second post' }] }]]);
+  });
+
+  it.each([
+    ['published', 'Copy of the first post', 'Copy of the second post'],
+    ['calendar', 'Copy of the first post', 'Copy of the second post'],
+    ['replies', 'Reply to the first post', 'Reply to the second post'],
+  ] as const)('starts an empty follow-up when another published post opens (%s)', async (tab, first, second) => {
+    widePage();
+    const sent = (name: string, id: string) => ({
+      ...PUBLISHED[0]!, id, recordId: `${id}-record`, publishedAt: NOW - 60_000,
+      parts: [{ text: `Copy of the ${name} post` }],
+      replies: [{ ...PUBLISHED[0]!.replies[0]!, id: `${id}-reply`, postId: id, text: `Reply to the ${name} post` }],
+    });
+    const { page } = await postsPage({ tab, posts: [], published: [sent('first', 'one'), sent('second', 'two')],
+      detailsPane: true, extraIntents: { scheduleAutoPlug: async () => true } });
+    const followUp = () => document.querySelector<HTMLTextAreaElement>('[aria-label="Follow-up reply"]');
+    await page.press(await buttonNamed(page, first));
+    await enterText('Follow-up reply', 'Meant for the first post only');
+    await page.press(await buttonNamed(page, second));
+    expect(byTestId('social.published.detail.two')).not.toBeNull();
+    expect(followUp()?.value).toBe('');
   });
 
   it('says nothing is queued, and leads to an agent draft', async () => {
