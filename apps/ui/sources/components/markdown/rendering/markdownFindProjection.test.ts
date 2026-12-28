@@ -123,6 +123,15 @@ describe('projectMarkdownFindText', () => {
         }
     });
 
+    it('finds cells on rows with a trailing pipe or with no edge pipes', () => {
+        const source = '| Item | Quantity |\r\n| --- | --- |\r\n😀 maple | one |\r\nmaple | two';
+        const projection = projectMarkdownFindText(source);
+        const hits = [...projection.text.matchAll(/maple/g)].map(({ index }) => [
+            projection.sourceOffsets[index], projection.sourceEnds[index + 4],
+        ]);
+        expect(hits).toEqual([...source.matchAll(/maple/g)].map(({ index }) => [index, index + 5]));
+    });
+
     it('keeps escaped-pipe table text searchable with original offsets across header, formatted, code and repeated cells', () => {
         const markdown = [
             '<options>',

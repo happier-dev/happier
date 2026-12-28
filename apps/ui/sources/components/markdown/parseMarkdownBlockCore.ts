@@ -241,28 +241,25 @@ function parseTable(
     const rowSources: MarkdownTableCellSource[][] | null = includeTableSources ? [] : null;
     let sourceStart = tableSourceStart + tableLines[0].length + tableLines[1].length + 2;
     for (let i = 2; i < tableLines.length; i++) {
-        const rowLine = tableLines[i].trim();
-        if (rowLine.startsWith('|')) {
-            if (rowSources) {
-                const cellSources = splitTableRowCells(tableLines[i], sourceStart);
-                const rowCells = cellSources.map((cell) => cell.text);
+        if (rowSources) {
+            const cellSources = splitTableRowCells(tableLines[i], sourceStart);
+            const rowCells = cellSources.map((cell) => cell.text);
 
-                // Pad row to match header count (handles rows with fewer cells)
-                while (rowCells.length < headers.length) {
-                    rowCells.push('');
-                    cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
-                }
-
-                // Include rows (even if all cells are empty, as long as they have pipe structure)
-                rows.push(rowCells);
-                rowSources.push(cellSources.slice(0, headers.length));
-            } else {
-                const rowCells = splitTableRowTexts(tableLines[i]);
-                while (rowCells.length < headers.length) {
-                    rowCells.push('');
-                }
-                rows.push(rowCells);
+            // Pad row to match header count (handles rows with fewer cells)
+            while (rowCells.length < headers.length) {
+                rowCells.push('');
+                cellSources.push({ text: '', sourceOffsets: [], sourceEnds: [] });
             }
+
+            // Include rows (even if all cells are empty, as long as they have pipe structure)
+            rows.push(rowCells);
+            rowSources.push(cellSources.slice(0, headers.length));
+        } else {
+            const rowCells = splitTableRowTexts(tableLines[i]);
+            while (rowCells.length < headers.length) {
+                rowCells.push('');
+            }
+            rows.push(rowCells);
         }
         sourceStart += tableLines[i].length + 1;
     }

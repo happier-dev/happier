@@ -90,7 +90,7 @@ describe('MarkdownView (tables)', () => {
         nativeClipboard.setStringAsync.mockClear();
         try {
             if (os === 'web') vi.stubGlobal('navigator', { clipboard });
-            const screen = await renderTable('| Left | Right |\n| :--- | ---: |\n| a \\| b | value |\n| short |');
+            const screen = await renderTable('| Left | Right |\n| :--- | ---: |\n| a \\| b | value |\nshort |');
             const button = screen.findByTestId('markdown-table-copy');
             expect(button).not.toBeNull();
             await pressTestInstanceAsync(button!, 'table copy');

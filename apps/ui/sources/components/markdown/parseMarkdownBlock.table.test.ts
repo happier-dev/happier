@@ -56,6 +56,13 @@ describe('parseMarkdownBlock (tables)', () => {
     });
   });
 
+  it('reads body cells with optional edge pipes and pads short entries', () => {
+    const markdown = '| Item | Count | Notes |\n| --- | --- | --- |\nalpha \\| beta | 3 |\n| gamma | 4\ndelta | 5';
+    expect(parseMarkdownBlock(markdown)).toEqual([
+      expect.objectContaining({ type: 'table', rows: [['alpha | beta', '3', ''], ['gamma', '4', ''], ['delta', '5', '']] }),
+    ]);
+  });
+
   it('captures GitHub table column alignment from the separator row', () => {
     const markdown = [
       '| Left | Center | Right | Default |',
