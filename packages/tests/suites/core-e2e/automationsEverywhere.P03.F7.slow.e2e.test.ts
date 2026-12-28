@@ -106,10 +106,21 @@ describe('Shared approval profiles: contributed target admission', () => {
     const invoke = () => fixture!.executeSessionMcpAction(actor,
       { sessionId: session.sessionId, logPath: agent.logPath }, 'action.invoke', input);
     async function pickProfile(approvalProfileId: string) {
-      const stored = await fetchSessionV2(fixture!.server.baseUrl, actor.credentials.token, session.sessionId);
-      expect(await actor.executeAsPerson('session.approval_profile.set', { sessionId: session.sessionId,
-        serverId: fixture!.serverId, expectedMetadataRevision: stored.metadataVersion, approvalProfileId }))
-        .toMatchObject({ ok: true });
+      // The App picks against the Session it shows. The finished turn may still write Session metadata: the App then
+      // keeps the person's choice, shows the newer Session and lets the person apply it again.
+      const readRevision = async () => (await fetchSessionV2(fixture!.server.baseUrl, actor.credentials.token,
+        session.sessionId)).metadataVersion;
+      await actor.withPersonActionClient(async execute => {
+        for (let expectedMetadataRevision = await readRevision(); ;) {
+          const picked = await execute('session.approval_profile.set', { sessionId: session.sessionId,
+            serverId: fixture!.serverId, expectedMetadataRevision, approvalProfileId });
+          if (picked.ok) return;
+          expect(picked, JSON.stringify(picked)).toMatchObject({ errorCode: 'conflict' });
+          const currentRevision = await readRevision();
+          expect(currentRevision, 'A refused choice names a Session that did change').toBeGreaterThan(expectedMetadataRevision);
+          expectedMetadataRevision = currentRevision;
+        }
+      });
     }
     await pickProfile(profiles[0]!);
     const asked = await invoke();
