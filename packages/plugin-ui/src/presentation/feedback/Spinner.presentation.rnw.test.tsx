@@ -153,6 +153,30 @@ describe('HappierSpinner on web (dot styles)', () => {
     return decodeURIComponent(payload);
   }
 
+  it.each(['aurora', 'hAurora'])('keeps %s moving with solid ink and keeps the untinted color motion', async (indicatorStyle) => {
+    const auroraAccents = ['#4359a4', '#7142a2', '#a8483b'] as const;
+    const color = '#666666';
+    const render = (options: { color?: string; reducedMotion?: boolean; auroraAccents?: typeof auroraAccents }) => {
+      const presentation = resolveHappierSpinnerPresentation({
+        platform: 'web', defaultColor: color, indicatorStyle, ...options,
+      });
+      if (!presentation) throw new Error('Expected the activity sign to be visible');
+      return <HappierSpinnerHost presentation={presentation} hostProps={{ size: 12 }} />;
+    };
+    const opacities = () => new Set([...frameSheetFor(strip()).matchAll(/fill-opacity="([^"]+)"/g)].map((match) => match[1]));
+    for (const options of [{ color, auroraAccents }, {}]) {
+      if (mount) await mount.render(render(options));
+      else mount = await mountThroughReactNativeWebAsync(render(options));
+      expect(frameSheetFor(strip())).toContain(`fill="${color}"`);
+      expect.soft(opacities().size).toBeGreaterThan(1);
+    }
+    await mount!.render(render({ auroraAccents }));
+    for (const accent of auroraAccents) expect(frameSheetFor(strip())).toContain(`fill="${accent}"`);
+    await mount!.render(render({ color, auroraAccents, reducedMotion: true }));
+    expect(strip().style.animationName).toBe('');
+    expect(opacities().size).toBe(1);
+  });
+
   it('updates the public Spinner mark, playback speed and absolute pause from live host preferences', async () => {
     const initial = createSurfaceContext();
     const withPreferences = (style: string, speed: string, pause: string) => ({
@@ -244,7 +268,9 @@ describe('HappierSpinner on web (dot styles)', () => {
     expect(document.head.querySelectorAll('style[id^="happier-activity-spinner-"]')).toHaveLength(1);
     expect(strips[0]!.style.animationName).toBe('happierActivitySpinnerFilmstrip');
     expect(strips[0]!.style.animationDuration).toBe('1004ms');
-    expect(strips[0]!.style.animationTimingFunction).toBe('steps(30, end)');
+    const expectedTiming = document.createElement('span').style;
+    expectedTiming.animationTimingFunction = 'steps(30, end)';
+    expect(strips[0]!.style.animationTimingFunction).toBe(expectedTiming.animationTimingFunction);
     expect(strips[0]!.style.width).toBe('3000%');
     expect(frameSheetFor(strips[0]!)).toContain('fill="red"');
     expect(frameSheetFor(strips[0]!).match(/<circle /g)).toHaveLength(30 * 8);
