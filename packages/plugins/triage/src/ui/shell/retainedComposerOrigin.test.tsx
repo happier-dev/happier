@@ -80,6 +80,11 @@ describe('useTriageRetainedComposerOriginV1', () => {
         await harness.update({ launch: undefined, selectedEntryRef: LAUNCHED });
 
         expect(harness.origin()).toEqual(COMPOSER);
+
+        await harness.update({ launch: undefined, selectedEntryRef: null });
+        await harness.update({ launch: undefined, selectedEntryRef: LAUNCHED });
+
+        expect(harness.renderedOrigins()).toEqual([null]);
     });
 
     it('answers for no other entry than the one the composer opened', async () => {
