@@ -379,7 +379,8 @@ it('browses and acquires held Alice installed pack bytes after Bob becomes focus
             ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null });
     const account = await captureLazyActionAccountContext(alice.home.id);
     const packId = '11111111-1111-4111-8111-000000013131';
-    const seed = (owner: typeof account, label: string, contentBase64: string) => owner.createArtifactDocument({ artifactId: packId,
+    const coldPackIds = ['11111111-1111-4111-8111-000000013132', '11111111-1111-4111-8111-000000013133'];
+    const seed = (owner: typeof account, label: string, contentBase64: string, artifactId = packId) => owner.createArtifactDocument({ artifactId,
         header: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: label },
         body: JSON.stringify({ kind: 'asset', itemType: 'sticker', version: '1', items: [
             { id: 'same-member', label, mediaType: 'image/png', contentBase64 },
@@ -389,6 +390,9 @@ it('browses and acquires held Alice installed pack bytes after Bob becomes focus
     let bob: typeof account | undefined;
     try {
         await seed(account, 'Alice ship', 'QUFBQQ==');
+        for (const id of coldPackIds) await seed(account, 'Alice cold pack', 'QUFBQQ==', id);
+        const aliceReads: string[] = [];
+        const aliceBodyReads: string[] = [];
         const browse = mountPage(account.accountLifetime, { accountLifetime: account.accountLifetime, readProjection: () => null });
         const initial = await browse({ op: 'sources', kinds: ['sticker'] });
         if (initial.kind !== 'sources') throw new Error('Expected the mounted installed source list');
@@ -404,6 +408,14 @@ it('browses and acquires held Alice installed pack bytes after Bob becomes focus
                 const target = new URL(url);
                 if (target.origin !== 'https://browse-held-alice.test') return null;
                 if (target.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                if ((init?.method ?? 'GET') === 'GET' && target.pathname === '/v1/artifacts') aliceReads.push(target.pathname);
+                if (target.pathname === '/v1/artifacts/read' && typeof init?.body === 'string') {
+                    const { projection, artifactIds } = JSON.parse(init.body);
+                    if (projection !== 'headers') aliceBodyReads.push(...artifactIds);
+                }
+                if ((init?.method ?? 'GET') === 'GET' && target.pathname.startsWith('/v1/artifacts/')) {
+                    aliceBodyReads.push(decodeURIComponent(target.pathname.slice('/v1/artifacts/'.length)));
+                }
                 return await alice.boundary.handle(target.pathname + target.search, init);
             },
         });
@@ -411,6 +423,13 @@ it('browses and acquires held Alice installed pack bytes after Bob becomes focus
         await seed(bob, 'Bob secret', 'QkJCQg==');
         expect(getStorage().getState().settingsScope).toEqual(bob.accountLifetime.scope);
         expect(account.accountLifetime.isCurrent()).toBe(true);
+
+        const bobBefore = focused.requests.length;
+        expect(await browse({ op: 'search', ...selection, query: 'No matching member' })).toMatchObject({ kind: 'results', items: [] });
+        expect(aliceReads).toHaveLength(1);
+        expect(aliceBodyReads.filter(id => coldPackIds.includes(id)).sort()).toEqual(coldPackIds);
+        expect(focused.requests.slice(bobBefore).filter(request => request.path.startsWith('/v1/artifacts'))).toEqual([]);
+
         expect(await browse({ op: 'sources', kinds: ['sticker'] })).toMatchObject({ kind: 'sources',
             sources: expect.arrayContaining([expect.objectContaining(selection)]) });
         expect(await browse({ op: 'search', ...selection, collection: packId, query: '' }))

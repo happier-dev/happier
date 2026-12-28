@@ -10,7 +10,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { makeRegistryPublishedAssetPackIdV1, type RegistryItemV1, type RegistryListPageV1 } from '@happier-dev/protocol/registries';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { packAssetKey, readPackAssetKey, projectInstalledPackMember, type InstalledAssetPackEntry } from '@/components/store/catalog/resolveAssetPackPickerData';
-import { matchesPackType, readInstalledAssetPackHeaders, readInstalledAssetPacks, readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { matchesPackType, readInstalledAssetPackBody, readInstalledAssetPackHeaders, readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { RegistryActionFailure } from '@/registries/registryActionFailure';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -246,8 +246,8 @@ export async function browseMediaSources(request: PluginUiBrowseMediaRequestV1, 
     const installed = (kind: PluginMediaKindV1) => {
         if (!lifetime || kind === 'gif') return;
         const matching = headers.filter(header => matchesPackType(header.itemType, kind));
-        if (matching.length) return createPacksSource(installedPacksSource(kind), lifetime, async () => matching, async (header, readSignal) =>
-            (await readInstalledAssetPacks(readSignal, undefined, header.packId, lifetime))[0]);
+        if (matching.length) return createPacksSource(installedPacksSource(kind), lifetime, async () => matching, (header, readSignal) =>
+            readInstalledAssetPackBody(lifetime, header.packId, readSignal));
     };
     if (request.op === 'sources') {
         const sources = request.kinds.flatMap(kind => resolveBrowsableMediaSources(kind, context, installed(kind)).map(candidate => candidate.source));
