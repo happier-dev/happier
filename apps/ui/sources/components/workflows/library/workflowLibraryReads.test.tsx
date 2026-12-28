@@ -459,6 +459,30 @@ it('lists a shared trigger in the Canvas Starts card as in the card, with its ow
     await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(1));
 });
 
+it.each([undefined, 'sentence'] as const)('shows incomplete shared trigger reads and recovers after retry (%s)', async (presentation) => {
+    await saved();
+    const query = 'POST /v3/automations/query';
+    home.answer(serverId, query, { status: 503, body: { error: 'storage_unavailable' } });
+    const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId={definitionId} presentation={presentation}
+        testIDPrefix="team-read" set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
+        status="ready" onRetry={() => {}} stepsUnsaved={false}
+        whereTarget={null} whereSummary={null} inputs={[]} />);
+    const retryId = 'team-read-triggers-shared-read-action';
+    const emptyShown = () => presentation === 'sentence'
+        ? screen.getTextContent().includes(t('workflows.triggers.card.manualSentence'))
+        : screen.findByTestId('team-read-triggers-empty') !== null;
+    await waitForHomeGovernance(() => expect(home.requestsFor('/v3/automations/query').some(request => request.method === 'POST' && request.serverId === serverId)).toBe(true));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(retryId)).not.toBeNull());
+    expect(emptyShown()).toBe(false);
+
+    home.answer(serverId, query, { body: { automations: [], nextCursor: null } });
+    await screen.pressByTestIdAsync(retryId);
+    await waitForHomeGovernance(() => {
+        expect(emptyShown()).toBe(true);
+        expect(screen.findHostByTestId(retryId)).toBeNull();
+    });
+});
+
 const artifactInventoryReads = () => home.requests.filter(request => request.input === null
     && new URL(request.path, request.serverUrl).pathname === '/v1/artifacts');
 

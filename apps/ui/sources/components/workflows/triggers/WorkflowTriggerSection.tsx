@@ -62,7 +62,7 @@ import { TriggerCustodyAction, TriggerCustodyItem, TriggerRoleChangeLine, useTri
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
-import { formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
+import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
 import { isWorkflowPersonInput } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
@@ -577,7 +577,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     };
     // This Account's set has no trigger; the library may still list others' triggers on this workflow.
     const ownNone = rows.length === 0 && pending.length === 0 && props.status === 'ready';
-    const sharedSettled = definitionIds.length === 0 || shared.status === 'loaded';
+    const sharedSummaryError = shared.definitions.find(definition => definition.triggerSummaryErrorCode !== undefined)?.triggerSummaryErrorCode;
+    const sharedSettled = definitionIds.length === 0 || (shared.status === 'loaded' && sharedSummaryError === undefined);
     const nothingYet = ownNone && sharedTriggers.length === 0 && sharedSettled;
     const renderHistory = (row: WorkflowTriggerRowModel) => {
         const set = props.set;
@@ -728,9 +729,11 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 triggerId={trigger.triggerId} accountLifetime={props.accountLifetime} triggerName={title} /> : null}
         </React.Fragment>;
     });
-    const sharedReadFailure = shared.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
-        reason={t('workflows.triggers.section.loadFailed')}
-        action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null;
+    const sharedReadFailure = shared.status === 'failed' || sharedSummaryError !== undefined
+        ? <SurfaceFreshnessLine testID={`${props.testIDPrefix}-triggers-shared-read`} tone="warning"
+            reason={sharedSummaryError === undefined ? t('workflows.triggers.section.loadFailed')
+                : describeWorkflowOperationProblem(sharedSummaryError).message}
+            action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null;
     // Both presentations open the same rows, handlers and pickers. List only projects the inspector while open.
     const lines: WorkflowTriggerSentenceLine[] = props.presentation === 'sentence' || inspector !== null ? [
             ...rows.map((row, index): WorkflowTriggerSentenceLine => {
@@ -791,7 +794,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         return (
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
-                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter}
+                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sharedReadFailure !== null}
                     status={props.status === 'failed' ? readState : setStateCard ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
                         pendingReason={pendingReason} pendingWait={pendingRows.some(row => row.item.when.kind === 'pluginEvent' && row.item.nativeEvent === undefined && row.incomplete)
                             ? renderCatalogWait(`${props.testIDPrefix}-triggers-pending-reason`) : null} />} editable />
@@ -810,7 +813,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             </View>
         );
     }
-    const after = sharedTriggers.length > 0 || shared.status === 'failed' || rows.length > 0;
+    const after = sharedTriggers.length > 0 || sharedReadFailure !== null || rows.length > 0;
     const inspected = inspector === null ? undefined : lines.find(line => line.key === inspector.key);
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The

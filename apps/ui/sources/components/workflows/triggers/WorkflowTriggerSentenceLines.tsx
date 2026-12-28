@@ -88,6 +88,7 @@ export function WorkflowTriggerSentenceLines(
   props: Readonly<{
     testIDPrefix: string;
     lines: readonly WorkflowTriggerSentenceLine[];
+    hideEmptyPrompt?: boolean;
     startOptions: readonly WorkflowTriggerStartOption[];
     onAdd: (id: string, openSettings: (key: string) => void) => void;
     /** A start menu opened or closed: the plugin Event catalog is read while one is open. */
@@ -125,7 +126,7 @@ export function WorkflowTriggerSentenceLines(
   const last = props.lines.length - 1;
   return (
     <>
-      {props.lines.length === 0 ? (
+      {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
           <WorkflowSentenceUnit rowLabel={t('workflows.sentence.rows.when')}>
