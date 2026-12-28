@@ -274,7 +274,7 @@ export function sendAgentMessageEphemeralDeltaViaPort(
     let payload: PlainOrEncryptedPayload;
     let append: ReturnType<typeof projectProtectedTranscriptAppend>;
     try {
-        append = projectProtectedTranscriptAppend(opts.snapshotBody, normalizedBody, Math.max(0, Math.trunc(opts.baseLength)));
+        append = projectProtectedTranscriptAppend(opts.snapshotBody, normalizedBody, Math.max(0, Math.trunc(opts.baseLength)), opts.meta);
         if (!append) {
             return opts.snapshotBody
                 ? sendAgentMessageEphemeralViaPort(port, provider, opts.snapshotBody, opts)

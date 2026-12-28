@@ -33,7 +33,6 @@ import {
     redactTranscriptContentExcept,
     redactTranscriptPermissionChoiceOffer,
     type PermissionGrantFields,
-    type TranscriptTextMask,
 } from '@happier-dev/agent-session-host/transcriptContentProtection';
 
 const processSecrets = new Map<string, number>();
@@ -210,9 +209,13 @@ function readActiveSecretMatcher(): SecretMatcher | null {
     return matcher;
 }
 
-export function readTranscriptTextMask(): TranscriptTextMask | undefined {
+export function readTranscriptTextMask(): ((value: string, omitUnfinishedTail?: boolean) => string) | undefined {
     const matcher = readActiveSecretMatcher();
-    return matcher ? value => redactString(value, matcher) : undefined;
+    if (!matcher) return undefined;
+    return (value, omitUnfinishedTail) => {
+        const text = redactString(value, matcher);
+        return omitUnfinishedTail ? omitUnfinishedSecretTail(text, matcher.secrets) : text;
+    };
 }
 
 /**
@@ -282,15 +285,23 @@ export function redactLiveTranscriptOutput(output: string): string {
         if (matcher.secrets.some(secret => secret.includes(text))) return TEXT_TAIL_ELLIPSIS;
         text = text.slice(longestOverlap(matcher.secrets, (secret, length) => text.startsWith(secret.slice(-length))));
     }
-    const unfinished = longestOverlap(matcher.secrets, (secret, length) => text.endsWith(secret.slice(0, length)));
-    return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${text.slice(0, text.length - unfinished)}`;
+    return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${omitUnfinishedSecretTail(text, matcher.secrets)}`;
+}
+
+function omitUnfinishedSecretTail(text: string, secrets: readonly string[]): string {
+    const unfinished = longestOverlap(secrets, (secret, length) => text.endsWith(secret.slice(0, length)), text.length);
+    return text.slice(0, text.length - unfinished);
 }
 
 /** The longest proper part of any secret that `matches`. */
-function longestOverlap(secrets: readonly string[], matches: (secret: string, length: number) => boolean): number {
+function longestOverlap(
+    secrets: readonly string[],
+    matches: (secret: string, length: number) => boolean,
+    textLength = Infinity,
+): number {
     let longest = 0;
     for (const secret of secrets) {
-        for (let length = secret.length - 1; length > longest; length -= 1) {
+        for (let length = Math.min(secret.length - 1, textLength); length > longest; length -= 1) {
             if (matches(secret, length)) longest = length;
         }
     }

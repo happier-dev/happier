@@ -647,7 +647,7 @@ export function createSessionClientTranscriptApi(
         assertCommittedTranscriptAdmission(opts.admission);
         // The append crosses the same envelope/encryption choke point as the full body, with its
         // binding (message, base, result) sealed inside so Home cannot splice it elsewhere.
-        const protectedAppend = opts.append && projectProtectedTranscriptAppend(normalizedBody, opts.append.body, opts.append.baseLength);
+        const protectedAppend = opts.append && projectProtectedTranscriptAppend(normalizedBody, opts.append.body, opts.append.baseLength, opts.meta);
         const append = opts.append && protectedAppend
             ? {
                 content: (await prepareCommittedAgentMessageViaPort(getTranscriptSendPort(), provider, opts.append.body, {

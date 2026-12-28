@@ -6,6 +6,7 @@ import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/pro
 import { createSessionToolOutputBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2';
 import { isRecord } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 
 import { redactSessionMessageContentSecrets as protectSessionMessageContent } from '@happier-dev/agent-session-host/transcriptContentProtection';
 
@@ -15,7 +16,16 @@ import { readTranscriptTextMask } from './transcriptSecretRedaction';
 
 export function redactSessionMessageContentSecrets(message: unknown): unknown {
     const mask = readTranscriptTextMask();
-    return mask ? protectSessionMessageContent(message, mask) : message;
+    if (!mask) return message;
+    if (isRecord(message) && isRecord(message.content) && message.content.type === 'acp'
+        && isRecord(message.content.data)
+        && (message.content.data.type === 'message' || message.content.data.type === 'thinking')) {
+        const state = readStreamSegmentMetaV1(message.meta)?.segmentState;
+        if (state === 'streaming' || state === 'interrupted') {
+            return protectSessionMessageContent(message, text => mask(text, true));
+        }
+    }
+    return protectSessionMessageContent(message, mask);
 }
 
 function readStreamedText(body: ACPMessageData | undefined): string | undefined {
@@ -29,15 +39,19 @@ export function projectProtectedTranscriptAppend(
     snapshot: ACPMessageData | undefined,
     delta: ACPMessageData,
     baseLength: number,
+    meta: unknown,
 ): Readonly<{ baseLength: number; length: number }> | null {
     const suffix = readStreamedText(delta);
     const mask = readTranscriptTextMask();
     if (!mask) return { baseLength, length: baseLength + (suffix?.length ?? 0) };
     const full = readStreamedText(snapshot);
     if (full === undefined || suffix === undefined) return null;
-    const prefix = mask(full.slice(0, baseLength));
-    const protectedFull = mask(full);
-    if (!protectedFull.startsWith(prefix) || protectedFull.slice(prefix.length) !== mask(suffix)) return null;
+    const state = readStreamSegmentMetaV1(meta)?.segmentState;
+    const omitUnfinishedTail = state === 'streaming' || state === 'interrupted';
+    // The named base is a streaming revision, including when this append closes the segment.
+    const prefix = mask(full.slice(0, baseLength), state != null);
+    const protectedFull = mask(full, omitUnfinishedTail);
+    if (!protectedFull.startsWith(prefix) || protectedFull.slice(prefix.length) !== mask(suffix, omitUnfinishedTail)) return null;
     return { baseLength: prefix.length, length: protectedFull.length };
 }
 

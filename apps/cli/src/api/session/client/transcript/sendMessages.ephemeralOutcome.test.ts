@@ -31,6 +31,54 @@ function createPort(overrides: Partial<SessionClientTranscriptSendPort> = {}): S
 }
 
 describe('ephemeral transcript local acceptance', () => {
+    it('keeps visible text consistent across streamed and terminal ticks', () => {
+        const fixture = 'ready for a registered fixture';
+        const release = registerTranscriptSecret(fixture);
+        const emit = vi.fn();
+        const port = createPort({ socket: { connected: true, emit },
+            buildOutboundSessionMessagePayload: content => buildOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, content),
+        });
+        const assembler = createTranscriptStreamSegmentAssembler();
+        const text = (message: string) => ({ type: 'message', message } as const);
+        const meta = (segmentState: 'streaming' | 'interrupted' | 'complete') =>
+            ({ happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState } });
+        const emitRevision = (localId: string, tick: number, previous: string | null, full: string, state: Parameters<typeof meta>[0]) => {
+            const options = { localId, tick, createdAt: 1, updatedAt: tick, meta: meta(state) };
+            const outcome = previous === null
+                ? sendAgentMessageEphemeralViaPort(port, 'codex', text(full), options)
+                : sendAgentMessageEphemeralDeltaViaPort(port, 'codex', text(full.slice(previous.length)), {
+                    ...options, baseLength: previous.length, snapshotBody: text(full),
+                });
+            expect(outcome).toMatchObject({ accepted: true });
+            const [event, { message }] = emit.mock.calls.at(-1)!;
+            const record = RawRecordSchema.parse(message.content.v);
+            const identity = { sessionId: 'session-1', localId, tick };
+            if (event === 'transcript-stream-segment-delta') {
+                return assembler.applyTranscriptStreamSegmentDelta({
+                    ...identity, baseLength: message.baseLength, deltaText: readTranscriptStreamSegmentText(record) ?? '',
+                });
+            }
+            expect(event).toBe('transcript-stream-segment');
+            assembler.noteTranscriptStreamSegmentSnapshot({ ...identity, record });
+            return readTranscriptStreamSegmentText(record);
+        };
+        try {
+            const first = 'Start ready';
+            const second = 'Start ready for a registered';
+            const full = `Start ${fixture}`;
+            expect(emitRevision('three-parts', 1, null, first, 'streaming')).toBe('Start ');
+            expect(emitRevision('three-parts', 2, first, second, 'streaming')).toBe('Start ');
+            expect(emitRevision('three-parts', 3, second, full, 'streaming')).toBe(`Start ${TRANSCRIPT_SECRET_REDACTED}`);
+            expect(emitRevision('three-parts', 4, full, full, 'complete')).toBe(`Start ${TRANSCRIPT_SECRET_REDACTED}`);
+
+            const ordinary = 'The machine is ready';
+            expect(emitRevision('finished', 1, null, ordinary, 'streaming')).toBe('The machine is ');
+            expect(emitRevision('finished', 2, ordinary, ordinary, 'complete')).toBe(ordinary);
+            expect(emitRevision('stopped', 1, null, ordinary, 'streaming')).toBe('The machine is ');
+            expect(emitRevision('stopped', 2, ordinary, ordinary, 'interrupted')).toBe('The machine is ');
+        } finally { release(); }
+    });
+
     it('uses the visible prefix length for deltas after content masking', () => {
         const fixture = 'registered-stream-fixture-value';
         const release = registerTranscriptSecret(fixture);

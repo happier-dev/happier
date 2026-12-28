@@ -99,6 +99,59 @@ function createTranscriptApi(params?: Readonly<{
 const toolNormalizationSource = { protocol: 'acp', agent: { pluginId: 'example.agent', localId: 'fixture' } } as const;
 
 describe('createSessionClientTranscriptApi hook dispatch', () => {
+    it('persists consistent text at each streamed checkpoint and terminal revision', async () => {
+        const fixture = 'ready for a registered fixture';
+        const release = registerTranscriptSecret(fixture);
+        const { api, enqueueCommittedTranscriptMessage } = createTranscriptApi({ splitToolOutput: true });
+        const assembler = createTranscriptStreamSegmentAssembler();
+        const text = (value: string) => ({ type: 'thinking', text: value } as const);
+        const readPlain = (payload: unknown) => {
+            if (!payload || typeof payload !== 'object' || !('t' in payload) || payload.t !== 'plain' || !('v' in payload)) {
+                throw new Error('Expected a plain transcript revision');
+            }
+            return RawRecordSchema.parse(payload.v);
+        };
+        const commit = async (localId: string, updatedAt: number, previous: string | null, full: string,
+            segmentState: 'streaming' | 'interrupted' | 'complete', visible: string) => {
+            await api.enqueueAgentMessageCommitted('codex', text(full), {
+                localId, createdAt: 1, updatedAt,
+                meta: { happierStreamSegmentV1: { v: 1, segmentKind: 'thinking', segmentState } },
+                provenance: { kind: 'non_dependent', source: 'background' },
+                ...(previous === null ? {} : { append: {
+                    body: text(full.slice(previous.length)), baseUpdatedAt: updatedAt - 1,
+                    baseLength: previous.length, length: full.length,
+                } }),
+            });
+            const [revision] = enqueueCommittedTranscriptMessage.mock.calls.at(-1)!;
+            const identity = { sessionId: 'session-1', messageId: localId, localId, updatedAt };
+            const record = readPlain(revision.message);
+            expect(readTranscriptStreamSegmentText(record)).toBe(visible);
+            if (revision.append) {
+                expect(readTranscriptStreamSegmentText(assembler.applyTranscriptStreamSegmentDurableAppend({
+                    ...identity, base: { updatedAt: revision.append.baseUpdatedAt, length: revision.append.baseLength },
+                    record: readPlain(revision.append.content),
+                }))).toBe(visible);
+            } else {
+                assembler.noteTranscriptStreamSegmentDurableRevision({ ...identity, record });
+            }
+        };
+        try {
+            const first = 'Start ready';
+            const second = 'Start ready for a registered';
+            const full = `Start ${fixture}`;
+            await commit('three-parts', 2, null, first, 'streaming', 'Start ');
+            await commit('three-parts', 3, first, second, 'streaming', 'Start ');
+            await commit('three-parts', 4, second, full, 'streaming', `Start ${TRANSCRIPT_SECRET_REDACTED}`);
+            await commit('three-parts', 5, full, full, 'complete', `Start ${TRANSCRIPT_SECRET_REDACTED}`);
+
+            const ordinary = 'The machine is ready';
+            await commit('finished', 2, null, ordinary, 'streaming', 'The machine is ');
+            await commit('finished', 3, ordinary, ordinary, 'complete', ordinary);
+            await commit('stopped', 2, null, ordinary, 'streaming', 'The machine is ');
+            await commit('stopped', 3, ordinary, ordinary, 'interrupted', 'The machine is ');
+        } finally { release(); }
+    });
+
     it('chains two durable protected revisions and falls back to the full row when the prefix changes', async () => {
         const fixture = 'registered-stream-fixture-value';
         const release = registerTranscriptSecret(fixture);
