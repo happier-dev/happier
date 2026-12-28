@@ -102,6 +102,7 @@ added declaration. See the maintained
 | `scmBackends` | Local repository and working-tree integration | `scmBackends.<id>.runtime` |
 | `settings` | Typed settings descriptors | `context.services.settings` in invoked handlers |
 | `workflows` | Reusable, read-only Workflow definitions shown under From plugins | `workflows.<id>`: `title`, optional `description`, and `definition` |
+| `crews` | [Crew starters in 0.3 development](#crews-03-development-source) | `crews.<id>.copy` in `definePlugin`. The manifest emits `contributes.crews` entries with `id` and `copy`. |
 | `registrySources` | Data-only catalogs shown alongside built-in and personal sources | `registrySources.<id>`: `title`, `format`, `kinds`, and either a remote `url` or app-only `packageContent.path` (0.3 development) |
 | `storeKinds` | Plugin-owned Store items, parsing, presentation and acquisition (0.3 development source) | `storeKinds.<id>`: `title`, `viewId` and `operations` referencing declared same-plugin Actions; see [Store item kinds](#store-item-kinds-03-development-source). |
 | `backupDestinations` | Declarative restic storage access (0.3 development source) | `backupDestinations.<id>`: closed nonsecret configuration, credential roles, transport/locality facts and qualified `test` / `open` Actions |
@@ -1466,6 +1467,68 @@ library to edit their own copy. Starting keeps the qualified plugin identity and
 version with the accepted definition, so updating the plugin does not change an
 already admitted Run. A Workflow contribution does not need an executable
 registration callback.
+
+## Crews (0.3 development source)
+
+Use `definePlugin` to ship a copyable [Crew starter](/agents/crews). Each entry
+in `contributes.crews` follows `PluginCrewContributionV1Schema`. Its `copy`
+uses `PortableCrewV1Schema` and contains the Crew, its included Roles and any
+included Session presets. Use references local to the copy for those Roles
+and presets.
+
+```ts
+import { definePlugin } from '@happier-dev/plugin-sdk';
+
+export const { manifest } = definePlugin({
+  id: 'com.example.release',
+  version: '0.1.0',
+  crews: {
+    'release-notes': {
+      copy: {
+        v: 1,
+        crew: {
+          name: 'Release notes',
+          description: 'Check the release notes against the changes that are shipping.',
+          lead: {
+            rowId: 'row-1',
+            as: 'session',
+            roleId: 'role-1',
+            job: 'Collect the changes and summarize the gaps.',
+          },
+          members: [
+            {
+              rowId: 'row-2',
+              as: 'subagent',
+              label: 'Notes reviewer',
+              job: 'Flag user-facing changes that are missing from the notes.',
+            },
+          ],
+        },
+        roles: [
+          {
+            name: 'Release lead',
+            instructions: [{
+              kind: 'inline',
+              id: 'guidance',
+              scope: 'session',
+              text: 'Keep the workspace read-only and report evidence for each gap.',
+            }],
+            runsAs: { kind: 'session' },
+            workspaceWrites: 'deny',
+            secondOpinion: 'off',
+            enabled: true,
+          },
+        ],
+        presets: [],
+      },
+    },
+  },
+});
+```
+
+Here, `role-1` refers to the first Role in the copy. When the plugin's Crew is
+available on the selected Machine, **Make my own** opens an editable draft in
+Crew browsing. **Create crew** saves that copy for the chosen owner.
 
 ## Openable content viewers
 

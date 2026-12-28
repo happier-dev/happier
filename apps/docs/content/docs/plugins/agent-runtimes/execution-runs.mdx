@@ -308,6 +308,43 @@ start before launching vendor work. The caller passes the chosen value through
 `intentInput.engines[agentId][optionKey]` for this start only; never save it as a
 preference or treat an unchecked option as a refusal for every scope.
 
+## Start a Run with a Session preset and a Run profile (0.3 development source)
+
+Use the host Action from a daemon handler running on the Machine where the
+Run should start. In this example, the caller provides `cwd` and `presetId`,
+the ID of a saved Session preset for the requesting Account. It also provides
+`runProfile`, an available `plan` profile with non-null `sourceCustody` from
+that Machine’s `executionRunProfiles` inventory. Choose a preset whose Agent
+is compatible with that Run profile.
+
+```ts
+return context.services.actions.execute(
+  'execution.run.start',
+  {
+    sessionId: null,
+    presetId,
+    profileId: runProfile.id,
+    profileSourceCustody: runProfile.sourceCustody,
+    cwd,
+    intent: 'plan',
+    instructions: 'Draft a plan for testing the release candidate.',
+    retentionPolicy: 'ephemeral',
+    runClass: 'bounded',
+    ioMode: 'request_response',
+  },
+  { signal: context.signal },
+);
+```
+
+`presetId` selects the saved Session setup, including the Agent and permission
+mode. Pass `profileId` and `profileSourceCustody` from the same inventory entry
+to select the installed Run profile and its exact source. The host resolves the
+setup before invoking the Run runtime. An explicit `sessionId: null` starts a
+detached Run. The host's [Action approval flow](/plugins/api/actions-tools-commands#calling-host-actions)
+still applies. If approval is requested, the handler returns that result to its caller.
+
+[Session presets](/agents/profiles) · [Start execution run Action](/plugins/api/host-actions#executionrunstart)
+
 ## Related
 
 - [Execution Run architecture](/development/architecture/runtime/execution-runs)
