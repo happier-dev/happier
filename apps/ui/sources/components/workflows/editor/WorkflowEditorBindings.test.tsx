@@ -2,16 +2,18 @@ import * as React from 'react';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectedActionV2Schema, PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
+import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -342,36 +344,95 @@ describe('workflow editor declared bindings', () => {
         const { addWorkflowEditorBlock } = await import('./WorkflowBlockListEditor');
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
         const { findTestInstanceByTypeContainingText, pressTestInstanceAsync } = await import('@/dev/testkit/render/renderScreen');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { resolvePluginProjectedActionPresentation } = await import('@/sync/domains/plugins/ui/actionPresentation');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const machineId = 'machine-a';
+        const serverIdentityId = 'srv_sql_workflow';
+        serverId = await home.addHome({ name: 'SQL Workflow', serverUrl: 'https://sql-workflow.test', serverIdentityId,
+            accountId: 'account-a', currentAccount: true, active: true, teamsEnabled: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createMachineFixture({ id: machineId, activeAt: Date.now(),
+            access: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }).access })]);
+        const teamId = 'platform-team';
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+        const personal = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'fixture' } as const;
+        const target = { kind: 'connection', ownerAccountId: 'account-b', connectionId: 'fixture' } as const;
+        const connections = [
+            { ...createDatabaseDescriptorV1Fixture(), target: personal, label: 'Personal reporting' },
+            { ...createDatabaseDescriptorV1Fixture(), target, label: 'Shared warehouse' },
+        ];
+        const readId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const readMetadata = databaseActionMetadata[DATABASE_TARGETS_LIST_ACTION_ID_V1];
+        const executionOrigin = { serverIdentityId, materializationRef: { machineId,
+            pluginId: DATABASE_PLUGIN_ID_V1, materializationId: 'workflow-database' } };
+        const catalogueAction = PluginProjectedActionV2Schema.parse({
+            id: readId, pluginId: DATABASE_PLUGIN_ID_V1, occurrenceId: 'workflow-database-list',
+            title: readMetadata.title, dangerLevel: readMetadata.dangerLevel, readOnly: readMetadata.readOnly,
+            placementBindings: readMetadata.placementBindings, scopes: ['global', 'machine'], surfaces: ['ui'],
+            execution: { target: 'daemon' }, available: true,
+        });
+        const withdraw = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION,
+            actionsById: { [`${DATABASE_PLUGIN_ID_V1}/${readId}`]: { ...catalogueAction,
+                executionOrigin, hostOrigin: { serverId, machineId, interactionEnabled: true, phase: 'current', executionOrigin } } },
+        }));
+        onTestFinished(withdraw);
+        let shared = true;
+        let ownsConnection = true;
+        await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId,
+            installationId: 'installation', execute: (request) => {
+                const { input } = request as { input: { scope: { kind: string; teamId?: string; ownerAccountId?: string } } };
+                const { scope } = input;
+                const targets = scope.kind === 'connection' ? connections.filter(({ target }) => target.kind === 'connection'
+                    && target.ownerAccountId === scope.ownerAccountId && (shared || target.ownerAccountId === personal.ownerAccountId))
+                    : scope.teamId === undefined && ownsConnection ? connections.slice(0, 1)
+                        : scope.teamId === teamId && shared ? connections.slice(1) : [];
+                return { targets, completeness: { complete: true } };
+            } });
         const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
         const localId = databaseActionLocalIdV1(actionId);
         const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../../cli/assets/bundled-plugin-manifests/database-workbench.json', import.meta.url)));
-        const action = manifest.contributes.actions.find(candidate => candidate.id === localId);
-        if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the bundled SQL contract');
-        const { inputSchema, resultSchema } = action;
-        const derivedHints = normalizePluginActionInputHintsV2(action.inputHints, inputSchema);
-        if (!derivedHints) throw new Error('Expected SQL editor fields');
-        const inputHints = overlayPluginActionAuthoredInputHintsV2(derivedHints, action.inputHints);
+        const explainId = databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1);
+        const readDeclaration = (id: typeof localId | typeof explainId) => {
+            const declaration = manifest.contributes.actions.find(candidate => candidate.id === id);
+            if (!declaration?.inputSchema || !declaration.resultSchema) throw new Error('Expected the bundled SQL contract');
+            const { inputSchema, resultSchema } = declaration;
+            const derivedHints = normalizePluginActionInputHintsV2(declaration.inputHints, inputSchema);
+            if (!derivedHints) throw new Error('Expected SQL editor fields');
+            return { declaration, inputSchema, resultSchema, projection: { id, pluginId: manifest.id, occurrenceId: `occurrence-${id}`,
+                title: declaration.title, scopes: declaration.scopes, surfaces: declaration.surfaces, execution: { target: 'daemon' },
+                dangerLevel: declaration.dangerLevel, confirmation: declaration.confirmation, confirmationWhen: declaration.confirmationWhen,
+                available: true, inputHints: overlayPluginActionAuthoredInputHintsV2(derivedHints, declaration.inputHints) } };
+        };
+        const run = readDeclaration(localId);
+        const explain = readDeclaration(explainId);
+        const { declaration: action, inputSchema, resultSchema } = run;
+        const { inputHints } = resolvePluginProjectedActionPresentation({
+            pluginId: manifest.id, presentation: run.projection, projection: undefined,
+        });
         machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             familiesById: {}, installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: 'Database',
                 version: manifest.version, enabled: true, source: { kind: 'path', locator: '/plugins/database-workbench' } } },
-            actionsById: { [`${manifest.id}/${localId}`]: { id: localId, pluginId: manifest.id, occurrenceId: 'occurrence-a',
-                title: 'Run SQL', scopes: action.scopes, surfaces: action.surfaces, execution: { target: 'daemon' },
-                dangerLevel: action.dangerLevel, confirmation: action.confirmation, confirmationWhen: action.confirmationWhen,
-                available: true, inputHints } } }) });
+            actionsById: { [`${manifest.id}/${localId}`]: run.projection, [`${manifest.id}/${explainId}`]: explain.projection,
+                [`${manifest.id}/${readId}`]: catalogueAction } }) });
         const complete = (next: ReturnType<typeof buildWorkflowEditorDraftFromDefinition>) =>
-            completeWorkflowActionInputs(next, id => id === actionId ? inputHints : undefined);
+            completeWorkflowActionInputs(next, id => id === actionId ? inputHints ?? undefined : undefined);
         let draft: ReturnType<typeof createWorkflowEditorDraft> = {
             ...createWorkflowEditorDraft({ draftId: 'sql', name: 'SQL', blocks: [] }),
-            inputs: [{ name: 'Mode', valueType: 'string', required: false }],
+            inputs: [
+                { name: 'Mode', valueType: 'string', required: false },
+                { name: 'Database', valueType: 'json', required: false },
+            ],
         };
         addWorkflowEditorBlock({ draft, list: { kind: 'root' }, request: { kind: 'action', actionId },
             onChange: next => { draft = complete(next); }, onSelect: () => {} });
         const added = draft.blocks[0];
         if (added?.kind !== 'action') throw new Error('Expected Run SQL');
-        const target = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'fixture' };
-        const block: WorkflowActionLeafV1 = { ...added, input: { ...added.input, target: { kind: 'literal', value: target } } };
-        draft = { ...draft, blocks: [block] };
+        const block = added;
         function Editor() {
             const [current, update] = React.useState(block as WorkflowActionLeafV1);
             return <harness.WorkflowActionBlockEditor block={current} draft={draft}
@@ -384,6 +445,29 @@ describe('workflow editor declared bindings', () => {
         const screen = await renderScreen(<Editor />);
         const field = (name: string) => `sql-action-${block.id}-field-${name}`;
         await vi.waitFor(() => expect(screen.findByTestId(`${field('mode')}-set`)).not.toBeNull());
+        const targetMenu = () => screen.tree.root.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === `${field('target')}-connection`);
+        const chooseConnection = async (label: string, menu = targetMenu) => {
+            expect(menu(), 'Runs in offers a dropdown').toBeDefined();
+            await act(async () => menu()!.props.onOpenChange(true));
+            await vi.waitFor(() => expect(menu()!.props.items).toContainEqual(expect.objectContaining({ title: label })));
+            const option = menu()!.props.items.find((item: { title: string }) => item.title === label);
+            if (!option) throw new Error(`Missing connection: ${label}`);
+            await act(async () => menu()!.props.onSelect(option.id));
+        };
+        await chooseConnection('Personal reporting');
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: personal });
+        await chooseConnection('Shared warehouse');
+        const reopen = async (sourceDraft = draft) => {
+            const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
+            if (!saved) throw new Error('Expected to save the selected connection');
+            const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: 'sql-reopened', name: 'SQL', definition: saved });
+            const savedBlock = reopened.blocks[0];
+            if (savedBlock?.kind !== 'action') throw new Error('Expected a saved Run SQL step');
+            return renderScreen(<harness.WorkflowActionBlockEditor block={savedBlock} draft={reopened}
+                composerScope={{ kind: 'machine', machineId }} editable={false} ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="reopened" />);
+        };
         const typeSql = async (sql: string) => {
             const set = `${field('statement')}-set`;
             if (screen.findByTestId(set)) await screen.pressByTestIdAsync(set);
@@ -391,10 +475,16 @@ describe('workflow editor declared bindings', () => {
         };
         await screen.pressByTestIdAsync(`${field('mode')}-set`);
         await pressTestInstanceAsync(findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Read'), 'Read');
+        await typeSql('SELECT 1');
+        const reopened = await reopen();
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('Shared warehouse'));
+        expect(reopened.getTextContent()).not.toContain('account-b');
+        await reopened.unmount();
         expect(screen.findByTestId(`sql-action-${block.id}-more-settings`)).toBeNull();
-        expect(draft.blocks[0]).toMatchObject({ input: { target: { kind: 'literal', value: target } } });
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: target });
         const project = { machineId: 'machine-a', directory: '/project', checkoutRootPath: '/project' };
-        const admit = async (scheduled: boolean, inputs: Record<string, string> = {}, sourceDraft = draft) => {
+        type RunInputs = Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['inputs'];
+        const admit = async (scheduled: boolean, inputs: RunInputs = {}, sourceDraft = draft) => {
             const saved = validateWorkflowEditorDraft(sourceDraft).normalizedDefinition;
             if (saved === null) throw new Error('Expected a savable Workflow');
             const stored = JSON.stringify({ kind: 'workflow-definition.v1', definition: saved });
@@ -458,7 +548,42 @@ describe('workflow editor declared bindings', () => {
         expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
             message: failure.error, rawCode: failure.errorCode, failure,
         }), 'start').message).toContain('workflows.page.fields.target');
+        shared = false;
+        const missing = await reopen();
+        await vi.waitFor(() => expect(missing.getTextContent()).toContain('common.unavailable'));
+        expect(missing.getTextContent()).not.toContain('account-b');
+        await missing.unmount();
+        await chooseConnection('Personal reporting');
+        expect((draft.blocks[0] as WorkflowActionLeafV1).input.target).toEqual({ kind: 'literal', value: personal });
+        await chooseDropdownMenuItem(screen, `${field('target')}-input-0-value-trigger`, JSON.stringify({ kind: 'input', name: 'Database' }));
+        expect(draft.blocks[0]).toMatchObject({ input: { target: { kind: 'input', name: 'Database' } } });
+        expect(await admit(false, { Mode: 'write', Database: personal })).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target: personal } }] },
+        });
         await screen.unmount();
+
+        const worktree = createDatabaseDescriptorV1Fixture().target;
+        const worktreeDraft = { ...draft, blocks: [{ ...current,
+            input: { ...current.input, target: { kind: 'literal' as const, value: worktree } } }] };
+        expect(await admit(false, { Mode: 'write' }, worktreeDraft)).toMatchObject({
+            ok: true, snapshot: { materializedLeaves: [{ actionInput: { target: worktree } }] },
+        });
+        const worktreeEditor = await reopen(worktreeDraft);
+        expect(worktreeEditor.getTextContent()).toContain('DATABASE_URL');
+        await worktreeEditor.unmount();
+
+        ownsConnection = false;
+        const explainBlock: WorkflowActionLeafV1 = { ...block, actionId: DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, input: {} };
+        const explainEditor = await renderScreen(<harness.WorkflowActionBlockEditor block={explainBlock} draft={draft}
+            composerScope={{ kind: 'machine', machineId }} selected ordinal={1} total={1} actions={[]}
+            onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="sql" />);
+        const explainMenu = () => explainEditor.findAllByType(DropdownMenu)
+            .find(menu => menu.props.testID === `${field('target')}-connection`);
+        await vi.waitFor(() => expect(explainMenu()).toBeDefined());
+        await act(async () => explainMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(explainMenu()!.props.emptyLabel).toBe('plugins.database.catalogue.empty'));
+        expect(explainMenu()!.props.items).toEqual([]);
+        await explainEditor.unmount();
     });
     it.each([
         { actionId: 'paths.list_recent', initialValues: {}, fields: { limit: 25 }, expected: { limit: 25 } },

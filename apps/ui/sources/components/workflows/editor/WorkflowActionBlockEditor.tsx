@@ -8,6 +8,8 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
+import { isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DatabaseConnectionTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
@@ -38,6 +40,7 @@ import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
 import { readNotificationSendTo, writeNotificationSendTo, type NotificationSendTo } from '../triggers/sessionTriggerForm';
 import { formatNotificationSendTo, useNotificationSendToChoice } from '../triggers/useNotificationSendToChoice';
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
+import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -248,9 +251,11 @@ export function WorkflowActionBlockEditor(props: Readonly<{
 
     // Keep meaningful values, declared defaults and fields that need attention in view.
     // The selected step can disclose the other optional settings (owner 2026-11-06, lab round 1106 F1).
+    const isDatabaseTargetField = (row: ActionFieldRow) => row.key === 'target' && isDatabaseActionIdV1(block.actionId);
     const [allSettingsShown, setAllSettingsShown] = React.useState(false);
     const quietRows = !editable || allSettingsShown ? NO_ROWS : rows.filter((row) =>
-        shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required && props.fieldIssues?.[row.key] === undefined);
+        shownInput[row.key] === undefined && row.hint?.unsetLabel === undefined && !row.required
+        && !isDatabaseTargetField(row) && props.fieldIssues?.[row.key] === undefined);
     const shownRows = quietRows.length === 0 ? rows : rows.filter((row) => !quietRows.includes(row));
     const moreSettingsShown = quietRows.length > 0 && props.selected === true;
 
@@ -322,14 +327,23 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
-                const typed = binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
-                const unsetLabel = row.hint?.unsetLabel;
+                const databaseTarget = isDatabaseTargetField(row);
+                const fixedConnection = databaseTarget && binding?.kind === 'literal'
+                    && DatabaseConnectionTargetV1Schema.safeParse(binding.value).success;
+                const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
+                    || (binding.kind === 'literal' && binding.value === ''));
+                const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
+                const unsetLabel = choosesConnection && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 const bindLiteral = (next: unknown) => choosesSendTo ? chooseSendTo(next) : optionalGroup !== undefined ? bindGroup(row.key, next, optionalGroup) : setBinding(row.key, unsetLabel !== undefined && (next === undefined || (Array.isArray(next) && next.length === 0) || (typeof next === 'string' && next.trim() === ''))
                     ? undefined : { kind: 'literal', value: next as Extract<WorkflowValueReference, { kind: 'literal' }>['value'] });
                 // The field's own control for a literal. Unset, a field with a declared default reads that default as its
                 // value; a chosen value never does, so one whose choices are still loading never reads as the default.
                 const literalField = (readsDefault: boolean) => {
+                    if (choosesConnection) return (value: unknown, onChange: (next: unknown) => void) => (
+                        <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId}
+                            picker={{ testID: `${fieldId}-connection`, onChange }} />
+                    );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
                         readsDefault && unsetLabel !== undefined ? { ...hint, placeholder: unsetLabel }
@@ -362,7 +376,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         structured={row.hint?.widget === 'json'}
                         {...(literalOnly ? { note: t('workflows.actionTitles.commandValuesInEnv') } : {})}
                         binding={binding}
-                        {...(row.hint?.unsetLabel === undefined ? {} : { defaultLabel: row.hint.unsetLabel })}
+                        {...(unsetLabel === undefined ? {} : { defaultLabel: unsetLabel })}
                         referenceLabels={props.referenceLabels?.[row.key]}
                         draft={props.draft}
                         fieldName={row.key}
@@ -372,6 +386,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         {...(choosesSendTo && sendToChoice.recipientsUnavailable ? { issue: t('workflows.bi.scheduledDestinationUnavailable') }
                             : props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
                         formatLiteral={(value) => {
+                            if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
                             const execution = formatWorkflowExecutionLiteral(value, row.key);
