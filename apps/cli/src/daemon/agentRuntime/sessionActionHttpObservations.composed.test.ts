@@ -1479,7 +1479,7 @@ it.each(['bound', 'restricted', 'stopped-at-raise', 'foreign-witness', 'wrong-ha
     metadataPermissionMode: 'default',
     agentState: { requests: {}, completedRequests: {} },
     overrides: { readQuestionSessionSnapshot: async id => ({ sessionId: id, accountId: storage.account.id,
-      managerSessionId: id === childId ? sessionId : null, managerPolicy: { preset: 'important' },
+      managerSessionId: id === childId ? sessionId : null, managerPolicy: { preset: 'everything' },
       available: id !== sessionId || managerAvailable, answersWorkerQuestions: true }) },
   });
   class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[C7 answer]'; } }

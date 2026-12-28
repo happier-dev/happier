@@ -332,7 +332,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         teamShareStatementV1: { accountIds: [recipient] },
       });
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(1);
-      expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.dataEncryptionKey!)).toBe(expectedEnvelopeTag);
+      if (typeof written.dataEncryptionKey !== 'string') throw new Error('Expected the refreshed Session key envelope');
+      expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.dataEncryptionKey)).toBe(expectedEnvelopeTag);
     });
   });
 

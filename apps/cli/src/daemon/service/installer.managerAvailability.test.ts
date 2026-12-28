@@ -11,6 +11,7 @@ import '@/cli/commands/daemonControl';
 import { handleDaemonCliCommand } from '@/cli/commands/daemon';
 import { applyBackgroundServiceRepairPlan } from '@/diagnostics/backgroundServiceRepair';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import type { DaemonLocallyPersistedState } from '@/persistence';
 import { applyDaemonServiceInstallPlan } from './apply';
 import { runDaemonServiceCliCommand } from './cli';
 import { installDaemonService } from './installer';
@@ -93,10 +94,11 @@ describe('service manager availability before mutation', () => {
       const daemon = spawnStoppableHttpDaemon(port, 500, { controlToken: 'test-token' });
       const output = captureStdoutJsonOutput<{ ok: boolean; error: string }>();
       try {
-        await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+        const state = {
           pid: daemon.pid, httpPort: port, controlToken: 'test-token',
           startedWithCliVersion: '0.0.0-test', startedWithPublicReleaseChannel: 'stable', startupSource: 'manual',
-        });
+        } satisfies Omit<DaemonLocallyPersistedState, 'startedAt'>;
+        await writeDaemonStateFixture(homeDir, configuration.activeServerId, state);
         expect(await waitForHttpReady(port)).toBe(true);
         await runDaemonServiceCliCommand({ argv: ['install', '--json'] });
         // Remote set-up falls back to a plain daemon process on exactly these facts.

@@ -311,7 +311,8 @@ describe('getSessionStatus awareness acquisition', () => {
     const contentRoot = new Uint8Array(32).fill(13);
     const rotatedCredentials = { token: credentials.token, encryption: { type: 'rotatedContent' as const,
       contentRoot, recoveryLocator: new Uint8Array(32).fill(17) } };
-    const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', accountScopedWriteV2At: 1,
+    const writeCurrentness = { mode: 'e2ee' as const, accountScopedWriteV2At: 1 };
+    const currentness = createAccountEncryptionCurrentnessFixture({ ...writeCurrentness,
       contentKeyFingerprint: 'retired-content-key',
       rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
         await deriveAccountXWingDraft11PublicKey(contentRoot)),
@@ -321,7 +322,7 @@ describe('getSessionStatus awareness acquisition', () => {
         await deriveAccountXWingDraft11PublicKey(new Uint8Array(32).fill(14))) };
     let observedCurrentness = state === 'stale' ? stale : currentness;
     const fields = buildSessionMetadataEnvelopeFields({
-      writePolicy: admitAccountWritePolicy(currentness), credentials: rotatedCredentials,
+      writePolicy: admitAccountWritePolicy(writeCurrentness), credentials: rotatedCredentials,
       accountEncryptionMode: 'e2ee', storedContentMode: 'plain',
       metadata: { path: '/rotated/workspace', host: 'host', summary: { text: 'Rotated owner', updatedAt: 1 } }, agentState: {},
     });

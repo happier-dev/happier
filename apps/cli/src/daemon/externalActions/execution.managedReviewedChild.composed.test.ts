@@ -20,6 +20,7 @@ import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/action
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { initializeManagedMachineEnrollmentPolicies } from '@/machines/managed/enrollmentPolicy';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
+import { ManagedEnrollmentPolicyRefusal } from '@happier-dev/cli-common/machines/managed';
 import { createEnrollmentJourneyProviderAuthority } from '@/machines/managed/enrollmentJourney.testkit';
 import { fixture as createManagedCustodyFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import type { ManagedMachineAcquisitionDriverInput } from '@/machines/managed/acquire';
@@ -369,8 +370,10 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
             signal: operation.signal, context: { ...operation, hostReviewedChild: reviewed } });
           return { ok: true, result: {} };
         } catch (error) {
-          if (!(error instanceof ManagedMachineControllerError)) throw error;
-          return error.toActionFailure('machines.managed.acquire');
+          // The real reconciler consumes the policy-stage wrapper before the Action settles.
+          const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+          if (!(refusal instanceof ManagedMachineControllerError)) throw refusal;
+          return refusal.toActionFailure('machines.managed.acquire');
         }
       } });
     onTestFinished(async () => {
