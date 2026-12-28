@@ -1782,12 +1782,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 teamName, accountName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') }] : [];
         }),
     } : undefined, [targetServerId, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources, teamCredentialCatalog.teamNameById]);
+    const selectedAgentSettingsLifetime = targetAccountLifetime === undefined ? accountLifetime : targetAccountLifetime;
     const selectedAgentScopedPluginSettings = useAgentScopedPluginSettingsSnapshot({
         agentId: selectedRuntimeCarrierAgentId,
         projectionInputs: currentProjectionInputs,
-        serverId: targetServerId,
+        serverId: targetServerId ?? selectedAgentSettingsLifetime?.scope.serverId ?? null,
         machineId: selectedMachineId,
-        accountLifetime: targetAccountLifetime ?? null,
+        accountLifetime: selectedAgentSettingsLifetime,
         enabled: backgroundDetailsReady && projectionCurrent,
     });
     const selectedAgentPluginSettings = selectedAgentScopedPluginSettings.snapshot;
@@ -4087,6 +4088,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentType: selectedUiAgentType,
         agentLabel,
         agentOptionState,
+        agentSettings: selectedAgentPluginSettings?.account,
+        agentSettingsAccountScope: selectedAgentSettingsLifetime?.scope ?? null,
+        agentSettingsPending: effectiveAgentPluginSettingsReadiness !== null
+            && !effectiveAgentPluginSettingsReadiness.ready && !effectiveAgentPluginSettingsReadiness.settled,
         pluginProjectionV2: currentProjectionInputs?.pluginProjectionV2 ?? null,
     });
     const schedules = automationDraft.creationMode === 'composer' && automationDraft.triggers.length > 0;

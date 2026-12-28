@@ -9,7 +9,6 @@ import type { AgentInputContentPopoverConfig } from '@/components/sessions/agent
 import { NewSessionResumeSelectionContent } from '@/components/sessions/new/components/NewSessionResumeSelectionContent';
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { getStorage } from '@/sync/domains/state/storageStore';
 import { useProfile as useAccountProfile } from '@/sync/store/hooks';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
@@ -126,6 +125,9 @@ export function useNewSessionInputPopovers(params: Readonly<{
     agentType: string;
     agentLabel: string;
     agentOptionState: ExternalSessionBrowseLockContext['agentOptionState'];
+    agentSettings?: ExternalSessionBrowseLockContext['agentSettings'];
+    agentSettingsAccountScope?: ExternalSessionBrowseLockContext['agentSettingsAccountScope'];
+    agentSettingsPending?: boolean;
     pluginProjectionV2: PluginProjectionV2 | null | undefined;
 }>): Readonly<{
     pathPopover: AgentInputContentPopoverConfig;
@@ -323,6 +325,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
 
     const resumePopover = React.useMemo<AgentInputContentPopoverConfig>(() => {
         const browseEnabled = params.externalSessionsFeatureEnabled
+            && !params.agentSettingsPending
             && Boolean(params.selectedMachineId)
             && canBrowseExternalSessions({
                 agentId: params.agentType,
@@ -376,7 +379,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
                                 agentOptionState: params.agentOptionState,
                                 profile: accountProfile,
                                 labelsByKey: getConnectedMetadataCatalog(accountScope).labelsByKey,
-                                agentSettings: getStorage().getState().settings,
+                                agentSettings: params.agentSettings,
+                                agentSettingsAccountScope: params.agentSettingsAccountScope,
                                 projection: params.pluginProjectionV2,
                                 interaction: 'pickRemoteSessionId',
                             });
@@ -420,6 +424,9 @@ export function useNewSessionInputPopovers(params: Readonly<{
         modalPortalTarget,
         params.agentLabel,
         params.agentOptionState,
+        params.agentSettings,
+        params.agentSettingsAccountScope,
+        params.agentSettingsPending,
         params.agentType,
         params.externalSessionsFeatureEnabled,
         params.pluginProjectionV2,
