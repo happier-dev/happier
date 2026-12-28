@@ -40,8 +40,8 @@ describe('what keeps a Board digest from being sent', () => {
         project: { kind: 'machine', machineId: 'm1' }, widgets: ['w1'], attachPdf: false, discloseToHome: false } as unknown as BoardDigestValue;
 
     it('names the first thing a digest still needs, and asks an encrypted Account for its consent last', () => {
-        const missing = (value: BoardDigestValue, encrypted = true) => {
-            const built = buildBoardDigestWrite('board', value, encrypted);
+        const missing = (value: BoardDigestValue, mode: 'plain' | 'e2ee' | null = 'e2ee') => {
+            const built = buildBoardDigestWrite('board', value, mode);
             return built.ready ? null : built.missing;
         };
         const unscheduled = { ...ready.when, schedule: null, expression: ' ' };
@@ -51,13 +51,15 @@ describe('what keeps a Board digest from being sent', () => {
         expect(missing(ready)).toBe('disclosure');
         expect(missing({ ...ready, discloseToHome: true })).toBeNull();
         // A plain Home already reads what it renders.
-        expect(missing(ready, false)).toBeNull();
+        expect(missing(ready, null)).toBe('disclosure');
+        expect(missing(ready, 'plain')).toBeNull();
+        expect(missing({ ...ready, discloseToHome: true }, null)).toBeNull();
     });
 
     it('asks for the PDF only when the person chose it, in the schedule and in the test alike', () => {
         const withPdf = { ...ready, attachPdf: true };
         const inputOf = (value: BoardDigestValue) => {
-            const built = buildBoardDigestWrite('board', value, false);
+            const built = buildBoardDigestWrite('board', value, 'plain');
             if (!built.ready || built.write.target.kind !== 'inline') throw new Error('Expected a digest to write');
             const step = built.write.target.definition.blocks[0];
             return step?.kind === 'action' ? step.input : undefined;

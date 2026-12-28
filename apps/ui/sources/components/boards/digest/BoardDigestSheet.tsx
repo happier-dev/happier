@@ -185,7 +185,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const [value, setValue] = React.useState(() => initialValue(record, props.widgets));
     const [status, setStatus] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState<'save' | 'test' | null>(null);
-    const e2ee = useAccountEncryptionMode() === 'e2ee';
+    const mode = useAccountEncryptionMode();
     const channels = useNotifyMeChannelOptions(true);
     const contentHidden = useSettingsSelector(hidesDigestContent, ['attentionDeliveryPolicyV1']);
     const present = React.useMemo(() => new Set(props.widgets.map(widget => widget.id)), [props.widgets]);
@@ -199,7 +199,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
     const machineId = chosen.project?.machineId;
     const showEstimate = props.widgets.some(widget => widget.canEstimate && chosen.widgets.includes(widget.id));
     const accountLifetime = useActiveServerAccountScopeLifetime(showEstimate);
-    const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, e2ee), [boardId, chosen, e2ee]);
+    const built = React.useMemo(() => buildBoardDigestWrite(boardId, chosen, mode), [boardId, chosen, mode]);
     const write = built.ready ? built.write : null;
     const blockedReason = built.ready ? undefined : t(MISSING_REASON[built.missing]);
     // The footer's own line says what is missing, above the buttons it holds back; nothing floats over them.
@@ -323,7 +323,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     subtitle={t('boards.digest.removedSubtitle')} leftElement={<SelectionCheckGlyph state="unchecked" />}
                     accessibilityRole="checkbox" accessibilityChecked={false} disabled showChevron={false} />)}
             </ItemGroup> : null}
-            {e2ee ? <FieldCardRowsContext.Provider value>
+            {built.requiresDisclosure ? <FieldCardRowsContext.Provider value>
                 <Item testID="board-digest.disclose" title={t('workflows.bi.digestDisclosure')} subtitle={t('boards.digest.disclosureRequired')}
                     leftElement={<SelectionCheckGlyph state={value.discloseToHome ? 'checked' : 'unchecked'} />}
                     accessibilityRole="checkbox" accessibilityChecked={value.discloseToHome} showChevron={false}
