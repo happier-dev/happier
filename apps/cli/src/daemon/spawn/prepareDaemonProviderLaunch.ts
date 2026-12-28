@@ -32,7 +32,7 @@ import {
     getActiveAccountSettingsSnapshot,
     type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { validateSpawnProfileEnvironment, type SpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
+import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
 import { readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { logger } from '@/ui/logger';
 import type {
@@ -41,6 +41,7 @@ import type {
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import type { AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
 import { projectConnectedAccountPoolSpawnRefusal } from './projectConnectedAccountPoolSpawnRefusal';
@@ -90,7 +91,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
-    admittedPresetEnvironment?: SpawnProfileEnvironment;
+    admittedPresetEnvironment?: AdmittedPresetEnvironment;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
     externalDeploymentOnly?: true;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
@@ -210,6 +211,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 resolvedAgentId: input.catalogAgentId,
                 savedSecretOperationContext: input.savedSecretOperationContext,
                 profileEnvironmentVariables: input.profileEnvironmentVariables,
+                admittedPresetEnvironment: input.admittedPresetEnvironment,
                 savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
                 allowNativeAccountCredentials: input.allowNativeAccountCredentials,
                 daemonSpawnHooks: input.daemonSpawnHooks,

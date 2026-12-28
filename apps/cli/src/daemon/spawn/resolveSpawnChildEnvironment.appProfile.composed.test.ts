@@ -6,6 +6,7 @@ import { accountSettingsParse, sealSavedSecretResourceStoredContentV1 } from '@h
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { buildSlimProfileSave } from '../../../../ui/sources/components/profiles/edit/slimProfileDraft';
 import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projection/v2';
@@ -16,12 +17,61 @@ import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatal
 import { spawnTestProcess } from '@/testkit/process/spawn';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import { projectAdmittedSpawnProfileValues } from './resolveSpawnLaunchProfileDefaults';
 import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { resolveExplicitSpawnScopedEnvironmentFromProcessEnv } from './spawnExplicitEnvKeysMarker';
 
 describe('starting an Agent with a profile saved in the App', () => {
+  it.each([
+    { agentId: 'opencode', programKey: 'HAPPIER_OPENCODE_PATH' },
+    { agentId: 'pi', programKey: 'HAPPIER_PI_PATH' },
+  ])('refuses the selected Preset when its $agentId program file is missing', async ({ agentId, programKey }) => {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
+    onTestFinished(async () => await fixture.dispose());
+    const profile = LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'alternate-program', name: 'Alternate program',
+      extraEnvironmentVariables: [{ name: programKey, value: join(fixture.happyHomeDir, 'missing-program'), isSecret: false }],
+      defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
+      createdAt: 1, updatedAt: 1,
+    });
+    const backendTarget = { kind: 'backend', backendId: agentId, sourceKind: 'built_in' } as const;
+    const options = { directory: fixture.happyHomeDir, profileId: profile.id, backendTarget };
+    const admitted = projectAdmittedSpawnProfileValues(options, undefined, undefined, profile);
+    if (!admitted.ok) throw new Error('Preset values were not admitted');
+    const installed = writeExecutableShimSync({
+      dir: fixture.happyHomeDir, fileName: `${agentId}.cjs`,
+      contents: `#!/usr/bin/env node\nconsole.log('${agentId === 'pi' ? '1.9.1' : '2.6.7'}');\n`,
+    });
+    const basis = {
+      happyHomeDir: fixture.happyHomeDir, pluginRuntimeRegistry: fixture.registry,
+      resolvedAgentId: agentId, daemonSpawnHooks: null, nativeAccountSettings: {},
+      processEnv: { NODE_ENV: 'test', PATH: '', HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
+        PI_CODING_AGENT_DIR: fixture.happyHomeDir,
+        [programKey]: installed, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+      logDebug: () => {}, logInfo: () => {}, logWarn: () => {},
+    };
+    const input = {
+      ...basis, options, profileEnvironmentVariables: admitted.environment ?? {},
+      admittedPresetEnvironment: admitted.admittedEnvironment,
+    };
+    const refusal = await resolveSpawnChildEnvironment(input);
+    expect(refusal.ok).toBe(false);
+    if (refusal.ok) throw new Error('Expected the missing Preset program to be refused');
+    expect(projectSessionSpawnFailure(refusal)).toMatchObject({
+      type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { code: 'profile_launch_unavailable',
+        message: "The program path in Preset Alternate program doesn't exist",
+        profileRefusal: { profileId: profile.id, reason: 'profile_program_path_missing' } },
+    });
+    const ordinary = await resolveSpawnChildEnvironment({
+      ...basis, options: { directory: options.directory, backendTarget }, profileEnvironmentVariables: {},
+    });
+    if (!ordinary.ok) throw new Error(`The installed program was refused: ${ordinary.errorCode} ${ordinary.errorMessage}`);
+    expect(ordinary.agentCliLaunchSpec?.resolvedPath).toBe(installed);
+  });
+
   it('starts Pi with the DeepSeek Saved Secret selected by its launch profile', async () => {
     const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
     onTestFinished(async () => await fixture.dispose());

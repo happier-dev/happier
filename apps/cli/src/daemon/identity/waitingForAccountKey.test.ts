@@ -54,6 +54,7 @@ it.each([
   ['profile_catalog_unavailable', true],
   ['profile_target_incompatible', false],
   ['profile_changed', false],
+  ['profile_program_path_missing', false],
 ] as const)('waits for the key only when it can repair the refused launch profile: %s', (reason, expected) => {
   expect(neededAccountKey({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'refused', errorDetail: { kind: 'launch_error',
     code: 'profile_launch_unavailable', message: 'refused', profileRefusal: { profileId: 'profile-1', reason } } })).toBe(expected);

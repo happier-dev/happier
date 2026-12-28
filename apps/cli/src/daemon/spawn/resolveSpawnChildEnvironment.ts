@@ -42,7 +42,11 @@ import {
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
-import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { stat } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import { absolutePathFromWorkingDirectory } from '@happier-dev/cli-common/path';
+import { readAgentCliOverrideForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { refuseSpawnLaunchProfile, type AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import { hasAgentConnectedAccount, leavesOwnSignInOut, picksAgentSignIn, prepareAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
@@ -152,6 +156,9 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir?: string;
   profileEnvironmentVariables?: Readonly<Record<string, string>>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
+  /** Raw launch values when processEnv already includes the expanded Preset environment. */
+  presetLaunchValues?: Readonly<Record<string, string>>;
   /** Baseline for a caller that has already expanded and merged the Preset environment. */
   hostProcessEnv?: NodeJS.ProcessEnv;
   savedSecretEnvironmentNames?: readonly string[];
@@ -214,11 +221,30 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   }
   try {
     // Installing the Agent can't repair a program the person chose, so this is not a missing Agent.
-    const chosen = input.memberAgentCliLaunch ? null : readMissingChosenAgentProgramMessage(
-      resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions), resolutionOptions.processEnv);
+    const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions);
+    const chosen = input.memberAgentCliLaunch ? null : readMissingChosenAgentProgramMessage(runtimeSpec, resolutionOptions.processEnv);
     if (chosen) {
       const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure('agent_program_unavailable', chosen);
       return { ok: false, errorCode, errorMessage, errorDetail };
+    }
+    const preset = input.admittedPresetEnvironment;
+    if (preset && !input.memberAgentCliLaunch) {
+      const key = resolveAgentCliOverrideEnvKey(runtimeSpec.id);
+      const value = (input.presetLaunchValues ?? input.profileEnvironmentVariables)?.[key];
+      const program = readAgentCliOverrideForRuntime(runtimeSpec, resolutionOptions.processEnv);
+      if (value !== undefined && preset.extraEnvironmentVariables.some(entry => entry.name === key && entry.value === value)
+        && program && (isAbsolute(program) || program.includes('/') || (process.platform === 'win32' && program.includes('\\')))) {
+        const path = absolutePathFromWorkingDirectory(program, input.options.directory);
+        const missing = await stat(path).then(() => false, (error: unknown) =>
+          error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'));
+        if (missing) {
+          const { errorCode, errorMessage, errorDetail } = refuseSpawnLaunchProfile(
+            { profileId: preset.presetId, reason: 'profile_program_path_missing' },
+            `The program path in Preset ${preset.presetName} doesn't exist`,
+          );
+          return { ok: false, errorCode, errorMessage, errorDetail };
+        }
+      }
     }
     return { ok: false, errorMessage: buildMissingAgentCliCommandErrorMessage(input.agentId, resolutionOptions) };
   } catch {
@@ -322,6 +348,7 @@ export async function resolveSpawnChildEnvironment(params: {
   /** Registry-resolved routing id for a canonical `agentTarget`. */
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
   /** Literal environment names supplied by a Session grant. */
@@ -379,6 +406,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
   /** Literal environment names supplied by a Session grant. */
@@ -686,6 +714,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv) {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
       ...(Object.keys(expandedProfileEnv).length ? { hostProcessEnv: params.processEnv } : {}),
+      admittedPresetEnvironment: params.admittedPresetEnvironment, presetLaunchValues: profileEnv,
       memberAgentCliLaunch: params.memberAgentCliLaunch, signal: params.signal,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });

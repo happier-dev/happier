@@ -29,6 +29,7 @@ import type { resolveConnectedServiceAuthForSpawn } from '../connectedServices/r
 import { withConnectedServiceMaterializationIdentityEnv } from '../connectedServices/materialization/identity';
 import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import type { AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import { allowsNativeAccountCredentials } from './scopedSessionLaunch';
 import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
@@ -62,6 +63,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     terminal: SpawnSessionOptions['terminal'];
     admittedTerminalRequest?: ResolvedTerminalRequest;
     profileEnvironmentVariables: Readonly<Record<string, string>>;
+    admittedPresetEnvironment?: AdmittedPresetEnvironment;
     transientProfileEnvironmentNames?: readonly string[];
     savedSecretEnvironmentNames?: readonly string[];
     grantedLiteralEnvironmentNames?: readonly string[];
@@ -137,6 +139,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
         profileEnvironmentVariables: input.profileEnvironmentVariables,
+        admittedPresetEnvironment: input.admittedPresetEnvironment,
         savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
         grantedLiteralEnvironmentNames: input.grantedLiteralEnvironmentNames,
         daemonSpawnHooks: input.daemonSpawnHooks,

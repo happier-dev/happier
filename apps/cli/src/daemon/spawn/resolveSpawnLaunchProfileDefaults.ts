@@ -21,9 +21,10 @@ import { logger } from '@/ui/logger';
 import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunchEnvironment';
 import { captureLaunchProfileSecretBindings, LaunchSecretReferenceOverlayError } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 
-type AdmittedPresetEnvironment = SpawnProfileEnvironment & Readonly<{
+export type AdmittedPresetEnvironment = SpawnProfileEnvironment & Readonly<{
+  presetId: string;
   presetName: string;
-  extraEnvironmentVariables: readonly { name: string }[];
+  extraEnvironmentVariables: readonly { name: string; value: string }[];
   literalSecretValues: readonly string[];
 }>;
 
@@ -42,7 +43,12 @@ export type ResolveSpawnLaunchProfileDefaultsResult =
 export function refuseSpawnLaunchProfile(
   profileRefusal: NonNullable<SessionSpawnLaunchErrorV1['profileRefusal']>,
   message: string,
-): SpawnSessionResult {
+): {
+  type: 'error';
+  errorCode: typeof SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST;
+  errorMessage: string;
+  errorDetail: SessionSpawnLaunchErrorV1;
+} {
   logger.infoFile('[DAEMON RUN] Profile launch refused', { ...profileRefusal, message });
   return {
     type: 'error',
@@ -64,7 +70,7 @@ function projectValues(profile: AccountSettingsProfilesSnapshot['visibleProfiles
     ok: true, options, ...(admittedPreset ? { admittedPreset } : {}),
     environment: mergeProjectLaunchLayers(undefined, values, options.environmentVariables),
     admittedEnvironment: {
-      ...declaration, presetName: profile.name, extraEnvironmentVariables,
+      ...declaration, presetId: profile.id, presetName: profile.name, extraEnvironmentVariables,
       literalSecretValues: extraEnvironmentVariables.filter(entry => entry.isSecret && entry.value.length > 0)
         .map(entry => entry.value),
     },
