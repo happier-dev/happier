@@ -66,7 +66,7 @@ export type AppCallsUsagePartV1 = Readonly<{ source: string; label?: string; rea
  */
 export function projectAppCallsUsageV1(read: AppCallsUsageWindowV1, catalog: UsageModelPriceCatalog,
     viewerOverrides: UsageModelPriceOverridesV1,
-    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
+    options: Readonly<{ granularity?: 'hour' | 'day'; timeZoneOffsetMinutes?: number; costMode?: UsageCostMode }>): AppCallsUsageV1 {
     const usage = projectAppCallsUsageSourcesV1([{ source: 'app_calls', read }], catalog, viewerOverrides, options);
     const contributions = usage.accounting.contributions;
     if (read.items[0]?.route === undefined || !contributions) return usage;

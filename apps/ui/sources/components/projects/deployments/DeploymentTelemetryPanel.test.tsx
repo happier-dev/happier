@@ -2465,6 +2465,89 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([
+    { offset: 60, scenario: 'keeps the viewer’s calendar across local midnight' },
+    { offset: 0, scenario: 'shows unpriced days as gaps and mixed days as partial' },
+  ])('$scenario in the Environment LLM cost chart', async ({ offset }) => {
+    const [{ createCaptureRuntime }, { captureMigrations }, { createCaptureSelectedSourceReaders },
+      { createPostgresqlObservationNormalizer }, { DatabaseCaptureCostsReadInputV1Schema, TELEMETRY_COSTS_READ_ACTION_ID_V1 },
+      { StackedSeriesChart }, { readUsageAppCallsAccounting }, { UsageAnalyticsQueryRequestSchema }] = await Promise.all([
+      import('../../../../../../packages/plugins/telemetry/src/runtime'),
+      import('../../../../../../packages/plugins/telemetry/src/store/capture'),
+      import('../../../../../../packages/plugins/telemetry/src/actions'),
+      import('@happier-dev/databases/postgresql'),
+      import('@happier-dev/database-protocol'),
+      import('@happier-dev/plugin-ui/presentation'),
+      import('@happier-dev/plugin-sdk/usage'),
+      import('@happier-dev/protocol/usage/usageAnalyticsContracts'),
+    ]);
+    const midnight = Date.parse('2026-12-28T00:00:00Z') - offset * 60_000;
+    const viewedAt = midnight + 5 * 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(viewedAt);
+    const viewerOffset = vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-offset);
+    onTestFinished(() => { clock.mockRestore(); viewerOffset.mockRestore(); });
+    const sqlite = createCaptureSqliteFixture();
+    onTestFinished(() => sqlite.close());
+    for (const migration of captureMigrations) await migration.up(sqlite.db);
+    const runtime = await createCaptureRuntime({
+      database: sqlite.db, publish() {}, normalizeStatement: createPostgresqlObservationNormalizer(),
+    });
+    const partition = `environment:${source.environmentId}`;
+    const readers = createCaptureSelectedSourceReaders({ source, partition, runtime });
+    const tokens = { input: 1_000_000, output: 100_000, total: null, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+    const incomplete = { ...tokens, reasoning: null, cacheRead: null, cacheWrite: null };
+    await runtime.store.write([
+      { id: 'priced', at: midnight - 36 * 3_600_000, tokens, tokenCategories: tokens },
+      { id: 'unpriced', at: midnight - 60_000, tokens: incomplete, tokenCategories: null },
+      { id: 'mixed-unpriced', at: midnight + 60_000, tokens: incomplete, tokenCategories: null },
+      { id: 'mixed-priced', at: midnight + 120_000,
+        tokens: { ...tokens, input: 2_000_000, output: 200_000 },
+        tokenCategories: { ...tokens, input: 2_000_000, output: 200_000 } },
+    ].map(({ id, at, tokens: measured, tokenCategories }) => ({
+      id, at, worktree: partition, kind: 'span', source: 'otlp',
+      genAi: { ...call.genAi, tokens: measured, tokenCategories, reportedCost: null },
+    })));
+    const base = capabilityAnswers({ metrics: null, appLlmCost: viewedAt, exceptions: null });
+    const readCosts = (input: unknown) => readers.readCapturedCosts(DatabaseCaptureCostsReadInputV1Schema.parse(input));
+    const { invoke } = collector(request => request.actionId === TELEMETRY_COSTS_READ_ACTION_ID_V1 ? readCosts(request.input) : base(request));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true }, transport));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.window:week');
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
+      await settle();
+      const chart = screen.tree.root.findByType(StackedSeriesChart);
+      const points = chart.props.series[0]!.points.slice(-3);
+      expect(points.map(point => [Number(point.id) * 1000, point.x, point.y])).toEqual([
+        [midnight - 2 * 86_400_000, 'Dec 26', 0.45],
+        [midnight - 86_400_000, 'Dec 27', null],
+        [midnight, 'Dec 28', 0.90],
+      ]);
+      expect(chart.props.gapBucketIds).toContain(points[1]!.id);
+      expect(points[2]!.annotation).toBe(t('usage.board.charts.coveragePartialShort'));
+      expect(screen.getTextContent()).toContain('at least $1.35');
+
+      const usage = await readUsageAppCallsAccounting({
+        execute: async (action, input) => {
+          if (action === 'deployments.environments.list') return { ok: true, nextCursor: null, items: [
+            createDeploymentEnvironmentHeaderV1({ id: source.environmentId, serverId: source.serverId, telemetryMachineId: 'collector' }),
+          ] };
+          if (!input || typeof input !== 'object' || !('input' in input)) throw new Error('Expected collector Action input');
+          return readCosts(input.input);
+        },
+        serverId: source.serverId, environmentIds: [source.environmentId],
+        request: UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day', timeZoneOffsetMinutes: offset,
+          dateRange: { startMs: viewedAt - 7 * 86_400_000, endMs: viewedAt } }),
+        readCatalog: transport.readPrices, readOverrides: () => ({}),
+      });
+      expect(usage.series?.map(bucket => [bucket.bucketStartMs, bucket.eventCount])).toEqual(
+        points.map((point, index) => [Number(point.id) * 1000, index === 2 ? 2 : 1]),
+      );
+    } finally { await screen.unmount(); }
+  });
+
   it('plots the reported money when there is no catalog price and presents coverage once', async () => {
     const base = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
     const { invoke } = collector(request => {

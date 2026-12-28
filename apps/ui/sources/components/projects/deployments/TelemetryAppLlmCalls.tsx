@@ -131,7 +131,9 @@ export function TelemetryAppLlmCalls(
   const formatCallCost = React.useCallback((amount: number, currency: string) => formatUsageCost(amount, currency, locale), [locale]);
   const router = useRouter();
   const { createResourceClient } = React.useContext(TelemetryCaptureTransportContext);
-  const costsReference = React.useMemo(() => reads.costsReference(selection, windowMs), [reads, selection, windowMs]);
+  const timeZoneOffsetMinutes = -new Date().getTimezoneOffset();
+  const costsReference = React.useMemo(() => reads.costsReference(selection, windowMs, timeZoneOffsetMinutes),
+    [reads, selection, windowMs, timeZoneOffsetMinutes]);
   const demand = { accountLifetime: lifetime, targetMachineId: reads.targetMachineId, active, follow: true, createClient: createResourceClient };
   const costs = useMachineServiceResource({ ...demand, reference: costsReference, projection: COSTS_PROJECTION });
   const { items, more, failure: callsFailure, refresh: refreshCalls } = props.calls;
@@ -142,18 +144,19 @@ export function TelemetryAppLlmCalls(
 
   const priced = React.useMemo(() => {
     if (!totals || !pricing) return null;
-    const usage = projectAppCallsUsageV1(totals, pricing.catalog, pricing.viewerOverrides, { granularity, costMode: 'api_equivalent' });
+    const usage = projectAppCallsUsageV1(totals, pricing.catalog, pricing.viewerOverrides,
+      { granularity, timeZoneOffsetMinutes, costMode: 'api_equivalent' });
     const facts = usage.accounting.costFacts ?? [];
     const hasApiPrice = facts.some(fact => fact.kind === 'api_equivalent' && isMonetaryUsageFact(fact) && fact.amountUsd !== null);
     const hasReportedCost = facts.some(fact => fact.kind === 'reported' && fact.amountUsd !== null);
     const query: UsageQuery = normalizeUsageQuery({
       period: { startMs: totals.since, endMs: totals.until }, metric: 'cost',
-      costBasis: !hasApiPrice && hasReportedCost ? 'reported' : 'api_equivalent', granularity,
+      costBasis: !hasApiPrice && hasReportedCost ? 'reported' : 'api_equivalent', granularity, timeZoneOffsetMinutes,
       breakdown: ['model'], sources: [usageAppCallsSourceId(environmentId)], includeComparison: false,
     });
     return { query, routes: usage.routeBreakdown, slice: appCallsUsageSlice({ key: `environment-llm:${environmentId}`, query, usage,
       catalog: pricing.catalog, viewerOverrides: pricing.viewerOverrides, readAtMs: totals.until }) };
-  }, [environmentId, granularity, pricing, totals]);
+  }, [environmentId, granularity, pricing, timeZoneOffsetMinutes, totals]);
   const refreshAll = React.useCallback(async () => {
     await Promise.all([costs?.refresh(), refreshCalls?.(), retryPricing()]);
   }, [costs, refreshCalls, retryPricing]);

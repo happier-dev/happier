@@ -440,12 +440,13 @@ export function createTelemetryCaptureReads(
         windowMs,
       };
     },
-    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
+    costsReference(selection: TelemetryAppLlmCallSelection, windowMs: number, timeZoneOffsetMinutes: number): PluginUiTelemetryCaptureReadReferenceV1 | null {
       return {
         hostRead: 'telemetry.capture',
         input: {
           action: parseQualifiedPluginActionId(TELEMETRY_COSTS_READ_ACTION_ID_V1)!,
-          input: { source: source(environment), ...selection, granularity: telemetryCostsGranularity(windowMs), groupByRoute: true },
+          input: { source: source(environment), ...selection, granularity: telemetryCostsGranularity(windowMs),
+            timeZoneOffsetMinutes, groupByRoute: true },
         },
         windowMs,
       };
