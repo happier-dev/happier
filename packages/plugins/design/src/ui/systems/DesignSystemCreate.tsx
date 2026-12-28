@@ -459,7 +459,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         if (!active || active.signal.aborted) return;
         active.references = active.references.filter(reference => reference.id !== id);
         setReferences(active.references);
-        finishReads(active);
+        if (active.references.length === 0) stop();
+        else finishReads(active);
     };
     const retry = (id: string) => {
         const active = run.current;

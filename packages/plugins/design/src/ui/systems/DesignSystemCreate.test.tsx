@@ -316,6 +316,45 @@ describe('Design system sources and the run', () => {
         await view.unmount();
     });
 
+    it('lets you replace the only failed reference after continuing without it', async () => {
+        const failed = websiteReference(new URL('https://private.example'));
+        const onBlended = vi.fn();
+        const blend = vi.fn(blendDesignSystem);
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extract) {
+                if (input && typeof input === 'object' && 'url' in input && input.url === new URL(siteEvidence.locator).href) {
+                    return { evidence: siteEvidence };
+                }
+                throw new Error('That website requires sign-in.');
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blend(input as Parameters<typeof blendDesignSystem>[0]);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} initialReferences={[failed]} onClose={() => undefined} onBlended={onBlended} />);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract').click());
+            expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('That website requires sign-in.');
+            await act(async () => view.button('Continue without it').click());
+
+            const composer = view.container.querySelector('[role="dialog"][aria-label="New design system"]');
+            expect(composer).not.toBeNull();
+            expect(view.button('Extract').disabled).toBe(true);
+            expect(blend).not.toHaveBeenCalled();
+
+            const paste = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(paste, 'clipboardData', { value: { files: [], getData: () => siteEvidence.locator } });
+            await act(async () => composer!.dispatchEvent(paste));
+            expect(view.button('Extract').disabled).toBe(false);
+            await act(async () => view.button('Extract').click());
+
+            expect(blend).toHaveBeenCalledWith({ evidence: [siteEvidence] });
+            expect(onBlended).toHaveBeenCalledOnce();
+        } finally { await view.unmount(); }
+    });
+
     it('keeps a long phone checklist scrollable with the recovery row above the Stop footer', async () => {
         const checkouts = Array.from({ length: 10 }, (_, index) => repoReference(`Checkout ${index + 1}`));
         const website = websiteReference(new URL('https://ledgerline.app'));
