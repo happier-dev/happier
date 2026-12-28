@@ -619,8 +619,8 @@ describe('executable plugin runtime Connected Accounts integration', () => {
             },
             expectedLimit: {
                 id: 'five_hour',
-                used: 10,
-                remaining: 90,
+                utilizationPct: 10,
+                remainingPct: 90,
                 resetsAtMs: Date.parse('2026-02-16T00:00:00Z'),
             },
         },
@@ -679,9 +679,7 @@ describe('executable plugin runtime Connected Accounts integration', () => {
                 limits: expect.arrayContaining([expect.objectContaining(expectedLimit)]),
             });
             const usageRequests = network.observed.filter((request) => request.url === usageUrl);
-            // Claude's separately admitted reset inventory read uses the same evaluated usage URL.
-            const expectedUsageReads = serviceId === 'claude-subscription' ? 2 : 1;
-            expect(usageRequests.map(request => request.method)).toEqual(Array(expectedUsageReads).fill('GET'));
+            expect(usageRequests.map(request => request.method)).toEqual(['GET']);
         } finally {
             await runtime?.dispose();
         }

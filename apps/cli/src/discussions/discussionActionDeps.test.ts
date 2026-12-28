@@ -48,7 +48,8 @@ const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: 
 vi.mock('axios', async importOriginal => {
   const { default: axios } = await importOriginal<typeof import('axios')>();
   return { default: {
-    defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } },
+    defaults: {}, getUri: axios.getUri.bind(axios), isAxiosError: axios.isAxiosError,
+    interceptors: { request: { use: vi.fn() } },
     request: axiosRequest, get: axiosGet, post: axiosPost,
   } };
 });

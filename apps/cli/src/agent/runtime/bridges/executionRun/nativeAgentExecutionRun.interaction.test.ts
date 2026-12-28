@@ -77,11 +77,16 @@ it('replays the current recovery wait to a detached Run subscriber that joins du
     });
     try {
         await host.provisionRuntime({ initialPrompt: 'continue after a wait' });
-        const early = vi.fn();
-        host.subscribeRuntimeEvents!(early);
+        const recoveryWaiting = Promise.withResolvers<unknown>();
+        host.subscribeRuntimeEvents!(event => {
+            if (event.kind === 'recovery-waiting') recoveryWaiting.resolve(event);
+        });
         const completion = host.waitForTurnCompletion!().catch(readExecutionRunErrorCode);
         emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'usage_limit', severity: 'error' } });
-        const waiting = early.mock.calls.find(([event]) => event.kind === 'recovery-waiting')?.[0];
+        const waiting = await Promise.race([
+            recoveryWaiting.promise,
+            completion.then(() => { throw new Error('The turn ended before recovery entered its wait'); }),
+        ]);
         expect(waiting).toMatchObject({ kind: 'recovery-waiting' });
         const late = vi.fn();
         host.subscribeRuntimeEvents!(late);

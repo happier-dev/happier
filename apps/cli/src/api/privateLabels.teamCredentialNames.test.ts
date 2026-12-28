@@ -40,6 +40,7 @@ import { prepareTeamCredentialSources } from '@happier-dev/protocol/actions/spec
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { resolveTeamCredentialModelOptionsV1 } from '@happier-dev/protocol/inputs/teamCredentialModelOptions';
+import { TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -60,8 +61,18 @@ type PluginProjection = Awaited<ReturnType<NonNullable<ActionExecutorDeps['machi
 function dependencies(): ActionExecutorDeps {
   // The daemon RPC is faked with only the Agent and Provider facts these consumers read.
   return { privateLabelOpen, machinePluginProjectionRead: async () => projection as unknown as PluginProjection,
-    homeDomainAction: async ({ actionId, input }) => actionId === 'teams.list' ? { items: [TEAM], nextCursor: null }
-      : actionId === 'teams.get' ? TEAM : { resources: [codex], nextCursor: null, ...('teamIds' in (input as Record<string, unknown>) ? { failures: [] } : {}) },
+    homeDomainAction: async ({ actionId, input }) => {
+      if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
+      if (actionId === 'teams.get') return TEAM;
+      if ('teamIds' in (input as Record<string, unknown>)) {
+        const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+        return { resources: applications ? [] : [codex], nextCursor: null, failures: [],
+          ...(applications ? { applicationPages: applications.map(query => ({
+            resources: 'implementationIdentity' in query ? [codex] : [], nextCursor: null,
+          })) } : {}) };
+      }
+      return { resources: [codex], nextCursor: null };
+    },
     providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey: CODEX,
       groups: [], teamCredentialResources: [codex] } }),
   };

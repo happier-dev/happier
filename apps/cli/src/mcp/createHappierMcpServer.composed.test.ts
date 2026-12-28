@@ -1831,6 +1831,7 @@ describe('createHappierMcpServer real host admission', () => {
           descriptor: { id: teamSelection.modelId, name: 'Muse 1.2' }, application, sourceRevision: 'rev-2', availability: 'available' }],
       };
       const { createActionExecutor, NO_TEAM_CAPABILITIES_V1 } = await import('@happier-dev/protocol');
+      const { TeamCredentialResourceDiscoverInputV1Schema } = await import('@happier-dev/protocol/teams/credentials/resourceV1');
       const { buildCommittedLaunchMetadata } = await import('@/agent/runtime/createSessionMetadata');
       const { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
       const persisted = new Map<string, { metadata: unknown; bindings: unknown }>();
@@ -1844,14 +1845,19 @@ describe('createHappierMcpServer real host admission', () => {
             definition: { endpointTemplates: [{ id: 'responses', protocol: 'openai-responses' }], managedRuntime: { endpointTemplateIds: ['responses'] } },
           } } } },
         }) as unknown as MachineProjection,
-        homeDomainAction: async ({ actionId }) => actionId === 'teams.list'
-          ? { items: [{ id: 'team-1', name: 'Engineering', description: null, logo: null, archivedAt: null, recovery: null,
+        homeDomainAction: async ({ actionId, input }) => {
+          if (actionId === 'teams.list') return { items: [{ id: 'team-1', name: 'Engineering', description: null, logo: null, archivedAt: null, recovery: null,
             viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1, counts: null,
             admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
             policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
               defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
-          }], nextCursor: null }
-          : { resources: [resource], failures: [], nextCursor: null },
+          }], nextCursor: null };
+          const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+          return { resources: applications ? [] : [resource], failures: [], nextCursor: null,
+            ...(applications ? { applicationPages: applications.map(query => ({
+              resources: 'implementationIdentity' in query ? [resource] : [], nextCursor: null,
+            })) } : {}) };
+        },
         providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey, groups: [], teamCredentialResources: [resource] } }),
         sessionSpawnNew: async args => {
           // The launch transport and Home store are fixture boundaries. Project the real committed
@@ -2527,7 +2533,9 @@ describe('createHappierMcpServer real host admission', () => {
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'cross-session-account' })).toString('base64url')}.fixture`,
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
-    const accountSettingsSnapshot: NonNullable<Parameters<typeof setActiveAccountSettingsSnapshot>[0]> = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+    const rawSettings = { workDepthLimit: 4 };
+    const accountSettingsSnapshot: NonNullable<Parameters<typeof setActiveAccountSettingsSnapshot>[0]> = {
+      source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
       settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
       scopeKey: runWithServerHttpBaseUrl(origin, () => resolveAccountSettingsScopeKey(credentials)),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
@@ -2555,7 +2563,7 @@ describe('createHappierMcpServer real host admission', () => {
     const admitted: Parameters<NonNullable<import('@/api/session/sessionClient').ApiSessionClientOptions['machineAdmissionTransport']>>[0][] = [];
     const features = { status: 'ready' as const, provenance: 'authenticated' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) };
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode }));
-    app.get('/v1/account/settings', async () => ({ settings: null, settingsVersion: 0 }));
+    app.get('/v1/account/settings', async () => ({ settings: rawSettings, settingsVersion: 1 }));
     app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', async request => {
       const id = request.params.sessionId;
       const metadata = id === targetId ? targetMetadata : createTestMetadata();
@@ -2611,7 +2619,7 @@ describe('createHappierMcpServer real host admission', () => {
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
         });
         const binding = await resolveRunnerMcpServers({
-          session: source, credentials, accountSettings: accountSettingsParse({}),
+          session: source, credentials, accountSettings: accountSettingsSnapshot.settings,
           machineId: 'source-machine', directory: '/repo', resolvedMcpServers: {},
           // The Session host decides whose MCP servers may start here, and which Account the Run reads with.
           readExecutionSource: async () => ({ kind: 'local_user' }),

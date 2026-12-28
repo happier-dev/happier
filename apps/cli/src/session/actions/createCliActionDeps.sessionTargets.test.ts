@@ -1179,7 +1179,7 @@ describe('CLI Session target composition', () => {
             sessionId: childId, message: 'Must not reach primary', recipient, reply: 'none',
           }, { surface: 'cli' });
           expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: true, result: {
-            status: 'rejected', code: 'session_input_target_update_required',
+            status: 'rejected', code: 'session_input_target_unavailable',
           } });
         }
         const filter = normalizeSessionListFilterV1({ homeServerIds: ['srv_target_home'], show: ['sessions'],
@@ -1195,7 +1195,7 @@ describe('CLI Session target composition', () => {
             recipient: { kind: 'agent_team_broadcast', teamId: 'native-team' }, reply: 'none' }, { surface: 'cli' });
           expect(send, JSON.stringify(send)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
             { target: { sessionId: childId }, result: { ok: true, result: {
-              status: 'rejected', code: 'session_input_target_update_required',
+              status: 'rejected', code: 'session_input_target_unavailable',
             } } },
           ] } });
         }
