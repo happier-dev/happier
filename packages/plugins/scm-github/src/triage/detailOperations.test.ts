@@ -3233,7 +3233,51 @@ describe('PR detail REST + GraphQL checks overlap', () => {
     });
   });
 
-  it('overlaps REST PR fetch and GraphQL checks in readGithubPullRequestStatus and handles head mismatch + PR failure', async () => {
+  it('reuses completed checks when the check settles before the first REST witnesses', async () => {
+    let completed = false;
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === '/graphql') {
+          const body = graphqlChecksBody(HEAD_SHA);
+          if (!completed) {
+            Object.assign(body.data.repository.pullRequest.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[0], {
+              status: 'IN_PROGRESS', conclusion: null, completedAt: null,
+            });
+          }
+          return jsonResponse(body);
+        }
+        if (path.endsWith('/pulls/1284')) {
+          return request.headers?.['If-None-Match'] === 'pr'
+            ? { status: 304, headers: { etag: 'pr' } }
+            : jsonResponse(GITHUB_PULL_REQUEST_RESPONSE, { etag: 'pr' });
+        }
+        if (path.endsWith('/check-runs') || path.endsWith('/status')) {
+          completed = true;
+          return request.headers?.['If-None-Match'] === 'completed'
+            ? { status: 304, headers: { etag: 'completed' } }
+            : jsonResponse(path.endsWith('/check-runs')
+              ? githubCheckRunsResponse({ runs: [githubCheckRun({ id: 101, name: 'ci/test', status: 'completed', conclusion: 'success' })] })
+              : githubCombinedStatusResponse({ state: 'success', statuses: [] }), { etag: 'completed' });
+        }
+        return undefined;
+      },
+    });
+    const input = {
+      v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF,
+      lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY, displayPath: '#1284' },
+    };
+    const first = await readGithubPullRequestStatus(input, stub.context);
+    const next = await readGithubPullRequestStatus(input, stub.context);
+    expect([first, next]).toMatchObject([
+      { kind: 'status', checks: { passed: 1, pending: 0 } },
+      { kind: 'status', checks: { passed: 1, pending: 0 } },
+    ]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
+    expect(stub.requests.filter(request => request.headers?.['If-None-Match'] === 'completed')).toHaveLength(2);
+  });
+
+  it('serializes the cache-enabled first PR and GraphQL read and handles head mismatch + PR failure', async () => {
     let pullResolved = false;
     let graphqlStartedBeforePullResolved = false;
     let inFlight = 0;
@@ -3279,8 +3323,8 @@ describe('PR detail REST + GraphQL checks overlap', () => {
     };
     const result = TriagePullRequestStatusResultV1Schema.parse(await readGithubPullRequestStatus(statusInputPayload, stub.context));
     expect(result).toMatchObject({ kind: 'status', checks: { state: 'complete', passed: 1 } });
-    expect(graphqlStartedBeforePullResolved).toBe(true);
-    expect(maxInFlight).toBe(2);
+    expect(graphqlStartedBeforePullResolved).toBe(false);
+    expect(maxInFlight).toBe(1);
 
     // Head SHA mismatch discards superseded checks/threads and marks merge state unknown.
     const movedHead = 'd'.repeat(40);
@@ -3308,7 +3352,7 @@ describe('PR detail REST + GraphQL checks overlap', () => {
       merge: { state: 'unknown' },
     });
 
-    // When REST PR fails (403), return immediately without waiting for a slow/hanging GraphQL request.
+    // When REST PR fails (403), return the refusal before starting GraphQL.
     const failingStub = createStubGithubTransport({
       respond: (request) => {
         const pathname = new URL(request.url).pathname;

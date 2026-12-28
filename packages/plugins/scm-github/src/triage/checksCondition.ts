@@ -482,17 +482,6 @@ export async function readGithubChecksConditionSurface(
   return surface;
 }
 
-/** Retains an already-fetched checks surface under the current cadence cycle's ETag witnesses. */
-export async function retainPrefetchedGithubConditionalChecks(
-  input: ChecksInput & Readonly<{ headSha: string }>,
-  surface: GithubChecksSurfaceV1,
-  dependencies: GithubChecksDependenciesV1,
-): Promise<void> {
-  if (getGithubConditionalChecksCache(dependencies.client) === undefined) return;
-  const prepared = await prepareConditionalChecks(input, dependencies);
-  retainConditionalChecks(prepared, { repositoryId: input.repositoryId ?? null, surface });
-}
-
 async function readFreshGithubChecksConditionSurface(
   input: ChecksInput, dependencies: GithubChecksDependenciesV1,
 ): Promise<GithubChecksSurfaceV1> {

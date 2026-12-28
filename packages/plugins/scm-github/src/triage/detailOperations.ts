@@ -70,7 +70,6 @@ import { readGithubIssue, readGithubPullRequest, type GithubPullRequestReadV1 } 
 import { mapGithubMergeability } from './mapping/state.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { readGithubPullRequestChecks } from './checks.js';
-import { retainPrefetchedGithubConditionalChecks } from './checksCondition.js';
 import { readGithubCheckOutcomeV1 } from './checkOutcome.js';
 import { buildGithubStateRowFactsV1 } from './mapping/facts.js';
 import { readLatestGithubReviewsV1 } from './mapping/reviews.js';
@@ -230,7 +229,8 @@ function parsePullRequestNumber(entryId: string): number | null {
 
 /**
  * Starts the GraphQL checks rollup in parallel with `readGithubPullRequest` when
- * the PR number is known and no prior conditional-cache entry exists to revalidate.
+ * the PR number is known and the read has no conditional cache. Cache-enabled reads
+ * collect their REST witnesses before reading GraphQL.
  * A child AbortController cancels the in-flight GraphQL read immediately if the
  * authoritative REST PR read fails or is absent.
  */
@@ -238,7 +238,7 @@ function startPrefetchedPullRequestChecks(
   admitted: AdmittedStatusEntry,
   options: Readonly<{ includeStatus?: boolean; includeOutput?: boolean }>,
 ): PrefetchedPullRequestChecksHandle | undefined {
-  if (getGithubConditionalChecksCache(admitted.client)?.hasPrior() === true) return undefined;
+  if (getGithubConditionalChecksCache(admitted.client) !== undefined) return undefined;
   const pullRequestNumber = parsePullRequestNumber(admitted.localRef.entryId);
   if (pullRequestNumber === null) return undefined;
   const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
@@ -322,16 +322,6 @@ async function resolveOverlappedPullRequestChecks(
     const currentHeadSha = rawSurface.observation?.currentHeadSha ?? null;
     if (currentHeadSha !== null && currentHeadSha !== headRevision) {
       return { ok: true as const, value: projectSupersededGithubChecksSurface(rawSurface, headRevision) };
-    }
-    if (currentHeadSha === headRevision && getGithubConditionalChecksCache(admitted.client) !== undefined) {
-      await retainPrefetchedGithubConditionalChecks({
-        route: admitted.route,
-        headSha: headRevision,
-        repositoryId: options.repositoryId,
-        includeStatus: options.includeStatus === true,
-        includeOutput: options.includeOutput === true,
-        observation: { pullRequestNumber, selection: 'all' },
-      }, rawSurface, options.dependencies);
     }
     return { ok: true as const, value: rawSurface };
   }
