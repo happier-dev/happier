@@ -40,6 +40,7 @@ export async function startComposedHomeIrohEndpoint(env: ServerConfigEnv): Promi
     return await ensureHomeIrohEndpoint({
         env,
         apiPort: composition.apiPort,
+        preferredUdpPort: composition.listener?.port,
         continuityStore: composition.continuityStore,
         ...(composition.native !== undefined ? { native: composition.native } : {}),
     });

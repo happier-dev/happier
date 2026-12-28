@@ -1,3 +1,4 @@
+import { createSocket } from "node:dgram";
 import { readFile } from "node:fs/promises";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ import {
 } from "@happier-dev/iroh-native/node";
 import { createIrohTestControllerFromNativeAddon } from "@happier-dev/iroh-native/test-controller";
 import { resolvePersonalHomeRuntimeLayout } from "@happier-dev/cli-common/firstPartyRuntime";
+import { resolveHomeIrohEndpointKeyPath } from "@happier-dev/cli-common/firstPartyRuntime/server";
 import { FeaturesResponseSchema, type HomeConnectionDescriptorV1 } from "@happier-dev/protocol";
 import { KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import {
@@ -32,6 +34,7 @@ import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { resolveApiRateLimitPluginOptions } from "@/app/api/utils/apiRateLimitPolicy";
 import { auth } from "@/app/auth/auth";
+import { setHomeIrohMode } from "@/app/home/reachability/homeReachability";
 import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { createHomeConnectionDescriptorContinuityStoreForServer } from "@/app/features/homeConnectionDescriptorContinuity";
 import {
@@ -54,7 +57,7 @@ import {
 } from "./homeIrohEndpointConfig";
 import { loadHomeIrohNativeLifecycleFromModule } from "./homeIrohNativeLifecycle";
 import * as nativeLifecycleBoundary from './homeIrohNativeLifecycle';
-import { prepareHomeIrohStartup } from './startup';
+import { prepareHomeIrohStartup, startComposedHomeIrohEndpoint } from './startup';
 
 type TestDaemonIrohRuntime = Readonly<{
     available: boolean;
@@ -320,6 +323,150 @@ describe("composed Home Iroh application bytes", () => {
         await stopHomeIrohEndpoint();
         if (harness) await harness.close();
     });
+
+    it("keeps the Home UDP port across restart and direct connection disable/enable", async () => {
+        const addonPath = process.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH;
+        if (!addonPath) throw new Error("Missing test addon path");
+        const native = createIrohNodeNativeModule(loadIrohNodeNativeAddon(addonPath));
+        const lifecycle = loadHomeIrohNativeLifecycleFromModule(native);
+        if (!lifecycle) throw new Error("Missing Home lifecycle");
+        vi.spyOn(nativeLifecycleBoundary, "loadHomeIrohNativeLifecycle").mockReturnValue(lifecycle);
+        const env = { ...process.env, HAPPIER_PUBLIC_SERVER_URL: "https://home-iroh-composed.invalid" };
+        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
+        if (!continuityStore) throw new Error("Missing Home continuity store");
+        const dialer = await native.createEndpoint({ relayPolicy: "disabled" });
+
+        const start = async (port: number) => {
+            const app = Fastify({ logger: false });
+            const ingress = installHomeIrohIngress(app);
+            app.get("/health", async () => ({ status: "ok" }));
+            try {
+                const compose = prepareHomeIrohStartup(env);
+                await app.listen({ host: "127.0.0.1", port });
+                const listener = resolveBoundServerListener(app);
+                if (!listener) throw new Error("Missing HTTP listener");
+                await compose({ listener, ingressPort: await ingress.listen(), continuityStore });
+                return { app, port: listener.port };
+            } catch (error) {
+                await app.close();
+                throw error;
+            }
+        };
+        const readEndpoint = async () => {
+            const state = await getHomeIrohEndpointState();
+            expect(state.status).toBe("active");
+            if (!state.snapshot) throw new Error("Missing published endpoint");
+            expect(state.snapshot.endpoint.relayUrls ?? []).toEqual([]);
+            return state.snapshot.endpoint;
+        };
+        const addressPorts = (addresses: readonly string[] | undefined) =>
+            [...new Set(addresses?.map(address => Number(address.slice(address.lastIndexOf(":") + 1))))];
+        const assertBindFails = async (type: "udp4" | "udp6", port: number) => {
+            const socket = createSocket({ type, ipv6Only: type === "udp6" });
+            try {
+                await expect(new Promise<void>((resolve, reject) => {
+                    socket.once("error", reject);
+                    socket.bind(port, type === "udp4" ? "0.0.0.0" : "::", resolve);
+                })).rejects.toMatchObject({ code: "EADDRINUSE" });
+            } finally {
+                socket.close();
+            }
+        };
+
+        const expectDirectConnection = async (endpointId: string, directAddresses: readonly string[] | undefined) => {
+            const tunnel = await native.ensureHomeTunnel({
+                endpointHandle: dialer.endpointHandle,
+                homeServerIdentityId: "srv_restart_test",
+                endpointId,
+                directAddresses,
+            });
+            try {
+                const response = await fetch(new URL("/health", tunnel.runtimeOrigin), { signal: AbortSignal.timeout(10_000) });
+                expect(response.status).toBe(200);
+                await expect(response.json()).resolves.toEqual({ status: "ok" });
+                expect((await native.getTunnelStatus(tunnel.tunnelId))?.observedPath).toBe("direct");
+            } finally {
+                await native.releaseHomeTunnel(tunnel.tunnelId);
+            }
+        };
+
+        let home: Awaited<ReturnType<typeof start>> | undefined;
+        try {
+            home = await start(0);
+            const port = home.port;
+            const saved = await readEndpoint();
+            await stopHomeIrohEndpoint();
+            await home.app.close();
+            home = await start(port);
+            const restarted = await readEndpoint();
+            expect(restarted.endpointId).toBe(saved.endpointId);
+
+            await expectDirectConnection(saved.endpointId, saved.directAddresses);
+
+            expect(addressPorts(saved.directAddresses)).toEqual([port]);
+            await assertBindFails("udp4", port);
+            await assertBindFails("udp6", port);
+            const clientPorts = addressPorts((await native.getEndpointStatus(dialer.endpointHandle))?.directAddresses);
+            expect(clientPorts.length).toBeGreaterThan(0);
+            expect(clientPorts).not.toContain(port);
+
+            const reused = await native.createEndpoint({
+                keyPath: resolveHomeIrohEndpointKeyPath({ env }),
+                relayPolicy: "disabled",
+                preferredUdpPort: clientPorts[0],
+            });
+            expect(reused.endpointId).toBe(saved.endpointId);
+            expect(addressPorts((await native.getEndpointStatus(reused.endpointHandle))?.directAddresses)).toEqual([port]);
+
+            expect(addressPorts(restarted.directAddresses)).toEqual([port]);
+
+            // IPv4 is required and triggers fallback. An IPv6-only collision leaves the saved IPv4 route usable.
+            const savedIpv4 = saved.directAddresses?.filter(address => !address.startsWith("[")) ?? [];
+            expect(savedIpv4.length).toBeGreaterThan(0);
+            for (const type of ["udp4", "udp6"] as const) {
+                await stopHomeIrohEndpoint();
+                const blocker = createSocket({ type, ipv6Only: type === "udp6" });
+                try {
+                    await new Promise<void>((resolve, reject) => {
+                        blocker.once("error", reject);
+                        blocker.bind(port, type === "udp4" ? "0.0.0.0" : "::", resolve);
+                    });
+                    expect((await startComposedHomeIrohEndpoint(env)).status).toBe("active");
+                    const ports = addressPorts((await readEndpoint()).directAddresses);
+                    if (type === "udp4") {
+                        expect(ports.length).toBeGreaterThan(0);
+                        expect(ports).not.toContain(port);
+                    } else {
+                        expect(ports).toEqual([port]);
+                        await expectDirectConnection(saved.endpointId, savedIpv4);
+                    }
+                } finally {
+                    await new Promise<void>(resolve => blocker.close(resolve));
+                }
+            }
+            await stopHomeIrohEndpoint();
+            expect((await startComposedHomeIrohEndpoint(env)).status).toBe("active");
+            expect(addressPorts((await readEndpoint()).directAddresses)).toEqual([port]);
+
+            const owner = await db.account.create({
+                data: { publicKey: "home-iroh-restart-owner", encryptionMode: "plain", homeRole: "owner" },
+            });
+            const disable = await setHomeIrohMode({ actorAccountId: owner.id, mode: "disabled", settingsRevision: 0, env });
+            expect(disable).toMatchObject({ status: "applied", endpoint: { status: "retired" } });
+            const { revision } = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
+            const enable = await setHomeIrohMode({ actorAccountId: owner.id, mode: "enabled", settingsRevision: revision, env });
+            expect(enable).toMatchObject({ status: "applied", endpoint: { status: "active" } });
+            const reenabled = await readEndpoint();
+            expect(reenabled.endpointId).not.toBe(saved.endpointId);
+            expect(addressPorts(reenabled.directAddresses)).toEqual([port]);
+        } finally {
+            await stopHomeIrohEndpoint();
+            await native.shutdownEndpoint({ endpointHandle: dialer.endpointHandle });
+            await home?.app.close();
+            await db.homeAdministrationEvent.deleteMany();
+            await db.homeSettings.deleteMany();
+        }
+    }, 60_000);
 
     it.each([
         { topology: "direct" as const, expectedPath: "direct" as const, holder: false },

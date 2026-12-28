@@ -228,6 +228,10 @@ separate worker needs Redis and `HAPPIER_SOCKET_ADAPTER=redis-streams` on both
 containers. The API accepts client connections on port 3005; the worker does not
 serve the client API. Only the API runs migrations.
 
+For direct Iroh connections to a Home, allow UDP on the API's listening TCP port
+number and route it to the Home container for IPv4 and, when available, IPv6. If
+the IPv4 bind fails, the Home logs the fallback to automatically assigned UDP ports.
+
 Hosted Voice and Automation worker handoffs also require the private Unix
 sockets in the [same-host setup](/self-hosting/scaling#same-host-api-replicas).
 The environment above configures Redis fanout. Hosted Voice and Automation

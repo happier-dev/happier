@@ -11,6 +11,11 @@ export type BoundServerListener = Readonly<{
     port: number;
 }>;
 
+/** The API listen configuration, including zero to request an OS-assigned port. */
+export function resolveConfiguredApiListenPort(env: Readonly<Record<string, string | undefined>>): number {
+    return env.PORT ? parseInt(env.PORT, 10) : 3005;
+}
+
 type TcpServerAddressOwner = Readonly<{
     server: Readonly<{
         address(): AddressInfo | string | null;

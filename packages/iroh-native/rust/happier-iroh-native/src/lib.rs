@@ -59,6 +59,8 @@ struct CreateEndpointRequest {
     key_path: Option<String>,
     #[serde(default)]
     endpoint_seed_base64: Option<String>,
+    #[serde(default)]
+    preferred_udp_port: Option<u16>,
     #[serde(default = "default_relay_policy")]
     relay_policy: String,
     #[serde(default)]
@@ -585,9 +587,11 @@ fn endpoint_config(
     relay_policy: RelayPolicy,
     relay_urls: Vec<String>,
     caps: IrohCapProfile,
+    preferred_udp_port: Option<u16>,
 ) -> EndpointConfig {
     let config = EndpointConfig {
         key_path,
+        preferred_udp_port,
         key_seed,
         relay_policy,
         relay_urls,
@@ -957,6 +961,7 @@ fn create_endpoint(value: *const c_char) -> Value {
             relay_policy,
             input.relay_urls.clone(),
             caps,
+            input.preferred_udp_port,
         );
         (admission, config)
     };

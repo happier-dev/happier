@@ -46,6 +46,9 @@ The canonical audience may be a stable `*.localhost` or HTTPS URL and need not e
 the bound API address or port. The native acceptor targets only an unadvertised
 `127.0.0.1` listener owned by `app/api/irohIngress.ts`, which dispatches the original
 HTTP and upgrade events to the same API. Its port never enters a Home descriptor.
+The Home prefers the bound API TCP port number for direct IPv4 UDP and uses the same
+port for IPv6 when available. If the IPv4 bind fails, it logs the fallback to automatically
+assigned UDP ports and tries the usual port again on the next start.
 An ingress-less loopback Home must explicitly close anonymous signup before composition.
 Personal Home bootstrap already closes and verifies signup after creating its first local
 Account; Iroh must not expose the preceding signup window. An existing non-loopback API or

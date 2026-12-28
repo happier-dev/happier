@@ -24,6 +24,7 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { onShutdown } from "@/utils/process/shutdown";
 import { Fastify } from "./types";
 import { installHomeIrohIngress } from './irohIngress';
+import { resolveConfiguredApiListenPort } from '@/app/runtime/startupReceipt';
 import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { authRoutes } from "./routes/auth/authRoutes";
 import { pushRoutes } from "./routes/push/pushRoutes";
@@ -447,7 +448,7 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     }
 
     // Start HTTP 
-    const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
+    const port = resolveConfiguredApiListenPort(process.env);
     await app.listen({ port, host: resolveApiListenHost(process.env) });
     await irohIngress.listen().catch(() => {
         log({ module: 'iroh', level: 'warn' }, 'Home Iroh ingress unavailable; ordinary HTTP remains available');
