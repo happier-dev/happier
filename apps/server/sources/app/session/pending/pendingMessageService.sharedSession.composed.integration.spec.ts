@@ -577,7 +577,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     };
 
-    it('retains the missing-directory wake cause on the accepted Send receipt and restorable Home row', async () => {
+    it('reports the missing-directory wake cause and keeps the accepted Send queued for recovery', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await createSession(owner.id);
@@ -651,21 +651,18 @@ describe("pendingMessageService (shared sessions)", () => {
                     await rm(allocation.directory, { recursive: true });
                     const localId = 'accepted-then-wake-refused';
                     const result = await send(localId);
-                    const rowKey = { sessionId: session.id, localId };
-                    const row = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: rowKey } });
-                    expect(row).toMatchObject({ status: 'discarded', discardedReason: 'resume_failed' });
-                    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 0 });
-                    const errorDetail = { kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING };
-                    expect.soft(result).toMatchObject({ ok: false, settlementResult: {
-                        status: 'failed', code: 'resume_failed', localId, admissionResult: { status: 'accepted', localId }, errorDetail,
-                    } });
-                    expect.soft(row.deliveryFailure).toMatchObject({ code: 'resume_failed', errorDetail });
-
-                    const restore = await app.inject({ method: 'POST', headers,
-                        url: `/v2/sessions/${session.id}/pending/${localId}/restore` });
-                    expect(restore.statusCode).toBe(200);
-                    expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: rowKey } }))
-                        .toMatchObject({ status: 'queued', deliveryFailure: null });
+                    expect(result).toMatchObject({
+                        ok: false,
+                        code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
+                        admissionResult: { status: 'accepted', localId },
+                        startFailure: { kind: 'launch_error', code: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING },
+                    });
+                    expect(result).not.toHaveProperty('settlementResult');
+                    const row = await db.sessionPendingMessage.findUniqueOrThrow({
+                        where: { sessionId_localId: { sessionId: session.id, localId } },
+                    });
+                    expect(row).toMatchObject({ status: 'queued', discardedReason: null, deliveryFailure: null });
+                    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ pendingCount: 1 });
                 } finally {
                     axios.interceptors.request.eject(interceptor);
                     uninstall();
