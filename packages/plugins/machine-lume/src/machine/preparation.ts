@@ -72,7 +72,7 @@ export function createLumePreparationClient(options: Readonly<{
         const resource = acquired.resource.value;
         for (;;) {
           signal?.throwIfAborted();
-          const connection = await native.connection(operation, signal);
+          const connection = await native.connection(operation, signal, { startPending: acquired.startPending });
           if (connection.kind === 'connection') break;
           if (connection.kind !== 'pending') return unknown(operation, nativeCode(connection, 'lume_preparation_connection_unavailable'));
           // Native DHCP/SSH readiness has no push stream. The host owns this

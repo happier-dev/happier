@@ -21,7 +21,7 @@ function fixture() {
   // Only the OS/process boundary is substituted; native identity and SSH observation stay real.
   const exec = { run: async request => {
     requests.push(request);
-    if (request.executable.id.localId === 'ssh-keyscan') { events.push('observe'); return observations.shift() ?? success('192.168.64.7 ssh-ed25519 cHVibGlj\n'); }
+    if (request.executable.id.localId === 'ssh-keyscan') { events.push('observe'); return observations.shift() ?? success('192.168.64.7 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest\n'); }
     events.push('guest');
     return request.args?.at(-1)?.includes('mktemp -d') ? success('/tmp/happier-build.fixture\n') : success();
   }, spawn: async () => { throw new Error('Prepare must not start a persistent guest process'); }, systemTools: { resolve: async ({ toolId }) => ({
@@ -59,6 +59,30 @@ describe('credential-free Lume guest build execution', () => {
     expect(commands).toContain('rm -rf');
     expect(f.requests.filter(request => request.args?.at(-1)?.includes(cli.installScript))).toHaveLength(1);
   });
+  it('finishes and scrubs host keys after successful noisy setup', async () => {
+    const f = fixture();
+    const run = f.exec.run;
+    f.exec.run = async request => {
+      const result = await run(request);
+      return request.args?.at(-1)?.includes('noisy-setup') ? { ...result, stdoutTruncated: true, stderrTruncated: true } : result;
+    };
+    await createLumePreparationBuildExecutor({ ...f, establishSshHostTrust: async () => {} })({
+      resource: f.resource, cli, setupScript: 'noisy-setup',
+    });
+    expect(f.requests.at(-1)?.args?.at(-1)).toContain('/etc/ssh/ssh_host_');
+  });
+  it('refuses a truncated staging path before uploading or running setup', async () => {
+    const f = fixture();
+    const run = f.exec.run;
+    f.exec.run = async request => {
+      const result = await run(request);
+      return request.args?.at(-1)?.includes('mktemp -d') ? { ...result, stdoutTruncated: true } : result;
+    };
+    await expect(createLumePreparationBuildExecutor({ ...f, establishSshHostTrust: async () => {} })({
+      resource: f.resource, cli,
+    })).rejects.toMatchObject({ code: 'lume_preparation_guest_failed' });
+    expect(f.events).toEqual(['observe', 'guest']);
+  });
   it('waits for a native connection before observing SSH identity or requesting trust', async () => {
     const f = fixture(); f.setNativeReady(false);
     const execute = createLumePreparationBuildExecutor({ ...f,
@@ -89,13 +113,13 @@ describe('credential-free Lume guest build execution', () => {
     await expect(execute({ resource: f.resource, cli })).rejects.toBe(refused);
     expect(f.events).toEqual([]);
   });
-  it('cleans its remote stage when the supplied setup fails and retains a typed failure', async () => {
+  it.each([false, true])('cleans its remote stage when setup fails or is cancelled (cancelled: %s)', async cancelled => {
     const f = fixture();
     const run = f.exec.run;
     f.exec.run = async request => {
       const result = await run(request);
       return request.args?.at(-1)?.includes('broken-setup') ? { ...result,
-        termination: { observed: { kind: 'exit', exitCode: 7 }, requestedBy: { kind: 'none' } } } : result;
+        termination: { observed: { kind: 'exit', exitCode: cancelled ? 0 : 7 }, requestedBy: { kind: cancelled ? 'abort' : 'none' } } } : result;
     };
     await expect(createLumePreparationBuildExecutor({ ...f, establishSshHostTrust: async () => {} })({
       resource: f.resource, cli, setupScript: 'broken-setup',

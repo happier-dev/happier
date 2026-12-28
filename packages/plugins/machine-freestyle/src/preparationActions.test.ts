@@ -20,7 +20,7 @@ function vendor() {
   const managedId = name.slice('happier-'.length);
   const calls: { path: string; method: string; body?: Record<string, unknown> }[] = [];
   const uploads: Uint8Array[] = [];
-  let builder = false, snapshot = false, loseCreate = false, loseCapture = false, keepBuilder = false, keepSnapshot = false;
+  let builder = false, snapshot = false, loseCreate = false, loseCapture = false, refuseCapture = false, keepBuilder = false, keepSnapshot = false;
   let hideBuilder = false, hideSnapshot = false;
   let snapshotOwner = name;
   let sourceVmId: string | null = 'vm-builder';
@@ -55,6 +55,7 @@ function vendor() {
       return new Response(null, { status: 204 });
     }
     if (url.pathname.endsWith('/snapshot') && method === 'POST') {
+      if (refuseCapture) return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
       snapshot = true;
       if (loseCapture) throw new Error('private-lost-capture');
       return Response.json({ snapshotId: 'sh-prepared', snapshot: image(), sourceVmId: 'vm-builder' });
@@ -78,7 +79,7 @@ function vendor() {
       files: [{ path: 'payload.bin', contentsBase64: 'AP+A' }] },
     setupScript: 'test "$(cat ' + JSON.stringify(join(home, 'installed')) + ')" = CLI; printf SETUP >> ' + JSON.stringify(join(home, 'installed')) } };
   return { home, name, managedId, input, calls, uploads, services, readFile: (path: string) => readFileSync(path),
-    loseCreate() { loseCreate = true; }, loseCapture() { loseCapture = true; },
+    loseCreate() { loseCreate = true; }, loseCapture() { loseCapture = true; }, refuseCapture() { refuseCapture = true; },
     hideReads() { hideBuilder = true; hideSnapshot = true; }, revealReads() { hideBuilder = false; hideSnapshot = false; },
     deferBuilderDelete() { keepBuilder = true; }, deferSnapshotDelete() { keepSnapshot = true; },
     changeSnapshotOwner() { snapshotOwner = 'another-image'; }, changeSource() { sourceVmId = 'another-vm'; },
@@ -144,6 +145,21 @@ describe('Freestyle preparation through public Actions', () => {
       expect(v.calls.some(call => call.path.endsWith('/snapshot'))).toBe(false);
       if (result.kind !== 'unknown') throw new Error('Missing cleanup identity');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+    } finally { await kit.dispose(); v.cleanup(); }
+  });
+
+  it('settles cleanup of the retained builder after the snapshot POST is refused', async () => {
+    const v = vendor(); v.refuseCapture();
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: v.services });
+    try {
+      const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', v.input, { surface: 'plugin' }));
+      expect(built).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { vmId: 'vm-builder' } } });
+      if (built.kind !== 'unknown') throw new Error('Missing builder');
+      const recovery = { nativeOperation: built.nativeOperationRef };
+      expect(await kit.invokeAction('prepare-inspect', recovery, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'failed', code: 'freestyle_preparation_interrupted' });
+      expect(await kit.invokeAction('prepare-destroy', recovery, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(await kit.invokeAction('prepare-inspect', recovery, { surface: 'plugin' })).toEqual({ kind: 'absent' });
     } finally { await kit.dispose(); v.cleanup(); }
   });
 

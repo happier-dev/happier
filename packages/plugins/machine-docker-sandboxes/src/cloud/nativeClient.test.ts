@@ -11,16 +11,19 @@ const resource = { sandboxName: sandboxFixture.name };
 const launch = { imageRef: 'ubuntu:24.04', cpus: 2, memoryMib: 4096, timeoutSeconds: 3600 };
 const json = (value: unknown, status = 200) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)), headers: { 'content-type': 'application/json' } });
 function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?: boolean; incompleteCreate?: boolean; rateLimitedRead?: boolean; deleteStatus?: number; refusal?: number; mismatch?: boolean;
+  failed?: boolean; exactRead?: 'typed404' | 'generic404'; removeOnDelete?: boolean; failExchangeAfterCheck?: boolean;
   emptyList?: boolean; largeInventory?: boolean; requester?: string; rejectManagementOnce?: boolean; rejectEndpointOnce?: boolean } = {}) {
   const requests: HttpRequest[] = [];
-  const run = vi.fn(); const dependency = vi.fn(); let status = options.pending ? 'creating' : 'running';
+  const run = vi.fn(); const dependency = vi.fn(); let status = options.failed ? 'failed' : options.pending ? 'creating' : 'running';
+  let removed = false, exchanges = 0;
   let rateLimitedRead = options.rateLimitedRead;
   let rejectManagement = options.rejectManagementOnce;
   let rejectEndpoint = options.rejectEndpointOnce;
   const requester = options.requester ?? 'fixture';
   const http = vi.fn(async (request: HttpRequest): Promise<HttpResponse> => {
     requests.push(request); const url = new URL(request.url);
-    if (url.hostname === 'hub.docker.com') return { ...json({ access_token: requester + '-management-token' }), finalUrl: request.url };
+    if (url.hostname === 'hub.docker.com') return { ...(++exchanges > 1 && options.failExchangeAfterCheck
+      ? json({ code: 'unavailable' }, 503) : json({ access_token: requester + '-management-token' })), finalUrl: request.url };
     const response = (() => {
       if (options.refusal) return json({ code: 'permissionDenied', message: 'private fixture-scoped-token' }, options.refusal);
       if (url.pathname.endsWith('/restore')) return json(sandboxFixture, 201);
@@ -38,7 +41,10 @@ function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?
         return json({ exitCode: 0, stdout: output === undefined ? '/wA=' : Buffer.from(output).toString('base64'), stderr: 'gA==', incomplete: output === undefined });
       }
       if (rejectManagement) { rejectManagement = false; return json({ code: 'unauthenticated' }, 401); }
-      if (request.method === 'DELETE') return { status: options.deleteStatus ?? 204, body: new Uint8Array(), headers: {} };
+      if (request.method === 'DELETE') {
+        removed = options.removeOnDelete === true;
+        return { status: options.deleteStatus ?? 204, body: new Uint8Array(), headers: {} };
+      }
       if (url.pathname.endsWith('/stop')) { status = 'stopping'; return json({ ...sandboxFixture, core: { ...sandboxFixture.core, status } }, 202); }
       if (url.pathname.endsWith('/sandboxes') && request.method === 'POST') {
         if (options.loseCreate) throw new Error('private fixture-management-token');
@@ -60,8 +66,11 @@ function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?
         return json({ sandboxes: matches.slice(offset, offset + pageSize),
           ...(offset + pageSize < matches.length ? { nextPageToken: String(offset + pageSize) } : {}) });
       }
+      if (removed || options.exactRead === 'typed404') return json({ code: 'notFound' }, 404);
+      if (options.exactRead === 'generic404') return json({}, 404);
       if (rateLimitedRead) { rateLimitedRead = false; return json({ code: 'resourceExhausted' }, 429); }
-      return json({ ...sandboxFixture, core: { ...sandboxFixture.core, status } });
+      return json({ ...sandboxFixture, core: { ...sandboxFixture.core, status,
+        ...(options.failed ? { endpoint: undefined } : {}) } });
     })();
     return { ...response, finalUrl: request.url };
   });
@@ -88,6 +97,57 @@ describe('Docker cloud through registered Actions and vendor HTTP', () => {
   it('accepts an empty account inventory with the optional page array omitted', async () => {
     await withVendor({ emptyList: true }, async (_h, invoke) => {
       expect(await invoke('cloud-check', {})).toMatchObject({ available: true });
+    });
+  });
+  it('binds a failed allocation and keeps its exact resource through guest failure and deletion', async () => {
+    await withVendor({ failed: true, removeOnDelete: true }, async (h, invoke) => {
+      const managedId = 'managed-fixture';
+      const acquired = RECONCILIATION.result.parse(await invoke('cloud-acquire', { launch, managedId }));
+      expect(acquired).toMatchObject({ kind: 'bound', resource: { origin: 'created', value: resource } });
+      if (acquired.kind !== 'bound') throw new Error('Missing bound resource');
+      const input = { resource: acquired.resource.value };
+      const reconcile = { nativeOperation: { managedId, launch, ...acquired.resource.value } };
+      await expect(invoke('cloud-exec', { ...input, argv: ['true'] })).rejects.toMatchObject({ code: 'docker_cloud_failed' });
+      expect(await invoke('cloud-reconcile', reconcile)).toEqual(acquired);
+      expect(await invoke('cloud-inspect', input)).toMatchObject({ availability: 'present', storage: 'retained' });
+      const start = h.requests.length;
+      expect(await invoke('cloud-destroy', input)).toEqual({ kind: 'confirmed' });
+      expect(h.requests.slice(start).filter(r => r.url.endsWith('/sandboxes/fixture')).map(r => r.method))
+        .toEqual(['GET', 'DELETE', 'GET']);
+      expect(await invoke('cloud-inspect', input)).toMatchObject({ availability: 'absent' });
+      expect(await invoke('cloud-reconcile', reconcile)).toEqual({ kind: 'rejected', code: 'managed_not_found' });
+    });
+  });
+  it('returns the terminal Docker failure on first exec without requesting guest credentials', async () => {
+    await withVendor({ failed: true }, async (h, invoke) => {
+      await expect(invoke('cloud-exec', { resource, argv: ['true'] })).rejects.toMatchObject({ code: 'docker_cloud_failed' });
+      expect(h.requests.filter(request => new URL(request.url).hostname !== 'hub.docker.com')
+        .map(request => [request.method, new URL(request.url).pathname])).toEqual([['GET', '/sandboxes/v1/sandboxes/fixture']]);
+    });
+  });
+  it('confirms Destroy for an exact typed absence without dispatching Delete', async () => {
+    await withVendor({ exactRead: 'typed404' }, async (h, invoke) => {
+      const nativeOperation = { managedId: 'managed-fixture', launch, ...resource };
+      expect(await invoke('cloud-destroy', { nativeOperation })).toEqual({ kind: 'confirmed' });
+      expect(h.requests.filter(r => r.url.endsWith('/sandboxes/fixture')).map(r => r.method)).toEqual(['GET']);
+    });
+  });
+  it('retains ambiguity when a generic 404 or empty correlation search cannot prove absence', async () => {
+    await withVendor({ exactRead: 'generic404', emptyList: true }, async (h, invoke) => {
+      const correlation = { managedId: 'managed-fixture', requestId: 'fixture-request', launch };
+      const nativeOperation = { managedId: correlation.managedId, launch, ...resource };
+      expect(await invoke('cloud-reconcile', { nativeOperation })).toMatchObject({ kind: 'pending' });
+      expect(await invoke('cloud-destroy', { nativeOperation })).toMatchObject({ kind: 'unknown' });
+      expect(await invoke('cloud-reconcile', { correlation })).toMatchObject({ kind: 'unknown' });
+      expect(h.requests.some(r => r.method === 'DELETE')).toBe(false);
+    });
+  });
+  it('refuses before allocation when the independent Hub exchange fails after Check', async () => {
+    await withVendor({ failExchangeAfterCheck: true }, async (h, invoke) => {
+      expect(await invoke('cloud-check', {})).toMatchObject({ available: true });
+      expect(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }))
+        .toEqual({ kind: 'rejected', code: 'docker_cloud_unavailable' });
+      expect(h.requests.filter(r => new URL(r.url).hostname === 'connect.docker.com').map(r => r.method)).toEqual(['GET']);
     });
   });
   it('checks sandbox API access without walking a 126-sandbox inventory', async () => {

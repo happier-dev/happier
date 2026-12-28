@@ -16,10 +16,11 @@ const buildInput = { operationId: 'operation-one', input: {
 
 // Only native HTTP and the remote guest process boundary are substituted.
 // The real provider owns acquisition, sizing, power and exact native identity.
-function vendor() {
-  let present = false, status = 'stopped', holdDelete = false, losePull = false, stopWorks = true, sshReady = true;
+function vendor({ capacityRefusedAfterStart = false } = {}) {
+  let present = false, status = 'stopped', holdDelete = false, losePull = false, stopWorks = true, sshReady = true, holdStart = false;
   const effects: string[] = [], requests: string[] = [];
   const clones = new Map<string, string>();
+  let competingGuests: { name: string; locationName: string; os: string; status: string }[] = [];
   const facts = () => ({ name: operation.vmName, locationName: operation.storage, status, os: 'macos',
     cpuCount: launch.cpu, memorySize: launch.memoryBytes, diskSize: { total: launch.diskBytes, allocated: 1024 ** 3 },
     ipAddress: '192.168.64.7', sshAvailable: sshReady });
@@ -33,7 +34,7 @@ function vendor() {
     if (url.pathname === '/token') return Response.json({ token: 'anonymous' });
     if (url.pathname.includes('/manifests/')) return Response.json({ annotations: { 'org.trycua.lume.disk-size': String(launch.diskBytes) } });
     if (url.pathname === '/lume/vms') return Response.json([
-      ...(present ? [facts()] : []), ...[...clones].map(([name, state]) => ({ ...facts(), name, status: state })),
+      ...competingGuests, ...(present ? [facts()] : []), ...[...clones].map(([name, state]) => ({ ...facts(), name, status: state })),
     ]);
     if (url.pathname === '/lume/vms/clone') {
       const body = JSON.parse(String(init?.body)) as { name: string; newName: string };
@@ -48,7 +49,10 @@ function vendor() {
     }
     if (url.pathname.endsWith('/run')) {
       const name = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
-      if (clones.has(name)) clones.set(name, 'running'); else status = 'running';
+      if (capacityRefusedAfterStart) competingGuests = ['first', 'second'].map(name => ({
+        name, locationName: 'home', os: 'macos', status: 'running',
+      }));
+      if (clones.has(name)) clones.set(name, 'running'); else if (!holdStart) status = 'running';
       return new Response(null, { status: 202 });
     }
     if (url.pathname.endsWith('/stop')) { if (stopWorks) status = 'stopped'; return Response.json({}); }
@@ -68,6 +72,7 @@ function vendor() {
   const executeBuild: LumePreparationBuildExecution = async input => { effects.push('guest-build'); requests.push('guest-build'); executed.push(input); };
   return { native, effects, requests, executed, executeBuild, setPresent(value: string) { present = true; status = value; },
     holdDelete() { holdDelete = true; }, losePull() { losePull = true; }, failStop() { stopWorks = false; },
+    holdStart() { holdStart = true; },
     setSshReady(value: boolean) { sshReady = value; } };
 }
 function client(v: ReturnType<typeof vendor>, executeBuild = v.executeBuild) {
@@ -121,6 +126,28 @@ describe('Lume credential-free image preparation', () => {
     expect(await client(v).build(buildInput)).toMatchObject({ kind: 'unknown', code: 'lume_preparation_incomplete', nativeOperationRef: { value: operation } });
     expect(v.effects).toEqual([]);
     expect(v.executed).toEqual([]);
+  });
+  it('waits for an accepted start to leave stopped before the one guest build', async () => {
+    const v = vendor(); v.holdStart();
+    let waits = 0;
+    const preparation = createLumePreparationClient({ native: v.native, observedAt: 123, executeBuild: v.executeBuild,
+      waitForNativeObservation: async () => { waits++; v.setPresent('running'); } });
+    expect(await preparation.build(buildInput)).toMatchObject({ kind: 'ready' });
+    expect(waits).toBe(1);
+    expect(v.effects).toEqual(['POST /lume/pull', `POST /lume/vms/${operation.vmName}/run`, 'guest-build', `POST /lume/vms/${operation.vmName}/stop`]);
+  });
+  it('preserves the native macOS capacity refusal after an accepted start', async () => {
+    const v = vendor({ capacityRefusedAfterStart: true }); v.holdStart();
+    const preparation = createLumePreparationClient({ native: v.native, observedAt: 123, executeBuild: v.executeBuild,
+      waitForNativeObservation: async () => { throw new Error('Capacity refusal must stop the wait'); } });
+    expect(await preparation.build(buildInput)).toMatchObject({
+      kind: 'unknown', code: 'native_macos_vm_limit_reached', nativeOperationRef: { value: operation },
+    });
+    expect(v.executed).toEqual([]);
+  });
+  it('reports an exact stopped guest as unavailable without accepted start evidence', async () => {
+    const v = vendor(); v.setPresent('stopped');
+    expect(await v.native.connection(operation)).toMatchObject({ kind: 'unavailable', resource: operation });
   });
   it('waits for native SSH readiness on the host cadence before the one guest build', async () => {
     const v = vendor(); v.setSshReady(false);

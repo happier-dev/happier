@@ -22,6 +22,7 @@ type BuildResult = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const snapshotSchema = defineProtocolObject({ id: text, slug: text, sourceVmId: text.nullable().optional(),
   public: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional() }, { policy: 'additive-open/drop' });
+const isDefiniteRefusal = (error: NativeError) => isMachineProvisionerCreateRefusal(error.status, [409]);
 const captureSchema = defineProtocolObject({ snapshotId: text, snapshot: snapshotSchema }, { policy: 'additive-open/drop' });
 
 async function operationFor(operationId: string): Promise<Operation> {
@@ -42,8 +43,7 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
   function failure(error: unknown, operation: Operation, fallback: string) {
     return projectMachineProvisionerActionFailure(error, (): Extract<BuildResult, { kind: 'refused' | 'unknown' }> => {
       const cause = error instanceof NativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {};
-      if (error instanceof NativeError && (error.code.endsWith('_identity_mismatch')
-        || isMachineProvisionerCreateRefusal(error.status, [409]))) {
+      if (error instanceof NativeError && (isDefiniteRefusal(error) || error.code.endsWith('_identity_mismatch'))) {
         return { kind: 'refused', code: error.code, ...cause };
       }
       return { kind: 'unknown', code: error instanceof NativeError ? error.code : fallback, nativeOperationRef: reference(operation), ...cause };
@@ -120,8 +120,15 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
       // The supplier owns both scripts; no credential selection/composition here.
       const install = buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory, setupScript: definition.setupScript });
       await execute(['sh', '-c', install + 'cd /\nrm -rf -- ' + quote(directory) + '\n'], 'freestyle_preparation_setup_failed', true);
+      let response: unknown;
+      try {
+        response = await http(FREESTYLE_API + '/vms/' + encodeURIComponent(builder.vmId) + '/snapshot', 'POST', { slug: operation.name });
+      } catch (error) {
+        if (!(error instanceof NativeError && isDefiniteRefusal(error))) operation = { ...operation, captureRequested: true };
+        throw error;
+      }
       operation = { ...operation, captureRequested: true };
-      const parsed = captureSchema.safeParse(await http(FREESTYLE_API + '/vms/' + encodeURIComponent(builder.vmId) + '/snapshot', 'POST', { slug: operation.name }));
+      const parsed = captureSchema.safeParse(response);
       if (!parsed.success) throw new NativeError('freestyle_snapshot_invalid_response');
       const captured = parsed.data;
       if (captured.snapshotId !== captured.snapshot.id) throw new NativeError('freestyle_snapshot_identity_mismatch');

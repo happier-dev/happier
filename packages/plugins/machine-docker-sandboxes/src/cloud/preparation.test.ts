@@ -17,13 +17,14 @@ const json = (value: unknown, status = 200) => ({ status, body: new TextEncoder(
 
 // Vendor HTTP, the host observation clock and credential store are the only
 // replaced boundaries; registered Action schemas and native preparation stay real.
-async function fixture(options: { async?: boolean; lostCapture?: boolean; failedSetup?: boolean } = {}) {
+async function fixture(options: { async?: boolean; lostCapture?: boolean; failedSetup?: boolean; failedBuilder?: boolean } = {}) {
   const requests: HttpRequest[] = [];
   let builder = false, builderReady = false, deleting = false;
   let snapshot: { name: string; uid: string; etag: string; status: string; displayName: string; sandbox: string } | undefined;
   const sandbox = () => ({ ...sandboxFixture, core: { ...sandboxFixture.core,
-    labels: { 'happier-managed-id': 'prepare-prepare-fixture' }, status: deleting ? 'deleting' : builderReady ? 'running' : 'creating' } });
+    labels: { 'happier-managed-id': 'prepare-prepare-fixture' }, status: deleting ? 'deleting' : builderReady ? options.failedBuilder ? 'failed' : 'running' : 'creating' } });
   const wait = vi.fn(async () => {
+    if (options.failedBuilder && builderReady) throw new Error('Failed builders do not wait again');
     if (deleting) builder = false;
     else if (snapshot) snapshot.status = 'ready';
     else builderReady = true;
@@ -106,6 +107,16 @@ describe('Docker cloud registered preparation', () => {
       if (!result || typeof result !== 'object' || !('artifact' in result)) throw new Error('Missing prepared artifact');
       expect(await h.invoke('cloud-prepare-destroy', { artifact: result.artifact })).toEqual({ kind: 'confirmed' });
       expect(await h.invoke('cloud-prepare-inspect', { operationId: build.operationId, launch })).toEqual({ kind: 'absent' });
+    } finally { await h.dispose(); }
+  });
+  it('stops waiting when the builder fails and retains its exact cleanup target', async () => {
+    const h = await fixture({ async: true, failedBuilder: true });
+    try {
+      expect(await h.invoke('cloud-prepare-build', build)).toMatchObject({
+        kind: 'unknown', code: 'docker_cloud_failed', nativeOperationRef: ref({ sandboxName: sandboxFixture.name }),
+      });
+      expect(h.wait).toHaveBeenCalledTimes(1);
+      expect(h.requests.some(r => r.url.endsWith('/snapshots') || r.url.endsWith('/processes/exec'))).toBe(false);
     } finally { await h.dispose(); }
   });
   it('recovery inspection never advances setup, capture or cleanup; retained identities can be deleted', async () => {
