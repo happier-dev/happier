@@ -6,7 +6,10 @@ import {
     isBundledAgentId,
 } from '@happier-dev/agents';
 import { createPluginContributionIdentity } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { describe, expect, it } from 'vitest';
+
+import { readSuppressedConnectedServiceKeys } from '@/providers/spawn/authorize';
 
 import * as builtInAgentProjection from './agents';
 import { projectBuiltInAgents } from './agents';
@@ -78,6 +81,23 @@ describe('built-in Agent projection overlays', () => {
                 ? [] : [`${plugin.pluginId}/${agent.id}`];
         }));
         expect(missingBindings).toEqual([]);
+    });
+
+    it('suppresses bundled Agent model accounts while keeping independent accounts available', () => {
+        const bundled = loadBundledPluginLocatorResult(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, [], BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS);
+        const retainedAccounts = bundled.loadedPlugins.flatMap(({ pluginId, manifest }) =>
+            manifest.contributes.agents.flatMap(agent => {
+                if (!agent.providerRequirements) return [];
+                const suppressed = readSuppressedConnectedServiceKeys(agent.providerRequirements.authIsolation.suppressConnectedServiceIds);
+                return (agent.connectedAccounts ?? []).flatMap(({ purpose, service }) => {
+                    const serviceKey = buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(service, pluginId));
+                    return suppressed.has(serviceKey) ? [] : [`${pluginId}/${agent.id}: ${purpose}`];
+                });
+            }));
+        expect(retainedAccounts.sort()).toEqual([
+            'happier.agent.copilot/copilot: github-copilot', // GitHub sign-in is also used with custom Providers.
+            'happier.agent.kilo/kilo: kilo-cloud', // Connects to cloud Sessions.
+        ]);
     });
 
     it('projects admitted generated manifest Agents against their generated registration bindings', () => {
