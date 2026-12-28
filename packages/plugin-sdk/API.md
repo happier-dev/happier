@@ -2953,6 +2953,7 @@
 | `./manifest` | `resolvePluginLocalizedStringV2Text` | value | any |
 | `./mcp` | `DetectedMcpServerV1` | type | daemon |
 | `./mcp` | `DiscoveryWarning` | type | daemon |
+| `./mcp` | `MCP_APP_TOOL_ITEM_META_KEY` | value | daemon |
 | `./mcp` | `McpAnnotations` | type | daemon |
 | `./mcp` | `McpBlobResourceContents` | type | daemon |
 | `./mcp` | `McpClient` | type | daemon |
