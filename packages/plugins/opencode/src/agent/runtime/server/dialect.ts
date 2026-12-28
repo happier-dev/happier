@@ -292,9 +292,11 @@ async function probeOpenCodeHealth(
   try {
     const response = await read(path);
     if (!response.ok) return { probe: { path, status: response.status }, body: null };
-    // A body that is not JSON — a proxy error page, say — is simply not an
-    // answer to this question, and reaches the same safe result as a refusal.
-    return { probe: { path, status: response.status }, body: await response.json().catch(() => null) };
+    try {
+      return { probe: { path, status: response.status }, body: await response.json() };
+    } catch (error) {
+      return { probe: { path, status: response.status, ...(path === OPEN_CODE_V2_HEALTH_PATH ? { error } : {}) }, body: null };
+    }
   } catch (error) {
     return { probe: { path, status: null, error }, body: null };
   }
@@ -303,6 +305,7 @@ async function probeOpenCodeHealth(
 async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirst: boolean): Promise<Readonly<{
   dialect: OpenCodeServerDialect | null;
   probe: OpenCodeHealthProbe['probe'];
+  previewOutage?: Error | null;
   error?: unknown;
 }>> {
   const readInfo = async () => {
@@ -332,15 +335,26 @@ async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirs
   return {
     dialect: null,
     probe: preview.probe,
+    // A V1 server serves HTML for unknown routes, so only an absent legacy route makes this an outage.
+    previewOutage: legacyAbsent ? readOpenCodePreviewOutage(preview.probe) : null,
     error: released?.probe.error ?? legacy.probe.error ?? preview.probe.error,
   };
+}
+
+function readOpenCodePreviewOutage(probe: OpenCodeHealthProbe['probe']): Error | null {
+  if (probe.status === null) return null;
+  if (probe.status < 500 && probe.error === undefined) return null;
+  return new Error('OpenCode managed endpoint did not identify a healthy server dialect', {
+    cause: probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`),
+  });
 }
 
 /** External reads require a shaped answer before choosing session routes. */
 export async function requireOpenCodeServerDialect(read: ReadOpenCodeHealth): Promise<OpenCodeServerDialect> {
   const result = await probeOpenCodeServerDialect(read, true);
   if (result.dialect) return result.dialect;
-  throw result.error ?? new Error('OpenCode managed endpoint did not identify a healthy server dialect');
+  throw result.previewOutage
+    ?? result.error ?? new Error('OpenCode managed endpoint did not identify a healthy server dialect');
 }
 
 /**
@@ -363,7 +377,9 @@ export async function requireOpenCodeServerDialect(read: ReadOpenCodeHealth): Pr
  *    explicitly reports that the legacy route is absent. V1 can return the
  *    same preview marker after a failed legacy probe. When `/api/health` is
  *    absent, a shaped `/api/info` answer means released V2;
- * 3. anything else is V1.
+ * 3. when the legacy route is absent, an HTTP 5xx or malformed successful
+ *    preview response is an outage.
+ *    Without a decisive response or a preview outage, retain V1.
  *
  * No `pid` is required, because no pinned server emits one (see
  * `OPEN_CODE_V2_HEALTH_PATH`). Requiring it made step 2 unreachable and left
@@ -388,6 +404,7 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
     headers: { 'content-type': 'application/json' },
     timeoutMs: OPEN_CODE_DIALECT_PROBE_TIMEOUT_MS,
   }), false);
+  if (result.previewOutage) throw result.previewOutage;
   return { dialect: result.dialect ?? 'v1', requested: params.requested, probe: result.probe };
 }
 
