@@ -368,7 +368,7 @@ describe('ExportSheet', () => {
     expect(screen.getTextContent()).toContain(t('transcriptExport.externalLeftOut', { count: 1 }));
   });
 
-  it('saves the named sessions, then only the one that failed when asked again', async () => {
+  it('retries only the failed session after saving its archive fails', async () => {
     const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-sheet.test',
       accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });
     const answerSession = (id: string) => homes.answer(serverId, `GET /v2/sessions/${id}`, {
@@ -401,9 +401,14 @@ describe('ExportSheet', () => {
     expect(saved).toEqual([['leaving-a.md', 'README.txt']]);
 
     answerSession('leaving-b');
+    native.handoff.mockRejectedValueOnce(new Error('File handoff unavailable'));
     await screen.pressByTestIdAsync('export-sheet-retry-failed');
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull());
+    const requestsBeforeRetry = homes.requests.length;
+    await screen.pressByTestIdAsync('export-sheet-start');
     await vi.waitFor(() => expect(saved).toHaveLength(2));
     expect(saved[1]).toEqual(['leaving-b.md', 'README.txt']);
+    expect(homes.requests.slice(requestsBeforeRetry).map(request => request.path)).not.toContain('/v2/sessions/leaving-a');
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-1-sessions\.zip/);
     });

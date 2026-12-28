@@ -60,7 +60,7 @@ type Phase =
   | Readonly<{ kind: 'choose' }>
   | Running
   | Readonly<{ kind: 'done'; result: ExportResult; exported: number }>
-  | Readonly<{ kind: 'error'; message: string }>;
+  | Readonly<{ kind: 'error'; message: string; retrySessionIds?: readonly string[] }>;
 
 const CHOOSE: Phase = { kind: 'choose' };
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
@@ -208,7 +208,11 @@ export function ExportSheet(props: ExportSheetProps) {
           (result) => {
             if (controller.signal.aborted) return;
             if (!result.saved && result.skippedExternalCount) {
-              setPhase({ kind: 'error', message: t('transcriptExport.externalLeftOut', { count: result.skippedExternalCount }) });
+              setPhase({
+                kind: 'error',
+                message: t('transcriptExport.externalLeftOut', { count: result.skippedExternalCount }),
+                retrySessionIds,
+              });
               return;
             }
             // The person closed the save dialog: nothing was written, so they are back where they started.
@@ -226,6 +230,7 @@ export function ExportSheet(props: ExportSheetProps) {
             if (controller.signal.aborted) return;
             setPhase({
               kind: 'error',
+              retrySessionIds,
               message: resolveActionExecutionErrorMessage(
                 error,
                 t('errors.unknownError'),
@@ -369,7 +374,11 @@ export function ExportSheet(props: ExportSheetProps) {
                     : t('transcriptExport.scopeEverything'),
             }))}
             activeTabId={scope}
-            onSelectTab={setScope}
+            onSelectTab={(nextScope) => {
+              if (nextScope === scope) return;
+              setScope(nextScope);
+              if (phase.kind === 'error' && phase.retrySessionIds) setPhase(CHOOSE);
+            }}
           />
         </View>
       ) : null}
@@ -427,7 +436,7 @@ export function ExportSheet(props: ExportSheetProps) {
               ? t('common.retry')
               : t('transcriptExport.export')
           }
-          onPress={() => start()}
+          onPress={() => start(phase.kind === 'error' ? phase.retrySessionIds : undefined)}
           testID="export-sheet-start"
         />
       </View>
