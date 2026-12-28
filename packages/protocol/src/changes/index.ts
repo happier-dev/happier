@@ -187,7 +187,7 @@ export const PUBLIC_PROFILE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'public-profile' as co
 export const HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'home-governance' as const;
 
 const homeGovernanceFacetV1Schema = lazyZodSchema(() => z.enum([
-  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex',
+  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex', 'compute',
 ]));
 export type HomeGovernanceChangeFacetV1 = z.infer<typeof homeGovernanceFacetV1Schema>;
 

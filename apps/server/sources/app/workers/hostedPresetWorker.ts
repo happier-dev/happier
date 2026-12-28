@@ -506,6 +506,7 @@ async function commitRestoredHostedMachineInTx(
         state: 'running',
         deleteAt: null,
     }, {
+        hostedStartSettled: true,
         ...(input.desired && currentManaged.desired !== 'delete' ? { desired: input.desired } : {}),
         observation: { ...currentManaged.observation as ManagedMachineV1['observation'] | null,
             observedAt: input.startedAt.getTime(), availability: 'present', power: 'running' },
@@ -1679,7 +1680,7 @@ async function provisionPrivateHostedPreset(
             leaseId: lease.id, fenceToken: lease.fenceToken,
             providerResourceId: extractHostedSandboxProviderResourceId(nativeResource, managedId), resource: nativeResource, startedAt,
         });
-        await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null });
+        await updateManagedHostedLifecycleInTx(tx, row, { state: 'running', deleteAt: null }, { hostedStartSettled: true });
     });
 }
 
@@ -2191,7 +2192,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         await updateManagedHostedLifecycleInTx(tx, enrolledRow, {
                             state: 'running',
                             deleteAt: null,
-                        });
+                        }, { hostedStartSettled: true });
                     }
                 }
                 return enrolled;
@@ -2622,7 +2623,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (!lease?.providerResourceId) throw new SandboxCreditError('lease_unavailable');
             await beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
                 providerResourceId: lease.providerResourceId, resource: nativeResource, startedAt: clockNow() });
-            await updateManagedHostedLifecycleInTx(tx, enrolled, { state: 'running', deleteAt: null });
+            await updateManagedHostedLifecycleInTx(tx, enrolled, { state: 'running', deleteAt: null }, { hostedStartSettled: true });
         });
         await startEnrolledHostedGuest({ executor: nativeExecutor, service, signal });
     }

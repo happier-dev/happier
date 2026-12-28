@@ -58,7 +58,7 @@ import {
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
 import { cancelPendingManagedMachineSignInOccurrencesInTx } from './managedSignInOccurrence';
-import { readHostedNativeTarget, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
+import { readHostedNativeTarget, scheduleHostedHomeComputeChangeInTx, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
 import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isFundedHostedMachine, isHomeManagedStartUnderway, isHomeProvidedMachine, isManagedMachineObservedAsleep, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
@@ -709,6 +709,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     } });
     await invalidateManagedMachineInTx(tx, row);
     if (options.hostedRetentionStop) {
+        await scheduleHostedHomeComputeChangeInTx(tx, row);
         const asked = readManagedAdmissionState(row.admittedInput).currentAdmission;
         await recordManagedInfrastructureActionInTx(tx, row.id, 'stop', asked?.kind === 'control'
             && asked.request.action === MANAGED_POWER_SET_ACTION_ID_V1 && asked.request.input.intent === 'stop' ? asked.actorAccountId : undefined);
@@ -729,6 +730,7 @@ export async function updateManagedHostedLifecycleInTx(
     options: Readonly<{
         desired?: 'start' | 'stop';
         observation?: ManagedMachineV1['observation'];
+        hostedStartSettled?: true;
     }> = {},
 ): Promise<StoredManagedMachine> {
     const admitted = readManagedAdmissionState(row.admittedInput);
@@ -747,6 +749,7 @@ export async function updateManagedHostedLifecycleInTx(
         },
     });
     await invalidateManagedMachineInTx(tx, row);
+    if (options.hostedStartSettled) await scheduleHostedHomeComputeChangeInTx(tx, row);
     return current;
 }
 
@@ -944,8 +947,12 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         const recordEnd = async (): Promise<void> => {
             await publishManagedTerminalPresence();
             // Only now: one that never reported counts as such once it is offline, and then costs nothing.
-            if (hostedLeaseEndedAt && confirmedAbsent) await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled' });
+            if (hostedLeaseEndedAt && confirmedAbsent) {
+                await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                    managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled',
+                });
+                if (row.allocation !== 'confirmed-absent') await scheduleHostedHomeComputeChangeInTx(tx, row);
+            }
         };
         const publishAcceptedWakeFailure = (observation: ManagedControllerIntentReportV1['observation']): void => {
             const current = admitted.currentAdmission;

@@ -17,6 +17,7 @@ import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, A
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
+import { publishHomeGovernanceChangedInTx } from '@/app/home/governance/governanceChanges';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { teamOwnsComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
@@ -27,7 +28,7 @@ import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readH
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { TeamRole } from '@/storage/enums.generated';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resealMadeComputerCredential } from './madeComputerCredential';
 import { isHomeProvidedMachine, isManagedMachineObservedAsleep, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -164,6 +165,19 @@ export async function readHostedNativeTarget(row: HostedPresetSnapshotRow, tx?: 
         resource: opened.nativeResult?.kind === 'bound' ? opened.nativeResult.resource.value : undefined };
 }
 
+/** Wakes Home Compute after the Machine and its provider lease have committed their settlement. */
+export async function scheduleHostedHomeComputeChangeInTx(tx: Tx, row: Pick<HostedPresetSnapshotRow, 'id' | 'custodianAccountId'>): Promise<void> {
+    const lease = await tx.hostedSandboxLease.findUnique({
+        where: { managedMachineId: row.id },
+        select: { provider: true, teamId: true },
+    });
+    if (!lease || await teamOwnsComputeProviderInTx(tx, lease)) return;
+    // The operator audience has its own Account writer locks. Begin this projection after the Machine commit.
+    afterTx(tx, () => inTx(governanceTx => publishHomeGovernanceChangedInTx(governanceTx, {
+        facet: 'compute', excludeAccountIds: [row.custodianAccountId],
+    })));
+}
+
 /** Lifecycle effects use the Home's target. Keep the saved snapshot for the report. */
 async function readHomeLifecycleSnapshot(row: StoredManagedMachine): Promise<OpenedHostedPresetSnapshot | null> {
     const target = await inReadSnapshot(tx => readHomeComputerLeaseTargetInTx(tx, row.id));
@@ -243,7 +257,7 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
         observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
-    });
+    }, undefined, endedAt);
     return reported.machine.allocation === 'confirmed-absent';
 }
 

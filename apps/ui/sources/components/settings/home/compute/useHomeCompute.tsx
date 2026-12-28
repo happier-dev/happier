@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
+import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
 import { isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
@@ -10,7 +11,7 @@ import { HomePagedReadFailure } from '@/components/settings/home/governance/Home
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
-import { homeComputeRead } from '@/sync/engine/home/governance/homeComputeRead';
+import { homeComputeRead, subscribeHomeComputeChange } from '@/sync/engine/home/governance/homeComputeRead';
 import {
   connectHomeComputeProvider,
   listHomeComputeMachines,
@@ -28,8 +29,9 @@ import { showHomeComputeKeySheet } from './HomeComputeKeySheet';
 /** The Home's compute state for its owner; nobody else's page asks for it. */
 export function useHomeCompute(serverId: string) {
   const binding = useHomeAdministration(serverId);
+  const visible = useDestinationVisibility();
   const isOwner = binding.kind === 'bound' && binding.state.kind === 'ready' && binding.state.projection.capabilities.manageHomeSettings;
-  return useHomeAdministrationRead(isOwner ? homeComputeRead : null, binding.kind === 'bound' ? binding.scope : null);
+  return useHomeAdministrationRead(isOwner ? homeComputeRead : null, binding.kind === 'bound' ? binding.scope : null, undefined, visible);
 }
 
 export type HomeComputeOwner = ComputeOwner<HomeComputeReadV1> & Readonly<{
@@ -49,6 +51,8 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
     refresh,
   }), [refresh, snapshot]);
   const write = useComputeWrite(state, adopt);
+  const subscribeMachineChanges = React.useCallback((onChange: () => void) =>
+    subscribeHomeComputeChange(scope.serverId, onChange), [scope.serverId]);
   return React.useMemo<HomeComputeOwner>(() => {
     const settle = async <Value,>(sent: Promise<HomeGovernanceValueMutationOutcome<Value>>): Promise<ComputeOutcome<Value>> => {
       const outcome = await sent;
@@ -74,6 +78,7 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       connect: (input) => write(({ revision }) => settle(connectHomeComputeProvider({ scope, expectedRevision: revision, ...input }))),
       replaceKey: (input) => write(({ revision }) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: revision, ...input }))),
       remove: (providerId) => write(({ revision }) => settle(removeHomeComputeProvider({ scope, expectedRevision: revision, providerId }))),
+      subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),
       machinesReadFailure: {
@@ -92,5 +97,5 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
         machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),
       }),
     };
-  }, [context, credentialLifetime, mutationsAvailable, requestApproval, scope, state, write]);
+  }, [context, credentialLifetime, mutationsAvailable, requestApproval, scope, state, subscribeMachineChanges, write]);
 }

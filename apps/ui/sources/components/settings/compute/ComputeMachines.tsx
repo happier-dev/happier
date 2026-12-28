@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationVisibilitySignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
@@ -37,7 +37,7 @@ export function ComputeMachines(props: Readonly<{
   title?: Readonly<{ title: string; description?: string }>;
 }>) {
   const { owner, read, title } = props;
-  const { testID } = owner;
+  const { testID, subscribeMachineChanges } = owner;
   const phone = useDeviceType() === 'phone';
   const list = useHomePagedList<ComputeMachine>({
     key: owner.listKey,
@@ -55,6 +55,13 @@ export function ComputeMachines(props: Readonly<{
       if (focused) reload();
     });
   }, [focus, reload]);
+  const visibility = useDestinationVisibilitySignal();
+  React.useEffect(() => {
+    if (!subscribeMachineChanges) return;
+    return subscribeMachineChanges(() => {
+      if (visibility.get()) reload();
+    });
+  }, [reload, subscribeMachineChanges, visibility]);
   const [ending, setEnding] = React.useState<ReadonlySet<string>>(() => new Set());
   const end = async (machine: ComputeMachine, send: (managedId: string) => Promise<ComputeOutcome<unknown>>) => {
     setEnding((current) => new Set(current).add(machine.managedId));

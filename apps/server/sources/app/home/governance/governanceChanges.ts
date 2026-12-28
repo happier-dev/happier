@@ -8,18 +8,22 @@ import {
     type HomeGovernanceChangeFacetV1,
 } from "@happier-dev/protocol/changes";
 
+import { ACTIVE_HOME_OWNER_WHERE } from "./homeCapabilities";
+
 export async function readHomeGovernanceChangeAccountIdsInTx(
     tx: Tx,
     options?: Readonly<{
         excludeAccountIds?: readonly string[];
-        audience?: "administrators" | "all_active_accounts";
+        audience?: "administrators" | "all_active_accounts" | "owners";
         accountIds?: readonly string[];
     }>,
 ): Promise<readonly string[]> {
     const excluded = new Set(options?.excludeAccountIds ?? []);
-    const roleFilter = options?.audience === "all_active_accounts"
-        ? {}
-        : { homeRole: { in: ["owner", "admin"] as ("owner" | "admin")[] } };
+    const roleFilter = options?.audience === "owners"
+        ? ACTIVE_HOME_OWNER_WHERE
+        : options?.audience === "all_active_accounts"
+            ? {}
+            : { homeRole: { in: ["owner", "admin"] as ("owner" | "admin")[] } };
     if (!options?.accountIds) {
         const viewers = await tx.account.findMany({
             where: { status: "active", ...roleFilter },
@@ -63,11 +67,9 @@ export async function acquireHomeGovernanceAdmissionInTx(
  * Wakes every Account that can currently see Home Administration after a
  * governance mutation.
  *
- * The audience is exactly the viewers whose projection the mutation can
- * invalidate: administration requires an active `owner`/`admin`, so a member,
- * a suspended admin, or a retired owner is deliberately not woken. A demoted or
- * suspended Account still refreshes through the `self` change its lifecycle
- * transition already published.
+ * The audience is the active viewers of the affected projection. Home Compute
+ * requires owner authority. A demoted or suspended Account still refreshes
+ * through the `self` change its lifecycle transition already published.
  *
  * `excludeAccountIds` exists because `markAccountChanged` allocates a cursor by
  * incrementing `Account.seq` once per call. An Account the same transaction has
@@ -85,13 +87,14 @@ export async function publishHomeGovernanceChangedInTx(
         audience?: "administrators" | "all_active_accounts";
     }>,
 ): Promise<number> {
-    const capturedAccountIds = await readHomeGovernanceChangeAccountIdsInTx(tx, options);
+    const audience = options.facet === "compute" ? "owners" : options.audience;
+    const capturedAccountIds = await readHomeGovernanceChangeAccountIdsInTx(tx, { ...options, audience });
     if (capturedAccountIds.length === 0) return 0;
     // ReadCommitted callers may capture a viewer just before that Account is
     // retired, demoted or erased. Fence the captured audience and recheck its
     // current eligibility before the strict cursor allocator sees these IDs.
     await acquireAccountChangePublicationLocksInTx(tx, capturedAccountIds, { includeSingleAccount: true });
-    const viewers = await readHomeGovernanceChangeAccountIdsInTx(tx, { ...options, accountIds: capturedAccountIds });
+    const viewers = await readHomeGovernanceChangeAccountIdsInTx(tx, { ...options, audience, accountIds: capturedAccountIds });
 
     return (await markAccountProjectionChanges(tx, "account",
         new Map([[HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, viewers]]),

@@ -7,6 +7,7 @@ export function useHomeAdministrationRead<T>(
     resource: HomeAdministrationRead<T> | null,
     scope: ServerAccountScope | null,
     accountId?: string,
+    observe = true,
 ) {
     const serverId = scope?.serverId;
     const viewerId = scope?.accountId;
@@ -19,8 +20,8 @@ export function useHomeAdministrationRead<T>(
     const get = React.useCallback(() => resource && target ? resource.get(target) : null, [resource, target]);
     const snapshot = React.useSyncExternalStore(subscribe, get, get);
     React.useEffect(() => {
-        if (resource && target) return resource.observe(target);
-    }, [resource, target]);
+        if (observe && resource && target) return resource.observe(target);
+    }, [observe, resource, target]);
     const refresh = React.useCallback(() => {
         if (resource && target) void resource.refresh(target).catch(() => {});
     }, [resource, target]);

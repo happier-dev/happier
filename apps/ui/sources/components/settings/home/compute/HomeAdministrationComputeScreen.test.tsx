@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
@@ -10,6 +11,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -81,7 +83,9 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
     harness.answer(serverId, `${PATH}/machines/stop`, { select: () => { machines = []; return { body: { ok: true } }; } });
     resetHomeGovernanceEngineForTests();
     return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }),
-        allow: (path: string) => refusals.delete(path), replaceMachines: (rows: HomeComputeMachineV1[]) => { machines = rows; } };
+        allow: (path: string) => refusals.delete(path),
+        replaceMachines: (rows: HomeComputeMachineV1[]) => { machines = rows; },
+        replaceProviders: (providers: HomeComputeReadV1['providers']) => { read = { ...read, providers }; } };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
@@ -293,6 +297,50 @@ describe('Cloud computers', () => {
         expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
     });
 
+    it('refreshes the Running row and count on hosted settlement without refocus', async () => {
+        const machine: HomeComputeMachineV1 = { managedId: 'running', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'small', status: 'running', canStop: true, since: Date.now() };
+        const providers = twoProviders();
+        const home = await openHome({ read: { providers }, machines: [machine] });
+        harness.answer(home.serverId, `${PATH}/machines/stop`, { select: () => {
+            home.replaceMachines([{ ...machine, status: 'stopping', canStop: false }]);
+            return { body: { ok: true } };
+        } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        const runningLabel = () => page.findByTestId('home-compute-tab:running')?.props.accessibilityLabel;
+        const wake = () => act(async () => {
+            publishHomeAccountChangeWake(home.serverId, {
+                t: 'account-change', changeKinds: ['account'], entityIds: [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            }, 'socket');
+        });
+        try {
+            await appears(page, 'home-compute-tab:running');
+            expect(runningLabel()).toBe('homeGovernance.compute.running 1');
+            await page.pressByTestIdAsync('home-compute-tab:running');
+            await appears(page, 'home-compute-stop:running');
+            await page.pressByTestIdAsync('home-compute-stop:running');
+            await waitForHomeGovernance(() => expect(page.getTextContent()).toContain('homeGovernance.compute.stopping'));
+            expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
+
+            home.replaceMachines([]);
+            home.replaceProviders(providers.map((row) => ({ ...row, running: 0 })));
+            await wake();
+            await waitForHomeGovernance(() => expect(runningLabel()).toBe('homeGovernance.compute.running'));
+            await appears(page, 'home-compute-running-empty');
+            expect(ids(page)).not.toContain('home-compute-machine:running');
+
+            await page.pressByTestIdAsync('home-compute-tab:providers');
+            const listReads = sent('machines/list').length;
+            home.replaceMachines([machine]);
+            home.replaceProviders(providers);
+            await wake();
+            await waitForHomeGovernance(() => expect(runningLabel()).toBe('homeGovernance.compute.running 1'));
+            expect(sent('machines/list')).toHaveLength(listReads);
+        } finally {
+            await page.unmount();
+        }
+    });
+
     it('refreshes the retained Running list when the operator comes back after another person stopped a computer', async () => {
         const home = await openHome({ read: { providers: twoProviders() }, machines: [{
             managedId: 'running', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
@@ -309,10 +357,20 @@ describe('Cloud computers', () => {
         expect(sent('machines/list')).toHaveLength(1);
 
         await page.update(tree(false));
+        const summaryReads = sent('get').length;
+        expect(summaryReads).toBeGreaterThan(0);
         home.replaceMachines([]);
+        await act(async () => {
+            publishHomeAccountChangeWake(home.serverId, {
+                t: 'account-change', changeKinds: ['account'], entityIds: [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            }, 'socket');
+        });
+        expect(sent('get')).toHaveLength(summaryReads);
+        expect(sent('machines/list')).toHaveLength(1);
         await page.update(tree(true));
         await appears(page, 'home-compute-running-empty');
         expect(sent('machines/list')).toHaveLength(2);
+        await waitForHomeGovernance(() => expect(sent('get')).toHaveLength(summaryReads + 1));
         expect(sent('machines/stop')).toEqual([]);
     });
 

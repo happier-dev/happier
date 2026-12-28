@@ -53,6 +53,7 @@ export type ComputeOwner<Read extends ComputeRead = ComputeRead> = Readonly<{
   connect: (input: Omit<HomeComputeProviderConnectInputV1, 'expectedRevision'>) => Promise<ComputeWriteResult>;
   replaceKey: (input: Omit<HomeComputeProviderKeyReplaceInputV1, 'expectedRevision'>) => Promise<ComputeWriteResult>;
   remove: (providerId: string) => Promise<ComputeWriteResult>;
+  subscribeMachineChanges?: (onChange: () => void) => () => void;
   listMachines: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<ComputeMachine>>>;
   stopMachine: (managedId: string) => Promise<ComputeOutcome<unknown>>;
   /** Where the owner's list keeps stopped computers, they can also be deleted. */
