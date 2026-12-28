@@ -602,8 +602,8 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
   }
 }
 
-/** Ends a new sign-in that nothing on this computer uses. False when the Home didn't confirm it. */
-async function signOutUnusedSignIn(serverApiUrl: string, token: string): Promise<boolean> {
+/** Ends an unused sign-in. False when the Home didn't confirm it. */
+export async function signOutUnusedSignIn(serverApiUrl: string, token: string): Promise<boolean> {
   return await runWithServerHttpBaseUrl(serverApiUrl, () =>
     confirmAccountSignInLogout(token, AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs))).catch(() => false);
 }
@@ -1231,7 +1231,23 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
   }
 }
 
-async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<SignInFailure | void> {
+type FreshAccountRecoverySignIn = SelectedRecoveryHome & Readonly<{
+  accountId: string;
+  secret: Uint8Array;
+}>;
+
+export async function signInFreshAccountWithRecoveryKey(
+  input: FreshAccountRecoverySignIn,
+  signal?: AbortSignal,
+): Promise<SignInFailure | void> {
+  return await runWithServerHttpBaseUrl(input.serverApiUrl, () => handleRecoveryKey(['login'], signal, input));
+}
+
+async function handleRecoveryKey(
+  args: string[],
+  signal?: AbortSignal,
+  freshAccount?: FreshAccountRecoverySignIn,
+): Promise<SignInFailure | void> {
   const subcommand = args[0];
   if (subcommand === 'validate') {
     await (await import('./recoveryKey')).handleRecoveryKeyValidation(args.slice(1));
@@ -1257,12 +1273,14 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
       throw new NativeEmailCommandError('invalid_arguments', 'Use --force and --keep-machine-id together for recovery-key re-pairing.');
     }
     await assertRecoveryKeySignInAllowed(configuration.activeServerId);
-    const key = await readSecretFlagOrPrompt(rest, '--key', 'Recovery key: ', wantsJson(args));
-    diagnosticLeases.push(registerSensitiveDiagnosticValues([key]));
+    const key = freshAccount ? undefined : await readSecretFlagOrPrompt(rest, '--key', 'Recovery key: ', wantsJson(args));
+    if (key !== undefined) diagnosticLeases.push(registerSensitiveDiagnosticValues([key]));
     // Typed secret-safe recovery: reuse the canonical parser, never log or
     // return key material. A valid key proves format only; it never proves
     // Account identity or decrypts content on its own.
-    const parsed = parseRecoveryKey(key);
+    const parsed: ReturnType<typeof parseRecoveryKey> = freshAccount
+      ? { ok: true, bytes: freshAccount.secret.slice() }
+      : parseRecoveryKey(key ?? '');
     if (!parsed.ok) {
       const data = { ok: false as const, reason: parsed.reason };
       const message = `Invalid recovery key (${parsed.reason}).`;
@@ -1288,7 +1306,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const serverId = configuration.activeServerId;
         const startingAddress = { serverUrl: configuration.serverUrl, apiServerUrl: resolveServerHttpBaseUrl() };
         phase = 'home_features';
-        const selected = await resolveRecoveryHomeSelection({
+        const selected = freshAccount ? {
+          ok: true as const,
+          serverUrl: freshAccount.canonicalServerUrl ?? configuration.serverUrl,
+          apiServerUrl: freshAccount.serverApiUrl,
+          serverIdentityId: freshAccount.serverIdentityId,
+          addressChanged: false,
+        } : await resolveRecoveryHomeSelection({
           serverId,
           address: startingAddress,
           suppliedAddress: configuration.recoveryHomeAddressOverride,
@@ -1340,6 +1364,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
         // The fresh terminal belongs to this attempt until Machine registration takes it.
         retireUnadmittedSignIn = () => signOutUnusedSignIn(serverApiUrl, token);
+        const accountId = readAccountIdFromToken(token);
+        if (freshAccount && accountId !== freshAccount.accountId) {
+          throw new NativeEmailCommandError('authentication_failed', 'The recovery key signed in to a different Account.');
+        }
         if (rePair) {
           // Refuse another Account's key before anything is signed or stored for this Machine.
           phase = 'machine_registration';
@@ -1354,9 +1382,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           || new URL(observation.descriptor.canonicalServerUrl).href !== new URL(serverUrl).href)) {
           throw new NativeEmailCommandError('home-address-mismatch', 'The signed-in Home did not publish the verified address.');
         }
-        const accountId = readAccountIdFromToken(token);
         if (parsed.locator && !accountId) throw new NativeEmailCommandError('authentication_failed');
-        if (!await confirmReplacingSavedSignIn({ serverId, accountId, args: rest, json: jsonRequested, signal })) return;
+        if (!await confirmReplacingSavedSignIn({ serverId, accountId, args: rest, json: jsonRequested, signal })) {
+          return freshAccount ? { code: 'cancelled' } : undefined;
+        }
         let plain = false;
         let needsMachineConfirmation = false;
         if (accountId) {
@@ -1477,7 +1506,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const data = { accountId, serverId, machineId: registration.machineId,
           ...(unfinished ? { warning: { code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, message: unfinished } } : {}) };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
-        else console.log(unfinished ?? 'Recovery-key authentication successful.');
+        else if (unfinished || !freshAccount) console.log(unfinished ?? 'Recovery-key authentication successful.');
         return;
       } finally {
         contentRoot?.fill(0);
@@ -1523,6 +1552,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     } catch {
       // Diagnostic I/O must not replace the originating failure.
     }
+    if (freshAccount) return { code, message };
     if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: {
       code, message, phase, ...(reason ? { reason } : {}), ...(diagnostic.status ? { status: diagnostic.status } : {}),
     } });

@@ -71,6 +71,7 @@ import {
   type CliAccountServiceRecoveryKey,
 } from './cliAccountServiceAuth';
 import { configuration } from '@/configuration';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { fetchCliHomeAuthEntry } from './cliAuthEntryClient';
 
@@ -427,6 +428,7 @@ export async function runCliAccountServiceSetupEntry(
   let contextTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
   let selfTransport: CliHomeEnrollmentTransport | null = null;
+  let freshRecoveryKey: Uint8Array | undefined;
   let recoveredDirectoryHistory: Readonly<{ accountId: string; history: RecoverySelectedResealHistory }> | undefined;
   let selfTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   if (context.kind !== 'none') {
@@ -697,6 +699,8 @@ export async function runCliAccountServiceSetupEntry(
         );
         if (result.kind !== 'authenticated') throw Object.assign(new Error(result.kind), { outcome: result.kind });
         if (result.recoveryKey) {
+          freshRecoveryKey?.fill(0);
+          freshRecoveryKey = result.recoveryKey;
           announce(`Account recovery key: ${formatRecoveryKey(result.recoveryKey)}`);
           announce('Store this recovery key somewhere safe. It is required to recover this Account.');
         }
@@ -794,6 +798,7 @@ export async function runCliAccountServiceSetupEntry(
         }
         const directory = { ...rawDirectory, homes };
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
+          homeServerIdentityId: string;
           runtimeOrigin: string;
           profileId: string;
           credential: CliHomeEnrollmentCredential;
@@ -831,6 +836,23 @@ export async function runCliAccountServiceSetupEntry(
                 ? 'invalid'
                 : 'missing'
             : 'ready';
+          const secret = freshRecoveryKey;
+          if (material === 'missing' && secret
+            && inputValue.homeServerIdentityId === service.serverIdentityId
+            && readAccountIdFromToken(committed.token) === accountSubject.accountId) {
+            const { signInFreshAccountWithRecoveryKey, signOutUnusedSignIn } = await import('@/cli/commands/auth/nativeEmail');
+            const failure = await runWithServerProfileSelection(inputValue.profileId, () => signInFreshAccountWithRecoveryKey({
+              accountId: accountSubject.accountId,
+              secret,
+              serverApiUrl: inputValue.runtimeOrigin,
+              serverIdentityId: inputValue.homeServerIdentityId,
+            }, inputValue.signal));
+            if (!failure) {
+              await signOutUnusedSignIn(inputValue.runtimeOrigin, committed.token);
+              return { profileId: inputValue.profileId, material: 'ready', machineRegistered: true };
+            }
+            announce(failure.message ?? 'Recovery-key sign-in did not finish.');
+          }
           if (material !== 'ready') {
             return { profileId: inputValue.profileId, material, machineRegistered: false };
           }
@@ -874,6 +896,7 @@ export async function runCliAccountServiceSetupEntry(
             verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
             try {
               return await completeCommittedHomeCredential({
+                homeServerIdentityId: inputValue.homeServerIdentityId,
                 runtimeOrigin: acquired.runtime.runtimeOrigin,
                 profileId: inputValue.profileId,
                 credential: inputValue.credential,
@@ -962,6 +985,7 @@ export async function runCliAccountServiceSetupEntry(
               );
               try {
                 return await completeCommittedHomeCredential({
+                  homeServerIdentityId: home.homeServerIdentityId,
                   runtimeOrigin: transport.runtime.runtimeOrigin,
                   profileId,
                   credential,
@@ -1246,6 +1270,7 @@ export async function runCliAccountServiceSetupEntry(
     progress.pause();
   });
   } finally {
+    freshRecoveryKey?.fill(0);
     clearRecoverySelectedResealHistory(recoveredDirectoryHistory?.history);
     if (selfTransport) await selfTransport.close().catch(() => undefined);
   }

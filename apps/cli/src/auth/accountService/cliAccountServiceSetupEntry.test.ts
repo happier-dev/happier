@@ -18,6 +18,7 @@ import {
   computeAccountRecoveryHistoryDigestV1,
   createAccountRecoveryRotationPossessionSigningInputV1,
 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -29,11 +30,12 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
+import { readStoredCredentialCustodyForServerId, readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import {
@@ -344,6 +346,7 @@ async function configureProductionJourney(options: Readonly<{
   accountContentPrivateKey?: Uint8Array;
   accountContentRoot?: Uint8Array;
   directoryLabel?: AccountDirectoryHomeEntryV1['label'];
+  sameServiceProvision?: boolean;
   directorySignIn?: (path: string, init?: RequestInit) => Response | undefined;
   selection?: 'explicit' | 'preferred' | 'sole' | 'chooser';
   authenticatedObservationProvenance?: 'authenticated' | 'public';
@@ -368,15 +371,19 @@ async function configureProductionJourney(options: Readonly<{
   setModeStatus(status: number): void;
   setAuthenticatedObservationProvenance(provenance: 'authenticated' | 'public'): void;
 }>> {
+  const service = options.sameServiceProvision
+    ? { ...accountService, endpoint: home.canonicalServerUrl, canonicalServerUrl: home.canonicalServerUrl,
+        serverIdentityId: home.homeServerIdentityId }
+    : accountService;
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-approval-'));
   roots.push(happyHomeDir);
   process.env.HAPPIER_HOME_DIR = happyHomeDir;
   reloadConfiguration();
   const activeServerIdBeforeJourney = configuration.activeServerId;
   const session = createCliAccountServiceSessionOwner({ happyHomeDir });
-  await session.selectService(accountService);
+  await session.selectService(service);
   if (!options.directorySignIn) await session.replaceCredential({
-    service: accountService,
+    service,
     credential: {
       token: 'account-service-token',
       ...(options.accountContentPrivateKey
@@ -388,12 +395,16 @@ async function configureProductionJourney(options: Readonly<{
 
   let authenticatedObservationProvenance = options.authenticatedObservationProvenance ?? 'authenticated';
   fetchServerFeaturesSnapshotMock.mockImplementation(async (input: Readonly<{ serverUrl: string; token?: string }>) => {
-    if (input.serverUrl === accountService.endpoint) {
-      if (options.directorySignIn) return readyAccountServiceFeatures(accountService);
+    if (input.serverUrl === service.endpoint) {
+      if (options.sameServiceProvision) {
+        const ready = readyAccountServiceFeatures(service, service.serverIdentityId, 'provision');
+        return { ...ready, features: { ...ready.features, homeConnectionDescriptor: home.connectionDescriptor } };
+      }
+      if (options.directorySignIn) return readyAccountServiceFeatures(service);
       return {
         status: 'ready',
         provenance: 'authenticated',
-        serverIdentityId: accountService.serverIdentityId,
+        serverIdentityId: service.serverIdentityId,
         features: {
           features: {},
           capabilities: {
@@ -407,8 +418,8 @@ async function configureProductionJourney(options: Readonly<{
                 publicKeyBase64Url: 'A'.repeat(43),
               },
             },
-            server: { canonicalServerUrl: accountService.canonicalServerUrl },
-            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: accountService.serverIdentityId },
+            server: { canonicalServerUrl: service.canonicalServerUrl },
+            ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: service.serverIdentityId },
             auth: { methods: [{ id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }], keyChallenge: { v2: true } },
             oauth: { providers: {} },
           },
@@ -498,7 +509,7 @@ async function configureProductionJourney(options: Readonly<{
       return Response.json({
         v: 1,
         purpose: 'happier.home-login',
-        issuerServerIdentityId: accountService.serverIdentityId,
+        issuerServerIdentityId: service.serverIdentityId,
         issuerSubjectId: 'account-1',
         audienceHomeServerIdentityId: home.homeServerIdentityId,
         credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(home.connectionDescriptor),
@@ -1385,6 +1396,82 @@ describe('production CLI Account Service approval continuation', () => {
       homeServerIdentityId: home.homeServerIdentityId,
       selection: 'explicit',
     });
+  });
+
+  it.each(['confirmed', 'unavailable'] as const)('connects the same Home terminal after creating an Account key when old sign-out is %s', async (signOut) => {
+    const homeToken = createJwtWithSub('account-1', 'restricted-home');
+    const accountToken = createJwtWithSub('account-1', 'recovery-account');
+    const challenge = {
+      challengeId: 'fresh-account-key-challenge', nonce: 'bm9uY2U',
+      audience: { origin: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId },
+      issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    };
+    let provisionedPublicKey: string | undefined;
+    authenticateCliAccountServiceMock.mockImplementation(async (auth, deps) =>
+      await authenticateCliAccountServiceActual.fn!(
+        auth as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[0],
+        deps as Parameters<NonNullable<typeof authenticateCliAccountServiceActual.fn>>[1],
+      ));
+    const harness = await configureProductionJourney({
+      sameServiceProvision: true, directoryLabel: null, mode: 'e2ee', directoryEncryptionMode: 'e2ee', immediateRedemption: true, homeToken,
+      directorySignIn(path, init) {
+        if (path === '/v1/auth/account-directory/challenge') return Response.json(challenge);
+        if (path === '/v1/auth/account-directory') {
+          provisionedPublicKey = JSON.parse(String(init?.body)).publicKey;
+          return Response.json({ token: createJwtWithSub('account-1', 'directory') });
+        }
+        return undefined;
+      },
+    });
+    const signOutRequests: { url: string; authorization: unknown }[] = [];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      if (url.endsWith(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1)) {
+        signOutRequests.push({ url, authorization: config?.headers?.Authorization });
+        if (signOut === 'unavailable') throw new Error('Sign-out transport unavailable');
+        return { status: 200, data: { status: 'signed_out' } };
+      }
+      if (url === `${home.canonicalServerUrl}/v1/auth/challenge`) return { status: 200, data: challenge };
+      if (url === `${home.canonicalServerUrl}/v1/auth`) {
+        expect(provisionedPublicKey).toBeTruthy();
+        expect(body).toMatchObject({ publicKey: provisionedPublicKey, requireExistingAccount: true });
+        expect(body).not.toHaveProperty('credentialKind', 'terminal');
+        if (body.proofSuite === 'ml-dsa-65') return { status: 401, data: { error: 'Invalid signature' } };
+        return { status: 200, data: { token: accountToken } };
+      }
+      return { status: 404, data: {} };
+    });
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+    const promptSecretInputFn = vi.fn(async () => { throw new Error('No second recovery-key prompt expected'); });
+    promptMultipleChoiceMock.mockResolvedValueOnce('key:provision:keyed');
+    const output = captureConsoleText();
+    try {
+      const outcome = await runCliAccountServiceSetupEntry({
+        endpoint: home.canonicalServerUrl, promptInputFn: async () => 'n', promptSecretInputFn,
+        timeoutMs: 10_000, continueMachineAndService: harness.continueMachineAndService,
+      });
+      expect(outcome).toMatchObject({ kind: 'home_entered', homeServerIdentityId: home.homeServerIdentityId });
+      if (outcome.kind !== 'home_entered') throw new Error('Expected the Home profile created by setup');
+      expect(promptSecretInputFn).not.toHaveBeenCalled();
+      expect(output.text().match(/Account recovery key:/gu)).toHaveLength(1);
+      expect(registerMachineWithAuthenticatedHomeRuntimeMock).toHaveBeenCalledWith(expect.objectContaining({
+        credentials: { token: accountToken, encryption: expect.objectContaining({ type: 'dataKey' }) },
+        runtimeOrigin: home.canonicalServerUrl,
+      }));
+      expect(await readStoredCredentialCustodyForServerId(outcome.profileId)).toMatchObject({
+        token: accountToken, encryption: { type: 'dataKey' },
+      });
+      expect(harness.continueMachineAndService).toHaveBeenCalledWith({
+        profileId: outcome.profileId, homeServerIdentityId: home.homeServerIdentityId,
+      });
+      expect(signOutRequests).toEqual([{
+        url: `${home.canonicalServerUrl}${ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1}`,
+        authorization: `Bearer ${homeToken}`,
+      }]);
+    } finally {
+      output.restore();
+      post.mockRestore();
+      get.mockRestore();
+    }
   });
 
   it('retains the Home bearer and returns material recovery for an E2EE Home without material', async () => {
