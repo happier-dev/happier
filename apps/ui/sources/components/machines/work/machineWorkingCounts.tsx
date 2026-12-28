@@ -15,13 +15,15 @@ import {
     resolveDisplayMachineIdForSessionFromState,
     type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 export type MachineWorkingTarget = Readonly<{ serverId: string; machineId: string }>;
 
 /** A machine within its Home: the same machine id on two Homes is two machines. */
 export function machineWorkingKey(target: MachineWorkingTarget): string {
-    return `${target.serverId}\u0000${target.machineId}`;
+    const homeId = resolveServerProfileScopeIdForIdentifier(target.serverId);
+    return `${homeId}\u0000${target.machineId}`;
 }
 
 export type MachineWorkingCounts = Readonly<{

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { act, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import * as machineTargets from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -67,6 +68,26 @@ describe('machine working counts provider', () => {
         await standardCleanup();
         storage.setState(initialState, true);
         vi.restoreAllMocks();
+    });
+
+    it('shows working Sessions when the Machine was opened by another identifier for its Home', async ({ onTestFinished }) => {
+        const profile = await upsertServerProfile({ serverUrl: 'https://working-count.example.test', name: 'Working Home' });
+        onTestFinished(async () => { await removeServerProfile(profile.id); });
+        const canonical = 'srv_working_count_home';
+        expect(await setServerProfileIdentityForUrl(profile.serverUrl, canonical)).not.toBeNull();
+        const publish = (serverId: string, sessions: ReturnType<typeof session>[]) => {
+            storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(value =>
+                buildSessionListRenderableFromSession({ ...value, serverId })), { source: 'ordinary', mode: 'append' });
+        };
+        publish(canonical, [session('own', 'a')]);
+        publish('server-a', [session('other-1', 'a'), session('other-2', 'a')]);
+        function OpenMachine() {
+            const working = useMachineWorkingCount({ serverId: profile.id, machineId: 'a' });
+            return React.createElement('Row', { testID: 'open-machine', working });
+        }
+        const screen = await renderScreen(<MachineWorkingCountsProvider><OpenMachine /><Row machineId="a" /></MachineWorkingCountsProvider>);
+        expect(screen.findByTestId('row:a')?.props.working).toBe(2);
+        expect(screen.findByTestId('open-machine')?.props.working).toBe(1);
     });
 
     it('publishes working starts and stops to only the changed machine and total', async () => {
