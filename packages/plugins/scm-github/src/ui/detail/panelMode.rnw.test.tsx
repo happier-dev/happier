@@ -496,6 +496,19 @@ describe('the GitHub detail as Triage panels', () => {
     expect(notices[0]).toContain('permission_denied');
     expect(notices[0]).toContain('automation-open-42');
   });
+  it.each([false, true])('keeps the recorded draft skip until GitHub confirms the pull request is ready (direct=%s)', async direct => {
+    const fixture = await mountPanel('overview', { direct, overview: overviewAnswer(),
+      reviewSkip: { headSha: HEAD_REVISION, reason: 'draft', rules: skipRules, occurrence: {}, automationId: 'automation-review-prs' } });
+    if (direct) {
+      // A direct open starts with the recorded skip, before a fresh GitHub read.
+      await expect(fixture.getByText('Review skipped')).resolves.toBeDefined();
+      await expect(fixture.getByRole('button', { name: 'Edit the automation' })).resolves.toBeDefined();
+      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Re-read this overview from GitHub' })); });
+    }
+    await expect(fixture.getByText('Moves rounding to the pricing service.')).resolves.toBeDefined();
+    await expect(fixture.getByText('Review skipped')).resolves.toBeDefined();
+    await expect(fixture.getByRole('button', { name: 'Edit the automation' })).resolves.toBeDefined();
+  });
   it.each([false, true])('drops the recorded draft skip once the exact GitHub read reports ready (direct=%s)', async direct => {
     const fixture = await mountPanel('overview', { direct, overview: { ...(overviewAnswer() as Record<string, JsonValue>), draft: false },
       reviewSkip: { headSha: HEAD_REVISION, reason: 'draft', rules: skipRules, occurrence: {} } });
