@@ -641,8 +641,8 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     approvalPresentation: { summary: (input, context) => {
       const domains = context?.maintenanceDomains?.join(', ');
       if (!domains) return null;
-      return phrase(context, readRecord(input).enabled === false ? 'Turn off the maintenance page for {domains}.'
-        : 'Turn on the maintenance page for {domains}.', { domains });
+      return readRecord(input).enabled === false ? phrase(context, 'Turn off the maintenance page for {domains}.', { domains })
+        : phrase(context, 'Turn on the maintenance page for {domains}.', { domains });
     } },
     originalExecution: { accountRoot: 'allowed' },
     inputHints: { description: 'Show or remove the maintenance page on this Environment’s own-server Domains.', fields: [
