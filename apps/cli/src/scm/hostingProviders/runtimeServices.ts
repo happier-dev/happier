@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readScmHostingBearerToken, readScmHostingBasicCredentials } from '@happier-dev/plugin-sdk/scm/hosting';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { readUnavailableBindingReason, type ConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveRegistryConnectedAccountActionPurposeAuthorizations } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { ConnectedAccountHttpHeadersRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
@@ -269,7 +269,8 @@ async function resolveScmHostingConfiguredDeployments(
             const recovery = isPluginError(error) && service !== undefined
                 ? ScmRepositoryIdentificationFailureV1Schema.safeParse({
                     providerKind: provider.definition.kind,
-                    code: error.code,
+                    // The published snapshot has one code for a purpose without a usable account.
+                    code: readUnavailableBindingReason(error) === undefined ? error.code : 'plugin_host_access_resource_not_selected',
                     ...(requestId === undefined ? {} : { requestId }),
                     hostingSignIn: { service, purpose: authorization.purpose },
                 })

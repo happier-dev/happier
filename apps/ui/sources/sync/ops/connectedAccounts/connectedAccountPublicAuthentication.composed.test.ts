@@ -1059,6 +1059,27 @@ it.each([
             purposesReadable = false;
             await expect(readChoice()).rejects.toMatchObject({ code: 'plugin_connected_account_settings_unavailable', retryable: true });
         } finally { defaultAccount = selected; purposesReadable = true; }
+        const { readTriageSourceAccountListingV1 } = await import('../../../../../../packages/triage-sources/src/runtime');
+        const readSource = (signal?: AbortSignal) => readTriageSourceAccountListingV1({
+            connectedAccounts: capability.services.connectedAccounts, purpose: 'provision', signal,
+        });
+        try {
+            defaultAccount = { ...selected, accountId: 'removed' };
+            const beforeUnavailable = purposeCatalogReads;
+            expect.soft(await readSource()).toMatchObject({ kind: 'failed', reason: 'failed',
+                error: { code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } } });
+            expect.soft(purposeCatalogReads - beforeUnavailable).toBe(1);
+            defaultAccount = null;
+            const beforeUnselected = purposeCatalogReads;
+            expect.soft(await readSource()).toEqual({ kind: 'unbound' });
+            expect.soft(purposeCatalogReads - beforeUnselected).toBe(1);
+            purposesReadable = false;
+            expect.soft(await readSource()).toMatchObject({ kind: 'failed', reason: 'failed',
+                error: { code: 'plugin_connected_account_binding_unavailable' } });
+            const beforeCancellation = purposeCatalogReads;
+            expect.soft(await readSource(AbortSignal.abort())).toMatchObject({ kind: 'failed', reason: 'cancelled' });
+            expect.soft(purposeCatalogReads).toBe(beforeCancellation);
+        } finally { defaultAccount = selected; purposesReadable = true; }
         const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
         const dispatch = (fail: boolean, list = false, account = selected, captured = true) => dispatchPluginSurfaceAction({ action: { pluginId: consumerPluginId, localId: 'inspect' },
             input: { account, fail, list }, clientAction: {}, pluginUiProjection: projection,

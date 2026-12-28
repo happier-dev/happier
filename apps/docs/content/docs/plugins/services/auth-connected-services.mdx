@@ -344,6 +344,11 @@ enabled members. Use it when one contribution legitimately reads from several
 members of its bound group — for example discovering each organization a user
 has connected — not to enumerate arbitrary accounts from the same service.
 
+In 0.3 development, the host reports an unselected purpose with the
+`plugin_connected_account_binding_unavailable` error and
+`details.reasonCode: 'unselected'`. A saved target that is unavailable has a
+different reason. Use the listing's refusal to distinguish these outcomes.
+
 Each entry carries the exact account reference, a host display name, the
 connection `state` (`connected`, `expired`, `reconnectRequired`, or
 `unavailable`), and `connectedAccountOrigins`: every host-normalized,

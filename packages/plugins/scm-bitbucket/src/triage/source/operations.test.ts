@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { BITBUCKET_PLUGIN } from '../../manifest.js';
 import { activate as activateAccount } from '../../accountRuntime.js';
@@ -1344,14 +1345,12 @@ describe('Bitbucket detail projection', () => {
  * failure accuses a provider this source never contacted.
  */
 describe('Bitbucket listInstances with no connected account', () => {
-  const NOT_SELECTED = Object.assign(new Error('resource not selected'), {
-    code: 'plugin_host_access_resource_not_selected',
-  });
+
 
   it('reports an unbound purpose as a complete empty candidate set', async () => {
     const { connectedAccounts, bindingReads } = createConnectedAccountsStub({
       accounts: [],
-      listError: NOT_SELECTED,
+      listError: new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }),
       binding: null,
     });
     const http = createHttpStub({});
@@ -1360,13 +1359,13 @@ describe('Bitbucket listInstances with no connected account', () => {
 
     expect(TriageListInstancesResultV1Schema.parse(result)).toEqual(result);
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(bindingReads).toEqual([BITBUCKET_CONNECTED_ACCOUNT_PURPOSE]);
+    expect(bindingReads).toEqual([]);
   });
 
   it('still fails a refused listing while the purpose is bound', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [],
-      listError: NOT_SELECTED,
+      listError: new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' } }),
     });
     const http = createHttpStub({});
 

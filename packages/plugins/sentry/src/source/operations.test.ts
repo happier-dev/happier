@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { activate as activateAccount } from '../accountRuntime.js';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -85,8 +86,6 @@ function host(options: Readonly<{
     kind: 'httpHeaders' as const,
     headers: { authorization: 'Bearer test-token-value' },
   }));
-  // The host answers the same authorized-target read two ways: `listAccounts` throws
-  // for a purpose it holds no selection for, and `getBinding` answers `null` there.
   const getBinding = vi.fn(async () => options.binding ?? null);
   const request = vi.fn(async (input: Readonly<{ url: string }>) => {
     const recorded = responses[call++];
@@ -428,16 +427,13 @@ describe('Sentry Triage source operations', () => {
     // Sentry deployment no request was ever sent to, and hide the one thing the
     // reader can act on.
     const harness = host();
-    harness.listAccounts.mockRejectedValue(new Error('purpose has no selected account'));
+    harness.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }));
 
     const result = await listSentryInstances({ v: 1 }, harness.context);
 
     expect(() => TriageListInstancesResultV1Schema.parse(result)).not.toThrow();
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(harness.getBinding).toHaveBeenCalledWith(
-      SENTRY_CONNECTED_ACCOUNT_PURPOSE,
-      { signal: harness.context.signal },
-    );
+    expect(harness.getBinding).not.toHaveBeenCalled();
     expect(harness.request).not.toHaveBeenCalled();
   });
 

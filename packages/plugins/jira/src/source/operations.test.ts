@@ -25,7 +25,7 @@ import { account, host, instance, issue, origin, ref, source } from './jiraHttp.
 describe('Jira source through provider HTTP', () => {
     it('reports empty discovery when Jira has no Connected Account binding', async () => {
         const base = host(() => { throw new Error('Jira HTTP must not be used for an unbound purpose'); });
-        base.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable' }));
+        base.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }));
         const context = { ...base.context, services: { ...base.context.services, connectedAccounts: {
             ...base.context.services.connectedAccounts, getBinding: async () => null,
         } } };

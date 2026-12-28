@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { activate as activateAccount } from '../accountRuntime.js';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -1483,13 +1484,11 @@ describe('the PostHog provider-failure projection', () => {
  * page report a PostHog this source never contacted.
  */
 describe('PostHog listInstances with no connected account', () => {
-    function unboundContext(binding: unknown) {
+    function listingFailureContext(reasonCode: 'unselected' | 'target_unavailable') {
         const listAccounts = vi.fn(async () => {
-            throw Object.assign(new Error('resource not selected'), {
-                code: 'plugin_host_access_resource_not_selected',
-            });
+            throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode } });
         });
-        const getBinding = vi.fn(async () => binding);
+        const getBinding = vi.fn(async () => null);
         const request = vi.fn(async () => {
             throw new Error('listInstances must reach no provider with nothing connected');
         });
@@ -1507,23 +1506,20 @@ describe('PostHog listInstances with no connected account', () => {
     }
 
     it('reports an unbound purpose as a complete empty candidate set', async () => {
-        const host = unboundContext(null);
+        const host = listingFailureContext('unselected');
 
         const result = await listPosthogInstances({ v: 1 }, host.value);
 
         expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-        expect(host.getBinding).toHaveBeenCalledWith(
-            POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
-            { signal: expect.anything() },
-        );
+        expect(host.getBinding).not.toHaveBeenCalled();
         expect(host.request).not.toHaveBeenCalled();
     });
 
     it('still propagates a refused listing while the purpose is bound', async () => {
-        const host = unboundContext({ purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE });
+        const host = listingFailureContext('target_unavailable');
 
         await expect(listPosthogInstances({ v: 1 }, host.value)).rejects.toMatchObject({
-            code: 'plugin_host_access_resource_not_selected',
+            code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'target_unavailable' },
         });
     });
 });

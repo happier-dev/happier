@@ -4557,8 +4557,10 @@ also projects the selected credential/configuration revisions and recorded Pool
 identity when available, without selecting a member or acquiring credentials.
 Omitting the observation option preserves the ordinary binding read's cost.
 Listing exposes only the selected direct Account or
-enabled members of its selected Pool, with host-normalized configured endpoints;
-listed materialization refuses a different target or configured origin at
+enabled members of its selected Pool, with host-normalized configured endpoints.
+The listing preserves the purpose owner's typed refusal. Triage uses an explicit
+`unselected` reason to show empty discovery and forwards other failures through
+the source's existing error projection. Listed materialization refuses a different target or configured origin at
 credential acquisition. The purpose owner checks the origin against the same
 exact configuration snapshot the established materializer uses for the plugin
 call. Finite listing and materialization retain their admitted

@@ -1694,7 +1694,7 @@ export function createConnectedAccountPurposeBindingOwner(
   const listAccounts = async (
     input: Parameters<StablePluginConnectedAccountsOwner['listAccounts']>[0],
   ): Promise<PluginConnectedAccountMetadataList> => {
-    const authorizationInput = Object.freeze({
+    const before = (await readAuthorizedResolved({
       purpose: input.purpose,
       serviceRefs: input.serviceRefs,
       ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
@@ -1702,10 +1702,9 @@ export function createConnectedAccountPurposeBindingOwner(
         ? { exactPurposeBindingSubjectId: input.exactPurposeBindingSubjectId }
         : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      requireSelected: true,
       signal: input.signal,
-    });
-    const before = await readAuthorizedResolved(authorizationInput);
-    if (!before) throw resourceNotSelected(input.purpose);
+    }))!;
     const listing = await dependencies.projectTargetAccounts({
       target: before.target,
       observation: before.resolved.observation,

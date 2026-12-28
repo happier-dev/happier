@@ -295,9 +295,7 @@ describe('Azure DevOps Triage listInstances', () => {
 
     const result = await runAzureTriageListInstances({
       connectedAccounts: lister(
-        Object.assign(new Error('resource not selected'), {
-          code: 'plugin_host_access_resource_not_selected',
-        }),
+        new PluginError({ code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' } }),
         calls,
         null,
       ),
@@ -306,10 +304,7 @@ describe('Azure DevOps Triage listInstances', () => {
 
     expect(TriageListInstancesResultV1Schema.parse(result)).toEqual(result);
     expect(result).toEqual({ kind: 'complete', candidates: [], failures: [] });
-    expect(calls).toEqual([
-      AZURE_DEVOPS_TRIAGE_PURPOSE,
-      `getBinding:${AZURE_DEVOPS_TRIAGE_PURPOSE}`,
-    ]);
+    expect(calls).toEqual([AZURE_DEVOPS_TRIAGE_PURPOSE]);
   });
 
   it('still fails a refused listing while the purpose is bound', async () => {
