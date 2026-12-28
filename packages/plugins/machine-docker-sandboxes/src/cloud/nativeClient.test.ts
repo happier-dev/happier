@@ -11,7 +11,7 @@ const resource = { sandboxName: sandboxFixture.name };
 const launch = { imageRef: 'ubuntu:24.04', cpus: 2, memoryMib: 4096, timeoutSeconds: 3600 };
 const json = (value: unknown, status = 200) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)), headers: { 'content-type': 'application/json' } });
 function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?: boolean; incompleteCreate?: boolean; rateLimitedRead?: boolean; deleteStatus?: number; refusal?: number; mismatch?: boolean;
-  failed?: boolean; exactRead?: 'typed404' | 'generic404'; removeOnDelete?: boolean; failExchangeAfterCheck?: boolean;
+  failed?: boolean; exactRead?: 'typed404' | 'generic404'; removeOnDelete?: boolean; failExchangeAfterCheck?: boolean; missingAccessToken?: boolean;
   emptyList?: boolean; largeInventory?: boolean; requester?: string; rejectManagementOnce?: boolean; rejectEndpointOnce?: boolean } = {}) {
   const requests: HttpRequest[] = [];
   const run = vi.fn(); const dependency = vi.fn(); let status = options.failed ? 'failed' : options.pending ? 'creating' : 'running';
@@ -23,7 +23,7 @@ function vendor(options: { loseCreate?: boolean; createStatus?: number; pending?
   const http = vi.fn(async (request: HttpRequest): Promise<HttpResponse> => {
     requests.push(request); const url = new URL(request.url);
     if (url.hostname === 'hub.docker.com') return { ...(++exchanges > 1 && options.failExchangeAfterCheck
-      ? json({ code: 'unavailable' }, 503) : json({ access_token: requester + '-management-token' })), finalUrl: request.url };
+      ? json({ code: 'unavailable' }, 503) : json(options.missingAccessToken ? {} : { access_token: requester + '-management-token' })), finalUrl: request.url };
     const response = (() => {
       if (options.refusal) return json({ code: 'permissionDenied', message: 'private fixture-scoped-token' }, options.refusal);
       if (url.pathname.endsWith('/restore')) return json(sandboxFixture, 201);
@@ -148,6 +148,13 @@ describe('Docker cloud through registered Actions and vendor HTTP', () => {
       expect(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }))
         .toEqual({ kind: 'rejected', code: 'docker_cloud_unavailable' });
       expect(h.requests.filter(r => new URL(r.url).hostname === 'connect.docker.com').map(r => r.method)).toEqual(['GET']);
+    });
+  });
+  it('refuses before allocation when Hub responds without a management token', async () => {
+    await withVendor({ missingAccessToken: true }, async (h, invoke) => {
+      expect(await invoke('cloud-acquire', { launch, managedId: 'managed-fixture' }))
+        .toEqual({ kind: 'rejected', code: 'docker_cloud_invalid_response' });
+      expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['POST', '/v2/auth/token']]);
     });
   });
   it('checks sandbox API access without walking a 126-sandbox inventory', async () => {

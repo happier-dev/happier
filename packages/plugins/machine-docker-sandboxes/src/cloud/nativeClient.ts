@@ -213,7 +213,9 @@ export function createCloudClient(context: CloudContext) {
     try {
       await authorize();
     } catch (error) {
-      if (error instanceof CloudError) return { kind: 'rejected', code: error.code };
+      if (error instanceof CloudError || (error instanceof PluginError && error.code === 'docker_cloud_invalid_response')) {
+        return { kind: 'rejected', code: error.code };
+      }
       throw error;
     }
     let operation: Operation = { managedId, launch };
