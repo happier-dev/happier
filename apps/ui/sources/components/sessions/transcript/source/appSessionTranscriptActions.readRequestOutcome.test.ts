@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { standardCleanup } from '@/dev/testkit';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -28,11 +28,24 @@ function agentStateFor(state: RequestState): string {
 }
 
 /** Home A serves the request in `state`; Home B (focused) always has it settled, so a read on B would be visible. */
-async function serve(state: RequestState, options?: Readonly<{ hold?: { entered: () => void; released: Promise<void> }; failRead?: boolean }>) {
+async function serve(state: RequestState, options?: Readonly<{ hold?: { entered: () => void; released: Promise<void> }; failRead?: boolean; shared?: boolean }>) {
     sessionBoundary = createSessionReadBatchHttpBoundary(async (incoming) => {
         if (incoming.path === '/v2/sessions/s1') {
             if (options?.failRead && incoming.home === 'a') return Response.json({ error: 'unavailable' }, { status: 503 });
             if (options?.hold && incoming.home === 'a') { options.hold.entered(); await options.hold.released; }
+            if (options?.shared && incoming.home === 'a') {
+                const { ownerMetadata: _ownerMetadata, ...session } = createPlainSessionCurrentProjectionRecordFixture({ id: 's1' });
+                return Response.json({ session: {
+                    ...session,
+                    metadata: JSON.stringify({ v: 1, publicAgentState: { completedRequests: {
+                        r1: { tool: 'Bash', kind: 'permission', createdAt: 1, completedAt: 2, status: 'approved' },
+                    } } }),
+                    agentState: null,
+                    share: { accessLevel: 'view', canApprovePermissions: true },
+                    effectiveAccess: { v: 1, level: 'view', sources: [],
+                        capabilities: createSessionAccessFixture('view', { approveRuntimePermissions: true }).capabilities },
+                } });
+            }
             return Response.json({ session: { ...createPlainSessionCurrentProjectionRecordFixture({ id: 's1' }),
                 agentState: agentStateFor(incoming.home === 'a' ? state : 'settled') } });
         }
@@ -66,6 +79,14 @@ describe('createAppSessionTranscriptActions.readRequestOutcome', () => {
         expect(published?.serverId).toBe(a.id);
         expect(published?.agentState?.completedRequests?.r1).toBeDefined();
         expect(published?.agentState?.requests?.r1).toBeUndefined();
+    });
+
+    it('releases the hold for a shared recipient after their Home publishes the completed permission', async () => {
+        const { a, actions } = await serve('settled', { shared: true });
+        const { storage } = await import('@/sync/domains/state/storage');
+        await expect(actions.readRequestOutcome!('r1')).resolves.toBe('settled');
+        expect(storage.getState().sessions.s1).toMatchObject({ serverId: a.id, agentState: null });
+        expect(sessionReads('b')).toHaveLength(0);
     });
 
     it('cannot tell when the Session lists neither state, so the read rejects instead of guessing', async () => {

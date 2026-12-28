@@ -6,6 +6,8 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
+import { readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
+import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 import type { SessionRequestReadOutcome, SessionTranscriptActions } from './types';
@@ -30,8 +32,11 @@ async function readSessionRequestOutcome(sessionId: string, serverId: string | n
                 guard.check();
                 const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, isCurrent: guard.isCurrent });
                 guard.check();
-                if (session.agentState?.requests?.[requestId]) return 'pending';
-                if (!session.agentState?.completedRequests?.[requestId]) {
+                if (session.agentState?.requests?.[requestId]
+                    || readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion)?.requests?.[requestId]) {
+                    return 'pending';
+                }
+                if (!readSessionPresentationCompletedRequests(session)?.[requestId]) {
                     throw new Error('The Session does not say whether the request is still waiting');
                 }
                 const published = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
