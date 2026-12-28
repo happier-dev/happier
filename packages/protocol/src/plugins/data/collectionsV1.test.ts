@@ -2678,6 +2678,7 @@ describe('Plugin Account Collection currentness ceiling', () => {
       revision: PLUGIN_COLLECTION_REVISION_MAX,
       sourceEnvelope: { t: 'plain' as const, v: {} },
       schemaVersion: 1,
+      contractDigest: 'a'.repeat(43),
       projection: {},
     };
     expect(AccountEncryptionMigrateCollectionRowInventoryItemSchema.parse(item).revision)

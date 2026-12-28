@@ -10,8 +10,8 @@ vi.mock('@/components/ui/lists/virtualized', async (importOriginal) => {
 import type { IModal } from '@/modal';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -55,6 +55,7 @@ vi.mock('expo-camera', () => ({
 
 // Keep cold graph transformation out of per-case deadlines; these are the real
 // production owners and the canonical Metro call-time require bridge.
+const browser = await installBrowserRuntimeForTests({ url: 'https://studio-home.test' });
 const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
 const restoreExecutor = await installRealActionExecutorModuleLoader();
 await import('@/components/approvals/ActionConfirmationReview');
@@ -62,10 +63,10 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
 const { default: AccountScreen } = await import('@/app/(app)/settings/account');
 afterAll(restoreExecutor);
+afterAll(() => browser.restore());
 
 let homes: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
-let restoreStorage: (() => void) | undefined;
 const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
 const accountSecret = new Uint8Array(32).fill(7);
 const recoveryKeySignIn = { ...credentials, secret: Buffer.from(accountSecret).toString('base64url') };
@@ -141,7 +142,8 @@ async function waitForDeletionSettlement() {
 
 describe('Settings → Account logout redirect', () => {
     beforeEach(async () => {
-        restoreStorage = installLocalStorageMock().restore;
+        browser.activate();
+        browser.storage.clear();
         confirm.mockReset().mockResolvedValue(true);
         prompt.mockReset().mockResolvedValue('DELETE');
         replace.mockReset();
@@ -159,7 +161,6 @@ describe('Settings → Account logout redirect', () => {
     afterEach(async () => {
         await screen?.unmount(); screen = undefined;
         await homes?.dispose(); homes = undefined;
-        restoreStorage?.(); restoreStorage = undefined;
         vi.restoreAllMocks();
     });
 
@@ -229,7 +230,7 @@ describe('Settings → Account logout redirect', () => {
             await screen.pressByTestIdAsync(button);
             await waitForHomeGovernance(async () => expect(await storedCredential('focused')).toBeNull());
             // This device signs out first; the Home is told afterwards.
-            expect(credentialsAtRevocation).toEqual([null]);
+            await waitForHomeGovernance(() => expect(credentialsAtRevocation).toEqual([null]));
             expect(await storedCredential('other')).not.toBeNull();
             expect(alertAsync).not.toHaveBeenCalled();
         });
