@@ -79,10 +79,9 @@ import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INP
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
-import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
-const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
 const PendingWithdrawBodySchema = z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) });
 
 function toPendingJson(row: PendingMessageRow) {
@@ -636,7 +635,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: executionRunTarget ? SessionExecutionRunPendingEnqueueRequestV1Schema : z.union([
                     z.strictObject({
                         ciphertext: z.string().check(z.minLength(1)),
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
@@ -654,7 +653,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     }),
                     z.strictObject({
                         content: SessionStoredMessageContentSchema,
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
@@ -926,14 +925,14 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: z.union([
                     mutationBody({
                         ciphertext: z.string().check(z.minLength(1)),
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
                     }),
                     mutationBody({
                         content: executionRunTarget ? StrictSessionStoredMessageContentEnvelopeSchema : SessionStoredMessageContentSchema,
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
@@ -974,7 +973,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ? (body as { replacementMutationFingerprint: string }).replacementMutationFingerprint
                     : undefined;
             const usageTimingV1 = body && typeof body === 'object' && 'usageTimingV1' in body
-                ? pendingUsageTimingSchema.parse(body.usageTimingV1) : undefined;
+                ? UsageWriteTimingBoundsV1Schema.parse(body.usageTimingV1) : undefined;
 
             const res = await (content
                 ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole })

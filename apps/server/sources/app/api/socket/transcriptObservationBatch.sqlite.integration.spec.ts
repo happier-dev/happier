@@ -73,13 +73,15 @@ describe("transcript observation batches on SQLite", () => {
         });
         const send = async (observations: unknown[]) => {
             const acks: unknown[] = [];
-            await getSocketHandler(socket, "transcript-observation-batch-v1")({ v: 1, sessionId: session.id, observations },
+            await getSocketHandler(socket, "transcript-observation-batch-v1")({ v: 1, sessionId: session.id, observations, futureBatch: true },
                 (value: unknown) => acks.push(value));
             return acks[0] as { ok: boolean; acks: Array<{ ok: boolean; localId?: string; seq?: number }> };
         };
 
         const lines = Array.from({ length: 20 }, (_, index) => `line-${index}-${randomUUID()}`);
         const first = await send(lines.map(observation));
+        expect(first.ok).toBe(true);
+        expect(first.acks).toMatchObject(lines.map(() => ({ ok: true, status: "observed" })));
         const stored = await db.sessionMessage.findMany({ where: { sessionId: session.id }, orderBy: { seq: "asc" },
             select: { localId: true, seq: true } });
         expect({

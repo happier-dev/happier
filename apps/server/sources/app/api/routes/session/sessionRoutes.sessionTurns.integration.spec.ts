@@ -244,7 +244,7 @@ describe("sessionRoutes session turns (integration)", () => {
                 ? Omit<Mutation, "v" | "sessionId" | "mutationId">
                 : never;
             let mutationCount = 0;
-            async function write(mutation: TurnMutation, decision: "applied" | "stale-terminal" = "applied") {
+            async function write(mutation: TurnMutation & { futureTurn?: boolean }, decision: "applied" | "stale-terminal" = "applied") {
                 const response = await app.inject({
                     method: "POST",
                     url: `${url}/mutations`,
@@ -261,7 +261,7 @@ describe("sessionRoutes session turns (integration)", () => {
             await write({ action: "begin", turnId: "kept", agentId: "codex", observedAt: 100 });
             await write({ action: "complete", turnId: "kept", observedAt: 110 });
             await write({ action: "begin", turnId: "completed", agentId: "codex", observedAt: 120 });
-            await write({ action: "complete", turnId: "completed", observedAt: 130 });
+            await write({ action: "complete", turnId: "completed", observedAt: 130, futureTurn: true });
             await write({ action: "begin", turnId: "cancelled", agentId: "codex", observedAt: 140 });
             await write({ action: "cancel", turnId: "cancelled", observedAt: 150 });
             await write({

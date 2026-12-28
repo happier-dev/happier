@@ -15689,6 +15689,12 @@ the same summary and ignores the rest. The Run key of a pending request uses
 the request's creation time for permissions as for questions, so successive
 approvals can share a tool call.
 
+Home drops unknown write keys from transcript observations (including batch and append),
+Turn mutations (including facts, waits and anchors), and both pending message settlements.
+Unreadable usage timing on messages, state, metadata or settlements is treated as unknown.
+Validation of content envelopes, provenance, references, identities, rights, custody and money is unchanged.
+For every other field, a newer computer or App sends it only to a Home advertising support.
+
 The synced new-Session draft field `continuedSession` keeps that source context
 and the source Session's waiting messages the draft holds. On Send the App
 withdraws each of them before it starts anything and notes `takenOut`. The

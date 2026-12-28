@@ -32,7 +32,8 @@ import { createSessionUsageCollaborationProjector, projectUsageCollaborationTool
 export { USAGE_COLLABORATION_TOOL_LEAF_KEYS, projectUsageCollaborationToolPayload } from './usageCollaboration.js';
 import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from './usageTimingV1.js';
 export { USAGE_SESSION_WORK_FACTS_SYSTEM_RECORD_ADDRESS } from './usageTimingV1.js';
-export { UsageTimingBoundsV1Schema, UsageSessionTimingV1Schema, mergeUsageTimingBoundsV1,
+export { UsageTimingBoundsV1Schema, UsageSessionTimingV1Schema, UsageWriteTimingBoundsV1Schema,
+    UsageSessionWriteTimingV1Schema, mergeUsageTimingBoundsV1,
     type UsageTimingBoundsV1, type UsageSessionTimingV1 } from './usageTimingV1.js';
 
 const EvidenceId = lazyZodSchema(() => z.string().check(z.minLength(1)));

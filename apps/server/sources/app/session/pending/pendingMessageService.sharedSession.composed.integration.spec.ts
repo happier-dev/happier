@@ -3300,9 +3300,18 @@ describe("pendingMessageService (shared sessions)", () => {
                 v: 1, sessionId: receiver.id, mutationId: randomUUID(), action: 'begin',
                 turnId: 'accepted-follow-turn', observedAt: Date.now(),
             } })).toMatchObject({ ok: true });
-            expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id,
-                sessionId: receiver.id, localId, publisherAuthority: publisher,
-                acceptedTurn: { kind: 'newTurn', turnId: 'accepted-follow-turn' } })).toMatchObject({ ok: true, didResolve: true });
+            let accepted: unknown;
+            const settleDelivery = async (fields: Record<string, unknown>) =>
+                await getSocketHandler(socket, 'pending-delivery-accepted-v1')({
+                    v: 1, sessionId: receiver.id, localId,
+                    acceptedTurn: { kind: 'newTurn', turnId: 'accepted-follow-turn' }, ...fields,
+                }, (response: unknown) => { accepted = response; });
+            await settleDelivery({ acceptedDelivery: { t: 'encrypted', c: 'opaque', futureEnvelope: true } });
+            expect(accepted).toEqual({ ok: false, error: 'invalid-params' });
+            await settleDelivery({ acceptedTurn: { kind: 'newTurn', turnId: 7 } });
+            expect(accepted).toEqual({ ok: false, error: 'invalid-params' });
+            await settleDelivery({ futureSettlement: true, usageTimingV1: { v: 2 } });
+            expect(accepted).toMatchObject({ ok: true, didResolve: true, pendingCount: 0 });
         }
         await db.session.update({ where: { id: source.id }, data: { agentStateVersion: 2 } });
         expect(await setSessionManager({ accountId: owner.id, sessionId: source.id, managerSessionId: null,
@@ -3316,8 +3325,14 @@ describe("pendingMessageService (shared sessions)", () => {
         // Production registration, strict request/response schemas, publisher
         // admission and Pending/Follow owners all run against disposable SQLite.
         let result: unknown;
-        await getSocketHandler(socket, 'session-pending-admission-settlement-v1')({ v: 1,
-            sessionId: receiver.id, localId, decision: settlement.decision }, (response: unknown) => { result = response; });
+        const settle = async (decision: unknown, extra: Record<string, unknown> = {}) =>
+            await getSocketHandler(socket, 'session-pending-admission-settlement-v1')({
+                v: 1, sessionId: receiver.id, localId, decision, ...extra,
+            }, (response: unknown) => { result = response; });
+        await settle({ kind: 'admit', finalContent: { t: 'encrypted', c: 7 } });
+        expect(result).toEqual({ v: 1, result: { status: 'rejected', code: 'session_input_invalid' } });
+        await settle({ ...settlement.decision, finalContent: { ...content, futureEnvelope: true },
+            usageTimingV1: { v: 2 } }, { futureSettlement: true });
         // A delivered wake finishes, and a relation that still stands carries its original.
         // A wake the Agent never started ends with the relation it came through (fb5e68ccf13).
         const settled = state === 'detached' || state === 'reattached'
@@ -3325,8 +3340,9 @@ describe("pendingMessageService (shared sessions)", () => {
             : { status: 'alreadyAccepted', localId };
         expect(result).toMatchObject({ v: 1, result: settled });
         expect(await settlePendingInputAdmission(settlement)).toMatchObject({ ok: true, result: settled });
-        expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: receiver.id, localId } } }))
-            .toMatchObject({ content, inputAdmissionReceipt: pending.inputAdmissionReceipt });
+        const transcript = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: receiver.id, localId } } });
+        expect(transcript.content).toEqual(content);
+        expect(transcript.inputAdmissionReceipt).toEqual(pending.inputAdmissionReceipt);
         if (state === 'detached') {
             // Withdrawal applies at the next admission (45c081072bc), through
             // Pending's real Follow relation owner rather than settlement rechecks.

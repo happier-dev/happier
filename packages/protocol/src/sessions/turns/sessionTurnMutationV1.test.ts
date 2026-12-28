@@ -24,7 +24,7 @@ describe('host-stamped begin turn facts', () => {
   };
 
   it('accepts the exact host facts only on begin', () => {
-    expect(SessionTurnMutationV1Schema.parse({ ...begin, ...facts })).toMatchObject(facts);
+    expect(SessionTurnMutationV1Schema.parse({ ...begin, ...facts, futureFact: true })).toEqual({ ...begin, ...facts });
     expect(SessionTurnMutationV1Schema.safeParse({ ...begin, ...facts, action: 'complete' }).success).toBe(false);
   });
 
@@ -51,6 +51,7 @@ describe('host-stamped begin turn facts', () => {
 describe('exact session turn end mutation v1', () => {
   it('requires an exact turn and forbids agent-owned metadata', () => {
     expect(ExactSessionTurnEndMutationV1Schema.safeParse(exactEnd).success).toBe(true);
+    expect(SessionTurnMutationV1Schema.parse({ ...exactEnd, futureEndContext: true })).toEqual(exactEnd);
     expect(ExactSessionTurnEndMutationV1Schema.safeParse({ ...exactEnd, turnId: undefined }).success).toBe(false);
     expect(ExactSessionTurnEndMutationV1Schema.safeParse({ ...exactEnd, agentId: 'claude' }).success).toBe(false);
     expect(ExactSessionTurnEndMutationV1Schema.safeParse({ ...exactEnd, agentTurnId: 'agent-turn-1' }).success).toBe(false);

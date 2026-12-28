@@ -13,7 +13,7 @@ import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvalidError } from '@/storage/sessionMessageToolOutput';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema, type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
@@ -610,17 +610,6 @@ function getRuntimeActivitySnapshotSchema(): typeof SessionRuntimeActivitySnapsh
         ) as typeof SessionRuntimeActivitySnapshotSchema;
     }
     return resolvedRuntimeActivitySnapshotSchema;
-}
-
-let resolvedUsageTimingBoundsSchema: typeof UsageTimingBoundsV1Schema | null = null;
-function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
-    if (resolvedUsageTimingBoundsSchema === null) {
-        void UsageTimingBoundsV1Schema._zod;
-        resolvedUsageTimingBoundsSchema = getResolvedLazyDefinitionValue(
-            UsageTimingBoundsV1Schema,
-        ) as typeof UsageTimingBoundsV1Schema;
-    }
-    return resolvedUsageTimingBoundsSchema;
 }
 
 function toSessionMessageWriteRow(
@@ -1909,7 +1898,6 @@ async function createSessionMessageAttempt(
     params: CreateSessionMessageParams,
     retryOnRowRevisionRace: boolean,
 ): Promise<CreateSessionMessageResult> {
-    if (params.usageTimingV1 !== undefined && params.usageTimingV1 !== null && !getUsageTimingBoundsSchema().safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const totalStartedAt = Date.now();
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
@@ -2635,7 +2623,6 @@ export async function updateSessionMetadata(params: {
     publisherAuthority?: CurrentSessionPublisherAuthority;
     publishCurrentView?: true;
 }): Promise<UpdateSessionMetadataResult> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const metadataCiphertext = typeof params.metadataCiphertext === "string" ? params.metadataCiphertext : "";
@@ -3214,7 +3201,6 @@ export async function updateSessionAgentState(params: {
         principal: VerifiedEphemeralSessionRunnerPrincipal;
     }>;
 }): Promise<UpdateSessionAgentStateResult> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const expectedVersion = typeof params.expectedVersion === "number" ? params.expectedVersion : NaN;
@@ -4885,7 +4871,6 @@ async function patchSessionAfterAdmissionInTx(
     preconditions?: SessionMetadataWritePreconditionsV1,
     admittedAccess?: EffectiveSessionAccess,
 ): Promise<SessionWriteInTxResult<PatchSessionResult>> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const metadata = params.metadata;

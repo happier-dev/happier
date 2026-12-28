@@ -1,7 +1,7 @@
 import { SESSION_USAGE_LIMIT_WAITS_PATH_V1, SessionUsageLimitWaitPageV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionUsageLimitWaits } from '@/app/session/metadata/sessionUsageLimitWait';
-import { UsageSessionTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageSessionWriteTimingV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { z } from "zod/mini";
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentPatchV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -41,7 +41,7 @@ export function registerSessionPatchRoute(app: Fastify) {
         }), response: { 200: SessionUsageLimitWaitPageV1Schema } },
     }, async request => readSessionUsageLimitWaits({ accountId: request.userId, ...request.query }));
     const legacyPatchBodySchema = z.strictObject({
-        usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+        usageTimingV1: UsageSessionWriteTimingV1Schema,
         metadata: z.optional(z.strictObject({
             ciphertext: z.string(),
             expectedVersion: z.number().check(z.int(), z.minimum(0)),

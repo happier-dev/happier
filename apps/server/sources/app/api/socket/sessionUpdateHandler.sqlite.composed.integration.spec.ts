@@ -83,10 +83,10 @@ describe("session update handler on SQLite", () => {
         try {
             const metadata = JSON.stringify({ name: "Private owner title" });
             const metadataAck: unknown[] = [];
-            await getSocketHandler(socket, "update-metadata")({ sid: session.id, metadata, expectedVersion: 0 },
+            await getSocketHandler(socket, "update-metadata")({ sid: session.id, metadata, expectedVersion: 0, usageTimingV1: { v: 2 } },
                 (ack: unknown) => metadataAck.push(ack));
-            expect(metadataAck).toEqual([{ result: "success", version: 1, metadata }]);
-            expect(emit.mock.calls.filter(([publication]) => publication.payload.body.t === 'update-session').map(([publication]) => ({ userId: publication.userId,
+            expect.soft(metadataAck).toEqual([{ result: "success", version: 1, metadata }]);
+            expect.soft(emit.mock.calls.filter(([publication]) => publication.payload.body.t === 'update-session').map(([publication]) => ({ userId: publication.userId,
                 body: publication.payload.body, sender: publication.skipSenderConnection }))).toEqual([
                 expect.objectContaining({ userId: owner.id, sender: connection,
                     body: expect.objectContaining({ t: "update-session", id: session.id,
@@ -101,6 +101,7 @@ describe("session update handler on SQLite", () => {
             const agentState = JSON.stringify({ requests: { question: { kind: "user_action", createdAt: 100 } } });
             const stateAck: unknown[] = [];
             await getSocketHandler(socket, "update-state")({ sid: session.id, agentState, expectedVersion: 0,
+                usageTimingV1: { v: 2 },
                 activitySummaryV1: { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
                     pendingRequestNewestCreatedAt: 100 } }, (ack: unknown) => stateAck.push(ack));
             expect(stateAck).toEqual([{ result: "success", version: 1, agentState }]);
@@ -359,6 +360,33 @@ describe("session update handler on SQLite", () => {
         }
     });
 
+    it("completes a Turn through the socket and drops additive wait and anchor fields", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: "plain", metadata: "{}", active: true } });
+        const socket = createAuthenticatedFakeSocket();
+        sessionUpdateHandler(owner.id, socket as never, { connectionType: "user-scoped", socket, userId: owner.id } as never);
+        const turnId = randomUUID();
+        const send = async (fields: Record<string, unknown>) => {
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, "session-turn-mutation")({
+                v: 1, sessionId: session.id, turnId, mutationId: randomUUID(), ...fields,
+            }, (ack: unknown) => acks.push(ack));
+            return acks[0];
+        };
+        expect(await send({ action: "begin", observedAt: 100 })).toMatchObject({ result: "success", applied: true });
+        expect(await send({ action: "complete", observedAt: "later" })).toEqual({ result: "error" });
+        expect(await send({ action: "complete", observedAt: 200, futureTurn: true,
+            usageWaits: [{ requestId: "question", kind: "user_action", requestedAt: 110, decidedAt: 190, futureWait: true }],
+            transcriptAnchors: { endSeqInclusive: 1, futureAnchor: true },
+        })).toMatchObject({ result: "success", applied: true });
+        const turn = await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } });
+        expect(turn).toMatchObject({ status: "completed" });
+        expect(JSON.parse(turn.transcriptAnchorsJson ?? "{}")).toEqual({ endSeqInclusive: 1 });
+        expect(JSON.parse(turn.usageWaitsJson ?? "[]")).toEqual([{ requestId: "question", kind: "user_action", requestedAt: 110, decidedAt: 190 }]);
+    });
+
     it("refuses a collaborator's socket message over a row they did not write", async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
@@ -370,11 +398,11 @@ describe("session update handler on SQLite", () => {
         const words = (text: string) => ({ t: "plain" as const, v: { role: "agent", content: { type: "text", text } } });
         const answer = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId: "agent-answer",
             messageRole: "agent", content: words("original answer") } });
-        const send = async (accountId: string, localId: string, text: string) => {
+        const send = async (accountId: string, localId: string, text: string, usageTimingV1?: unknown) => {
             const socket = createAuthenticatedFakeSocket({ id: randomUUID() });
             sessionUpdateHandler(accountId, socket as never, { connectionType: "user-scoped", socket, userId: accountId } as never);
             const acks: unknown[] = [];
-            await getSocketHandler(socket, "message")({ sid: session.id, localId, messageRole: "agent", message: words(text) },
+            await getSocketHandler(socket, "message")({ sid: session.id, localId, messageRole: "agent", message: words(text), usageTimingV1 },
                 (ack: unknown) => acks.push(ack));
             return acks;
         };
@@ -382,7 +410,8 @@ describe("session update handler on SQLite", () => {
         expect(await send(collaborator.id, "agent-answer", "replaced")).toEqual([{ ok: false, error: "local-id-conflict" }]);
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: answer.id } })).toEqual(answer);
 
-        expect(await send(collaborator.id, "own-row", "mine")).toEqual([expect.objectContaining({ ok: true, didWrite: true })]);
+        expect(await send(collaborator.id, "own-row", "mine", { v: 2 })).toEqual([expect.objectContaining({ ok: true, didWrite: true })]);
+        await expect(db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: "own-row" } } })).resolves.toMatchObject({ content: words("mine"), usageTimingV1: null });
         expect(await send(collaborator.id, "own-row", "mine")).toEqual([expect.objectContaining({ ok: true, didWrite: false })]);
         expect(await send(owner.id, "agent-answer", "longer answer")).toEqual([expect.objectContaining({ ok: true, didUpdate: true })]);
     });

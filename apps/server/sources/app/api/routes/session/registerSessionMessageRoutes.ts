@@ -1,5 +1,5 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { SessionMessageSelectionSeqV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -737,7 +737,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 z.object({
                     ciphertext: z.string().check(z.minLength(1)),
                     localId: z.optional(z.string()),
-                    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+                    usageTimingV1: UsageWriteTimingBoundsV1Schema,
                     sidechainId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
                     messageRole: z.optional(z.unknown()),
                     sessionEventType: z.optional(z.literal("ready")),
@@ -748,7 +748,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 z.object({
                     content: SessionStoredMessageContentSchema,
                     localId: z.optional(z.string()),
-                    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+                    usageTimingV1: UsageWriteTimingBoundsV1Schema,
                     sidechainId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
                     messageRole: z.optional(z.unknown()),
                     sessionEventType: z.optional(z.literal("ready")),

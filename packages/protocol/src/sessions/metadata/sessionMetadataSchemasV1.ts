@@ -6,7 +6,7 @@ import { SessionIdSchema } from '../idsV1.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageSessionWriteTimingV1Schema, UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { SessionStatusProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
 import {
   SessionWorkStateGoalCapabilitiesV1Schema,
@@ -221,7 +221,7 @@ export const SessionSharedActionConfirmationSummaryV1Schema = lazyZodSchema(() =
 
 const SessionMetadataOwnerMigrationPatchBaseV1Schema = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner_migration'),
-  usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+  usageTimingV1: UsageSessionWriteTimingV1Schema,
   activitySummaryV1: z.optional(SessionAgentStateActivitySummaryV1Schema),
   sharedActionConfirmationSummaryV1: z.optional(SessionSharedActionConfirmationSummaryV1Schema),
   source: z.strictObject({
@@ -282,7 +282,7 @@ export type SessionMetadataInactiveModelIntentExpectationV1 = z.infer<
 >;
 
 export const SessionMetadataInactiveModelIntentPatchV1Schema = lazyZodSchema(() => z.strictObject({
-  usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+  usageTimingV1: UsageSessionWriteTimingV1Schema,
   inactiveModelIntent: z.strictObject({
     metadata: SessionMetadataSharedPatchV1Schema,
     sessionExpectation:
@@ -302,17 +302,17 @@ export type SessionMetadataPublisherPreconditionV1 = z.infer<
   typeof SessionMetadataPublisherPreconditionV1Schema
 >;
 
-const SessionMetadataOwnerPatchUsageTimingV1Schema = lazyZodSchema(() => z.strictObject({
+const SessionMetadataOwnerPatchUsageTimingV1Schema = lazyZodSchema(() => z.catch(z.optional(z.strictObject({
   v: z.literal(1),
   // An unchanged opaque owner leaf can retain its contribution to metadata timing.
-  metadata: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
-  agentState: z.nullable(UsageTimingBoundsV1Schema),
-}));
+  metadata: UsageWriteTimingBoundsV1Schema,
+  agentState: z.catch(z.nullable(UsageTimingBoundsV1Schema), null),
+})), undefined));
 
 export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
     mode: z.ZodMiniLiteral<"owner">;
     usageLimitWaitV1: z.ZodMiniOptional<typeof SessionUsageLimitWaitStateV1Schema>;
-    usageTimingV1: z.ZodMiniOptional<typeof SessionMetadataOwnerPatchUsageTimingV1Schema>;
+    usageTimingV1: typeof SessionMetadataOwnerPatchUsageTimingV1Schema;
     displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionDisplayProjectionV1Schema>>;
     projectKey: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
     workspaceId: z.ZodMiniOptional<z.ZodMiniNullable<typeof NonBlankOpaqueIdentifierSchema>>;
@@ -331,7 +331,7 @@ export const SessionMetadataOwnerPatchV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner'),
   usageLimitWaitV1: z.optional(SessionUsageLimitWaitStateV1Schema),
-  usageTimingV1: z.optional(SessionMetadataOwnerPatchUsageTimingV1Schema),
+  usageTimingV1: SessionMetadataOwnerPatchUsageTimingV1Schema,
   displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
   /** Accepted Project identity; `null` publishes that the owner classified this Session as in no Project. */
   projectKey: z.optional(z.nullable(NonBlankOpaqueIdentifierSchema)),
@@ -381,7 +381,7 @@ export const SessionMetadataTuplePatchV1Schema: z.ZodMiniDiscriminatedUnion<[
     typeof SessionMetadataOwnerPatchV1Schema,
     z.ZodMiniObject<{
         mode: z.ZodMiniLiteral<"shared_editor">;
-        usageTimingV1: z.ZodMiniOptional<typeof UsageSessionTimingV1Schema>;
+        usageTimingV1: typeof UsageSessionWriteTimingV1Schema;
         displayProjectionV1: z.ZodMiniOptional<z.ZodMiniNullable<ReturnType<typeof z.omit<typeof SessionDisplayProjectionV1Schema, { owner: true }>>>>;
         mutationIntent: z.ZodMiniOptional<z.ZodMiniLiteral<"rename_session">>;
         sharedActionConfirmationSummaryV1: z.ZodMiniOptional<typeof SessionSharedActionConfirmationSummaryV1Schema>;
@@ -393,7 +393,7 @@ export const SessionMetadataTuplePatchV1Schema: z.ZodMiniDiscriminatedUnion<[
   SessionMetadataOwnerPatchV1Schema,
   z.strictObject({
     mode: z.literal('shared_editor'),
-    usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+    usageTimingV1: UsageSessionWriteTimingV1Schema,
     displayProjectionV1: z.optional(z.nullable(z.omit(SessionDisplayProjectionV1Schema, { owner: true }))),
     mutationIntent: z.optional(z.literal('rename_session')),
     sharedActionConfirmationSummaryV1: z.optional(SessionSharedActionConfirmationSummaryV1Schema),

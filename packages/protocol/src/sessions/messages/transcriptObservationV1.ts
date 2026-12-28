@@ -1,4 +1,4 @@
-import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageTimingBoundsV1Schema, UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -120,10 +120,10 @@ export function isRecoveredHistoryTranscriptObservationProvenance(
   return provenance.success && provenance.data.source === 'history';
 }
 
-const SessionTranscriptObservationBodyV1Schema = lazyZodSchema(() => z.strictObject({
+const SessionTranscriptObservationBodyV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   sessionId: NonBlankStringSchema,
-  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+  usageTimingV1: UsageWriteTimingBoundsV1Schema,
   localId: PendingLocalIdSchema,
   sidechainId: z.optional(z.nullable(NonBlankStringSchema)),
   messageRole: z.optional(SessionMessageRoleSchema),
@@ -138,7 +138,7 @@ const SessionTranscriptObservationBodyV1Schema = lazyZodSchema(() => z.strictObj
    * to live consumers only when its stored row is that base (`baseUpdatedAt` = the stored
    * source `updatedAt`), otherwise it publishes the full message.
    */
-  append: z.optional(z.strictObject({
+  append: z.optional(z.object({
     content: z.union([z.string().check(z.minLength(1)), SessionStoredMessageContentSchema]),
     baseLength: z.number().check(z.int(), z.minimum(0)),
     baseUpdatedAt: SessionTranscriptSourceTimestampMsSchema,
@@ -161,7 +161,11 @@ function refineObservationTimestamps(value: { createdAt: number; updatedAt: numb
 }
 
 export const SessionTranscriptObservationV1Schema = lazyZodSchema(() =>
-  SessionTranscriptObservationBodyV1Schema.check(z.superRefine(refineObservationTimestamps)));
+  z.extend(SessionTranscriptObservationBodyV1Schema, {
+    surfaceItemReference: z.optional(z.never()),
+    toolOutputPart: z.optional(z.never()),
+    approvalRequestArtifactId: z.optional(z.never()),
+  }).check(z.superRefine(refineObservationTimestamps)));
 
 export const SessionTranscriptObservationV2Schema = lazyZodSchema(() =>
   z.extend(SessionTranscriptObservationBodyV1Schema, { v: z.literal(2),
@@ -222,7 +226,7 @@ export type SessionCloudTranscriptObservationResultV1 =
   | Readonly<{ status: 'observed' }>
   | Readonly<{ status: 'unavailable' | 'unsupported'; code: string }>;
 
-export const SessionTranscriptObservationBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionTranscriptObservationBatchInputV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   sessionId: NonBlankStringSchema,
   observations: z.array(z.unknown()).check(z.minLength(1)),

@@ -118,7 +118,7 @@ describe("transcript observation appends on SQLite", () => {
             const acks: unknown[] = [];
             await getSocketHandler(socket, "transcript-observation-v1")({
                 v: 2, sessionId: session.id, localId, messageRole: "agent", content: shell,
-                toolOutputPart: { t: "encrypted", c: part }, createdAt: sourceTime, updatedAt: sourceTime + sourceRevision,
+                futureObservation: true, toolOutputPart: { t: "encrypted", c: part }, createdAt: sourceTime, updatedAt: sourceTime + sourceRevision,
                 provenance: { kind: "non_dependent", source: "external" },
             }, (value: unknown) => acks.push(value));
             expect(acks).toHaveLength(1);
@@ -128,7 +128,7 @@ describe("transcript observation appends on SQLite", () => {
             where: { sessionId: session.id, localId },
             select: { id: true, seq: true, content: true, toolOutputBytes: true, toolOutputExpiredAfterDays: true },
         });
-        expect(await observe("first-shell", "Zmlyc3Q=", 0)).toMatchObject({ ok: true, didWrite: true });
+        expect(await observe("first-shell", "Zmlyc3Q=", 0)).toMatchObject({ ok: true, status: "observed", didWrite: true });
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("first") });
         expect(await observe("corrected-shell", "Y29ycmVjdGVk", 1)).toMatchObject({ ok: true, didUpdate: true });
         expect(await read()).toMatchObject({ seq: 1, toolOutputBytes: new TextEncoder().encode("corrected") });
@@ -192,14 +192,30 @@ describe("transcript observation appends on SQLite", () => {
         // Encrypted envelopes are opaque to Home; a ciphertext string stands in for the encrypted record.
         const record = (text: string) => text;
         const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, index) => `${from + index}-numbered-line|`).join("");
-        const observe = async (text: string, updatedAt: number, append?: Readonly<{ text: string; baseLength: number; baseUpdatedAt: number }>) => {
+        const send = async (fields: Record<string, unknown>) => {
             const acks: unknown[] = [];
             await getSocketHandler(socket, "transcript-observation-v1")({
-                v: 1, sessionId: session.id, localId, messageRole: "agent", content: record(text), createdAt, updatedAt,
+                v: 1, sessionId: session.id, localId, messageRole: "agent", content: record("sample"), createdAt, updatedAt: createdAt,
                 provenance: { kind: "non_dependent", source: "external" },
-                ...(append ? { append: { content: record(append.text), baseLength: append.baseLength, baseUpdatedAt: append.baseUpdatedAt } } : {}),
+                ...fields,
             }, (value: unknown) => acks.push(value));
-            expect(acks).toEqual([expect.objectContaining({ ok: true })]);
+            return acks;
+        };
+        for (const fields of [
+            { updatedAt: "later" },
+            { provenance: { kind: "non_dependent", source: "external", futureProvenance: true } },
+            { content: { t: "encrypted", c: 7 } },
+        ]) {
+            expect(await send(fields)).toEqual([{ ok: false, error: "invalid_observation" }]);
+        }
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(0);
+        const observe = async (text: string, updatedAt: number, append?: Readonly<{ text: string; baseLength: number; baseUpdatedAt: number }>) => {
+            const acks = await send({
+                content: append ? record(text) : { t: "encrypted", c: record(text), futureEnvelope: true },
+                updatedAt, futureObservation: true,
+                ...(append ? { append: { content: record(append.text), baseLength: append.baseLength, baseUpdatedAt: append.baseUpdatedAt, futureAppend: true } } : {}),
+            });
+            expect(acks).toEqual([expect.objectContaining({ ok: true, status: "observed" })]);
         };
 
         // A growing message: each commit names the previous acknowledged commit as its base.
