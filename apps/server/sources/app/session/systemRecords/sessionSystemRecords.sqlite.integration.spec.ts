@@ -551,7 +551,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         } finally { await app.close(); }
     });
 
-    it("keeps a Board feature disabled after route admission distinct from denied edit capability", async () => {
+    it("finishes an admitted Board write, then disables new writes until the Board is re-enabled", async () => {
         const { account, session } = await createAccountAndSession(`board-gate-race-${randomUUID()}`);
         await db.account.update({ where: { id: account.id }, data: { homeRole: "owner", status: "active" } });
         const outsider = await db.account.create({ data: { publicKey: `board-gate-outsider-${randomUUID()}`, encryptionMode: "plain" } });
@@ -582,10 +582,13 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         try {
             // Leave the deployment switch unset so persisted Home settings decide.
             delete process.env.HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED;
+            const admitted = await app.inject(request);
+            expect(admitted.statusCode).toBe(200);
+            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
+
             const disabled = await app.inject(request);
             expect(disabled.statusCode).toBe(404);
             expect(disabled.json()).toEqual({ error: "not_found" });
-            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(0);
 
             expect((await setHomeSettings({ actorAccountId: account.id, write: {
                 expectedRevision: 1, values: { HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: true },
@@ -594,10 +597,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             const denied = await app.inject(request);
             expect(denied.statusCode).toBe(403);
             expect(denied.json()).toEqual({ error: "session_board_forbidden" });
-            expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(0);
 
-            actorUserId = account.id;
-            expect((await app.inject(request)).statusCode).toBe(200);
             expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
         } finally {
             if (previous === undefined) delete process.env.HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED;
