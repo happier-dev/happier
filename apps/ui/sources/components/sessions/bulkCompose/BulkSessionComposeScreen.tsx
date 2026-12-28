@@ -480,7 +480,7 @@ function BulkConsequenceLine(
       {parts.length > 0
         ? parts.join(' · ')
         : t('session.participants.bulk.willApply', {
-            count: countSettingsTargets(consequences),
+            count: consequences.settingsTargets,
           })}
     </Text>
   ) : props.targetCount === 1 ? (
@@ -495,17 +495,6 @@ function BulkConsequenceLine(
       text={text}
       link={null}
     />
-  );
-}
-
-function countSettingsTargets(
-  consequences: ReturnType<typeof useBulkSessionComposer>['consequences'],
-): number {
-  return Math.max(
-    consequences.messages,
-    consequences.engineSwitches,
-    consequences.restarts,
-    1,
   );
 }
 

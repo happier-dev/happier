@@ -149,8 +149,10 @@ export async function executeBulkSessionChanges(input: Readonly<{
 export function summarizeBulkSessionChanges(plan: ExistingSessionChangePlan) {
     const count = (actionId: ActionId) => new Set(plan.stages.filter(stage => stage.actionId === actionId)
         .flatMap(stage => stage.targets.map(bulkChangeTargetKey))).size;
+    const settingsTargets = new Set(plan.stages.filter(stage => stage.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1)
+        .flatMap(stage => stage.targets.map(bulkChangeTargetKey))).size;
     return { restarts: count(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1), engineSwitches: count('session.agent.transition'),
-        messages: count('session.message.send'), skipped: plan.skippedTargets.length,
-        hasSettingsChanges: plan.stages.some(stage => stage.actionId !== 'session.message.send'),
+        messages: count(SESSION_MESSAGE_SEND_ACTION_ID_V1), skipped: plan.skippedTargets.length,
+        settingsTargets, hasSettingsChanges: settingsTargets > 0,
         unsupportedFields: plan.unsupportedFields };
 }
