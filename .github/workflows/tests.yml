@@ -1986,7 +1986,8 @@ jobs:
 
       - name: Run protocol unit tests
         id: protocol-tests
-        if: matrix.part == 1 && inputs.select_jobs_explicitly && !inputs.run_shared_packages
+        # Parts 1 and 2 already run the script tests.
+        if: matrix.part == 3 && inputs.select_jobs_explicitly && !inputs.run_shared_packages
         continue-on-error: true
         run: pnpm --filter @happier-dev/protocol run test
 
