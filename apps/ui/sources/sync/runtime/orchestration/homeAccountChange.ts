@@ -1,7 +1,7 @@
 import { isProjectSourceAccountChangeEntityIdV1, isProjectSourceRowOnlyWakeV1, type ProjectSourceRowChangeHintV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { ReviewChangeScopeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readAutomationRunSummaryAutomationIdV1, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, changeRowsAlreadyHeld, isAccountCurrentnessEntityIdV1, projectPushedChangesPageAt, readAutomationRunSummaryAutomationIdV1, readPushedAccountChangesPageV1, type PushedAccountChangesPageV1, type ChangeEntry, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { isProviderAccountUsageChangeEntityIdV1, readProviderAccountUsageChangeRecordIdV1,
     type ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
@@ -128,6 +128,8 @@ export type HomeAccountChangeEvent = Readonly<{
     deploymentReceiptCompletions?: readonly HomeDeploymentReceiptCompletion[];
     /** Follow receiver demand selected by the Account change planner. */
     sessionFollowSourceIds?: readonly string[];
+    /** A socket wake addresses the Account row holding reminder standings. */
+    sessionAttentionStandingsChanged?: true;
     /** The detailed page passed planner dispatch, not a cursor checkpoint or materialization proof. */
     feedPageConsumed?: true;
     /** A classified page whose only effects are these admitted Source row changes. */
@@ -1102,6 +1104,9 @@ export function publishHomeAccountChangeForRouting(
             ? { changesCatchUp: true as const } : {}),
         ...(details?.source === 'connected' && details.changesCatchUp && details.firstConnect
             ? { firstConnect: true as const } : {}),
+        ...(details?.source === 'socket' && rawKinds?.includes('account')
+            && entityIds?.includes(SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS.attentionStandings)
+            ? { sessionAttentionStandingsChanged: true as const } : {}),
         ...(admittedIds ? { entityIds: Object.freeze([...new Set(admittedIds)]) } : {}),
         teamIds: admittedIds !== undefined ? details?.teamIds : undefined,
         deploymentSavedCheckEnvironmentIds: admittedIds !== undefined ? details?.deploymentSavedCheckEnvironmentIds : undefined,

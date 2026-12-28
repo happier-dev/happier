@@ -439,6 +439,12 @@ export function readWorkflowFolderAssignmentChangeEntityIdV1(entityId: string): 
   return entityId.slice(WORKFLOW_FOLDER_ASSIGNMENT_CHANGE_PREFIX_V1.length) || null;
 }
 
+/** Account row addresses for coalesced Session Organization changes. */
+export const SESSION_ORGANIZATION_ROW_CHANGE_ENTITY_IDS = {
+  pins: 'session-organization-pins',
+  attentionStandings: 'session-organization-attention-standings',
+} as const;
+
 /** Additive-open advisory hint for the canonical Session Organization owner. */
 export const SessionOrganizationChangeHintSchema = lazyZodSchema(() => z.looseObject({
   sessionOrganization: z.literal(true),
