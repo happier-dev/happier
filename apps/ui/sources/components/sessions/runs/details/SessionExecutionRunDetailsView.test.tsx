@@ -50,6 +50,7 @@ import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daem
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readComposerText } from '@/dev/testkit/readComposerText';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -475,7 +476,8 @@ beforeEach(async ({ task }) => {
                         ...(guestAccess ? { effectiveAccess: guestAccess, share: { accessLevel: 'edit', canApprovePermissions: guestAccess.capabilities.approveRuntimePermissions },
                             ...(sharedMachineId ? { computerMachineBinding: { homeId: portableIdentity, machineId: sharedMachineId } } : {}) }
                             : { ownerMetadata, effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: session!.access!.capabilities } }),
-                        ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft') ? { pendingVersion: 1, pendingCount: 0 } : {}),
+                        ...(commandSuite || walkthroughConversation || task.name.startsWith('clears an admitted Run draft')
+                            || task.name.startsWith('offers Run replies') ? { pendingVersion: 1, pendingCount: 0 } : {}),
                     });
                 }
                 return sessionMetadata.handle(request.url, { method: request.method,
@@ -735,6 +737,54 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await loaded(); await menu();
         expect(screen.findByTestId('session-run-details-delete')).toBeNull();
     });
+    it.each([
+        { withMarker: false, writable: true },
+        { withMarker: true, writable: true },
+        { withMarker: true, writable: false },
+    ])('offers Run replies at their destination (marker=$withMarker, writable=$writable)', async ({ withMarker, writable }) => {
+        recyclerBoundary.measured = true;
+        runState = writable ? liveRun({ intent: 'side_question' }) : createRun({ intent: 'delegate' });
+        if (withMarker) publishMarker();
+        const option = 'Explain the next line';
+        getStorage().getState().applyMessages('s1', [{
+            id: 'run-reply-options', localId: null, createdAt: 3, seq: 3,
+            role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text: `What should I explain?\n\n<options>\n<option>${option}</option>\n</options>`,
+                uuid: 'reply-options', parentUUID: null }],
+        }]);
+        getStorage().getState().applyMessagesLoaded('s1');
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
+        getStorage().setState(state => ({
+            settings: { ...state.settings, sessionMessageSendMode: 'server_pending' },
+        }));
+        const draft = 'A separate unsent Run draft';
+        if (writable) {
+            const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            writeExistingSessionDraft({ scope: { serverId, accountId: 'account-1' },
+                sessionId: 's1', runId: 'run_1', patch: { text: draft } });
+        }
+        await mount(); await loaded();
+        const buttons = () => screen.findAllByType(HappierPressable)
+            .filter(node => typeof node.props.onLongPress === 'function'
+                && node.findAll(child => child.props.text === option).length > 0);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(option));
+        if (!writable) {
+            expect(composer()).toHaveLength(0);
+            expect(buttons()).toHaveLength(0);
+            expect(sentMessages).toEqual([]);
+            return;
+        }
+        expect(composer()[0]?.props.recipient).toMatchObject({ kind: 'execution_run', runId: 'run_1' });
+        await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(draft));
+        await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+        await act(async () => buttons()[0]!.props.onPress());
+        await vi.waitFor(() => expect(sentMessages, JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toEqual([
+            expect.objectContaining({ sessionId: 's1', message: option,
+                recipient: expect.objectContaining({ kind: 'execution_run', runId: 'run_1' }) }),
+        ]));
+        expect(readComposerText(screen.findByType(AgentInput))).toBe(draft);
+    });
+
     it('sends a promoted Side Question follow-up to the same attached Run', async () => {
         const { buildExpressionAttachment } = await import('@/components/expressions/expressionChoice');
         const expression = buildExpressionAttachment({

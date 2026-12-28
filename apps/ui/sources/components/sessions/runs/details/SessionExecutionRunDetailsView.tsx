@@ -72,6 +72,9 @@ import {
 import { ConversationDetailsFrame } from '@/components/sessions/transcript/details/ConversationDetailsFrame';
 import { conversationStatesFailure } from '@/components/sessions/transcript/details/conversationStatesFailure';
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
+import { SuggestedReplySubmitContext } from '@/components/sessions/transcript/suggestedReplies';
+import { requestRegisteredComposerSubmit } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
@@ -792,6 +795,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
     const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
     const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed || composingResumeInput);
+    const composerSendDisabled = !canSend || keptDraftClosed;
+    const runRecipientSelected = executionRunRecipientState.recipient?.kind === 'execution_run'
+        && executionRunRecipientState.recipient.runId === props.runId;
+    const canSubmitSuggestedReply = composerShown && !composerSendDisabled && canSendRunMessages && runRecipientSelected;
+    const runComposerRef = React.useRef<ComposerRefV1 | null>(null);
+    const onRunComposerRefAvailable = React.useCallback((ref: ComposerRefV1 | null) => {
+        runComposerRef.current = ref;
+    }, []);
+    const submitSuggestedReply = useEventCallback((text: string) => {
+        if (!canSubmitSuggestedReply || !pendingOutboxScope || !runComposerRef.current) return;
+        const submitted = requestRegisteredComposerSubmit({
+            ref: runComposerRef.current,
+            scope: pendingOutboxScope,
+            options: { inputTextOverride: text, preserveDraft: true },
+        });
+        if (submitted) fireAndForget(submitted, { tag: 'SessionExecutionRunDetailsView.suggestedReply' });
+    });
     // Said in place of the composer, wherever the Run itself would take a message.
     const showMachineNotShared = machineNotShared && props.showSendComposer !== false
         && (interactionAffordances.canSend || interactionAffordances.canResume || resumeNeedsInput);
@@ -1176,14 +1196,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     workspace={props.workspace}
                     serverId={props.serverId ?? session?.serverId}
                     canSendMessages={canSendRunMessages}
-                    isSendDisabled={!canSend || keptDraftClosed}
+                    isSendDisabled={composerSendDisabled}
+                    onComposerRefAvailable={onRunComposerRefAvailable}
                     submitAccessibilityLabel={props.sessionId === null
                         ? busyRun ? resolveExecutionRunRequestedActionLabel(requestedRunAction) : t('common.send')
                         : undefined}
                     recipient={props.sessionId === null ? null : executionRunRecipientState.recipient}
                     requestsOfRunId={props.runId}
-                    submitPreparedMessage={props.sessionId === null || executionRunRecipientState.recipient?.kind === 'execution_run'
-                        && executionRunRecipientState.recipient.runId === props.runId ? submitRunMessage : undefined}
+                    submitPreparedMessage={props.sessionId === null || runRecipientSelected ? submitRunMessage : undefined}
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                     initialText={props.initialText}
                     executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
@@ -1521,6 +1541,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 Run's tool marker arrives. The message details host owns the Run's sidechain and its
                 exact-target pending rows; this view decides only whether the Run's own interaction
                 projection permits a composer. */}
+            <SuggestedReplySubmitContext.Provider value={canSubmitSuggestedReply && pendingOutboxScope ? submitSuggestedReply : null}>
             {showsMarkerConversation && props.sessionId !== null && session && transcriptMessage ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
@@ -1566,6 +1587,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     canPreviewMedia={interaction.canPreviewMedia === true}
                 />
             ) : null}
+            </SuggestedReplySubmitContext.Provider>
             </View>
         </ConversationDetailsFrame>
     );

@@ -41,6 +41,7 @@ import {
   type UnsupportedContentPresentation,
 } from "@happier-dev/session-core/messages";
 import type { Option, OptionLongPressHandler } from '@/components/markdown/MarkdownView';
+import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { isCommittedMessageDiscarded } from "@/utils/sessions/discardedCommittedMessages";
 import { presentNotDeliveredMessage } from "@/components/sessions/pending/pendingMessageVisualState";
 import { shouldShowTranscriptRowActions, shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/transcriptRowActionVisibility';
@@ -129,7 +130,7 @@ import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubsc
 import type { StorageState } from '@/sync/store/types';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
-import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
+import { mayHaveSuggestedReplies, SuggestedReplySubmitContext } from '@/components/sessions/transcript/suggestedReplies';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -170,6 +171,31 @@ const TRANSCRIPT_EVENT_ROW_HIGHLIGHT_RADIUS = 10;
 
 function shouldEnableFallbackTextNativeSelection(platformOS: typeof Platform.OS): boolean {
   return platformOS !== 'ios';
+}
+
+function useSuggestedReplyPress(
+  canSendMessages: boolean,
+  actions: SessionTranscriptActions | null,
+): ((option: Option) => void) | undefined {
+  const submitScopedReply = React.useContext(SuggestedReplySubmitContext);
+  const handleOptionPress = React.useCallback((option: Option) => {
+    if (submitScopedReply !== undefined) {
+      submitScopedReply?.(option.title);
+      return;
+    }
+    fireAndForget((async () => {
+      try {
+        if (!canSendMessages || actions === null) {
+          Modal.alert(t('session.sharing.viewOnly'), t('session.sharing.noEditPermission'));
+          return;
+        }
+        await actions.submitMessage(option.title, { callerSurface: 'message_option' });
+      } catch (e) {
+        Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
+      }
+    })(), { tag: 'MessageView.handleOptionPress' });
+  }, [actions, canSendMessages, submitScopedReply]);
+  return submitScopedReply === null ? undefined : handleOptionPress;
 }
 
 function resolveMessageUnsupportedContentPresentation(
@@ -1165,21 +1191,7 @@ function UserTextBlock(props: {
     openPath: handleOpenAttachmentPath,
   });
 
-  const handleOptionPress = React.useCallback((option: Option) => {
-    fireAndForget((async () => {
-      try {
-        if (!props.canSendMessages || !sourceCanSendMessages || transcriptSource.actions === null) {
-          Modal.alert(t('session.sharing.viewOnly'), t('session.sharing.noEditPermission'));
-          return;
-        }
-        await transcriptSource.actions.submitMessage(option.title, {
-          callerSurface: 'message_option',
-        });
-      } catch (e) {
-        Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
-      }
-    })(), { tag: 'MessageView.handleOptionPress.userMessage' });
-  }, [props.canSendMessages, props.sessionId, sourceCanSendMessages, transcriptSource.actions]);
+  const handleOptionPress = useSuggestedReplyPress(props.canSendMessages && sourceCanSendMessages, transcriptSource.actions);
   const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
     const ok = await writeClipboard(option.title);
     if (!ok) {
@@ -1609,21 +1621,7 @@ function AgentTextBlock(props: {
     if (streamed === null || streamed === props.message || streamed.id !== props.message.id) return copyText;
     return resolveSelectableText(streamed)?.text ?? (isStructuredOnly ? streamed.text : resolveMarkdown(streamed));
   };
-  const handleOptionPress = React.useCallback((option: Option) => {
-    fireAndForget((async () => {
-      try {
-        if (!props.canSendMessages || !sourceCanSendMessages || transcriptSource.actions === null) {
-          Modal.alert(t('session.sharing.viewOnly'), t('session.sharing.noEditPermission'));
-          return;
-        }
-        await transcriptSource.actions.submitMessage(option.title, {
-          callerSurface: 'message_option',
-        });
-      } catch (e) {
-        Modal.alert(t('common.error'), e instanceof Error ? e.message : t('errors.failedToSendMessage'));
-      }
-    })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
-  }, [props.canSendMessages, props.sessionId, sourceCanSendMessages, transcriptSource.actions]);
+  const handleOptionPress = useSuggestedReplyPress(props.canSendMessages && sourceCanSendMessages, transcriptSource.actions);
   const hideSuggestedRepliesAfterReplyRaw = props.messageDisplayCommon.transcriptHideSuggestedRepliesAfterReply;
   const hideSuggestedRepliesAfterReply = typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
     ? hideSuggestedRepliesAfterReplyRaw
