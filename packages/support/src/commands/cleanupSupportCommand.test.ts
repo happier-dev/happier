@@ -54,6 +54,7 @@ vi.mock('@happier-dev/cli-common/happierRuntime', async () => {
     };
 });
 
+import { runSupportCli } from '../cli/runSupportCli.js';
 import { runCleanupSupportCommand } from './cleanupSupportCommand.js';
 import { collectSupportMaintenanceContext } from '../runtime/collectSupportMaintenanceContext.js';
 
@@ -367,6 +368,48 @@ describe('runCleanupSupportCommand', () => {
             getuid?.mockRestore();
             await rm(root, { recursive: true, force: true });
         }
+    });
+
+    it.each(['cleanup', 'repair'])('only previews `%s --dry-run --yes`', async (command) => {
+        uninstallHappierServiceMock.mockClear();
+        applyCliUninstallPlanMock.mockClear();
+        const run = (...flags: string[]) => runSupportCli([command, '--json', ...flags], {
+            collectMaintenanceContext: async () => ({
+                preferredCliCommand: 'happier',
+                currentReleaseChannel: 'stable',
+                services: [{
+                    id: 'launchd:com.happier.cli.daemon.cloud',
+                    serviceType: 'daemon',
+                    platform: 'darwin',
+                    backend: 'launchd',
+                    label: 'com.happier.cli.daemon.cloud',
+                    verification: 'verified',
+                    targetMode: 'pinned',
+                    ring: 'stable',
+                    instanceId: 'cloud',
+                    scope: 'user',
+                    definitionPath: '/Users/tester/Library/LaunchAgents/com.happier.cli.daemon.cloud.plist',
+                    executablePath: '/tmp/orphaned/happier',
+                    installed: true,
+                    running: false,
+                }],
+                warnings: [{ code: 'ORPHAN_DAEMON_SERVICE', title: 'Orphan daemon', severity: 'warning' }],
+            }),
+            stdout: { write: () => {} },
+            stderr: { write: () => {} },
+        });
+
+        const preview = await run('--dry-run', '--yes');
+
+        expect(uninstallHappierServiceMock).not.toHaveBeenCalled();
+        expect(applyCliUninstallPlanMock).not.toHaveBeenCalled();
+        expect(preview).toEqual(await run());
+        expect(JSON.parse(preview.stdout)).toMatchObject({
+            executed: false,
+            actions: expect.arrayContaining([
+                expect.objectContaining({ command: 'remove background service com.happier.cli.daemon.cloud' }),
+            ]),
+        });
     });
 
     it('does not delegate service cleanup through the installed CLI when --yes is provided', async () => {
