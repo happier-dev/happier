@@ -4,6 +4,8 @@ import nacl from 'tweetnacl';
 import * as undici from 'undici';
 import { expect, it, vi } from 'vitest';
 
+import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PLUGIN_MANIFEST as codexManifest } from '@happier-dev/plugins-codex/manifest';
 import { PLUGIN_MANIFEST as devinManifest } from '@happier-dev/plugins-devin/manifest';
 import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -23,9 +25,6 @@ vi.mock('undici', async importOriginal => {
   return { ...undici, fetch: vi.fn(undici.fetch) };
 });
 
-const account = { service: { pluginId: 'happier.agent.devin', localId: 'devin-account' }, accountId: 'work' };
-const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/devin');
-const source = { ref: account, bindingKind: 'account' as const };
 const usagePath = '/v4/connect/qualified/provider-account-usage';
 const providerCredential = 'synthetic-provider-credential';
 const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -42,12 +41,19 @@ it.each([
   { surface: 'cli', mode: 'plain', consent: 'off', want: 'quota_fetch_disabled' },
   { surface: 'mcp', mode: 'e2ee', consent: 'absent', want: 'quota_fetch_disabled' },
   { surface: 'cli', mode: 'plain', consent: 'on', want: 'unsupported_action' },
-] as const)('refreshes computer-free quota on $surface for a $mode Account with consent $consent ($want)', async ({ surface, mode, consent, want }) => {
+  { surface: 'cli', mode: 'plain', consent: 'off', want: 'quota_fetch_disabled', service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE },
+] as const)('refreshes computer-free quota on $surface for a $mode Account with consent $consent ($want) $service', async scenario => {
+  const { surface, mode, consent, want } = scenario;
+  const codex = 'service' in scenario;
+  const manifest = codex ? codexManifest : devinManifest;
+  const account = { service: codex ? scenario.service : { pluginId: devinManifest.id, localId: 'devin-account' }, accountId: 'work' };
+  const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins', codex ? 'codex' : 'devin');
+  const source = { ref: account, bindingKind: 'account' as const };
   const home = 'https://account-quota.test';
   const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(home, {
-    accountId: `quota-${surface}-${mode}-${want}-${consent}`,
+    accountId: `quota-${account.service.localId}-${surface}-${mode}-${want}-${consent}`,
     encryptionMode: mode,
-    additional: [{ manifest: devinManifest, projectRoot, artifactId: 'connected-account-authentication',
+    additional: [{ manifest, projectRoot, artifactId: 'connected-account-authentication',
       entryPath: resolve(projectRoot, 'src/connectedAccounts/account.ts'), activateExport: 'activate', manifestExport: null }],
   });
   const credentials = { ...fixture.credentials, encryption: mode === 'e2ee' ? encryption : null };

@@ -26,6 +26,7 @@ import {
     useAgentsMachineScope,
 } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
 import { AgentMachinesSection } from '@/components/settings/agents/detail/AgentMachinesSection';
+import { AgentAccountStatusRows } from '@/components/settings/agents/detail/AgentAccountStatusRows';
 import { AgentIdleCompactionRows, resolveIdleCompactionDeclaration } from '@/components/settings/agents/detail/AgentIdleCompactionRows';
 import type { AgentSessionCompactionCapability } from '@happier-dev/protocol/plugins/agents';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -533,6 +534,14 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
                 accountSettingsAvailable={accountSettingsAvailable}
                 machineId={props.machineId}
             />
+            {providerTargetKey && projection.connectedAccounts?.length ? (
+                <AgentAccountStatusRows
+                    agentTargetKey={providerTargetKey}
+                    compatibilityTargetKeys={compatibilityTargetKeys}
+                    declarations={projection.connectedAccounts}
+                    accountSettingsAvailable={accountSettingsAvailable}
+                />
+            ) : null}
             {providersEnabled && providerTargetKey ? (
                 <SettingAnchor setting={AGENT_SETTINGS.settings.defaultModel}><Item
                     testID="settings.agents.detail.defaultModel"

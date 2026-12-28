@@ -30,6 +30,31 @@ const { t } = await import('@/text');
 
 afterEach(async () => { standardCleanup(); daemon.reset(); await account.reset(); });
 
+it('keeps ChatGPT usage reads off after reopening Codex settings', async () => {
+    await account.restore({ accountId: 'codex-usage-owner', machines: [], waivedActions: ['settings.set'] });
+    await account.selectMachine(account.serverId, null, 'agents');
+    const page = () => <ModalProvider><AppPaneProvider><AgentSettingsScreen /></AppPaneProvider></ModalProvider>;
+    const toggle = 'settings.agents.detail.accountStatus.happier.agent.codex/openai-codex.switch';
+    const screen = await renderScreen(page());
+    await waitForHomeGovernance(() => expect(screen.findByTestId(toggle)?.props.value).toBe(true));
+    await act(async () => { await screen.findByTestId(toggle)?.props.onValueChange(false); });
+
+    const home = account.home.findByServerUrl('https://provider-settings-account.test');
+    if (!home?.token) throw new Error('Synthetic Account boundary is not restored');
+    await waitForHomeGovernance(async () => {
+        const stored = AccountSettingsV2GetResponseSchema.parse(await (await account.home.request(
+            new URL('/v2/account/settings', home.serverUrl), { headers: { Authorization: `Bearer ${home.token}` } },
+        )).json());
+        expect(stored.content).toMatchObject({ t: 'plain', v: {
+            connectedServicesAccountUsageReadsByServiceIdV1: { 'happier.agent.codex/openai-codex': false },
+        } });
+    });
+    await screen.unmount();
+    const reopened = await renderScreen(page());
+    await waitForHomeGovernance(() => expect(reopened.findByTestId(toggle)?.props.value).toBe(false));
+    await reopened.unmount();
+});
+
 it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles an Account default save without a Machine when %s', async outcome => {
     vi.mocked(Modal.alert).mockClear();
     const agentTargetKey = 'agent:happier.agent.codex/codex';
