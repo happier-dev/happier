@@ -2069,6 +2069,29 @@ describe("Automation Event admission", () => {
         await expect(db.automationRun.count()).resolves.toBe(0);
     });
 
+    it("keeps a webhook event missed for a Workflow that gets its computer before the delivery is repeated", async () => {
+        await seed({ supportedObservationTransports: ["durablePush"] });
+        const webhookInvocationReference = await seedCurrentDurablePushDelivery();
+        await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
+            observationTransport: "durablePush", webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID,
+            observationStartsAt: new Date(1_723_247_200_000),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+            definitionEnvelope: triggerDefinitionEnvelope({ sourceInstanceId: "repository-private-source",
+                webhookRoutingSourceInstanceId: "repository-happier-example" }),
+        } });
+        const deliver = async (occurrenceId: string) => (await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: input({ occurrenceId }), hostEvidence: { ...await plainHostEvidence(), webhookInvocationReference } })).results;
+        await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
+        await expect(deliver("missed")).resolves.toEqual([{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }]);
+
+        await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: true } });
+        await expect(deliver("missed")).resolves.toEqual([{ kind: "skipped", reason: "occurrenceRejected", checkpointSafe: true }]);
+        await expect(db.automationRun.count()).resolves.toBe(0);
+        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+            .resolves.toEqual([expect.objectContaining({ disposition: "source_unavailable", reasonCode: "noEnabledAssignment" })]);
+        await expect(deliver("next")).resolves.toEqual([expect.objectContaining({ kind: "admitted" })]);
+    });
+
     it("freezes the recipe and assignments at admission while later edits affect only new occurrences", async () => {
         await seed();
 

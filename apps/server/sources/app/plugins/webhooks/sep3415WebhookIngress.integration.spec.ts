@@ -1407,11 +1407,20 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     },
                 })),
             } });
+            // The first Workflow has a computer again: what it missed stays missed, the next event counts for both.
+            await db.automationAssignment.updateMany({
+                where: { automationId: noAssignmentFixture.automation.id }, data: { enabled: true },
+            });
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const retried = await postEvent(noAssignmentFixture.opaqueRouteId, mixedEvent);
                 expect(retried.statusCode, retried.body).toBe(202);
                 expect(await runCounts()).toEqual([0, 1]);
             }
+            expect(await db.automationTriggerDisposition.count({
+                where: { triggerId: noAssignmentFixture.triggerId, reasonCode: "noEnabledAssignment" },
+            })).toBe(2);
+            expect((await postEvent(noAssignmentFixture.opaqueRouteId, { ...mixedEvent, eventId: "evt_next" })).statusCode).toBe(202);
+            expect(await runCounts()).toEqual([1, 2]);
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({

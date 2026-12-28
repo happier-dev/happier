@@ -21,7 +21,23 @@ type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_r
 export type AutomationTriggerDispositionWrite = Readonly<{
     automationId: string;
     triggerId: string;
-}> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number }> | Readonly<{ runId: string }>);
+}> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number; id?: string }> | Readonly<{ runId: string }>);
+
+export type WebhookOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
+
+/** The History line of a webhook event that found no computer. Its id lets a repeat of the event find it. */
+export function missedWebhookOccurrenceId({ triggerId, occurrenceKey }: WebhookOccurrence): string {
+    return `${triggerId}:${occurrenceKey}`;
+}
+
+/** A sender repeats an event for one Workflow; for another that already missed it, the event stays missed. */
+export async function readMissedWebhookOccurrenceIdsTx(tx: Tx, occurrences: readonly WebhookOccurrence[]): Promise<ReadonlySet<string>> {
+    const missed = new Set<string>();
+    for (const ids of portableQueryChunks({ values: occurrences.map(missedWebhookOccurrenceId), bindingsPerValue: 1 })) {
+        for (const row of await tx.automationTriggerDisposition.findMany({ where: { id: { in: [...ids] } }, select: { id: true } })) missed.add(row.id);
+    }
+    return missed;
+}
 
 /** Record each validated evaluation under the admission transaction's existing exclusive Account fence. */
 export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Readonly<{
@@ -36,8 +52,9 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
     const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
     const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
-    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 10 })) {
+    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 11 })) {
         await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
+            ...('id' in entry ? { id: entry.id } : {}),
             automationId: entry.automationId,
             triggerId: entry.triggerId,
             observedAt: params.observedAt,
