@@ -278,7 +278,7 @@ export function readPiProviderFailureDiagnostic(
   const isTimeout = hasProviderTimeoutEvidence(fields.code, fields.message);
   const code = fields.code ?? (isTimeout ? 'provider_timeout' : 'pi_provider_session_error');
   const sanitizedPreview = fields.message ?? 'Pi provider session failed';
-  const retryEvidence = fields.parsed
+  const retryEvidence = fields.parsed || fields.httpStatus !== null
     ? { ...record, ...fields.parsed, ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }) }
     : record;
   const limitEvidence = classifyProviderLimitEvidence(retryEvidence);

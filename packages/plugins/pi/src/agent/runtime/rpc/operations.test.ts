@@ -22,6 +22,7 @@ import { InteractionTransientAuthorRequestV1Schema } from '@happier-dev/plugin-s
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  GITHUB_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -3352,6 +3353,48 @@ describe('createPiRuntimeOperations', () => {
       }),
     ]));
     await runtime.dispose();
+  });
+
+  it.each([false, true])('preserves an admitted Copilot text throttle when native retry is %s', async willRetry => {
+    const capture: Capture = { specs: [], written: [] };
+    const serviceId = buildQualifiedPluginContributionKey(GITHUB_CONNECTED_ACCOUNT_SERVICE);
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', initialSessionId: 'pi-provider-session-1',
+      nativeModelServices: new Map([['github-copilot', serviceId]]),
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'hello');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await expect(prompt).resolves.toMatchObject({ status: 'admitted' });
+
+      await emit(capture, { type: 'message_end', message: {
+        role: 'assistant', provider: 'github-copilot', content: [], stopReason: 'error',
+        errorMessage: 'OAuth refresh failed for github-copilot: 429 Try again later',
+      } });
+      await emit(capture, { type: 'agent_end', willRetry });
+
+      if (!willRetry) {
+        expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({
+          diagnostic: { details: { failureCause: { httpStatus: 429 }, usageLimit: {
+            limitCategory: 'rate_limit', connectedService: { serviceId, profileId: null, groupId: null },
+          } } },
+        });
+        return;
+      }
+
+      await emit(capture, { type: 'turn_start', turnId: 'retried-turn' });
+      await emit(capture, { type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: 'continued' },
+        message: { role: 'assistant', content: [{ type: 'text', text: 'continued' }] },
+      });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([{ kind: 'turn-complete' }]);
+    } finally { await runtime.dispose(); }
   });
 
   it('publishes only the latest Provider diagnostic when a Pi retry also fails', async () => {
