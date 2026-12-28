@@ -77,6 +77,7 @@ export type SimulatedEngine = Readonly<{
   agentId: string;
   runtime: AgentRuntime;
   acpSessionModeId?: string;
+  workspaceWrites?: 'deny';
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
   services: { readonly [Service in keyof PluginServices]?: object };
   /** Outstanding relay clients when the fixture already owns a process transport. */

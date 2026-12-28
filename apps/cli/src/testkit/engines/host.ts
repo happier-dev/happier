@@ -484,7 +484,9 @@ export async function openSession(
   });
   const opened = await plan.config.createSessionRuntime({
     directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: {},
-    permissionHandler, getPermissionMode: () => permissionMode, setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
+    permissionHandler, getPermissionMode: () => permissionMode,
+    ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
+    setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
   } as never);
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
@@ -816,6 +818,9 @@ export async function startRun(
         } }),
       } as const : { intent: 'agent' } as const),
     modelSelection: null, modelId: engine.model,
+    ...(engine.workspaceWrites ? { roleId: 'reviewer', resolvedRole: resolveExecutionRunRoleV1({
+      roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} },
+    }) } : {}),
     backendTarget: engine.configuredAcp ? { kind: 'configuredAcpBackend', backendId: engine.configuredAcp.id } : { kind: 'builtInAgent', agentId: agent.id as never }, instructions: text, permissionMode: runOptions?.permissionMode ?? 'default', sessionConfigOptionOverrides: options(engine),
     ...(runOptions?.bounded
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const

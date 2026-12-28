@@ -142,7 +142,12 @@ export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactor
     host: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
   ): Promise<AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1> {
     const request = prepareCodexConnectedAccountKeyRequest(incoming);
-    const backendMode = readCodexBackendMode(request);
+    const selectedBackendMode = readCodexBackendMode(request);
+    // A Run resumes with its admitted write ceiling. ACP cannot create a checkpoint under that ceiling.
+    // A resumed Session can have new settings, so its retained backend still owns routing.
+    const canRouteByWriteCeiling = request.kind === 'create' || ('runId' in request && request.kind === 'resume');
+    const backendMode = canRouteByWriteCeiling && request.configuration?.workspaceWrites === 'deny'
+      ? 'appServer' : selectedBackendMode;
     if ('runId' in request && 'executionRun' in host) {
       return backendMode === 'acp'
         ? await openCodexAcpConversation(request, host)
