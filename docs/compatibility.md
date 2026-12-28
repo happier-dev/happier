@@ -7549,8 +7549,9 @@ History continues to return `target_unavailable` because the admitted event
 source does not carry a workspace reference. Nullable source columns are
 additive on PostgreSQL, MySQL and SQLite. Earlier outcomes remain visible in
 unscoped History under its existing audience rules. Existing Runs and their
-history cursors retain their formats. Reload matching development Home and
-clients for the strict request extension. The 0.2 predecessor has no Workflow
+history cursors retain their formats. History projects stopped linked Runs as
+`cancelled`. Reload matching development Home and clients for the strict
+request and disposition extension. The 0.2 predecessor has no Workflow
 Run list contract.
 The development `workflow.activity.list` Action is additive and delegates to the
 existing public Run-membership reader. `workflow.run.list` membership no longer

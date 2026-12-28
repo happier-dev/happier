@@ -16,7 +16,7 @@ import { prismaRuntime } from '@/storage/prisma';
 import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
 
-type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_ran' | 'failed'>;
+type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_ran' | 'cancelled' | 'failed'>;
 
 export type AutomationTriggerDispositionWrite = Readonly<{
     automationId: string;
@@ -157,6 +157,7 @@ export async function listAutomationTriggerDispositionsInSnapshot(
     `);
     return rows.map(row => {
         const disposition = row.disposition ?? (row.runState === 'succeeded' ? 'admitted_ran'
+            : row.runState === 'cancelled' ? 'cancelled'
             : row.runState === 'skipped' || row.runState === 'missed' ? 'no_matching_event' : 'failed');
         const reasonCode = row.disposition !== null ? row.reasonCode
             : row.runState === 'succeeded' ? null : row.runErrorCode ?? row.runState;

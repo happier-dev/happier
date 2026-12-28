@@ -828,6 +828,30 @@ it('presents quiet Run dispositions even when private event content is locked', 
   ).length).toBeGreaterThan(0);
 });
 
+it('shows a stopped matched Run in History and opens the linked Run', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'run-stopped', ownerAccountId: 'account-a', state: 'cancelled',
+    origin: { kind: 'automation', automationId: 'hourly' } });
+  answerDispositions([{
+    v: 1, id: 'stopped', triggerId, automationId: 'hourly', disposition: 'cancelled',
+    observedAt: 10_000, runId: run.id, contentLocked: true, reasonCode: 'cancelled',
+  }], [run]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+
+  const row = 'session-work-trigger-history:hourly-disposition:stopped';
+  const cancelledLabel = t('workflows.runState.cancelled');
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(cancelledLabel));
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.findByTestId(`${row}-chain`)?.findAll(
+    node => typeof node.type === 'string' && node.props.children === cancelledLabel,
+  ).length).toBeGreaterThan(0);
+  await screen.pressByTestIdAsync(`${row}-open-run`);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    createWorkflowRunRoute({ kind: 'occurrence', automationId: 'hourly', runId: run.id }, serverId),
+  );
+
+  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition-filter:failed')).toBeNull();
+});
+
 it('explains a typed Run failure while keeping the observed Event private', async () => {
   answerDispositions([{
     v: 1, id: 'invalid-template', triggerId, automationId: 'hourly',

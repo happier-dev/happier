@@ -78,6 +78,8 @@ function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV
             return t('workflows.triggers.activity.history.noMatch');
         case 'admitted_ran':
             return t('workflows.triggers.activity.history.admittedRan');
+        case 'cancelled':
+            return t('workflows.runState.cancelled');
         case 'failed':
             return t('workflows.triggers.activity.history.failed');
     }
@@ -121,6 +123,9 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
         case 'admitted_ran':
             return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
                 step('decision', copy('admitted'), 'done'), step('effect', copy('ran'), 'done')];
+        case 'cancelled':
+            return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('admitted'), 'done'), step('effect', formatTriggerDispositionTitle(entry), 'stopped')];
         case 'failed': {
             const problem = entry.reasonCode ? describeKnownWorkflowRunFailure(entry.reasonCode) : null;
             return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
@@ -151,6 +156,7 @@ function getDispositionIcon(disposition: AutomationTriggerDispositionEntryV1['di
         case 'filter_rejected':
             return 'funnel-simple';
         case 'no_matching_event':
+        case 'cancelled':
             return 'minus-circle';
         case 'source_unavailable':
             return 'cloud-slash';

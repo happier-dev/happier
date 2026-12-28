@@ -5,6 +5,7 @@ export const AUTOMATION_TRIGGER_DISPOSITION_CODES_V1 = [
     'no_matching_event',
     'filter_rejected',
     'admitted_ran',
+    'cancelled',
     'failed',
 ] as const;
 

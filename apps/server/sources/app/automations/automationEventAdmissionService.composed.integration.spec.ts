@@ -68,6 +68,7 @@ import {
     type McpEventDefinitionV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from "@happier-dev/protocol/automations/automationTriggerDispositionV1";
+import { WorkflowRunCancelResultV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -91,6 +92,7 @@ import { createPluginAvailabilityOperations } from "@/app/plugins/availability/o
 import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -2504,6 +2506,55 @@ describe("Automation Event admission", () => {
                 triggerId: TRIGGER_ID, runId: admitted.runId,
                 disposition: "failed", reasonCode: "fixture_run_failed", contentLocked: false,
             })]);
+        } finally { await app.close(); }
+    });
+
+    it("shows a stopped matched Event Run as cancelled in trigger History", async () => {
+        await seed();
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(
+            createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: process.cwd(), prompt: "Handle repository events" }));
+        if (recipe.kind !== "available") throw new Error("Invalid Workflow recipe fixture");
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const headers = { "x-test-user-id": ACCOUNT_ID };
+        const admitted = (await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: input() })).results[0];
+        if (admitted?.kind !== "admitted") throw new Error("Expected a new Event Run");
+        const app = createAuthenticatedTestApp();
+        registerWorkflowRunStorageRoutes(app);
+        registerAutomationV3Routes(app);
+        const workflowStorage = async (payload: object) => {
+            const response = await app.inject({
+                method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json();
+        };
+        const history = () => workflowStorage({
+            operation: "list",
+            request: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, includeTriggerDispositions: true },
+            pageByteLimit: 1_000_000,
+        });
+        try {
+            const queued = await history();
+            expect(queued.runs).toEqual([expect.objectContaining({ id: admitted.runId, state: "queued" })]);
+            expect(queued.triggerDispositions).toEqual([]);
+            const stopped = await workflowStorage({
+                operation: "cancel", runId: admitted.runId, expectedRevision: queued.runs[0].revision,
+            });
+            expect(WorkflowRunCancelResultV1Schema.parse(stopped)).toMatchObject({
+                intent: "cancelled", run: { id: admitted.runId, state: "cancelled" },
+            });
+
+            const response = await app.inject({
+                method: "GET", url: `/v3/automations/${AUTOMATION_ID}/runs`, headers,
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const { dispositions } = AutomationV3RunListResponseSchema.parse(response.json());
+            expect(dispositions).toEqual([expect.objectContaining({
+                triggerId: TRIGGER_ID, runId: admitted.runId, disposition: "cancelled",
+            })]);
+            expect((await history()).triggerDispositions).toEqual(dispositions);
         } finally { await app.close(); }
     });
 
