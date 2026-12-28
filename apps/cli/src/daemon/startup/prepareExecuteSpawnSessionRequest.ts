@@ -83,6 +83,7 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     effectiveBackendTargetV2: BackendIdentitySuccess['effectiveBackendTargetV2'];
     effectiveAgentTarget: BackendIdentitySuccess['effectiveAgentTarget'];
     sessionAttachPayload: BackendIdentitySuccess['sessionAttachPayload'];
+    replacementContinuation?: BackendIdentitySuccess['replacementContinuation'];
     admittedPreset?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['admittedPresetSecretBindingsV1'];
     retainedPresetLaunch?: RetainedPresetLaunch;
     retainedInPlaceWorkspace?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['inPlaceWorkspace'];
@@ -503,6 +504,8 @@ export async function prepareExecuteSpawnSessionRequest(
         effectiveBackendTargetV2,
         effectiveAgentTarget,
         sessionAttachPayload: effectiveSessionAttachPayload,
+        ...(backendIdentityResolution.replacementContinuation
+            ? { replacementContinuation: backendIdentityResolution.replacementContinuation } : {}),
         ...(normalizedExistingSessionId ? { readExistingSessionMetadata: () => persistedMetadata } : {}),
         candidatePersistedSessionFile: isAbsolute(effectiveResume)
             ? effectiveResume

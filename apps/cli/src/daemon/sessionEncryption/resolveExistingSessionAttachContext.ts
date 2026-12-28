@@ -39,12 +39,14 @@ const EXISTING_SESSION_ATTACH_DETAIL_CONCURRENCY = 4;
 let activeExistingSessionAttachDetailReads = 0;
 const pendingExistingSessionAttachDetailReadSlots: Array<() => void> = [];
 type RawExistingSessionAttachDetail = Awaited<ReturnType<typeof fetchSessionByIdCompat>>;
+type ReplacementContinuation = NonNullable<RawExistingSessionAttachDetail>['replacementContinuation'];
 const inFlightExistingSessionAttachDetailReads = new Map<string, Promise<RawExistingSessionAttachDetail>>();
 
 export type ExistingSessionAttachContext = Readonly<{
   ok: true;
   archivedAt?: number | null;
   workspaceId?: string | null;
+  replacementContinuation?: ReplacementContinuation;
   attachPayload: SessionAttachFilePayload;
   metadata: Metadata | null;
   vendorResumeId: string | null;
@@ -257,6 +259,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     ownerMetadata?: unknown;
     archivedAt?: number | null;
     workspaceId?: string | null;
+    replacementContinuation?: ReplacementContinuation;
     seq?: unknown;
     pendingExecutionRunIds?: unknown;
   }>;
@@ -385,6 +388,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
       ok: true,
       ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
       ...(params.rawSession.workspaceId !== undefined ? { workspaceId: params.rawSession.workspaceId } : {}),
+      ...(params.rawSession.replacementContinuation ? { replacementContinuation: params.rawSession.replacementContinuation } : {}),
       metadata: authorityMetadataRecord as Metadata | null,
       attachPayload: {
         v: 2,
@@ -412,6 +416,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     ok: true,
     ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
     ...(params.rawSession.workspaceId !== undefined ? { workspaceId: params.rawSession.workspaceId } : {}),
+    ...(params.rawSession.replacementContinuation ? { replacementContinuation: params.rawSession.replacementContinuation } : {}),
     metadata: authorityMetadataRecord as Metadata | null,
     attachPayload: {
       v: 2,

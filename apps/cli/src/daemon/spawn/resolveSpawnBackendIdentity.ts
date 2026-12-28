@@ -16,6 +16,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import {
   resolveExistingSessionAttachContext,
+  type ExistingSessionAttachContext,
   type ExistingSessionAttachContextFailure,
 } from '../sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
@@ -98,6 +99,7 @@ type ResolveSpawnBackendIdentitySuccess = Readonly<{
   catalogAgentId: CatalogAgentId | null;
   ownerMetadata: SessionOwnerMetadataV1 | null;
   existingSessionWorkspacePath: string | null;
+  replacementContinuation?: ExistingSessionAttachContext['replacementContinuation'];
 }>;
 
 type ResolveSpawnBackendIdentityFailure = Readonly<{
@@ -177,6 +179,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
   let sessionAttachPayload: SessionAttachFilePayload | null = null;
   let ownerMetadata: SessionOwnerMetadataV1 | null = null;
   let existingSessionWorkspacePath: string | null = null;
+  let replacementContinuation: ExistingSessionAttachContext['replacementContinuation'];
 
   if (normalizedExistingSessionId) {
     const effectiveCredentials = params.credentials ?? (await readStoredCredentials().catch(() => null));
@@ -201,6 +204,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
 
     sessionAttachPayload = attachContext.attachPayload;
     ownerMetadata = attachContext.ownerMetadata ?? null;
+    replacementContinuation = attachContext.replacementContinuation;
     existingSessionWorkspacePath =
       attachContext.existingSessionWorkspacePath ?? null;
     if (!requestedAgentTarget && attachContext.backendTarget) {
@@ -267,5 +271,6 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
     catalogAgentId,
     ownerMetadata,
     existingSessionWorkspacePath,
+    ...(replacementContinuation ? { replacementContinuation } : {}),
   };
 }

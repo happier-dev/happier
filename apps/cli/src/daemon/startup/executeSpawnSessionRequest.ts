@@ -108,6 +108,7 @@ import type { ConnectedServiceQuotasCoordinator } from '../connectedServices/quo
 import { ensureSessionDirectory } from './ensureSessionDirectory';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { seedManagedSessionDirectory } from '@/session/creation/seedManagedSessionDirectory';
 import { prepareDaemonAgentIsolationIdentity } from '../spawn/prepareDaemonAgentIsolationIdentity';
@@ -1193,6 +1194,13 @@ export async function executeSpawnSessionRequest(
             }
             managedDirectoryOwner = prepared.directoryKind === 'managed'
                 ? createManagedSessionDirectories({ payloadPlacement: preparedAgentIsolationIdentity.payloadPlacement }) : null;
+            const replacement = prepared.replacementContinuation;
+            const retainedDirectoryRecipe = sessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
+            const approveReplacementPrivateDirectory = managedDirectoryOwner !== null && reopeningSession
+                && options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity'
+                && !prepared.retainedInPlaceWorkspace && !retainedDirectoryRecipe?.checkout && !retainedDirectoryRecipe?.managedGitCheckout
+                && replacement?.status === 'resume' && replacement.machineId === params.machineId
+                && replacement.installationId === readInstallationIdentityIfExistsSync()?.installationId;
             const managedDirectory = managedDirectoryOwner
                 ? await managedDirectoryOwner.prepareForSpawn({
                     directory,
@@ -1200,7 +1208,7 @@ export async function executeSpawnSessionRequest(
                     existingSessionId: normalizedExistingSessionId,
                     existingSessionCreationTag: sessionAttachPayload?.snapshot?.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag,
                     freshSessionCreation: options.freshSessionCreation,
-                    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation,
+                    approvedNewDirectoryCreation: options.approvedNewDirectoryCreation === true || approveReplacementPrivateDirectory,
                     resumeRequestId: options.executionAuthorization?.requestId,
                 })
                 : null;

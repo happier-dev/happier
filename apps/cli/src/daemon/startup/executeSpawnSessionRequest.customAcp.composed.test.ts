@@ -2486,6 +2486,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'retained-requester-withdrawn-resume', 'retained-requester-foreign-home-resume', 'retained-requester-incomplete-resume',
     'retained-requester-same-bearer-unavailable-resume',
     'delayed-local-stop-resume', 'stopped-before-restart', 'missing-folder-resume', 'archive-during-explicit-resume',
+    'rebuilt-private-folder-resume', 'rebuilt-chosen-folder-resume', 'same-machine-private-folder-resume', 'wrong-installation-private-folder-resume',
     'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'archived-before-launch',
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
@@ -2627,10 +2628,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
         managerSessionId: outcome === 'manager-prior-lead-hold-resume' ? 'previous-manager' : managerId,
       } : {}),
     } as const;
-    const owningMachineId = outcome === 'foreign-machine-stop' ? 'another-machine' : 'df38-machine';
-    const resumeDirectory = outcome === 'missing-folder-resume' ? join(storage.home, 'session-folder') : storage.home;
+    const rebuildFolderCase = outcome === 'rebuilt-private-folder-resume' || outcome === 'rebuilt-chosen-folder-resume'
+      || outcome === 'wrong-installation-private-folder-resume' || outcome === 'same-machine-private-folder-resume';
+    const hasReplacement = rebuildFolderCase && outcome !== 'same-machine-private-folder-resume';
+    const owningMachineId = hasReplacement ? 'retired-machine'
+      : outcome === 'foreign-machine-stop' ? 'another-machine' : 'df38-machine';
+    const resumeDirectory = outcome === 'missing-folder-resume' || rebuildFolderCase ? join(storage.home, 'session-folder') : storage.home;
+    const replacementContinuation = hasReplacement ? {
+      status: 'resume' as const, predecessorMachineId: owningMachineId, machineId: 'df38-machine',
+      installationId: outcome === 'wrong-installation-private-folder-resume' ? 'other-installation'
+        : (await readOrCreateInstallationIdentity()).installationId,
+    } : undefined;
     if (outcome === 'missing-folder-resume') await mkdir(resumeDirectory);
     const callerMetadata = { path: resumeDirectory, machineId: owningMachineId,
+      ...(rebuildFolderCase ? {
+        acpConfiguredBackendV1: buildAcpConfiguredBackendV1({ updatedAt: 1, backendId: 'alpha', title: 'alpha' }),
+        ...(outcome !== 'rebuilt-chosen-folder-resume' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+      } : {}),
       ...(outcome === 'signed-stop' || managerResume || outcome === 'automation-forged-resume' ? { sessionExplicitStopV1: sourceStop } : {}),
       ...(retainedDescriptor ? { runtimeDescriptorV1: retainedDescriptor,
         acpConfiguredBackendV1: buildAcpConfiguredBackendV1({ updatedAt: 1, backendId: 'alpha', title: 'alpha' }),
@@ -2640,6 +2654,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     let row: V2SessionByIdResponse['session'] = { ...createSessionNotificationContextFixture(sessionId),
       ...(outcome === 'archived-before-launch' ? { archivedAt: 1 } : {}),
       encryptionMode: 'plain', metadataLayoutVersion: 1, machineId: owningMachineId, share: null,
+      ...(replacementContinuation ? { replacementContinuation } : {}),
       ...(managerResume ? { manager: { sessionId: outcome === 'manager-not-parent-resume' ? 'another-manager' : managerId } } : {}),
       metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState };
     const metadataWrites = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body, config) => {
@@ -3045,6 +3060,46 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await expect(lstat(resumeDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(result).toMatchObject({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING' });
         expect(beforeLaunch).not.toHaveBeenCalled();
+        return;
+      }
+      if (rebuildFolderCase) {
+        const directories = createManagedSessionDirectories();
+        let recoveredDirectory: string | undefined;
+        let daemonResult: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+        const lifecycle = createSpawnNewSessionLifecycleActionHandler({
+          stopSession: daemon.stopSession,
+          awaitAgentSessionOpen: daemon.awaitAgentSessionOpen,
+          spawnSession: async options => {
+            daemonResult = await daemon!.spawnSession({ ...options, beforeSessionRunnerLaunch: async () => {
+              recoveredDirectory = (await directories.listRecords()).find(record => record.sessionId === sessionId)?.directory;
+              if (recoveredDirectory) expect((await lstat(recoveredDirectory)).isDirectory()).toBe(true);
+              return false;
+            } });
+            return daemonResult;
+          },
+        });
+        // The App's admitted session.open uses this resume transport and the daemon's installed spawn handler.
+        const result = await requestInactiveSessionResume({
+          credentials: storage.credentials, sessionId, requestId: 'app-rebuild-resume',
+          rawSession: row, metadata: callerMetadata, executionAuthority: 'present_user',
+          incomingOptions: { agentTarget: target },
+          ...(replacementContinuation ? { admittedReplacement: replacementContinuation } : {}),
+          machineRpcTransportMachineId: 'df38-machine',
+          machineRpcTransport: (_method, request) => lifecycle(request, { localActionContext: { surface: 'ui', authority: 'present_user' } }),
+        });
+        if (outcome === 'rebuilt-private-folder-resume') {
+          expect(recoveredDirectory, JSON.stringify(result)).toBeDefined();
+          expect(recoveredDirectory).not.toBe(resumeDirectory);
+        } else {
+          if (outcome === 'rebuilt-chosen-folder-resume') {
+            expect(daemonResult).toMatchObject({ type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING' });
+          } else {
+            expect(result).toMatchObject({ ok: false, code: 'workspace_managed_missing' });
+          }
+          expect(recoveredDirectory).toBeUndefined();
+          expect(await directories.listRecords()).toEqual([]);
+        }
+        await expect(lstat(resumeDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
         return;
       }
       if (retainedSourceRefused) {

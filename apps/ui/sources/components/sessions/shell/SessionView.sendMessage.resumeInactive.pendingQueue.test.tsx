@@ -3429,6 +3429,23 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('explains folder recreation when first Send cannot start a private Session on its original Machine', async () => {
+        await stoppedSession();
+        const draft = 'Keep this draft until I can resume';
+        updateSession({ metadata: { ...currentSession().metadata!, sessionDirectoryV1: { v: 1, kind: 'managed' } } });
+        homeSendResult = () => ({ ok: false, errorCode: 'workspace_managed_missing', error: 'workspace_managed_missing' });
+        const screen = await renderSessionView();
+        try {
+            await changeText(screen, draft);
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            await expectHomeSend({ message: draft });
+            expect(readComposerText(findAgentInput(screen))).toBe(draft);
+            expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1] ?? '')
+                .toContain('session.startFailure.cause.workspace_managed_missing');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the queued message accepted while exposing missing-folder recovery after an automatic wake', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, sessionDirectoryV1: { v: 1, kind: 'managed' } } });
         homeSendResult = localId => ({ status: 'failed', localId, code: 'resume_failed',
