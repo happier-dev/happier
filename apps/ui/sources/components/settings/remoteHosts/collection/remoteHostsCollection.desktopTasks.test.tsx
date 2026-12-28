@@ -40,9 +40,11 @@ const bridge: SystemTasksBridge = {
         listeners.set(taskId, listener);
         const kind = started.get(taskId)?.kind;
         if (kind === SSH_TUNNEL_SYSTEM_TASK_KINDS.list) {
+            // The desktop task answers in JSON.
+            const carried: SystemTaskJsonValue = JSON.parse(JSON.stringify(tunnels));
             finish(taskId, daemonUnavailable
                 ? { ok: false, error: { code: 'ssh_tunnel_control_failed', message: 'No daemon running, no state file found' } }
-                : { ok: true, data: { ok: true, tunnels } });
+                : { ok: true, data: { ok: true, tunnels: carried } });
         }
         return () => { listeners.delete(taskId); };
     },
@@ -116,7 +118,7 @@ function TaskPages({ page }: Readonly<{ page: 'host' | 'second-host' | 'access' 
 }
 
 function latestTaskId(kind: string) {
-    return [...started].findLast(([, spec]) => spec.kind === kind)?.[0];
+    return [...started].filter(([, spec]) => spec.kind === kind).at(-1)?.[0];
 }
 
 it('keeps the first maintenance task visible and cancelable after a second host task finishes', async () => {
