@@ -1127,6 +1127,14 @@ describe('resolvePluginSurfaceStatePresentation', () => {
     expect(loading.card?.title).not.toContain('Review collection');
   });
 
+  it('explains a settled missing host requirement without suggesting startup', () => {
+    const presentation = resolvePluginSurfaceStatePresentation({
+      state: 'unavailable',
+      reasonCode: 'required_host_methods_unavailable',
+    });
+    expect(presentation.card?.reason).toBe(t('pluginRuntime.missingRequirement'));
+  });
+
   it('gives a settled missing page no starting-up reason, and keeps every other cause', () => {
     const read = (reasonCode: string) => resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode }).card;
     expect(read('plugin_app_page_unavailable')?.reason).toBeUndefined();

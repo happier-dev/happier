@@ -562,6 +562,7 @@ const PLUGIN_RUNTIME_KEYS = {
     hosted_web_frame_adapter_unavailable: 'pluginRuntime.missingRequirement',
     native_artifact_store_unavailable: 'pluginRuntime.missingRequirement',
     missing_native_capability: 'pluginRuntime.missingRequirement',
+    required_host_methods_unavailable: 'pluginRuntime.missingRequirement',
     required_permission_missing: 'pluginRuntime.missingRequirement',
     entry_missing: 'pluginRuntime.missingRequirement',
     plugin_machine_unreachable: 'pluginSurfaces.originReason.home_unreachable',

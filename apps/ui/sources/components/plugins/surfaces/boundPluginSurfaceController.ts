@@ -1990,7 +1990,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),
         ...(clientAction ? { clientAction } : {}),
-        ...(daemon && opaqueOpenableContent ? { openableContent: opaqueOpenableContent } : {}),
+        ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),

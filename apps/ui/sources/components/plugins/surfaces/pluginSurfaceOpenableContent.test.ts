@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { manifest as documentPreviewsManifest } from '@happier-dev/plugins-document-previews/manifest';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 
@@ -12,6 +13,13 @@ import {
     installWorkspaceFileDetailsActionBoundary,
     prepareWorkspaceFileDetailsActionBoundary,
 } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileDetailsTestHelpers';
+
+import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugins/ui/artifactAdoption';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { storage } from '@/sync/domains/state/storageStore';
+import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
 
 const workspaceStatFileMock = vi.hoisted(() => vi.fn());
 const randomUUIDMock = vi.hoisted(() => vi.fn(() => 'a4a01e88-0000-4000-8000-000000000001'));
@@ -77,6 +85,69 @@ describe('plugin surface openable content', () => {
         workspaceReadFileMock.mockResolvedValue({ success: true, content: 'aGVsbG8=' });
     });
     afterEach(cleanupWorkspaceFileDetailsActionBoundary);
+
+    it('admits the bundled Archive viewer for a guest and reads only the Session file', async () => {
+        const renderer = documentPreviewsManifest.contributes?.ui?.renderers?.find(candidate => candidate.id === 'zip');
+        if (renderer?.kind !== 'reactNative') throw new Error('The bundled Archive renderer is missing');
+
+        const previous = storage.getState();
+        onTestFinished(() => storage.setState(previous));
+        const ownerComputer = createMachineFixture({
+            id: TARGET.machineId,
+            isShared: true,
+            access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } },
+        });
+        storage.setState({ machineListByServerId: { [TARGET.serverId]: [ownerComputer] } });
+
+        const bytes = new Uint8Array([80, 75, 3, 4, 0]);
+        workspaceStatFileMock.mockResolvedValue({
+            success: true, exists: true, kind: 'file', sizeBytes: bytes.length,
+            contentHash: bytesToHex(sha256(bytes)), modifiedMs: 100,
+        });
+        workspaceReadFileMock.mockResolvedValue({ success: true, content: 'UEsDBAA=' });
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'selected.zip' });
+        const controller = createBoundPluginSurfaceController({
+            facts: {
+                pluginId: documentPreviewsManifest.id,
+                contributionId: 'zip-session-file',
+                surfaceId: 'surface:guest-archive',
+                sessionId: 'guest-session',
+                serverId: TARGET.serverId,
+                placement: 'sessionPane',
+                platform: 'web',
+                rendererKind: 'reactNative',
+                accountLifetime: captureActiveServerAccountScopeLifetime(),
+                interactionEnabled: true,
+                daemonInteractionEnabled: false,
+                supplyMachineIds: [ownerComputer.id],
+            },
+            binding: { openableContent: binding },
+        });
+        onTestFinished(() => controller.dispose());
+
+        expect(resolvePluginUiRendererTechnicalAdmission({
+            requiredHostMethods: renderer.requiredHostMethods ?? null,
+            structuralHostMethods: controller.admissionMethods,
+            resolveSourceAdmission: () => 'app-bundle',
+        })).toEqual({ kind: 'available', sourceAdmission: 'app-bundle' });
+
+        const call = (method: 'statOpenableContent' | 'readOpenableContent', payload: PluginUiJsonValueV1) =>
+            controller.hostApi.handleRequest({ version: 1, requestId: method, surface: controller.surfaceContext, method, payload });
+        const stat = OpenableContentStatResultV1Schema.parse(await call('statOpenableContent', { ref: binding.ref }));
+        expect(stat).toMatchObject({ status: 'ready', mimeType: 'application/zip' });
+        if (stat.status !== 'ready') throw new Error('The selected archive stat did not provide a revision');
+        const read = { ref: binding.ref, expectedRevision: stat.revision, maxBytes: bytes.length };
+        await expect(call('readOpenableContent', {
+            ...read, ref: { kind: 'workspaceFile', handle: 'workspaceFile_another' },
+        })).resolves.toEqual({ status: 'unsupported' });
+        await expect(call('readOpenableContent', read)).resolves.toMatchObject({ status: 'ready' });
+        expect(workspaceStatFileMock).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: TARGET.machineId, rootPath: TARGET.rootPath, request: { path: 'selected.zip' },
+        }));
+
+        workspaceStatFileMock.mockResolvedValue({ success: false, error: 'workspace stat unavailable' });
+        await expect(call('readOpenableContent', read)).resolves.toEqual({ status: 'unavailable' });
+    });
 
     it.each([
         ['docs/spec.pdf', 'binary', 'application/pdf'],
