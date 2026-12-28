@@ -97,6 +97,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     contributionId: string;
     runtimeId: string;
     sessionId: string;
+    runSidechainId?: string;
     occurrenceId: string;
     immutableGenerationId?: string;
     sourceCustody?: PluginSourceCustodyV1;
@@ -203,10 +204,14 @@ async function presentBoundPermissionRequest(
         request: InteractionTransientRequestV1;
         signal: AbortSignal;
         applyPermissionModeIntent?: NativeAgentSessionInteractionParams['applyPermissionModeIntent'];
+        runSidechainId?: string;
     }> & NativePermissionPresentationContext,
 ): Promise<InteractionTransientResultV1> {
     const { request } = params;
     const permissionContext = params.permissionContext;
+    const toolCallId = permissionContext?.toolCallId ?? (request.kind === 'approval' && params.runSidechainId
+        ? request.subject.toolCallId
+        : undefined);
     const requireExplicitApproval = permissionContext?.requireExplicitApproval;
     if (requireExplicitApproval === true && (request.kind !== 'approval' || request.allowedPersistenceScopes?.includes('session'))) {
         return unavailable(request, request.requestId);
@@ -233,8 +238,7 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
-                ...(request.kind === 'approval' && permissionContext?.toolCallId
-                    ? { toolCallId: permissionContext.toolCallId } : {}),
+                ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({
                     nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
                 }, params.applyPermissionModeIntent) : {}),
@@ -361,6 +365,7 @@ function createNativeCurrentInteractionOwner(
             request,
             signal: options.signal,
             applyPermissionModeIntent: params.applyPermissionModeIntent,
+            runSidechainId: params.runSidechainId,
             ...options.presentationContext as NativePermissionPresentationContext | undefined,
         })) satisfies Parameters<typeof createCurrentSessionInteractionOwner>[0]['present'],
     };

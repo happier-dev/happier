@@ -38,6 +38,30 @@ function apply(batches: readonly NormalizedMessage[][]) {
 }
 
 describe('permission rows in the transcript', () => {
+    it('keeps a permission without its tool call in sequence when paging through older history', () => {
+        const state = createReducer();
+        let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+        const text = (seq: number, label: string, createdAt = seq * 100): NormalizedMessage => ({
+            id: `row-${seq}`, localId: null, seq, createdAt,
+            isSidechain: false, role: 'user', content: { type: 'text', text: label },
+        });
+        const loadPage = (rows: NormalizedMessage[], atStart: boolean) => {
+            const update = reducer(state, rows, null, [], { mainHistoryStartLoaded: atStart });
+            transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+            return transcript.messageIdsOldestFirst.map(id => {
+                const message = transcript.messagesById[id]!;
+                if (message.kind === 'user-text') return message.text;
+                if (message.kind === 'tool-call') return message.tool.permission?.status;
+                return message.kind;
+            });
+        };
+        // The call is on a newer, unloaded page. Adjacent stored rows can share a millisecond.
+        expect(loadPage([text(803, 'before'), pending(804), text(805, 'after', 80400)], false))
+            .toEqual(['before', 'pending', 'after']);
+        expect(loadPage([text(801, 'earlier'), text(802, 'next earlier')], false))
+            .toEqual(['earlier', 'next earlier', 'before', 'pending', 'after']);
+    });
+
     it('mark a subagent call in place, live and after reopening', () => {
         const rows = [task(1), call(2), pending(3)];
         for (const batches of [rows.map(item => [item]), [rows]]) {

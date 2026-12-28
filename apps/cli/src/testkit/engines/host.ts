@@ -294,30 +294,33 @@ const readEngineRowLocalId = (row: unknown): string | null =>
       ? (row[2] ?? row[1]).localId : null;
 
 function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
-  // Updating an existing key replaces the row at its first position.
-  const rows = new Map<string | number, unknown>();
-  written.forEach((row, index) => rows.set(readEngineRowLocalId(row) ?? index, row));
+  // Committed segment corrections keep the sequence of the existing row.
+  const rows = new Map<string | number, { row: unknown; seq?: number }>();
+  written.forEach((row, index) => {
+    const key = readEngineRowLocalId(row) ?? index;
+    rows.set(key, { row, seq: rows.get(key)?.seq ?? index + 1 });
+  });
   for (const [localId, row] of drafts) {
-    if (!rows.has(localId)) rows.set(localId, row);
+    if (!rows.has(localId)) rows.set(localId, { row });
   }
-  return [...rows.values()].flatMap(normalizeEngineTranscriptRow);
+  return [...rows.values()].flatMap(({ row, seq }, index) => normalizeEngineTranscriptRow(row, index, seq));
 }
 
-function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
-  const seq = index + 1;
+function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number): NormalizedMessage[] {
   const localId = readEngineRowLocalId(row);
   const id = localId ?? `row-${index}`;
   // Home already stored the App input, and native input arrives through the user's commit port.
   if (row instanceof EngineAppInputRow || (Array.isArray(row) && typeof row[0] === 'string' && row.length === 2)) {
     const text = row instanceof EngineAppInputRow ? row.text : row[0];
     const meta = Array.isArray(row) ? row[1]?.meta : undefined;
-    const normalized = normalizeRawMessage(id, localId, seq, { role: 'user', content: { type: 'text', text }, meta }, { seq });
+    const normalized = normalizeRawMessage(id, localId, seq ?? index + 1, { role: 'user', content: { type: 'text', text }, meta }, { seq });
     return normalized ? [normalized] : [];
   }
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
   const body: Record<string, unknown> = row[1];
   const sidechainId = typeof body.sidechainId === 'string' ? body.sidechainId : undefined;
-  const normalized = normalizeRawMessage(id, localId, seq,
+  const createdAt = typeof row[2]?.createdAt === 'number' ? row[2].createdAt : index + 1;
+  const normalized = normalizeRawMessage(id, localId, createdAt,
     { role: 'agent', content: { type: 'acp', agentId: row[0], data: body }, meta: row[2]?.meta },
     { seq, sidechainId });
   return normalized ? [normalized] : [];
@@ -579,7 +582,11 @@ export async function openSession(
   const registry = await pluginReloadController.acquireRuntimeRegistry({
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: contributions, pluginIds: [] }),
   });
-  const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+  const base = createLifecycleParams({
+    policyAgentId: agent.id,
+    checkpointToolSource: { protocol: 'native', agent: { pluginId, localId: agent.id } },
+    runPermissionModePromptLoopFn: runPermissionModePromptLoop,
+  });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
   const running = runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials, ...(configured ? { backendTarget: configured.agentTarget } : {}) }, session, runtime: operations, hookRuntime: operations, permissionHandler, permissionModeState: queue,
     registerProviderAcceptedEffect: accepted.registerProviderAcceptedEffect,

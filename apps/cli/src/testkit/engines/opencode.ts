@@ -707,6 +707,7 @@ export const withOpenCodeEngine = (
         const running = readTurn();
         const recorded = fillRecording<{ type: string; properties: Row; data?: Row }>(frames, {
           conversation: running.sessionID, workspace: cwd, user: running.user.info.id, assistant: running.assistant.info.id,
+          textPart: String(running.assistant.parts.find(part => part.type === 'text')?.id ?? ''),
           userPart: String(running.user.parts[0]?.id ?? ''), prompt: String(running.user.parts[0]?.text ?? ''),
         });
         const emit = () => {
@@ -790,29 +791,45 @@ export const withOpenCodeEngine = (
         const permission = ['write', 'patch'].includes(tool) ? 'edit' : tool;
         const id = nextId('per');
         const callID = nextId('call');
-        const part = putPart(running, { type: 'tool', callID, tool, state: { status: 'running', input } });
+        const helper = tool === (v2 ? 'subagent' : 'task');
         const { sessionID, server } = running;
         const messageID = running.assistant.info.id;
-        const resources = permission === 'edit' && 'filePath' in input ? [input.filePath] : Object.values(input);
+        const description = input.description;
+        const resources = helper ? [v2 ? input.agent : input.subagent_type]
+          : permission === 'edit' && 'filePath' in input ? [input.filePath] : Object.values(input);
+        // OpenCode 1 asks with the call still pending; the next part update carries its arguments.
+        const part = putPart(running, { type: 'tool', callID, tool,
+          state: helper && !v2 ? { status: 'pending', input: {}, raw: '' } : { status: 'running', input } });
         const call = { sessionID, assistantMessageID: messageID, id: callID };
         if (v2) {
           server.emit('session.tool.input.started', { ...call, name: tool });
+          if (helper) server.emit('session.tool.input.ended', call);
           server.emit('session.tool.called', { ...call, input, executed: false });
         }
         const request = v2
-          ? { id, sessionID, action: permission, resources, save: ['*'], source: { type: 'tool', messageID, id: callID } }
-          : { id, sessionID, permission, patterns: resources, metadata: {}, always: ['*'], tool: { messageID, callID } };
+          ? { id, sessionID, action: permission, resources, save: helper ? resources : ['*'], source: { type: 'tool', messageID, id: callID } }
+          : { id, sessionID, permission, patterns: resources, metadata: helper ? { description, subagent_type: input.subagent_type } : {},
+            always: helper ? resources : ['*'], tool: { messageID, callID } };
         const [reply, message] = await new Promise<[string, string?]>(resolve => {
           answers.set(id, { request, reply: (...given) => resolve(given) });
           server.emit('permission.asked', request);
+          if (helper && !v2) putPart(running, { id: part.id, state: { status: 'running', input } });
         });
         answers.delete(id);
         const allowed = reply !== 'reject';
         if (allowed) await runAllowedTool?.();
+        // The helper identity is first known after the vendor receives Allow.
+        const childId = helper && allowed ? nextId('ses') : undefined;
+        const metadata = childId === undefined ? undefined : v2 ? { sessionID: childId } : { sessionId: childId };
+        if (metadata) {
+          if (v2) server.emit('session.tool.progress', { ...call, metadata });
+          else putPart(running, { id: part.id, state: { status: 'running', input, metadata } });
+        }
         const error = message ?? 'The user rejected permission to use this specific tool call.';
-        putPart(running, { id: part.id, state: { input, ...(allowed ? { status: 'completed', output: 'ok' } : { status: 'error', error }) } });
+        putPart(running, { id: part.id, state: { input, ...(metadata ? { metadata } : {}),
+          ...(allowed ? { status: 'completed', output: 'ok' } : { status: 'error', error }) } });
         if (v2) {
-          if (allowed) server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: 'ok' }], executed: false });
+          if (allowed) server.emit('session.tool.success', { ...call, content: [{ type: 'text', text: 'ok' }], executed: false, ...(metadata ? { metadata } : {}) });
           else server.emit('session.tool.failed', { ...call, error: { type: 'permission.rejected', message: error }, executed: false });
         }
         // A plain refusal ends the turn; one with a reason lets the model go on.

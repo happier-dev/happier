@@ -66,19 +66,20 @@ export function runToolCallsPhase(params: Readonly<{
                         // Update existing message with tool execution details
                         const message = state.messages.get(existingMessageId);
                         if (message?.tool) {
+                            const takesOverPermission = message.realID === null && message.tool.permission !== undefined;
                             if (msg.meta) message.meta = { ...(message.meta ?? {}), ...msg.meta };
                             message.realID = msg.id;
                             const runtimeSnapshotKind = readRuntimeFullToolSnapshotKind(msg);
                             const incomingSeq = normalizeTranscriptSeq(msg.seq);
                             if (
-                                incomingSeq !== null
-                                && (
+                                takesOverPermission
+                                || (incomingSeq !== null && (
                                     message.seq === null
                                     || (
                                         runtimeSnapshotKind === 'tool-call'
                                         && incomingSeq > message.seq
                                     )
-                                )
+                                ))
                             ) {
                                 message.seq = incomingSeq;
                             }

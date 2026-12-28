@@ -975,13 +975,12 @@ async function projectRuntimeTranscriptEventContent(
   }
   if (event.kind === 'tool-call') {
     let assistantReceipt: Readonly<{ finalAssistantMessageSeq?: number }> = {};
-    // A native child launch is session scoped so it can report back after the turn.
-    // Its card still follows the foreground text already received by the writer.
-    const launchesChild = event.turnId === undefined && event.sidechainId === undefined
-      && isRecord(event.input) && readString(event.input.sidechainId) !== null
+    // A session-scoped container can report back after the turn. Its card
+    // still follows the foreground text already received by the writer.
+    const isSessionContainer = event.turnId === undefined && event.sidechainId === undefined
       && resolveToolMutationClassification(event.toolName, event.input) === 'container';
     if (!params.historicalSource && params.runtimeMessageDeltaBridge
-      && (isForegroundTurnRuntimeTranscriptEvent(event) || (!params.replayCloudTranscript && launchesChild))) {
+      && (isForegroundTurnRuntimeTranscriptEvent(event) || (!params.replayCloudTranscript && isSessionContainer))) {
       assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
         bridge: params.runtimeMessageDeltaBridge,
         reason: 'tool-call-boundary',

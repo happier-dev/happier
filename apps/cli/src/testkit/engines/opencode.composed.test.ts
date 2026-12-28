@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
@@ -783,3 +784,74 @@ it.each([
     await conversation.dispose();
   }
 }));
+
+describe.each([
+  ['OpenCode 1', withOpenCodeEngine, 'task', { subagent_type: 'general' }],
+  ['OpenCode 2', withOpenCodeV2Engine, 'subagent', { agent: 'general' }],
+] as const)('%s helper approval', (_dialect, run, toolName, agentInput) => {
+  it.each([
+    ['Session', 'approved'],
+    ['Session', 'denied'],
+    ['Run', 'approved'],
+    ['Run', 'denied'],
+  ] as const)('keeps the introduction before the helper in a %s when %s', (surface, decision) => run(async engine => {
+    const { vendor } = engine;
+    const prompt = 'Ask a helper.';
+    const conversation = surface === 'Session'
+      ? await openSession(engine, prompt)
+      : await startRun(engine, prompt, { attached: createRunParentSession(engine), exposeDrafts: true });
+    const text = 'I ask a helper.';
+    const live = createReducer();
+    const seen = new Map<string, string>();
+    const emptyTranscript = (): OrderedTranscript => ({ messageIdsOldestFirst: [], messagesById: {} });
+    let liveTranscript = emptyTranscript();
+    const readVisible = (reopened = false) => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = reopened ? createReducer() : live;
+      const changed = reopened ? rows.filter(row => row.seq !== undefined)
+        : rows.filter(row => seen.get(row.id) !== JSON.stringify(row));
+      if (!reopened) for (const row of changed) seen.set(row.id, JSON.stringify(row));
+      // Shared Session readers receive transcript rows without the owner's AgentState.
+      const update = reducer(state, changed, surface === 'Session' ? null : agentState, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages(reopened ? emptyTranscript() : liveTranscript, update.messages, update.removedRootMessageIds);
+      if (!reopened) liveTranscript = transcript;
+      const messages = sidechainId ? projectSidechainMessages(state, sidechainId)
+        : transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      return messages.flatMap(message => message.kind === 'agent-text' && message.text === text ? [text]
+        : message.kind === 'tool-call' && (message.tool.name === toolName || message.tool.name === 'SubAgent')
+          ? [message.tool.permission?.status ?? 'helper'] : []);
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // The recorded order: text, the native helper call, then its permission.
+      // No child session id exists yet for a call waiting to run.
+      await vendor.say(text);
+      if (toolName === 'task') {
+        await vendor.replay!([{ type: 'message.part.updated', properties: { part: {
+          id: '$textPart', type: 'text', text, sessionID: '$conversation', messageID: '$assistant',
+          time: { start: Date.now(), end: Date.now() },
+        } } }]);
+      } else {
+        await vendor.replay!([{ type: 'session.text.ended', data: {
+          sessionID: '$conversation', assistantMessageID: '$assistant', ordinal: 0, text,
+        } }]);
+      }
+      await vi.waitFor(() => expect(readVisible()).toEqual([text]));
+      const asked = vendor.askForTool({ name: toolName, input: { description: 'Look it up', prompt: 'Find the answer', ...agentInput } });
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await vi.waitFor(() => expect(readVisible()).toEqual([text, 'pending']), { timeout: 3_000 });
+      await conversation.answer(decision);
+      expect(await asked).toBe(decision === 'approved' ? 'allowed' : 'refused');
+      await vi.waitFor(() => expect(readVisible()).toEqual([text, decision]));
+      await vendor.say(decision === 'approved' ? 'The helper finished.' : 'I continued without the helper.');
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      await vi.waitFor(() => {
+        expect(readVisible()).toEqual([text, decision]);
+        expect(readVisible(true)).toEqual([text, decision]);
+      });
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+});

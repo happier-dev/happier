@@ -883,6 +883,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             contributionId,
                                             runtimeId: `agent-session-projection:${options.runId ?? sessionId}`,
                                             sessionId,
+                                            ...(runPermissionScope && options.sidechainId ? { runSidechainId: options.sidechainId } : {}),
                                             occurrenceId: nativeIdentity.occurrenceId,
                                             ...(sourceCustody ? { sourceCustody } : {}),
                                             isCurrent: nativeIdentity.isCurrent,
