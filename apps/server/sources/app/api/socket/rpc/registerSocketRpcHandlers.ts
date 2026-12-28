@@ -2866,7 +2866,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     && admittedMethod === `${machineAdmission.machineId}:${RPC_METHODS.PROJECTS_OPEN}`
                     ? { projectOpenRequestId: callerRequestId } : {}),
                 ...(callerRequestId && machineAdmission
-                    && admittedMethod === `${machineAdmission.machineId}:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`
+                    && (admittedMethod === `${machineAdmission.machineId}:${RPC_METHODS.MACHINE_ADMIN_ACCESS_SET}`
+                        || admittedMethod === `${machineAdmission.machineId}:${RPC_METHODS.MACHINES_AGENT_ISOLATION_SET}`)
                     ? { operationPresentationRequestId: callerRequestId } : {}),
                 ...((data as { continuation?: unknown })?.continuation === true && callerRequestId
                     ? { continuationReturn: { socketId: params.socket.id, requestId: callerRequestId } } : {}),

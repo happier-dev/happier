@@ -175,3 +175,46 @@ itOnLinux('publishes the accepted policy when a Session starts while the setup r
     expect(turn.status()).toEqual({ kind: 'applying', phase: 'runtime_replacement' });
   }, 0, 1);
 });
+
+itOnLinux('publishes the administrator question under the request the App waits for when the Home relays the change', async () => {
+  const target = { serverId: 'home', machineId: 'guest', installationId: 'installation', custodianAccountId: 'owner' };
+  const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: target.machineId,
+    installationId: target.installationId, role: 'manage', encryptionMode: 'plain' } as const;
+  const native = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
+    installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
+    publishStatus: async () => {}, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'operator' } });
+  const runtime = createHostActionOperationRuntime({ serverId: target.serverId, machineId: target.machineId,
+    custodyBinding: { serverId: target.serverId, installationId: target.installationId },
+    resolveAccountId: async () => target.custodianAccountId });
+  const rpc = new RpcHandlerManager({ scopePrefix: target.machineId, localMachineId: target.machineId,
+    encryptionMode: 'plain', logger() {}, authorizeRequest: async () => ({ ok: true }) });
+  registerDaemonMachineAgentIsolationRpcHandlers(rpc, { target: () => target,
+    readCanonicalHomeServerIdentityId: () => target.serverId, read: () => ({ enabled: false, status: { kind: 'disabled' } }),
+    effects: { ...native.effects, backend: undefined }, runActionOperation: runtime.runActionOperation,
+    captureMetadataPort: () => ({
+      read: async () => ({ status: 'ready', metadata: { agentIsolation: { enabled: false } }, metadataVersion: 5 }),
+      compareAndSwap: async () => { throw new Error('Nothing is saved before the administrator answers'); } }) });
+  const relay = (action: string, params: unknown, requestId: string, operationPresentationRequestId?: string) =>
+    rpc.handleRequest({ method: `${target.machineId}:${action}`, params, requestId, machineAdmission,
+      callerAuthority: 'present_user', ...(operationPresentationRequestId ? { operationPresentationRequestId } : {}),
+    }, undefined, 'authenticated_home_socket');
+  const desired = { serverId: target.serverId, machineId: target.machineId, enabled: true };
+  const review = MachineAgentIsolationPreviewResultV1Schema.parse(
+    await relay('machines.agentIsolation.preview', desired, 'rpc_review'));
+  if (review.kind !== 'ready') throw new Error('Expected a review');
+  const change = relay('machines.agentIsolation.set', { ...desired, expectedPolicy: review.policy,
+    expectedMetadataVersion: review.metadataVersion, expectedPlanDigest: review.plan.planDigest }, 'rpc_change', 'app-request');
+  const scope = { accountId: target.custodianAccountId, machineId: target.machineId };
+  try {
+    const asking = await vi.waitFor(() => {
+      const operation = runtime.store.list({ ...scope, states: ['running'] }).items[0];
+      expect(operation && readActionOperationTaskQuestionV1(operation)?.prompt)
+        .toEqual({ kind: 'sudo.password', adminUsername: 'operator' });
+      return operation!;
+    });
+    expect(asking.requestId).toBe('app-request');
+  } finally {
+    rpc.cancelTransportRequests();
+    await change.catch(() => undefined);
+  }
+});

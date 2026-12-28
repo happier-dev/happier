@@ -626,6 +626,30 @@ describe("registerSocketRpcHandlers", () => {
         }));
     });
 
+    it.each([RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_AGENT_ISOLATION_SET])(
+        'hands the Machine the App request that waits for the %s password question', async action => {
+            machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
+                installationId: 'installation-1', kind: 'persistent' });
+            const method = `machine-1:${action}`;
+            const { io, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+            const effect = vi.fn(async (_event: string, _packet: unknown) => ({ kind: 'accepted' }));
+            const daemon = createRoomAwareSocket({ id: 'attended-daemon', data: { clientType: 'machine-scoped',
+                machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1' },
+                timeout: () => ({ emitWithAck: effect }) });
+            addToRoom(daemon.id, daemon);
+            registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+            await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method });
+            const caller = createRoomAwareSocket({ id: 'attended-caller', data: { clientType: 'user-scoped' } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: caller as unknown as Socket, io });
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method, params: {}, requestId: 'app-request', operationPresentationRequestId: 'caller-injected-id',
+            }, vi.fn());
+            expect(effect).toHaveBeenCalledExactlyOnceWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+                requestId: expect.stringMatching(/^rpc_/u),
+                operationPresentationRequestId: 'app-request',
+            }));
+        });
+
     it.each(['opaque', 'malformed'] as const)('keeps %s diagnostic metadata out of authority and content logs', async kind => {
         const log = vi.spyOn(logging, 'log').mockImplementation(() => {});
         try {

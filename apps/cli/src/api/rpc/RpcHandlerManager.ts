@@ -1548,7 +1548,8 @@ export class RpcHandlerManager {
                 && request.projectOpenRequestId !== undefined
                 ? SocketRpcRequestIdSchema.safeParse(request.projectOpenRequestId) : null;
             const operationPresentationRequestId = source === 'authenticated_home_socket' && requestId
-                && targetMethod === RPC_METHODS.MACHINE_ADMIN_ACCESS_SET && machineAdmission?.success
+                && (targetMethod === RPC_METHODS.MACHINE_ADMIN_ACCESS_SET || targetMethod === RPC_METHODS.MACHINES_AGENT_ISOLATION_SET)
+                && machineAdmission?.success
                 && request.operationPresentationRequestId !== undefined
                 ? SocketRpcRequestIdSchema.safeParse(request.operationPresentationRequestId) : null;
             const verifyMachineAdmissionCurrent = async () => !controller.signal.aborted;

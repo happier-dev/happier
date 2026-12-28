@@ -439,7 +439,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
-          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+          actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.operationPresentationRequestId ?? ingress.transportRequestId } });
       // Closing or reloading the App ends a change that still waits for the person. Once its
       // administrator work starts, only the operation's own Stop does: half a setup helps nobody.
       const caller = new AbortController();
