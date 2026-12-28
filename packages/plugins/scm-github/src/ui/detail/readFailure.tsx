@@ -49,6 +49,10 @@ export function GithubReadFailureDetails({ failures }: Readonly<{ failures: read
   />;
 }
 
+export function isRetryableGithubReadFailure(failure: GithubReadFailureV1 | null): boolean {
+  return failure !== null && (failure.retryable ?? failure.class === 'transient');
+}
+
 /** One cold-read presentation shared by Activity, Overview, Files and Checks. */
 export function GithubReadFailure(props: Readonly<{
   title: string;
@@ -61,8 +65,7 @@ export function GithubReadFailure(props: Readonly<{
     <ErrorState title={props.title} titleKey={props.titleKey}
       description={describeTriageSourceFailureV1(props.failures[0] ?? null,
         text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
-      {...(props.failures.some(failure => failure !== null
-        && (failure.retryable ?? failure.class === 'transient')) && props.refresh !== undefined ? {
+      {...(props.failures.some(isRetryableGithubReadFailure) && props.refresh !== undefined ? {
         onRetry: props.refresh, retryLabel: text('forgeCi.state.retry', 'Retry'),
       } : {})}
     />

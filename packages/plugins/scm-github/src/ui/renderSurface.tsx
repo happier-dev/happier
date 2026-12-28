@@ -101,7 +101,7 @@ import {
   type SessionPullRequestNativeStatusV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
-import { GithubReadFailure, GithubReadFailureDetails, incompleteDescription } from './detail/readFailure.js';
+import { GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
 import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
 import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
@@ -2361,7 +2361,7 @@ function GithubActivityView({
         titleKey={cold.titleKey}
         failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
         refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
-          if (read.failure?.retryable === true) read.refresh();
+          if (isRetryableGithubReadFailure(read.failure)) read.refresh();
         } }}
       />
     );

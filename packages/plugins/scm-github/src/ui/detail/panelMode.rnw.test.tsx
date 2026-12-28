@@ -17,7 +17,7 @@ import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { encodeGithubTriageConfiguration } from '../../triage/configuration.js';
 import { createStubGithubTransport } from '../../triage/testkit/githubTriage.test-support.js';
 import { GITHUB_PULL_REQUEST_RESPONSE } from '../../triage/__fixtures__/githubResponses.js';
-import { readGithubOverview } from '../../triage/detailOperations.js';
+import { listGithubTimeline, readGithubFeedback, readGithubOverview } from '../../triage/detailOperations.js';
 import { GithubOverviewResultV1Schema } from '../../triage/detail/contracts.js';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -58,7 +58,7 @@ const DEFAULT_MERGE_MESSAGE = {
   commitMessage: 'Move rounding to the pricing service.',
 };
 
-function launchInput(): JsonValue {
+function launchInput(entryKind: 'issue' | 'pull-request' = 'pull-request'): JsonValue {
   return {
     v: 1,
     instance: {
@@ -81,14 +81,14 @@ function launchInput(): JsonValue {
     observation: {
       entryRef: {
         source: SOURCE_CONTRIBUTION,
-        kindId: 'pull-request',
+        kindId: entryKind,
         collisionScope: `github:${REPOSITORY_ID}`,
         entryId: '1284',
       },
       observedAtMs: 1_760_000_700_000,
       locator: {
         v: 1,
-        webUrl: 'https://github.com/octo-org/example-app/pull/1284',
+        webUrl: `https://github.com/octo-org/example-app/${entryKind === 'issue' ? 'issues' : 'pull'}/1284`,
         displayPath: 'octo-org/example-app#1284',
         routingToken: 'octo-org/example-app',
       },
@@ -219,6 +219,7 @@ const EMPTY_FINDINGS_WINDOW = { status: 'loaded', cursor: null, pending: {}, com
 
 async function mountPanel(panel: string | (() => string), options: Readonly<{
   direct?: boolean;
+  entryKind?: 'issue' | 'pull-request';
   admittedReview?: () => Readonly<{ reviewId: string; roundOrdinal: number }> | undefined;
   reviewSkip?: JsonValue;
   openedResources?: unknown[];
@@ -288,7 +289,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
       }),
       // With `changedFilesReview`, the host's review as its semantic stand-in: Files opens and reads a file as the host does.
       adapter: createPluginUiRnwSemanticSurfaceAdapter(options.changedFilesReview === true ? { changedFilesReview: true } : {}),
-      launchInput: { ...(launchInput() as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
+      launchInput: { ...(launchInput(options.entryKind) as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
       handlers: {
         openResource: ({ resource }) => {
           if (options.rejectOpenResource) throw options.rejectOpenResource;
@@ -924,6 +925,40 @@ describe('the GitHub detail as Triage panels', () => {
     await expect(detail.queryByText('0 comment(s) read.')).resolves.toBeUndefined();
     await expect(detail.queryByText('0 event(s) read.')).resolves.toBeUndefined();
     await expect(detail.queryByRole('heading', { name: 'Nothing has been said yet' })).resolves.toBeUndefined();
+  });
+
+  it('retries both Issue Activity reads after GitHub recovers from a 503', async () => {
+    let failed = true;
+    const activityReads: string[] = [];
+    const { context } = createStubGithubTransport({
+      respond: request => {
+        const path = new URL(request.url).pathname;
+        if (path === '/repos/octo-org/example-app') return { status: 200,
+          body: { id: REPOSITORY_ID, full_name: 'octo-org/example-app' } };
+        if (path.endsWith('/issues/1284/timeline') || path === '/graphql') return { status: 503 };
+        return undefined;
+      },
+    });
+    const detail = await mountPanel('activity', {
+      entryKind: 'issue',
+      onAction: async (localId, input) => {
+        if (localId !== GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback
+          && localId !== GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline) return undefined;
+        activityReads.push(localId);
+        if (!failed) return localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline ? undefined
+          : { kind: 'comments', rows: [], omittedRowCount: 0, projectionTruncated: false };
+        return projectNativeJsonValueForTransport(await (localId === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback
+          ? readGithubFeedback(input, context) : listGithubTimeline(input, context)));
+      },
+    });
+    const retry = await detail.getByRole('button', { name: 'Retry' });
+    activityReads.length = 0;
+    failed = false;
+    await act(async () => { await detail.press(retry); });
+    expect(activityReads.sort()).toEqual([
+      GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listTimeline,
+    ].sort());
+    expect(document.body.textContent).toContain('Source-only timeline record.');
   });
 
   it.each([false, true])('keeps Activity dispatch diagnostics and the host retry decision (retryable=%s)', async (retryable) => {
