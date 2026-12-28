@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/popover/useHoverPreviewPopover';
 import { useWebOpeningFocus } from '@/components/ui/popover/useWebOpeningFocus';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
 import { AppShellMaterialPlane } from '../appShellMaterialPlane';
 import type { AppShellShownColumn } from './appRailModel';
@@ -76,17 +77,14 @@ export function AppShellPeekProvider(props: Readonly<{
         [columnShown, currentId, enabled],
     );
     const { close, open, triggerHoverProps, mode } = hover;
-    React.useEffect(() => {
-        if (mode === 'closed' || Platform.OS !== 'web' || typeof document === 'undefined') return;
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return;
-            close();
-            focusReturnRef.current?.focus?.();
-            focusReturnRef.current = null;
-        };
-        document.addEventListener('keydown', onKeyDown);
-        return () => document.removeEventListener('keydown', onKeyDown);
-    }, [close, mode]);
+    useEscapeLayer({
+        enabled: mode !== 'closed' && Platform.OS === 'web',
+        priority: ESCAPE_LAYER_PRIORITIES.overlay,
+        passive: true,
+        allowEditableTarget: true,
+        focusReturnRef: mode === 'open' ? focusReturnRef : undefined,
+        onEscape: close,
+    });
     // Navigating closes a peek: the destination's own column (or none) stands there now.
     React.useEffect(() => close(), [close, currentId]);
     const peekKind = mode !== 'closed' ? hover.target : null;
