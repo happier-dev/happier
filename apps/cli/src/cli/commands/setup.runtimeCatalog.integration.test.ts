@@ -1153,6 +1153,7 @@ function withoutAgentCliPathOverrides(): () => void {
     ['destination_mismatch', 'different destination'],
     ['timed_out', 'timed out'],
     ['failed', 'did not complete'],
+    ['account_mode_downgrade_unverified', 'Ask whoever runs this sign-in service'],
   ] as const)('offers Home actions instead of a dead end for the %s sign-in-service outcome', async (kind, sentence) => {
     await withTempDir(`happier-setup-typed-outcome-${kind}-`, async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://api.happier.dev', HAPPIER_ACTIVE_SERVER_ID: undefined });
@@ -1170,7 +1171,13 @@ function withoutAgentCliPathOverrides(): () => void {
           if (stripAnsi(prompt).includes(sentence)) return 'c';
           return '';
         },
-        runAccountServiceHomeEntryFn: async () => ({ kind }),
+        runAccountServiceHomeEntryFn: async () => {
+          if (kind === 'account_mode_downgrade_unverified') {
+            const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
+            throw new CliAccountModeDowngradeUnverifiedError('account_service');
+          }
+          return { kind };
+        },
         runHappyCliStepFn: async (argv) => { calls.push([...argv]); return 0; },
       });
 

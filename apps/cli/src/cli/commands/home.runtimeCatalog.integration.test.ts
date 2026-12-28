@@ -450,6 +450,58 @@ describe('handleHomeCommand', () => {
     }
   });
 
+  it('reports the account-mode refusal for explicit linking and keeps Home creation successful', async () => {
+    const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
+    const refusal = new CliAccountModeDowngradeUnverifiedError('account_service');
+    const { code, message } = refusal;
+    const { deps } = createDeps([], {
+      linkAccount: async () => ({ kind: 'failed', refusal }),
+      createPersonalHome: async () => ({
+        profileId: 'personal-home',
+        homeServerIdentityId: 'srv_personal_home',
+        canonicalServerUrl: 'http://127.0.0.1:43123',
+        accountCreated: true,
+      }),
+      reconcileCreatedHome: async () => undefined,
+    });
+    const output = captureStdoutJsonOutput();
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+
+    try {
+      await handleHomeCliCommand({
+        args: ['home', 'link-account', '--home', 'srv_personal_home', '--json'],
+        rawArgv: [],
+        terminalRuntime: null,
+      }, deps);
+      expect(output.json()).toMatchObject({ ok: false, error: { code, message } });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+
+    const created = captureStdoutJsonOutput();
+    try {
+      await handleHomeCommand(['create', '--yes', '--json', '--link-account', 'auto'], deps);
+      expect(created.json()).toMatchObject({
+        ok: true,
+        data: { status: 'complete', accountServiceLink: { kind: 'failed', refusal: { code, message, retryable: false } } },
+      });
+    } finally {
+      created.restore();
+    }
+
+    const consoleOutput = captureConsoleText();
+    try {
+      await handleHomeCommand(['create', '--yes', '--link-account', 'auto'], deps);
+      expect(consoleOutput.text()).toContain('Personal Home ready');
+      expect(consoleOutput.text()).toContain(message);
+    } finally {
+      consoleOutput.restore();
+    }
+  });
+
   it('keeps local creation successful and prints identity-specific reentry after an optional post-create link failure', async () => {
     const { deps } = createDeps([], {
       isInteractiveTerminal: () => true,

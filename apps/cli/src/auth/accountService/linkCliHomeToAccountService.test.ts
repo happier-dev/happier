@@ -26,6 +26,7 @@ import { PrivateLabelStoredV1Schema, openPrivateLabelV1, projectPrivateLabelForR
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
+import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from './linkCliHomeToAccountService';
 
@@ -521,7 +522,10 @@ describe('linkCliHomeToAccountService production adapter', () => {
     await expect(linkCliHomeToAccountService({
       homeServerIdentityId: descriptor.homeServerIdentityId,
       relink: false,
-    })).resolves.toEqual({ kind: 'failed' });
+    })).resolves.toMatchObject({
+      kind: 'failed',
+      refusal: expect.any(CliAccountModeDowngradeUnverifiedError),
+    });
 
     expect(requests).toEqual(['https://accounts.example.test/v1/account-directory/me']);
     expect(closeRuntimeMock).not.toHaveBeenCalled();

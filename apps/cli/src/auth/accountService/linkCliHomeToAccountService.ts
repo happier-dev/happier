@@ -7,7 +7,7 @@ import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTOR
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { CliPrivateLabelError, prepareCliPrivateLabel } from '@/api/privateLabels';
-import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -38,7 +38,11 @@ export type CliHomeLinkResult =
       /** The selected sign-in service, when one is selected but not signed in. */
       selectedEndpoint?: string;
     }>
-  | Readonly<{ kind: 'cancelled' | 'failed' }>;
+  | Readonly<{ kind: 'cancelled' }>
+  | Readonly<{
+      kind: 'failed';
+      refusal?: CliAccountModeDowngradeUnverifiedError;
+    }>;
 
 export type CliHomeUnlinkResult =
   | Readonly<{ kind: 'unlinked'; homeServerIdentityId: string; issuerServerIdentityId: string }>
@@ -204,6 +208,7 @@ export async function linkCliHomeToAccountService(input: Readonly<{
           signal: input.signal,
         });
         const encryptionMode = await admitCliReportedAccountMode(me.encryptionMode, {
+          scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
         if (encryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
@@ -276,6 +281,9 @@ export async function linkCliHomeToAccountService(input: Readonly<{
   if (result.kind === 'cancelled') return { kind: 'cancelled' };
   if (result.kind === 'unavailable') return { kind: 'unavailable', reason: result.reason };
   if (result.error instanceof CredentialRequestRedirectError) throw result.error;
+  if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
+    return { kind: 'failed', refusal: result.error };
+  }
   if (result.error instanceof CliHomeRelinkConflictError && !input.relink) {
     return { kind: 'relink_required', homeServerIdentityId: descriptor.homeServerIdentityId };
   }

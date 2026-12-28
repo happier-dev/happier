@@ -233,7 +233,7 @@ export async function authenticateCliAccountService(
       const prior = await deps.readPriorCredential?.();
       const priorAccountId = prior && readAccountIdFromToken(prior.token);
       const encryption = priorAccountId && priorAccountId !== account.accountId ? null : prior?.accountContentPrivateKey ?? null;
-      await admitCliReportedAccountMode(account.encryptionMode, { encryption });
+      await admitCliReportedAccountMode(account.encryptionMode, { scope: 'account_service', encryption });
       return { token };
     }
     const contentKeys = await acquireContentKeys();

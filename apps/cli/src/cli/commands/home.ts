@@ -25,7 +25,7 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskJsonValue, System
 
 import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
 import type { CliDirectHomeQrResult } from '@/auth/directHomeQr/runCliDirectHomeQr';
-import type { CliHomeLinkUnavailableReason } from '@/auth/accountService/linkCliHomeToAccountService';
+import type { CliHomeLinkResult, CliHomeLinkUnavailableReason } from '@/auth/accountService/linkCliHomeToAccountService';
 import type { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
 import { getRestoreOutcomeFailure } from '@/capabilities/systemTasks/relayRuntime/personalHomeRestoreOutcome';
 
@@ -63,11 +63,7 @@ export type PersonalHomeCreateResult = Readonly<{
 export type HomePairDeviceResult = CliDirectHomeQrResult;
 type RemoteHomePairingResult = HomePairDeviceResult | Readonly<{ kind: 'not_requested' }>;
 
-export type HomeLinkAccountResult =
-  | Readonly<{ kind: 'linked'; homeServerIdentityId: string }>
-  | Readonly<{ kind: 'relink_required'; homeServerIdentityId: string }>
-  | Readonly<{ kind: 'unavailable'; reason: CliHomeLinkUnavailableReason; selectedEndpoint?: string }>
-  | Readonly<{ kind: 'cancelled' | 'failed' }>;
+export type HomeLinkAccountResult = CliHomeLinkResult;
 
 /** What stopping delegated sign-in for one Home can answer. */
 export type HomeUnlinkAccountResult =
@@ -385,6 +381,20 @@ async function describeHomeLinkUnavailable(
   }
 }
 
+async function printPersonalHomeCreateJson(result: PersonalHomeCreateResult): Promise<void> {
+  const link = result.accountServiceLink;
+  if (link.kind === 'failed' && link.refusal) {
+    const { code, message, retryable } = link.refusal;
+    await printJsonEnvelope({
+      ok: true,
+      kind: 'personal_home_create',
+      data: { ...result, accountServiceLink: { kind: 'failed', refusal: { code, message, retryable } } },
+    }, { exitCode: 0 });
+    return;
+  }
+  await printJsonEnvelope({ ok: true, kind: 'personal_home_create', data: result }, { exitCode: 0 });
+}
+
 async function renderPostCreateHomeLink(
   result: HomePostCreateLinkResult,
   homeServerIdentityId: string,
@@ -399,6 +409,10 @@ async function renderPostCreateHomeLink(
   }
   if (result.kind === 'relink_required') {
     console.log(`This Home is linked using different trust facts. Review and rerun \`happier home link-account --home ${homeServerIdentityId} --relink\`.`);
+    return;
+  }
+  if (result.kind === 'failed' && result.refusal) {
+    console.log(`The Home is ready, but account linking did not complete. ${result.refusal.message}`);
     return;
   }
   console.log(`The Home is ready, but account linking did not complete. Retry with \`${reentryCommand}\`.`);
@@ -957,7 +971,7 @@ export async function handleHomeCommand(
         ...(pairing.kind === 'not_requested' ? {} : { pairing }),
       };
       if (json) {
-        await printJsonEnvelope({ ok: true, kind: 'personal_home_create', data: result }, { exitCode: 0 });
+        await printPersonalHomeCreateJson(result);
       } else {
         console.log(`Remote Personal Home ready at ${created.canonicalServerUrl}`);
         const pairingReentry = invokingClientEnrollment.kind === 'enrolled'
@@ -1026,7 +1040,7 @@ export async function handleHomeCommand(
       accountServiceLink,
     };
     if (json) {
-      await printJsonEnvelope({ ok: true, kind: 'personal_home_create', data: result }, { exitCode: 0 });
+      await printPersonalHomeCreateJson(result);
     } else {
       console.log(`Personal Home ready at ${created.canonicalServerUrl}`);
       await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, selectedAccountService?.endpoint);
@@ -1111,6 +1125,7 @@ export async function handleHomeCommand(
     }
     if (outcome.kind === 'cancelled') throw Object.assign(new Error('Home linking was cancelled.'), { code: 'cancelled' });
     if (outcome.kind === 'relink_required') throw Object.assign(new Error('Account relinking was not accepted.'), { code: 'relink_required' });
+    if (outcome.refusal) throw outcome.refusal;
     throw Object.assign(new Error('Account-based Home linking failed.'), { code: 'link_account_failed' });
   }
   if (subcommand === 'unlink-account') {

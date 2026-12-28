@@ -767,6 +767,25 @@ describe('production CLI Account Service approval continuation', () => {
     )?.name).toBe('Private Home');
   });
 
+  it('preserves the account-mode refusal for a retained Directory credential before enrollment', async () => {
+    const harness = await configureProductionJourney({
+      accountContentPrivateKey: new Uint8Array(32).fill(43),
+      directoryEncryptionMode: 'plain',
+    });
+
+    await expect(runCliAccountServiceSetupEntry({
+      endpoint: accountService.endpoint,
+      timeoutMs: 10_000,
+      continueMachineAndService: harness.continueMachineAndService,
+    })).rejects.toMatchObject({
+      code: 'account_mode_downgrade_unverified',
+      message: expect.stringContaining('sign-in service'),
+    });
+
+    expect(harness.assertionRequestCount()).toBe(0);
+    expect(acquireTerminalAuthEnrollmentRuntimeMock).not.toHaveBeenCalled();
+  });
+
   it('refuses a Plain Directory Home label under the captured E2EE Account mode before enrollment', async () => {
     const accountContentPrivateKey = new Uint8Array(32).fill(43);
     const harness = await configureProductionJourney({

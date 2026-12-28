@@ -753,6 +753,7 @@ export async function runCliAccountServiceSetupEntry(
           accountServiceFetch,
         ));
         const accountContentEncryptionMode = await admitCliReportedAccountMode(accountSubject.encryptionMode, {
+          scope: 'account_service',
           encryption: credential.accountContentPrivateKey ?? null,
         });
         if (accountContentEncryptionMode === 'e2ee' && !credential.accountContentPrivateKey) {
@@ -1227,7 +1228,7 @@ export async function runCliAccountServiceSetupEntry(
           enrollmentAdapters,
         }));
       } catch (error) {
-        if (error instanceof CredentialRequestRedirectError) throw error;
+        if (error instanceof CredentialRequestRedirectError || error instanceof CliAccountModeDowngradeUnverifiedError) throw error;
         return { kind: 'account_service_unavailable' };
       }
     },

@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/cli-common/output';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
+import type { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readSettings, readStoredCredentials } from '@/persistence';
@@ -150,13 +151,15 @@ function createSetupSubmenuPrompt(options: Readonly<{
     });
 }
 
-type AccountServiceEntryOutcome = Awaited<ReturnType<typeof runCliAccountServiceSetupEntry>>;
+type AccountServiceEntryOutcome = Awaited<ReturnType<typeof runCliAccountServiceSetupEntry>>
+    | Readonly<{ kind: 'failed'; refusal: CliAccountModeDowngradeUnverifiedError }>;
 
 /**
  * One honest sentence per typed sign-in-service outcome. Every kind below keeps
  * the Create / Connect / Exit actions, so no typed outcome dead-ends.
  */
 function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome): string {
+    if ('refusal' in result) return result.refusal.message;
     switch (result.kind) {
         case 'account_connected_no_homes':
             return 'No linked Homes were found.';
@@ -900,7 +903,7 @@ export async function handleSetupCommand(
         if (useDefaultAccountService) {
             console.log(neutral('Signing in through your sign-in service. This may link or create its Account.'));
         }
-        let result = await runAccountServiceHomeEntryFn({
+        let result: AccountServiceEntryOutcome = await runAccountServiceHomeEntryFn({
             context: targetedAccountServiceContext ?? { kind: 'none' },
             ...(defaultAccountService
                 ? { builtInNoTargetDefault: { endpoint: defaultAccountService.url } }
@@ -942,6 +945,10 @@ export async function handleSetupCommand(
                 }
                 return { kind: continuation.kind === 'cancelled' ? 'cancelled' : 'failed' };
             },
+        }).catch(async (error: unknown) => {
+            const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
+            if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
+            return { kind: 'failed' as const, refusal: error };
         });
         if (result.kind === 'home_entered' && result.directoryAdoptionFailures?.length) {
             const out = createOutputBuilder();
@@ -1051,6 +1058,7 @@ export async function handleSetupCommand(
             && result.kind !== 'home_material_required'
             && !(result.kind === 'failure' && result.homeCredentialCommitted);
         if (result.kind === 'direct_home_selected' || targetedServiceFallback) {
+            if ('refusal' in result) console.log(warn(result.refusal.message));
             useDefaultAccountService = false;
         } else if (result.kind === 'account_connected_no_homes'
             || result.kind === 'account_service_unavailable'
