@@ -93,18 +93,27 @@ export function subscribeBoardTaskItems(input: Parameters<typeof readBoardTaskIt
             // Native Tasks publish Account changes independently of the plugin's relation watches.
             const lifetime = registration?.registration.accountLifetime ?? input.accountLifetime;
             if (registration && lifetime && source.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1) {
-                const taskKeys = new Set(itemIds.flatMap(id => {
+                const nativeTaskKey = (id: string) => {
                     const entry = readTriageEntryRouteSegmentV1(id);
-                    if (!entry || !isInternalTaskReferenceV1(entry)) return [];
+                    if (!entry || !isInternalTaskReferenceV1(entry)) return null;
                     const ownerAccountId = internalTaskOwnerAccountIdV1(entry, lifetime.scope.accountId);
-                    return ownerAccountId ? [buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: entry.entryId })] : [];
-                }));
-                if (taskKeys.size > 0) {
+                    return ownerAccountId ? buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: entry.entryId }) : null;
+                };
+                const pickedKeys = new Set(itemIds.map(nativeTaskKey).filter(key => key !== null));
+                if (pickedKeys.size > 0 || input.sessions.length > 0) {
                     const watch = registerActivePluginAccountDataChangeWatch({ pluginId: source.pluginId,
                         selection: { kind: 'internalTasks' }, lifetime, onInvalidated: change => {
-                            if (change === undefined || change.kind === 'internalTasks'
-                                && change.tasks.some(task => taskKeys.has(buildTaskResourceChangeEntityIdV1(task)))) {
+                            if (change === undefined) {
                                 void refreshSource(source);
+                            } else if (change.kind === 'internalTasks') {
+                                const changedKeys = new Set(change.tasks.map(buildTaskResourceChangeEntityIdV1));
+                                const linkedRefs = states.get(source)?.result?.linkedRefs ?? [];
+                                if ([...changedKeys].some(key => pickedKeys.has(key))
+                                    || linkedRefs.some(ref => {
+                                        if (ref.kind !== 'task') return false;
+                                        const key = nativeTaskKey(ref.qualifiedId.id);
+                                        return key !== null && changedKeys.has(key);
+                                    })) void refreshSource(source);
                             }
                         } });
                     stops.push(watch.dispose);
