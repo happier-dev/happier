@@ -134,6 +134,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
     /** Earliest later user message seen while paging through this turn. */
     nextPromptTime?: number;
+    /** Latest user row in the scan, including Factory's own end note. */
+    latestUserTime?: number;
     /** Factory was seen working on this turn. Until then an idle status may still be from before it. */
     ran?: boolean;
     stopAccepted?: boolean;
@@ -207,6 +209,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         accepted = { sessionId: receipt.sessionId, computerId: receipt.computerId, messageId: receipt.messageId };
         reachedBy = account.accountId;
       } catch (error) {
+        // The acquired account is set before Execute can be called.
+        if (account === undefined) {
+          return reject(isPluginError(error) ? { ...issue(error.code, error.message), details: error.data.details }
+            : issue('credential_unavailable', 'The selected Factory Cloud key is unavailable.'));
+        }
         const unsent = cloudTurn.readUnsentPrompt(error);
         if (unsent) return reject(unsent);
         const code = isPluginError(error) ? error.code : null;
@@ -352,10 +359,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         if (unfinishedTurn && active === unfinishedTurn) {
           // Message history is paged. Use the vendor's creation timestamps to prove order across pages.
           let replyTime = after === null ? null : unfinishedTurn.replyTime;
+          let latestUserTime = after === null ? undefined : unfinishedTurn.latestUserTime;
           for (const message of messages) {
-            if (message.role === 'assistant' && (replyTime === null || message.createdAt > replyTime)) replyTime = message.createdAt;
+            if (message.role === 'assistant') replyTime = Math.max(replyTime ?? message.createdAt, message.createdAt);
+            else latestUserTime = Math.max(latestUserTime ?? message.createdAt, message.createdAt);
           }
           unfinishedTurn.replyTime = replyTime;
+          unfinishedTurn.latestUserTime = latestUserTime;
           // After an answer given in Factory, its idle status can again be an old one.
           if (held) unfinishedTurn.ran = false;
           else if (status.status !== 'idle') unfinishedTurn.ran = true;
@@ -367,7 +377,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           } else if (promptTime !== null && nextCursor === null && (
             unfinishedTurn.ran
             // A turn that nobody saw run: Factory notes its end without an answer in a row of its own after the prompt.
-            || messages.some(message => message.role === 'user' && message.createdAt > promptTime)
+            || (latestUserTime !== undefined && latestUserTime > promptTime)
           )) {
             const diagnostic = issue('factory_cloud_turn_without_answer', 'Factory ended this turn without an answer. Open Factory to see why.');
             unfinishedTurn.terminalTurn = stamp({ kind: 'turn-failed', turnId: unfinishedTurn.turnId,

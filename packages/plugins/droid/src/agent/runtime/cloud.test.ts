@@ -29,6 +29,7 @@ function fixture() {
   let status: 'idle' | 'running' = 'idle';
   /** When Factory wrote its own row about the end of a turn without an answer (recorded 2026-12-26; it sends no completion time). */
   let endedAt: number | undefined;
+  let pageEndNote = false;
   let messagesGate: Promise<void> | undefined;
   const messagesStarted = Promise.withResolvers<void>();
   const started = { status: 0, messages: 0, elicitations: 0 };
@@ -57,8 +58,14 @@ function fixture() {
       messagesStarted.resolve();
       await messagesGate;
       const message = (id: string, role: string, text: string, createdAt: number) => ({ id, role, createdAt, updatedAt: createdAt, content: [{ type: 'text', text }] });
+      const endNote = endedAt === undefined ? [] : [
+        { ...message('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' },
+      ];
+      if (pageEndNote && !url.searchParams.has('cursor')) {
+        return reply(200, { messages: endNote, pagination: { hasMore: true, nextCursor: 'older-page' } });
+      }
       return reply(200, { messages: [message('message-one', 'user', input.input.text, 2), message('older', 'assistant', 'A previous response', 1),
-        ...(endedAt === undefined ? [] : [{ ...message('factory-note', 'user', 'Request interrupted by user', endedAt), visibility: 'llm_only' }]),
+        ...(pageEndNote ? [] : endNote),
         ...(pending ? [] : [message('reply-one', 'assistant', 'Review ready', 3)])], pagination: { hasMore: false, nextCursor: null } });
     }
     expect(url.pathname).toBe('/api/v0/sessions/factory-session');
@@ -75,6 +82,7 @@ function fixture() {
     setRunning() { status = 'running'; }, setIdle() { status = 'idle'; },
     answerInterrupt(status: number, body: unknown) { interrupt = { status, body }; },
     finishWithoutReply(at: number) { status = 'idle'; endedAt = at; },
+    paginateEndNote() { pageEndNote = true; },
     recordReply() { pending = false; status = 'idle'; } };
 }
 
@@ -109,6 +117,57 @@ describe('Factory hosted Droid Session', () => {
       expect(await bound.materialize(purpose, { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] }, {
         expectedAccount: { ...account, accountId: 'requester-factory-account' },
       })).toEqual(await materialize());
+    } finally {
+      host.retire();
+    }
+  });
+
+  it('rejects the first prompt when the admitted account loses selection before Execute', async () => {
+    const factory = fixture();
+    const { consumer, purpose } = FACTORY_CLOUD_QUALIFIED_PURPOSE;
+    const { owner, store } = createForegroundPurposeOwnerFixture({
+      consumer, purpose, service: account.service, accountId: account.accountId, materializeAccount: materialize,
+    });
+    const host = createStablePluginConnectedAccountsHost(owner);
+    const bound = host.bind({
+      plugin: { id: consumer.pluginId, version: '0.0.0' },
+      contribution: { id: consumer.localId, qualifiedId: `${consumer.pluginId}/agents/${consumer.localId}` },
+      occurrenceId: 'factory-fixture', correlationId: 'factory-initial-prompt', surface: 'cli', signal,
+      retirementSignal: signal, isOccurrenceCurrent: () => true,
+    }, [{ purpose, serviceRefs: [account.service], operations: ['use'], materializationKinds: ['httpHeaders'] }]);
+    const context = { ...factory.context, services: { ...factory.context.services, connectedAccounts: bound } };
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({
+      kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' },
+    });
+    try {
+      const session = await factory.runtime.sessions.open({
+        kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+        runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [{ purpose, account }],
+      }, context);
+      const { operations } = createNativeAgentSessionOperations({
+        host: { logger: { debug() {}, warn() {}, infoFile() {} }, classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); } },
+        session, expectedSessionId: 'happier-session',
+        directFacets: {
+          context, cwd: '/managed', connectedAccounts: [],
+          capabilities: { open: ['create'], delivery: ['newTurn'] },
+          cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        },
+      });
+      const outcomes: unknown[] = [];
+      operations.setOnPromptDeliveryOutcome?.(evidence => {
+        const outcome = normalizeHostProviderInputOutcome(evidence);
+        if (outcome) outcomes.push(outcome);
+      });
+      try {
+        await store.update(current => ({ ...current, bindings: [] }));
+        await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' }).catch(() => undefined);
+        expect(factory.request).not.toHaveBeenCalled();
+        expect(outcomes).toMatchObject([{
+          kind: 'rejected_before_effect', diagnostic: { code: 'plugin_host_access_resource_not_selected' },
+        }]);
+      } finally {
+        await operations.resetOrDisposeRuntime('runtime_recovery');
+      }
     } finally {
       host.retire();
     }
@@ -426,6 +485,7 @@ describe('Factory hosted Droid Session', () => {
   it.each([
     { when: 'between readings', outcome: 'turn-failed' },
     { when: 'across restart', outcome: 'turn-failed' },
+    { when: 'across a paged restart', outcome: 'turn-failed' },
     { when: 'after reopening mid-turn', outcome: 'turn-failed' },
     { when: 'with a reply between readings', outcome: 'turn-complete' },
     { when: 'after Stop', outcome: 'turn-cancelled' },
@@ -468,7 +528,7 @@ describe('Factory hosted Droid Session', () => {
         else factory.finishWithoutReply(1);
         await observe();
         expect(terminal()).toEqual([]);
-        if (when === 'across restart' || when === 'after reopening mid-turn') {
+        if (when === 'across restart' || when === 'across a paged restart' || when === 'after reopening mid-turn') {
           await operations.resetOrDisposeRuntime('runtime_recovery');
           operations = await open('resume');
           operations.takeUpCloudTurn!({ turnId: started.turnId, agentTurnId: started.agentTurnId });
@@ -494,6 +554,11 @@ describe('Factory hosted Droid Session', () => {
             expect(terminal()).toEqual([]);
           }
           factory.finishWithoutReply(4);
+        }
+        if (when === 'across a paged restart') {
+          factory.paginateEndNote();
+          await observe();
+          expect(terminal()).toEqual([]);
         }
         await observe();
         expect(terminal()).toMatchObject([{
