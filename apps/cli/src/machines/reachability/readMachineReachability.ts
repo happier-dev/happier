@@ -6,7 +6,7 @@ import { AccessProviderSelectionV1Schema, accessProviderRefsEqualV1,
   type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { readMachineMetadataFieldV1, readMachineMetadataSnapshotV1, type MachineMetadataFieldDefinitionV1,
   type MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
-import type { MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import { selectPublicSshEndpointsV1, type MachineFirewallTransitionFactsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -29,12 +29,12 @@ export const reachabilityPostureField: MachineMetadataFieldDefinitionV1<MachineR
  */
 export function readObservedInitialPosture(facts: MachineFirewallTransitionFactsV1): MachineReachabilityPostureV1 | undefined {
   if (facts.status !== 'available') return;
-  const retained = facts.retainedSshEndpoints.filter(endpoint => endpoint.sourceCidrs.length > 0);
-  const external = retained.filter(endpoint => facts.externalInterfaces.includes(endpoint.interfaceName));
+  const external = selectPublicSshEndpointsV1(facts);
   const first = external[0];
   const initial = { revision: 0, defaultServiceIngress: { kind: 'none' } } as const;
   // An explicit close with any retained SSH scopes would run the firewall transition.
-  if (!first) return retained.length ? undefined : { ...initial, management: { providers: [], publicSsh: { kind: 'closed' } } };
+  if (!first) return facts.retainedSshEndpoints.some(endpoint => endpoint.sourceCidrs.length > 0)
+    ? undefined : { ...initial, management: { providers: [], publicSsh: { kind: 'closed' } } };
   const sourceCidrsByFamily = new Map<boolean, string[]>();
   for (const endpoint of external) {
     if (endpoint.port !== first.port) return;

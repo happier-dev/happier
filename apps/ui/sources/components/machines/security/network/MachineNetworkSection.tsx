@@ -41,6 +41,7 @@ import { describeActionExecutionPrerequisite, describeMachineNativeFailureCode, 
 
 import type { MachineNetworkModel } from './useMachineNetwork';
 import {
+  canStartMachineNetworkReview,
   useMachineNetworkReview,
   type MachineNetworkReview,
 } from './useMachineNetworkReview';
@@ -116,8 +117,11 @@ export function MachineNetworkSection(props: MachineNetworkSectionProps) {
   const controls: ReviewControls = {
     review: controller.review,
     draft,
-    onDraft: (next) =>
-      setDraft(next && posture && postureEquals(next, posture) ? null : next),
+    onDraft: (next) => {
+      const nextDraft = next && posture && postureEquals(next, posture) ? null : next;
+      if (settled && nextDraft) cancel();
+      setDraft(nextDraft);
+    },
     onPrepare: () => {
       if (draft) void prepare({ kind: 'posture', posture: draft });
     },
@@ -235,7 +239,9 @@ export function MachineNetworkView(
     );
   }
   const canReview = props.online === true && !needsManage;
-  const editable = canReview && network.facts.posture !== null;
+  const canStartReview = canReview && canStartMachineNetworkReview(props.controls.review);
+  const canEditPosture = canReview && network.facts.posture !== null;
+  const editable = canStartReview && canEditPosture;
   return (
     <View testID="machine-network">
       {needsManageLine}
@@ -252,6 +258,7 @@ export function MachineNetworkView(
         machineName={machine}
         controls={props.controls}
         editable={editable}
+        canStartReview={canStartReview}
         canReview={canReview}
         onOpenSetup={props.onOpenSetup}
       />
@@ -261,13 +268,14 @@ export function MachineNetworkView(
         machineName={machine}
         controls={props.controls}
         editable={editable}
-        onConnectAccount={props.onConnectAccount}
+        onConnectAccount={canEditPosture ? props.onConnectAccount : undefined}
       />
       <PrivateNetworksGroup
         providerTitle={providerTitle}
         network={network}
         machineName={machine}
         controls={props.controls}
+        canStartReview={canStartReview}
         canReview={canReview}
       />
       <PortsGroup
@@ -354,6 +362,7 @@ function ManagementGroup(
     machineName: string;
     controls: ReviewControls;
     editable: boolean;
+    canStartReview: boolean;
     canReview: boolean;
     onOpenSetup?: () => void;
   }>,
@@ -364,9 +373,8 @@ function ManagementGroup(
   const draft = props.controls.draft ?? posture;
   const savedSsh = posture?.management.publicSsh ?? null;
   const draftSsh = draft?.management.publicSsh ?? null;
-  const canReviewObservedClosure = props.canReview && savedSsh?.kind !== 'open'
-    && observation.management.publicSsh === 'open'
-    && props.controls.review.kind === 'idle' && props.controls.draft === null;
+  const canReviewObservedClosure = props.canStartReview && savedSsh?.kind !== 'open'
+    && observation.management.publicSsh === 'open' && props.controls.draft === null;
   // Only a firewall that is on can close SSH; turning it on is its own step in Machine setup.
   const turnOnFirewall = props.canReview && observation.management.publicSsh === 'open'
     && isHappierFirewallOff(observation.nativeFirewall) ? props.onOpenSetup : undefined;
@@ -385,7 +393,7 @@ function ManagementGroup(
   // Private networks this Machine can join but is not on yet; each joins through the same reviewed change.
   const join = (props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts))?.privateNetworkJoin;
   // Joining needs no saved posture, unlike changing one.
-  const addable = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null
+  const addable = props.canStartReview && props.controls.draft === null
     && join?.kind === 'available'
     ? join.selections.filter((selection) => !observation.privateNetworks.some((network) =>
         accessProviderRefsEqualV1(network.provider, selection.provider)))
@@ -466,9 +474,7 @@ function ManagementGroup(
             <Switch
               testID="machine-network-public-ssh-switch"
               value={draftSsh?.kind === 'open'}
-              disabled={
-                !props.editable || props.controls.review.kind !== 'idle'
-              }
+              disabled={!props.editable}
               onValueChange={(on) =>
                 props.controls.onDraft({
                   ...draft,
@@ -509,7 +515,7 @@ function ManagementGroup(
           subtitle={t('machineDetailPage.network.recoveryUnset')}
           // On a phone the button moves beneath its explanation instead of squeezing it.
           accessoryLayout="adaptive"
-          rightElement={props.editable && props.controls.review.kind === 'idle' && props.controls.draft === null ? (
+          rightElement={props.editable && props.controls.draft === null ? (
             <RoundButton
               testID="machine-network-recovery-confirm"
               size="small"
@@ -573,42 +579,18 @@ function IngressGroup(
 ) {
   const { posture, observation } = props.network.facts;
   if (!observation) return null;
-  const saved = posture?.defaultServiceIngress ?? null;
   const draft = props.controls.draft ?? posture;
   const chosen = draft?.defaultServiceIngress ?? null;
-  const canChoose =
-    props.editable && props.controls.review.kind === 'idle' && draft !== null;
+  const canChoose = props.editable && draft !== null;
   const choose = (
     next: MachineReachabilityPostureV1['defaultServiceIngress'],
   ) => {
     if (!draft || !canChoose) return;
     props.controls.onDraft({ ...draft, defaultServiceIngress: next });
   };
-  const savedProvider = saved?.kind === 'provider' ? saved.selection : null;
-  // Each observed capability once; the saved choice leads, the others say what they need.
-  const capabilities = savedProvider
-    ? [...observation.ingress].sort(
-        (a, b) =>
-          Number(
-            accessProviderRefsEqualV1(b.provider, savedProvider.provider),
-          ) -
-          Number(accessProviderRefsEqualV1(a.provider, savedProvider.provider)),
-      )
-    : observation.ingress;
-  const savedHasCapability = savedProvider
-    ? observation.ingress.some((c) =>
-        accessProviderRefsEqualV1(c.provider, savedProvider.provider),
-      )
-    : true;
-  const selections = props.network.facts.selections;
-  // What each provider row can save: the saved default, or a ready provider with exactly one saved configuration
-  // on this Machine. The host resolves that selection at admission; anything else stays information with its reason.
-  const choices = capabilities.map((capability) => {
-    if (savedProvider && accessProviderRefsEqualV1(capability.provider, savedProvider.provider)) return savedProvider;
-    const configured = selections?.filter((selection) => accessProviderRefsEqualV1(selection.provider, capability.provider)) ?? [];
-    return capability.state === 'ready' && configured.length === 1 ? configured[0]! : null;
-  });
-  const choosable = choices.filter(Boolean).length + (savedProvider && !savedHasCapability ? 1 : 0);
+  const access = props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts);
+  const choices = access?.ingressChoices ?? [];
+  const choosable = choices.filter(choice => choice.selection !== null).length;
   // With nothing else to choose, Nothing public is a statement, not a one-option radio.
   const alone = choosable === 0;
   return (
@@ -618,7 +600,7 @@ function IngressGroup(
         machine: props.machineName,
       })}
       // Nothing to choose yet: the next step is connecting a provider account, not a dead end.
-      action={alone && props.editable && props.onConnectAccount ? (
+      action={alone && props.onConnectAccount ? (
         <SectionActionButton testID="machine-network-ingress-connect" icon="plus"
           title={t('machineDetailPage.network.connectAccount')} onPress={props.onConnectAccount} />
       ) : undefined}
@@ -655,37 +637,19 @@ function IngressGroup(
           showChevron={false}
         />
       )}
-      {savedProvider && !savedHasCapability ? (
+      {choices.map(({ provider, selection, capability, notSetUp }) => (
         <IngressChoice
+          key={accessProviderKey(provider)}
           providerTitle={props.providerTitle}
-          providerRef={savedProvider.provider}
-          capability={null}
-          selected={chosen?.kind === 'provider'}
-          onPress={
-            canChoose
-              ? () => choose({ kind: 'provider', selection: savedProvider })
-              : undefined
-          }
+          providerRef={provider}
+          capability={capability}
+          selected={selection !== null && chosen?.kind === 'provider'
+            && accessProviderRefsEqualV1(chosen.selection.provider, provider)}
+          onPress={selection && canChoose ? () => choose({ kind: 'provider', selection }) : undefined}
+          radio={selection !== null}
+          notSetUp={notSetUp}
         />
-      ) : null}
-      {capabilities.map((capability, index) => {
-        const selection = choices[index] ?? null;
-        return (
-          <IngressChoice
-            key={accessProviderKey(capability.provider)}
-            providerTitle={props.providerTitle}
-            providerRef={capability.provider}
-            capability={capability}
-            selected={selection !== null && chosen?.kind === 'provider'
-              && accessProviderRefsEqualV1(chosen.selection.provider, capability.provider)}
-            onPress={selection && canChoose ? () => choose({ kind: 'provider', selection }) : undefined}
-            radio={selection !== null}
-            // A ready provider with no saved configuration on this Machine says so, instead of reading as available.
-            notSetUp={selection === null && capability.state === 'ready'
-              && !selections?.some((candidate) => accessProviderRefsEqualV1(candidate.provider, capability.provider))}
-          />
-        );
-      })}
+      ))}
     </ItemGroup>
   );
 }
@@ -769,6 +733,7 @@ function PrivateNetworksGroup(
     network: MachineNetworkViewModel;
     machineName: string;
     controls: ReviewControls;
+    canStartReview: boolean;
     canReview: boolean;
   }>,
 ) {
@@ -777,7 +742,7 @@ function PrivateNetworksGroup(
   const entries = access?.privateNetworks ?? [];
   const join = access?.privateNetworkJoin;
   // Membership changes go through the same one review; never while another change is pending.
-  const canChange = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null;
+  const canChange = props.canStartReview && props.controls.draft === null;
   return (
     <ItemGroup
       title={t('machineDetailPage.network.privateTitle')}

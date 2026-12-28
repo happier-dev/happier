@@ -45,6 +45,7 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
   const environments = new Map(input.environments.map(item => [item.environment.id, item]));
   const domains: DomainFact[] | null = input.domains === null ? null : [];
   const ports: MachineNetworkPortFact[] = [];
+  const unknownSshPorts = new Map<string, MachineNetworkPortFact>();
   const privateAddresses = new Map(input.facts.observation?.privateNetworks.filter(network => network.state === 'ready')
     .flatMap(network => network.addresses.map(address => [address, network] as const)));
   const classifyBinding = (hostAddress: string | null): Pick<MachineNetworkPortFact, 'audience' | 'networkIdentity'> => {
@@ -53,11 +54,17 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
     return network ? { audience: 'privateNetwork', networkIdentity: network.networkIdentity } : { audience: 'unknown' };
   };
   const access = input.facts.access ?? projectMachineNetworkAccessFacts(input.facts);
-  if (access?.ssh.state === 'open') for (const endpoint of access.ssh.endpoints ?? []) {
-    const binding = classifyBinding(endpoint.hostAddress);
-    ports.push({ ...binding, audience: binding.audience === 'unknown' ? 'internet' : binding.audience,
-      hostAddress: endpoint.hostAddress, port: endpoint.port, protocol: 'tcp',
-      interfaceName: endpoint.interfaceName, sourceCidrs: endpoint.sourceCidrs });
+  const nativeFirewall = input.facts.observation?.nativeFirewall;
+  if (access?.ssh.state === 'open' && nativeFirewall?.status === 'available') {
+    const publicEndpoints = new Set(access.ssh.endpoints);
+    for (const endpoint of nativeFirewall.retainedSshEndpoints) {
+      if (endpoint.sourceCidrs.length === 0) continue;
+      const binding = publicEndpoints.has(endpoint) ? { audience: 'internet' as const } : classifyBinding(endpoint.hostAddress);
+      const port = { ...binding, hostAddress: endpoint.hostAddress, port: endpoint.port, protocol: 'tcp',
+        interfaceName: endpoint.interfaceName, sourceCidrs: endpoint.sourceCidrs };
+      if (port.audience === 'unknown') unknownSshPorts.set(String(port.port), port);
+      else ports.push(port);
+    }
   }
   for (const item of input.domains ?? []) {
     const environment = environments.get(item.domain.environmentId);
@@ -111,6 +118,13 @@ export function projectMachineNetworkExposureFacts(input: MachineNetworkExposure
     return { service, bindings, domainIds: domains === null || service.environmentId !== input.domainEnvironmentId
       ? null : [...matched ?? []] };
   }) ?? null;
+  // The same number on a private network or this computer says nothing about who reaches this listener.
+  if (unknownSshPorts.size > 0) {
+    for (const { audience, port, protocol } of ports) {
+      if (audience === 'internet' && protocol === 'tcp') unknownSshPorts.delete(String(port));
+    }
+    for (const port of unknownSshPorts.values()) ports.push(port);
+  }
   const incomplete = input.hasUnreadPages
     || input.environments.some(item => item.environment.id !== input.domainEnvironmentId);
   return { domains, ports, services, ...(incomplete ? { incomplete: true as const } : {}) };

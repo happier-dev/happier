@@ -44,6 +44,10 @@ export type MachineNetworkReview =
       plan: MachineReachabilityPlanV1 | null;
     }>;
 
+export function canStartMachineNetworkReview(review: MachineNetworkReview): boolean {
+  return review.kind === 'idle' || review.kind === 'settled';
+}
+
 const invalidOutput = (actionId: ActionId): Failure => ({
   ok: false,
   errorCode: 'action_invalid_output',

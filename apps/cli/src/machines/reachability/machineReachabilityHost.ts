@@ -15,6 +15,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { accessProviderRefsEqualV1, type AccessProviderMembershipFactsV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { selectPublicSshEndpointsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
 import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
@@ -353,8 +354,7 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
         env: Object.fromEntries(Object.entries(deps.nativeEffects.hostEnvironment ?? process.env)
           .filter((entry): entry is [string, string] => typeof entry[1] === 'string')), signal: deps.context.signal })).dockerEngineIds].sort();
     }
-    const publicSsh = facts.status === 'unavailable' ? 'unknown' : facts.retainedSshEndpoints.some(endpoint =>
-      facts.externalInterfaces.includes(endpoint.interfaceName) && endpoint.sourceCidrs.length > 0) ? 'open' : 'closed';
+    const publicSsh = facts.status === 'unavailable' ? 'unknown' : selectPublicSshEndpointsV1(facts).length > 0 ? 'open' : 'closed';
     observation = { ...observation, nativeFirewall: facts,
       management: { ...observation.management, publicSsh } };
     if (initialPostureReview) {

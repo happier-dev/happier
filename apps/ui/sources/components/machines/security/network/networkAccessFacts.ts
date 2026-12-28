@@ -4,7 +4,8 @@ import type {
   MachineReachabilityPostureV1,
   MachineReachabilityRecoveryV1,
 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
-import { accessProviderRefsEqualV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { accessProviderRefsEqualV1, type AccessProviderRefV1, type AccessProviderSelectionV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { selectPublicSshEndpointsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import type { MachineReachabilityChangeV1 } from '@happier-dev/protocol';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createBuiltinRelayAccessSelection, parseRelayAccessConfig, relayAccessProviderDescriptors, type AccessProviderCatalogEntry } from '@happier-dev/cli-common/relayAccess/catalog';
@@ -13,6 +14,13 @@ import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protoc
 export const builtinTailscaleMembershipSelection = createBuiltinRelayAccessSelection('tailscale');
 
 type NativeSshEndpoints = Extract<MachineReachabilityObservationV1['nativeFirewall'], { status: 'available' }>['retainedSshEndpoints'];
+type MachineNetworkIngressChoice = Readonly<{
+  provider: AccessProviderRefV1;
+  selection: AccessProviderSelectionV1 | null;
+  /** Measured readiness and port requirements, never proof of an installed Domain. */
+  capability: MachineIngressCapabilityV1 | null;
+  notSetUp: boolean;
+}>;
 type Input = Readonly<{
   posture: MachineReachabilityPostureV1 | null;
   selections: readonly AccessProviderSelectionV1[] | null;
@@ -31,14 +39,10 @@ export type MachineNetworkAccessFacts = Readonly<{
   ssh: Readonly<{
     state: MachineReachabilityObservationV1['management']['publicSsh'];
     desired: MachineReachabilityPostureV1['management']['publicSsh'] | null;
-    /** Native endpoints only. null means unanswered, not closed or the saved scalar port. */
+    /** Public native endpoints. null means unanswered, not closed or the saved scalar port. */
     endpoints: NativeSshEndpoints | null;
   }>;
-  defaultIngress: Readonly<{
-    selection: AccessProviderSelectionV1 | null;
-    /** Availability and port requirements, never proof of an installed Domain/service exposure. */
-    capability: MachineIngressCapabilityV1 | null;
-  }> | null;
+  ingressChoices: readonly MachineNetworkIngressChoice[];
   privateNetworks: readonly Readonly<{
     network: MachineReachabilityObservationV1['privateNetworks'][number];
     /** The retained exact selection or the active native Tailscale selection for reviewed Leave. */
@@ -51,15 +55,38 @@ export type MachineNetworkAccessFacts = Readonly<{
  * What this Machine can join: its saved choices, then each declared provider without one, for the first Join. Such a
  * provider is offered only when it needs no settings or key before its review.
  */
-function readJoinableSelections(saved: readonly AccessProviderSelectionV1[], accessProviders: Input['accessProviders']): readonly AccessProviderSelectionV1[] {
-  const catalog: readonly AccessProviderCatalogEntry[] = [...relayAccessProviderDescriptors, ...Object.values(accessProviders?.entriesById ?? {})
-    .map(entry => ({ provider: { pluginId: entry.pluginId, localId: entry.definition.id }, definition: entry.definition }))]
-    .filter(({ definition }) => definition.targets.includes('machine') && definition.capabilities.includes('privateNetwork'));
-  const isProvider = (provider: AccessProviderSelectionV1['provider']) => (entry: Pick<AccessProviderCatalogEntry, 'provider'>) =>
-    accessProviderRefsEqualV1(entry.provider, provider);
+function readJoinableSelections(saved: readonly AccessProviderSelectionV1[], providers: readonly AccessProviderCatalogEntry[]): readonly AccessProviderSelectionV1[] {
+  const catalog = providers.filter(({ definition }) =>
+    definition.targets.includes('machine') && definition.capabilities.includes('privateNetwork'));
   return [...saved.filter(selection => catalog.some(isProvider(selection.provider))),
     ...catalog.filter(entry => !saved.some(isProvider(entry.provider)) && !entry.definition.credentialPurposes.some(({ required }) => required))
       .flatMap(entry => parseRelayAccessConfig({ provider: entry.provider, config: {}, credentialRefs: [] }, [entry]) ?? [])];
+}
+
+const isProvider = (provider: AccessProviderRefV1) => (entry: { provider: AccessProviderRefV1 }) =>
+  accessProviderRefsEqualV1(entry.provider, provider);
+
+function readIngressChoices(
+  saved: MachineReachabilityPostureV1['defaultServiceIngress'] | undefined,
+  retained: readonly AccessProviderSelectionV1[],
+  observed: readonly MachineIngressCapabilityV1[],
+  catalog: readonly AccessProviderCatalogEntry[],
+): readonly MachineNetworkIngressChoice[] {
+  const selected = saved?.kind === 'provider' ? saved.selection : null;
+  const providers = [...(selected ? [selected] : []), ...observed, ...retained];
+  return providers.flatMap(({ provider }, index) => {
+    const matches = isProvider(provider);
+    if (providers.findIndex(matches) !== index) return [];
+    const capability = observed.find(matches) ?? null;
+    const configurations = retained.filter(matches);
+    const [configuration] = configurations;
+    const declaration = catalog.find(matches);
+    const selection = selected && matches(selected) ? selected
+      : configurations.length === 1 && configuration && declaration?.definition.targets.includes('domainRoute')
+        && parseRelayAccessConfig(configuration, [declaration]) ? configuration : null;
+    if (!capability && !selection) return [];
+    return [{ provider, selection, capability, notSetUp: capability?.state === 'ready' && configurations.length === 0 && !selection }];
+  });
 }
 
 /** Joins admitted fields for Network; native and desired authorities remain separate. */
@@ -67,9 +94,10 @@ export function projectMachineNetworkAccessFacts({ posture, selections, observat
   if (!posture && !observation && selections === null) return null;
   const state = observation?.management.publicSsh ?? 'unknown';
   const native = observation?.nativeFirewall;
-  const ingress = posture?.defaultServiceIngress;
+  const catalog: readonly AccessProviderCatalogEntry[] = [...relayAccessProviderDescriptors, ...Object.values(accessProviders?.entriesById ?? {})
+    .map(entry => ({ provider: { pluginId: entry.pluginId, localId: entry.definition.id }, definition: entry.definition }))];
   const privateNetworkJoin: MachineNetworkPrivateNetworkJoin = selections
-    ? { kind: 'available', actionId: MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1, selections: readJoinableSelections(selections, accessProviders) }
+    ? { kind: 'available', actionId: MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1, selections: readJoinableSelections(selections, catalog) }
     : { kind: 'unavailable', reason: 'selections_unavailable' };
   return {
     recovery: posture?.management.independentRecovery ?? null,
@@ -77,12 +105,9 @@ export function projectMachineNetworkAccessFacts({ posture, selections, observat
       state,
       desired: posture?.management.publicSsh ?? null,
       endpoints: state === 'closed' ? []
-        : state === 'open' && native?.status === 'available' ? native.retainedSshEndpoints : null,
+        : state === 'open' && native?.status === 'available' ? selectPublicSshEndpointsV1(native) : null,
     },
-    defaultIngress: !ingress ? null : ingress.kind === 'none' ? { selection: null, capability: null } : {
-      selection: ingress.selection,
-      capability: observation?.ingress.find(candidate => accessProviderRefsEqualV1(candidate.provider, ingress.selection.provider)) ?? null,
-    },
+    ingressChoices: readIngressChoices(posture?.defaultServiceIngress, selections ?? [], observation?.ingress ?? [], catalog),
     privateNetworks: observation?.privateNetworks.map(network => {
       const matching = selections?.filter(candidate => accessProviderRefsEqualV1(candidate.provider, network.provider)) ?? [];
       const nativeOnly = selections !== null && matching.length === 0 && network.state === 'ready'

@@ -90,18 +90,18 @@ async function loadNetworkPage() {
     import('@/components/ui/panels/RetainedPanelSurface'), import('@/components/settings/machines/managed/ManagedMachineSections'),
   ]);
   const machine = createHydratedPlainMachineFixture({ id: observed.machineId, accountId: 'network-owner' });
-  function Page({ presented }: { presented: boolean }) {
+  function Page({ presented, refreshKey }: { presented: boolean; refreshKey: number }) {
     const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: undefined });
     return createElement(MachinePageStateContext.Provider, { value: {
       target: { machine, machineId: machine.id, serverId, requestedServerId: serverId, activeServerId: serverId,
         machineName: 'Network Machine', machineSentenceName: 'Network Machine',
         isServerSwitching: false, isHydratingMachine: false, switchReady: true },
-      managedEnrolled, refreshKey: 0, reload: async () => {},
+      managedEnrolled, refreshKey, reload: async () => {},
     } }, createElement(RetainedPanelSurface, { isActive: presented, suspendWhenHidden: true, children:
       createElement(MachineSecurityTab, { serverId, machineId: machine.id, machineName: 'Network Machine', online: true,
         params: { id: 'security', page: 'network' }, setParams: () => {} }) }));
   }
-  return (presented: boolean) => createElement(Page, { presented });
+  return (presented: boolean, refreshKey = 0) => createElement(Page, { presented, refreshKey });
 }
 
 describe('M-P21E Network adapters through the real public Action owner', () => {
@@ -387,7 +387,38 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     }
   });
 
-  it('joins the first private network from a Machine with nothing saved, through the page and its review', async () => {
+  it.each(['private-only', 'two public ports'] as const)('keeps the existing Network controls without an unreviewable first save for %s', async kind => {
+    const privateOnly = kind === 'private-only';
+    const endpoint = { interfaceName: 'eth0', hostAddress: '192.0.2.3', port: 22, sourceCidrs: ['0.0.0.0/0'] };
+    const noUnchangedPosture = MachineReachabilityInspectResultV1Schema.parse({ ...observed, posture: null,
+      observation: { ...observed.observation,
+        management: { ...observed.observation.management, publicSsh: privateOnly ? 'closed' : 'open' },
+        privateNetworks: privateOnly ? [{
+          provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+          state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false,
+        }] : [],
+        nativeFirewall: { status: 'available', ownedTable: 'present', externalInterfaces: ['eth0'],
+          privateInterfaces: privateOnly ? [{
+            providerId: 'tailscale', networkIdentity: 'work', hostAddress: '100.101.7.12', interfaceName: 'tailscale0',
+          }] : [],
+          retainedSshEndpoints: privateOnly
+            ? [{ ...endpoint, interfaceName: 'tailscale0', hostAddress: '100.101.7.12', sourceCidrs: ['100.64.0.0/10'] }]
+            : [endpoint, { ...endpoint, port: 2222 }],
+        },
+      },
+      initialPostureReview: { kind: 'required' },
+    });
+    execution = { ok: true, result: noUnchangedPosture };
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const existingAction = privateOnly ? 'machine-network-private-tailscale:work-leave' : 'machine-network-close-public-ssh';
+      await vi.waitFor(() => expect(screen.findHostByTestId(existingAction)).toBeTruthy());
+      expect(screen.findHostByTestId('machine-network-initial-posture-review')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('reviews Leave after Join is published and Network is refreshed', async () => {
     const inspectId = 'machines.reachability.inspect';
     const configureId = 'machines.reachability.configure';
     const unsaved = { ...observed, posture: null, selections: [] };
@@ -419,6 +450,35 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
         .some(card => card.props.testID === 'machine-network-settled' && card.props.kind === 'success')).toBe(true));
       expect(requests.at(-1)).toMatchObject({ actionId: configureId, input: { change: join, reviewedPlanDigest: 'b'.repeat(64) } });
       expect(personAsked).not.toHaveBeenCalled();
+
+      const joinedObservation = MachineReachabilityInspectResultV1Schema.parse({ ...unsaved, observation: { ...observed.observation,
+        revision: observed.observation.revision + 1,
+        privateNetworks: [{ provider: join.selection.provider, networkIdentity: 'work', displayName: 'Work', dnsName: null,
+          state: 'ready', addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false }],
+      } }).observation;
+      const machine = createMachineFixture({ id: observed.machineId, metadataVersion: observed.metadataVersion + 1,
+        daemonStateVersion: observed.observation.revision + 1, daemonState: { status: 'running', reachability: joinedObservation } });
+      await act(async () => {
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, accessProviderSelections: [join.selection] } }],
+          false, { sourceServerId: serverId });
+      });
+      const refreshed = { ...joinedObservation, revision: joinedObservation.revision + 1,
+        privateNetworks: joinedObservation.privateNetworks.map(network => ({ ...network, displayName: 'Refreshed Work' })),
+      };
+      execution = { ok: true, result: { ...unsaved, observation: refreshed, selections: [join.selection] } };
+      await screen.update(page(true, 1));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Refreshed Work'));
+      expect(screen.findHostByTestId('machine-network-settled')).toBeTruthy();
+
+      const leave = { ...join, intent: 'leave' } as const;
+      const leavePlan = MachineReachabilityPlanV1Schema.parse({ ...joinPlan, basis: { ...joinPlan.basis,
+        change: leave, currentSelections: [join.selection] } });
+      execution = { ok: true, result: { ...unsaved, observation: refreshed, selections: [join.selection], plan: leavePlan } };
+      const leaveId = 'machine-network-private-tailscale:work-leave';
+      await vi.waitFor(() => expect(screen.findHostByTestId(leaveId)).toBeTruthy());
+      await screen.pressByTestIdAsync(leaveId);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { change: leave } });
     } finally { await screen.unmount(); }
   });
 

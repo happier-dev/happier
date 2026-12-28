@@ -115,6 +115,12 @@ export const MachineFirewallTransitionFactsV1Schema = lazyZodSchema(() => {
   ]);
 });
 export type MachineFirewallTransitionFactsV1 = z.infer<typeof MachineFirewallTransitionFactsV1Schema>;
+/** Public SSH needs an external listener with at least one permitted source. */
+export function selectPublicSshEndpointsV1(facts: Extract<MachineFirewallTransitionFactsV1, { status: 'available' }>) {
+  return facts.retainedSshEndpoints.filter(endpoint =>
+    facts.externalInterfaces.includes(endpoint.interfaceName) && endpoint.sourceCidrs.length > 0);
+}
+
 export const MachineFirewallReviewFactsV1Schema = lazyZodSchema(() => z.union([
   MachineFirewallTransitionFactsV1Schema,
   z.object({ status: z.literal('readWhenApproved') }).strict(),

@@ -767,6 +767,22 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     return { ...presentMachineNetwork({ facts: next, read, reachable: true }), read, approval: null, refresh: vi.fn(async () => {}) };
   };
 
+  it('offers one retained domain-route configuration when Nothing public leaves ingress observations empty', async () => {
+    const caddy = { provider: { kind: 'builtin' as const, id: 'caddy' }, config: {}, credentialRefs: [] };
+    const ambiguous = { provider: { kind: 'builtin' as const, id: 'tailscaleServe' }, config: {}, credentialRefs: [] };
+    const onDraft = vi.fn();
+    const read = { kind: 'settled' } as const;
+    const network = { ...model(read, true), ...presentMachineNetwork({
+      facts: { posture, observation, selections: [caddy, ambiguous, ambiguous] }, read, reachable: true,
+    }) };
+    const screen = await render(network, true, { kind: 'idle' }, { onDraft });
+    const choice = findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-network-ingress-caddy' });
+    expect(choice?.props.subtitle).toContain('machineDetailPage.network.stateUnknown');
+    choice?.props.onPress();
+    expect(onDraft).toHaveBeenCalledWith({ ...posture, defaultServiceIngress: { kind: 'provider', selection: caddy } });
+    expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-network-ingress-tailscaleServe' })).toBeFalsy();
+  });
+
   it('lets the owner choose a ready provider with its one saved configuration, drafting exactly that selection', async () => {
     const onDraft = vi.fn();
     const screen = await render(withCapabilities([cloudflare]), true, { kind: 'idle' }, { onDraft });
