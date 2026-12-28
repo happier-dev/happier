@@ -1,3 +1,5 @@
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+
 import { Modal } from '@/modal';
 import type { BaseModalConfig } from '@/modal/types';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
@@ -30,10 +32,11 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
     onOpenConflicts?: (blockedRelationshipId: string | null) => void;
     /** Runs the same selection again after a failure before anything moved (a new machine that wasn't created). */
     onRetry?: () => void;
-    onDismiss?: () => void;
+    onDismiss?: (operation: ActionOperationSnapshotV1 | undefined) => void;
     route?: SessionHandoffRoute;
 }>): SessionHandoffProgressPresentation {
     let attached = true;
+    let observedOperation: ActionOperationSnapshotV1 | undefined;
     let unsubscribe = () => {};
     const detach = (): void => {
         if (!attached) return;
@@ -55,7 +58,7 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
             ...(params.onRetry ? { onRetry: params.onRetry } : {}),
             ...(params.route ? { route: params.route } : {}),
         },
-        onRequestClose: () => { detach(); params.onDismiss?.(); },
+        onRequestClose: () => { detach(); params.onDismiss?.(observedOperation); },
         closeOnBackdrop: false,
     });
     unsubscribe = subscribeActionOperationByRequestId({
@@ -64,7 +67,9 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
         accountId: params.accountId,
         ...(params.store ? { store: params.store } : {}),
         onUpdate: (operation) => {
-            if (attached) Modal.update(modalId, { operation });
+            if (!attached) return;
+            observedOperation = operation;
+            Modal.update(modalId, { operation });
         },
     });
     return Object.freeze({

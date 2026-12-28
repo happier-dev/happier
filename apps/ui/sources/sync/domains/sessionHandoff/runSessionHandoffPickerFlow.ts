@@ -111,10 +111,10 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         ...(selection.targetMachineId ? { targetMachineId: selection.targetMachineId } : {}),
         ...(route ? { route } : {}),
         ...(creationProgress ? { machineCreation: { name: machineName, progress: creationProgress } } : {}),
-        onDismiss: () => {
+        onDismiss: (operation) => {
             progressDismissed = true;
-            // A Session that moved leaves nothing to choose here, even when its start there failed.
-            if (result?.ok || result && hasSessionChangedPlace(movedFrom, readPlace())) closePicker();
+            // The operation can confirm the move before the request reply reaches this App.
+            if (operation?.state === 'succeeded' || result?.ok || result && hasSessionChangedPlace(movedFrom, readPlace())) closePicker();
         },
         // Creation failed before the handoff began: the same selection retries with its retained acquisition.
         ...(selection.managedTarget ? { onRetry: () => {

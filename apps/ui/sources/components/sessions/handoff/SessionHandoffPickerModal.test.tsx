@@ -2285,6 +2285,159 @@ describe('SessionHandoffPickerModal', () => {
         expect(current.resolveCurrentUiCommand(address)).toBeNull();
     });
 
+    it.each(['reply', 'operation'] as const)('retires the retried linked handoff picker on Done from the %s', async completion => {
+        const { SPAWN_SESSION_ERROR_CODES } = await import('@happier-dev/protocol/spawnSession');
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { Modal } = await import('@/modal/ModalManager');
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const { createDeferred } = await import('@/dev/testkit');
+
+        const path = '/home/target/happier';
+        const policyFields = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        settingsState.workspaceRefsV1 = [
+            { id: 'source-root', serverId: homeA.id, machineId: 'machine_source', rootPath: '/Users/tester/projects/happier', label: 'Source project', createdAtMs: 1 },
+            { id: 'target-root', serverId: homeA.id, machineId: 'machine_target', rootPath: path, label: 'Destination project', createdAtMs: 1 },
+        ];
+        settingsState.workspaceSyncRelationshipsV1 = [{
+            v: 1, relationshipId: 'existing-link', controllerMachineId: 'machine_source', alphaWorkspaceRefId: 'source-root',
+            betaWorkspaceRefId: 'target-root', mode: 'keep_synced', enabled: true, createdAtMs: 1, updatedAtMs: 1,
+            contentPolicy: { ...policyFields, policyDigest: computeWorkspaceSyncPolicyDigest(policyFields) },
+        }];
+        const { externalSessionV1: _externalSession, ...metadata } = sessionsByIdState.sess_1.metadata;
+        sessionsByIdState = {
+            sess_1: { id: 'sess_1', metadata: { ...metadata, flavor: 'opencode' } },
+            sess_2: { id: 'sess_2', metadata: { ...metadata, flavor: 'opencode', path: '/Users/tester/projects/second' } },
+        };
+        await applyFixtureState();
+        const handoffResult = {
+            handoffId: 'retried-handoff',
+            status: { handoffId: 'retried-handoff', status: 'completed', phase: 'finalizing', recoveryActions: [] },
+            workspace: { kind: 'relationship', relationshipId: 'existing-link', created: false },
+        } as const;
+        const reply = createDeferred<{ ok: true } & typeof handoffResult>();
+        let installs = 0;
+        let installed = false;
+        const readInstallation = (jobId: string) => {
+            installed = jobId === 'open-code-install-2';
+            return { ok: true, steps: [], progress: [], events: [], nextCursor: 1, done: true, outcome: installed
+                ? { kind: 'succeeded', version: '2.0' }
+                : { kind: 'failed', code: 'verification_failed', stepId: 'cli', message: 'Invalid binary' } };
+        };
+        home.answer(homeA.id, 'POST /v1/actions/machines.agents.install.status', { select: input => {
+            const request = input as { requestId: string; input: { jobId: string } };
+            return { body: { v: 1, actionId: 'machines.agents.install.status', requestId: request.requestId,
+                execution: { ok: true, result: readInstallation(request.input.jobId) } } };
+        } });
+        const starts: Array<{ sessionId: string; actionRequestId: string; workspaceAction: { kind: string } }> = [];
+        handoffCapabilityRpc.mockImplementation(async ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3) {
+                starts.push(payload);
+                if (starts.length === 1) return {
+                    ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, error: 'OpenCode is missing',
+                };
+                if (starts.length === 2) return reply.promise;
+                return { ok: false, errorCode: 'target_unavailable', error: 'Target is unavailable' };
+            }
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_START) return { ok: true, jobId: `open-code-install-${++installs}` };
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST) return { ok: true, jobs: [] };
+            if (method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ) return readInstallation(payload.jobId);
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                return { protocolVersion: 1, projection: { v: 2, generation: 1, installedPackagesById: {},
+                    agentsById: { opencode: { id: 'opencode', title: 'OpenCode', capabilities: {
+                        surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+                    } } }, actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [] } };
+            }
+            if (method === 'capabilities.detect') return { protocolVersion: 1, results: {
+                'cli.opencode': { ok: true, checkedAt: Date.now(), data: {
+                    available: installed, installed, version: installed ? '2.0' : null, latestVersion: null,
+                    update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'status_only' },
+                    platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null },
+                    dependencies: [],
+                } },
+            } };
+            return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true };
+        });
+        const show = modalMock.spies.show.getMockImplementation()!;
+        const update = modalMock.spies.update.getMockImplementation()!;
+        const hide = modalMock.spies.hide.getMockImplementation()!;
+        modalMock.spies.show.mockImplementation(Modal.show);
+        modalMock.spies.update.mockImplementation(Modal.update);
+        modalMock.spies.hide.mockImplementation(Modal.hide);
+        const executor = createDefaultActionExecutor();
+        const open = (sessionId: string) => runSessionHandoffPickerFlow({
+            execute: executor.execute, sessionId, sourceMachineId: 'machine_source', serverId: homeA.id, placement: 'session_info',
+        });
+        const screen = await renderMountedCurrentUiContext(null, { withModalProvider: true });
+        try {
+            let first: ReturnType<typeof open> | undefined;
+            await act(async () => { first = open('sess_1'); });
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', path);
+            });
+            const menu = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!menu) throw new Error('Expected the workspace mode control');
+            expect(menu.props.items).toContainEqual(expect.objectContaining({ id: 'existing-relationship-0' }));
+            await act(async () => { invokeTestInstanceHandler(menu, 'onSelect', 'existing-relationship-0'); });
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-missing')).toBeTruthy());
+            await expect(first).resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING });
+            expect(screen.tree.findAllByType(SessionHandoffPickerModal).map(picker => picker.props.sessionId)).toEqual(['sess_1']);
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-setup.install')).toBeTruthy());
+            await screen.pressByTestIdAsync('session-handoff-agent-setup.install');
+            await vi.waitFor(() => expect(screen.findByTestId('session-handoff-agent-setup.failure')).toBeTruthy());
+            await screen.pressByTestIdAsync('session-handoff-agent-setup.retry');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineAgents.readyLine'));
+            expect(starts).toHaveLength(1);
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(starts).toHaveLength(2));
+            expect(starts.map(start => [start.sessionId, start.workspaceAction.kind])).toEqual([
+                ['sess_1', 'relationship'], ['sess_1', 'relationship'],
+            ]);
+            await act(async () => {
+                if (completion === 'reply') {
+                    reply.resolve({ ok: true, ...handoffResult });
+                } else {
+                    actionOperationStore.mergeSnapshots({ serverId: homeA.id, snapshots: [{
+                        version: 1, operationId: 'retried-handoff-operation', requestId: starts[1].actionRequestId,
+                        revision: 1, actionId: 'session.handoff', state: 'succeeded', cancellation: 'supported',
+                        scope: { accountId: 'account-a', machineId: 'machine_source', sessionId: 'sess_1' },
+                        title: 'Hand off session', createdAt: 1, startedAt: 2, settledAt: 3, result: handoffResult,
+                    }] });
+                }
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('action-operation-done')).toBeTruthy());
+            expect(screen.getTextContent()).toContain('sessionHandoff.workspaceOutcome.relationshipReused');
+            await screen.pressByTestIdAsync('action-operation-done');
+            await vi.waitFor(() => expect(screen.tree.findAllByType(SessionHandoffPickerModal)).toHaveLength(0));
+            let next: ReturnType<typeof open> | undefined;
+            await act(async () => { next = open('sess_2'); });
+            expect(screen.tree.findAllByType(SessionHandoffPickerModal).map(picker => picker.props.sessionId)).toEqual(['sess_2']);
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', allMachinesState[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', '/home/target/second');
+            });
+            const nextMode = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!nextMode) throw new Error('Expected the second Session workspace mode control');
+            await act(async () => { invokeTestInstanceHandler(nextMode, 'onSelect', 'none'); });
+            await screen.pressByTestIdAsync('session-handoff-start');
+            await vi.waitFor(() => expect(starts[2]).toMatchObject({ sessionId: 'sess_2', workspaceAction: { kind: 'none' } }));
+            await expect(next).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        } finally {
+            await act(async () => { reply.resolve({ ok: true, ...handoffResult }); });
+            await screen.unmount();
+            actionOperationStore.reset();
+            modalMock.spies.show.mockImplementation(show);
+            modalMock.spies.update.mockImplementation(update);
+            modalMock.spies.hide.mockImplementation(hide);
+        }
+    });
+
     it('publishes the complete picker inventory without starting a handoff', async () => {
         await applyFixtureState();
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
