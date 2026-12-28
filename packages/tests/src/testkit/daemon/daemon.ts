@@ -1184,6 +1184,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
   env: NodeJS.ProcessEnv;
   snapshotDir?: string;
   originalDaemon?: StartedDaemon;
+  shutdown?: 'graceful';
   stdoutPath?: string;
   stderrPath?: string;
   afterOriginalDaemonExit?: () => void | Promise<void>;
@@ -1231,10 +1232,20 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
         }
       });
 
-  try {
-    process.kill(originalState.pid, 'SIGKILL');
-  } catch (error) {
-    throw new Error(`Failed to terminate daemon PID ${originalState.pid}: ${error instanceof Error ? error.message : String(error)}`);
+  if (params.shutdown === 'graceful') {
+    const response = await fetch(`http://127.0.0.1:${originalState.httpPort}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-happier-daemon-token': originalState.controlToken ?? '' },
+      body: JSON.stringify({ stopSessions: false }),
+      signal: AbortSignal.timeout(phaseTimeoutMs),
+    });
+    if (!response.ok) throw new Error(`Daemon PID ${originalState.pid} refused to stop: HTTP ${response.status}`);
+  } else {
+    try {
+      process.kill(originalState.pid, 'SIGKILL');
+    } catch (error) {
+      throw new Error(`Failed to terminate daemon PID ${originalState.pid}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   await runDaemonStartupPhase(

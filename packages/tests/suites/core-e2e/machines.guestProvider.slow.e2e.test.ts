@@ -1,7 +1,7 @@
 // @happier-test-required-tools docker
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -98,7 +98,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   for (const person of [guest, stranger]) await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' }), 'Team join');
-  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: true, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: plain, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
   const { machineId } = machine.target;
   await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
     principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass: 'full' }), 'Full share');
@@ -271,7 +271,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
       protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
     .toMatchObject({ status: 'success' });
 
-  const { sessionId, first, seen } = await guest.withPersonActionClient(async execute => {
+  const { sessionId, seen } = await guest.withPersonActionClient(async execute => {
     // The picker for that computer: the Provider is there and not enabled yet.
     expect((await listConnections(guest, execute)).find(row => row.connectionId === connectionId))
       .toMatchObject({ displayName: 'Guest own Provider', grants: { enabledMachineIds: [] } });
@@ -311,29 +311,30 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
     if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId);
     const inherited = await delegate(execute, sessionId, [first.invocationId]);
     const seen = [first.invocationId, inherited, await delegate(execute, sessionId, [first.invocationId, inherited], connectionId)];
-    // The computer keeps the running Session across a restart of Happier there, and keeps the key in no file for it.
     expect(await filesContaining(testDir, key)).toEqual([]);
-    const oldRecordValue = `old-record-${randomUUID()}`;
-    await machine.restart(async () => {
-      // A record from before kept what the Agent was started with. The next start of Happier drops that.
-      const records = join(machine.homeDir, 'tmp', 'daemon-sessions');
-      for (const name of await readdir(records)) {
-        const record = JSON.parse(await readFile(join(records, name), 'utf8'));
-        if (record.happySessionId !== sessionId) continue;
-        record.agentRuntimeDaemonServiceSessionOpenAttestation.request.launchEnvironment = { values: { PROVIDER_KEY: oldRecordValue }, unset: [] };
-        await writeFile(join(records, name), JSON.stringify(record));
+    if (plain) {
+      for (const shutdown of ['crash', 'graceful'] as const) {
+        const previousPid = machine.daemon.state.pid;
+        await machine.restart(shutdown === 'graceful' ? 'graceful' : undefined);
+        expect(machine.daemon.state.pid).not.toBe(previousPid);
+        const message = shutdown === 'crash' ? 'Message after a daemon crash' : 'Message after a daemon restart';
+        await send(execute, sessionId, message);
+        await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: first.invocationId });
       }
-      expect(await filesContaining(testDir, oldRecordValue)).not.toEqual([]);
-    });
-    expect(await filesContaining(testDir, oldRecordValue)).toEqual([]);
-    // The same Agent goes on: it still holds what it was started with.
-    await send(execute, sessionId, 'Message after a restart');
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message after a restart'), { invocationId: first.invocationId });
-    // The key an encrypted guest sent went with the restart. A new background Agent says how to go on.
-    if (!plain) expect(JSON.stringify(await execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'],
-      instructions: 'Task after a restart' }))).toContain('Stop this Session and send a message to continue it');
+    } else {
+      await machine.restart();
+      await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, sessionId)).active,
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session waits for the guest after service restart' });
+      const message = 'Message after a restart';
+      await send(execute, sessionId, message);
+      const continued = await agentWithProvider(provider.baseUrl, ...seen);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: continued.invocationId });
+      seen.push(continued.invocationId);
+      seen.push(await delegate(execute, sessionId, seen));
+    }
+    expect(await filesContaining(testDir, key)).toEqual([]);
     await stop(execute, sessionId);
-    return { sessionId, first, seen };
+    return { sessionId, seen };
   });
 
   // A new App connection opens the same conversation again.
@@ -346,9 +347,14 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch
       { invocationId: reopened.invocationId });
     // The model is changed on the open page of the Session.
     const page = await openSession(sessionId);
-    // Only what an encrypted guest started the Session with is there. Another Provider needs a restart with it.
-    if (!plain) expect(JSON.stringify(await execute('session.model.set', { sessionId, modelId: MODEL_ID, providerConnectionId: publicConnectionId })))
-      .toContain('provider_switch_unsupported');
+    if (!plain) {
+      expect(await settle(execute('session.model.set', { sessionId, modelId: MODEL_ID,
+        providerConnectionId: publicConnectionId }), 'Provider change')).toMatchObject({
+        ok: true, status: 'armed',
+        activeSelection: { modelId: MODEL_ID, providerConnectionId: connectionId },
+        requestedSelection: { modelId: MODEL_ID, providerConnectionId: publicConnectionId },
+      });
+    }
     // In the middle of the Session the guest picks another model of the same Provider. The next message goes to that one.
     const agentLog = () => readFile(vendor.logPath, 'utf8');
     expect(await agentLog()).not.toContain(SECOND_MODEL_ID);

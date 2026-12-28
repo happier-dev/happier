@@ -543,8 +543,16 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             /** The person opens the Session; the App reads its conversation wherever that is kept. */
             async openSession(sessionId: string) {
                 const sync = getSyncSingleton();
-                const visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
-                if (visible.kind !== 'available') throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                const { readHydratedRouteSnapshot } = await import('@/hooks/session/routeHydrationSnapshot');
+                let visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
+                // The page can use a newer snapshot, or the person can retry a read superseded by Sync.
+                if (visible.kind === 'awaiting_push' && !readHydratedRouteSnapshot(sessionId, serverId)) {
+                    visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
+                }
+                if (visible.kind !== 'available'
+                    && !(visible.kind === 'awaiting_push' && readHydratedRouteSnapshot(sessionId, serverId))) {
+                    throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                }
                 // As the page does: only a Session on the screen gets its whole conversation read.
                 const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
                 markSessionSurfaceVisible(sessionId, serverId);
