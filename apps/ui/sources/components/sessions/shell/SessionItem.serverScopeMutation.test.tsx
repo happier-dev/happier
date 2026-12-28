@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -448,7 +449,7 @@ describe('SessionItem server-scoped mutations', () => {
     it('keeps in-place Archive busy and asks once when the inventory cannot be read', async () => {
         const sessionId = 'sess_archive_unknown';
         const machine = makeManagedMachine(sessionId, 'Build box', 'delete');
-        const pending = Promise.withResolvers<Response>();
+        const pending = createDeferred<Response>();
         const read = vi.fn(() => pending.promise);
         const SessionItem = await importSessionItem();
         const screen = await renderScreen(<SessionItem

@@ -1392,7 +1392,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         const { buildTemporaryComputerFirstPromptDelivery } = await import('../navigation/settleMaterializedTemporaryComputerSession');
         const text = 'TITLE: Bug hunt\nInvestigate this bug';
         const expectedPrompt = `Investigate this bug\n\nNumbered marks on [Image #1]:\n1. Check this button`;
-        const handleCreateSession = vi.fn((_options: HandleCreateSessionOptions) => {});
+        const handleCreateSession = vi.fn((_options?: HandleCreateSessionOptions) => {});
         const { composerDocument } = createComposerDocument({
             attachments: [],
             snapshot: createComposerSnapshot({ text, attachments: [] }),
@@ -1429,7 +1429,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
 
-        const options = handleCreateSession.mock.calls[0]![0];
+        const options = handleCreateSession.mock.calls[0]![0]!;
         expect(options.initialTitle).toBe('Bug hunt');
         const verifiedAttachment = {
             id: 'screen',
