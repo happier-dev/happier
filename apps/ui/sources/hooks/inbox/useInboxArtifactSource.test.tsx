@@ -112,6 +112,64 @@ it('wakes the mounted badge once when a recipient reminder becomes due from head
     } finally { await screen.unmount(); vi.useRealTimers(); }
 });
 
+it.each(['device', 'desktop'] as const)('reprojects a mounted %s decision at its reminder without an Artifact read', async surface => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const { REVIEW_TRIAGE_SOURCE_V1 } = await import('@happier-dev/triage-protocol');
+    const { useActivityOverviewWithItems } = await import('@/activity/source/useActivityOverview');
+    const { useDesktopActivityOverlaySource } = await import('@/activity/adapters/desktop/runtime/useDesktopActivityOverlaySource');
+    const { buildDesktopActivityOverlayOverviewFromSource } = await import('@/activity/adapters/desktop/presentation/snapshot/buildDesktopActivityOverlayOverviewFromSource');
+    const now = Date.now();
+    const notice = createAccountNoticeArtifactFixture({
+        id: 'decision', ownerAccountId: scope.accountId, sourceServerId: scope.serverId,
+        header: {
+            type: 'decision', remindAt: now + 5_000,
+            source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'decision-item' },
+            ...(surface === 'device' && { reviewAttention: { subjectKind: 'comparison', requestedVerdict: true } }),
+        },
+    });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact inventory boundary');
+        return { body: await response.json() };
+    } });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    } });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(now);
+    let item: ReturnType<typeof useActivityOverviewWithItems>['overview']['items'] | undefined;
+    function Device() {
+        item = useActivityOverviewWithItems({}, true).overview.items;
+        return null;
+    }
+    function Desktop() {
+        const source = useDesktopActivityOverlaySource();
+        item = React.useMemo(() => buildDesktopActivityOverlayOverviewFromSource({ source, nowMs: Date.now() }).items, [source]);
+        return null;
+    }
+    const Activity = surface === 'device' ? Device : Desktop;
+    await act(async () => {
+        storage.setState({ isDataReady: true, profileScope: scope });
+        storage.getState().applyArtifacts([notice]);
+    });
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Activity /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(item).toMatchObject([{ hasAttention: false, template: 'status' }]));
+        const order = storage.getState().artifactInboxOrder;
+        const requestCount = account.home.requests.length;
+        await act(async () => { await vi.advanceTimersByTimeAsync(now + 5_000 - Date.now()); });
+        expect(storage.getState().artifactInboxOrder).toBe(order);
+        expect(account.home.requests).toHaveLength(requestCount);
+        expect(item).toMatchObject([{ hasAttention: true, template: 'needs_you' }]);
+    } finally { await screen.unmount(); vi.useRealTimers(); }
+});
+
 it('historical deployment notice lookup reads only the selected association and ignores other arrivals', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;

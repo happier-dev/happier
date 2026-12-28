@@ -239,8 +239,11 @@ export function useInboxArtifactItems(): InboxArtifactItems {
 export function usePublishedInboxAccountNotices(active: boolean) {
     usePresentingBodyDemand(active, false);
     const scope = useOptionalInboxArtifactSource()?.scope;
-    const notices = React.useContext(ItemsContext)?.accountNotices;
-    return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices]);
+    const items = React.useContext(ItemsContext);
+    const notices = items?.accountNotices;
+    const nextBoundaryMs = items?.nextBoundaryMs;
+    // The existing boundary refresh can change attention without replacing the notice bodies.
+    return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices, nextBoundaryMs]);
 }
 
 /** Only a presented Needs you page opens the other Homes' approval inventories. */
