@@ -3,6 +3,7 @@ import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manife
 import { normalizePluginAccountCollectionContractsV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { resolvePluginCollectionMigrationArtifactOwnerV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import {
+    isPluginUiHermesBytecodeArtifactV1,
     PluginUiArtifactsManifestEntryV2Schema,
     type PluginUiArtifactDigestV1,
     type PluginUiArtifactFileV1,
@@ -17,11 +18,6 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@/sync/domains/plugins/registrationProjections';
 
-import {
-    createPluginReactNativeArtifactLeaseCacheSink,
-    getInstalledPluginReactNativeBundleCache,
-    type PluginReactNativeBundleCache,
-} from '@/components/plugins/reactNative/bundleCache';
 import {
     loadPluginReactNativeBundleExport,
     type PluginReactNativeLoaderBackend,
@@ -40,10 +36,6 @@ import {
     type PluginSelectedArtifactIdentity,
     type PluginSelectedArtifactLease,
 } from './artifactLease';
-import {
-    materializePluginReactNativeArtifactLeaseInCache,
-    type PluginReactNativeArtifactLeaseCacheSink,
-} from './reactNativeArtifactLease';
 
 /** Immutable target facts selected before any candidate code is loaded. */
 export type CandidatePluginCollectionMigrationArtifactTarget = Readonly<{
@@ -67,7 +59,7 @@ export type CandidatePluginCollectionMigrationArtifactLoadInput = Readonly<{
     target: CandidatePluginCollectionMigrationArtifactTarget;
     /** Exact signed target graph, never a current Account-hosted graph. */
     artifactGraph: unknown;
-    /** Dedicated target-bundle cache identity; it cannot name the incumbent renderer. */
+    /** The executable identity of the exact target bundle. */
     cacheIdentity: PluginReactNativeBundleCacheIdentity;
     appExact?: PluginArtifactSourceCandidate & Readonly<{ kind: 'appExact' }>;
     /**
@@ -116,8 +108,6 @@ export type CandidatePluginCollectionMigrationArtifactLoadResult =
     }>;
 
 export type CandidatePluginCollectionMigrationArtifactLoaderDependencies = Readonly<{
-    getCache: () => PluginReactNativeBundleCache;
-    createCacheSink: (lifetime: ActiveServerAccountScopeLifetime) => PluginReactNativeArtifactLeaseCacheSink;
     loadBundleExport: typeof loadPluginReactNativeBundleExport;
     createAccountHostedTargetSource: typeof createActivePluginAccountHostedArtifactTargetSourceCandidate;
     loaderBackend?: PluginReactNativeLoaderBackend;
@@ -126,11 +116,6 @@ export type CandidatePluginCollectionMigrationArtifactLoaderDependencies = Reado
 
 function defaultDependencies(): CandidatePluginCollectionMigrationArtifactLoaderDependencies {
     return {
-        getCache: getInstalledPluginReactNativeBundleCache,
-        createCacheSink: (lifetime) => createPluginReactNativeArtifactLeaseCacheSink({
-            cache: getInstalledPluginReactNativeBundleCache(),
-            lifetime,
-        }),
         loadBundleExport: loadPluginReactNativeBundleExport,
         createAccountHostedTargetSource: createActivePluginAccountHostedArtifactTargetSourceCandidate,
     };
@@ -470,28 +455,21 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
             });
             if (materializedSource.kind !== 'available') return unavailable(materializedSource.code);
             const candidateLease = materializedSource.candidateLease;
-            const cache = dependencies.getCache();
-            const cached = await materializePluginReactNativeArtifactLeaseInCache({
-                lease: candidateLease.lease,
-                cacheIdentity: input.cacheIdentity,
-                accountScope: input.accountLifetime.scope,
-                cacheSink: dependencies.createCacheSink(input.accountLifetime),
-                isCurrent: () => callCurrent(input),
-            });
-            if (cached.kind !== 'available') {
-                candidateLease.dispose();
-                return unavailable(cached.code === 'artifact_lease_revoked'
-                    ? 'candidate_currentness_changed'
-                    : 'candidate_source_unavailable');
-            }
-            if (!cached.isCurrent()) {
+            const { lease } = candidateLease;
+            const entry = await lease.readFile(lease.artifactGraph.entry);
+            lease.releaseFiles();
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
+            }
+            if (entry.kind !== 'available' || isPluginUiHermesBytecodeArtifactV1(entry.bytes)) {
+                candidateLease.dispose();
+                return unavailable('candidate_source_unavailable');
             }
             let loaded: Awaited<ReturnType<typeof loadPluginReactNativeBundleExport>>;
             try {
                 loaded = await dependencies.loadBundleExport({
-                    cache,
+                    bytes: entry.bytes,
                     identity: input.cacheIdentity,
                     moduleReference: Object.freeze({ exportName: 'collectionMigrations' }),
                     ...(dependencies.loaderBackend ? { backend: dependencies.loaderBackend } : {}),
@@ -501,7 +479,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_unavailable');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -516,7 +494,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_invalid');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -560,7 +538,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                 candidateLease.dispose();
                 return unavailable('candidate_module_invalid');
             }
-            if (!cached.isCurrent()) {
+            if (!lease.isCurrent()) {
                 candidateLease.dispose();
                 return unavailable('candidate_currentness_changed');
             }
@@ -576,7 +554,7 @@ export function createCandidatePluginCollectionMigrationArtifactLoader(
                     }),
                     collectionContracts: Object.freeze([...collectionContracts]),
                     collectionMigrations,
-                    isCurrent: cached.isCurrent,
+                    isCurrent: lease.isCurrent,
                     dispose: candidateLease.dispose,
                 }),
             });

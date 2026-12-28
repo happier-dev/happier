@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -10,10 +10,7 @@ import {
 } from '@happier-dev/protocol/plugins/ui';
 import { PluginReleaseFactsV1Schema } from '@happier-dev/protocol/plugins/availability';
 import type { PluginArtifactSourceCandidate } from './artifactLease';
-import {
-    createPluginReactNativeArtifactLeaseCacheSink,
-    createPluginReactNativeBundleCache,
-} from '@/components/plugins/reactNative/bundleCache';
+import { getInstalledPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import type { ActivePluginAccountHostedArtifactReader } from '@/sync/api/plugins/availability/activePluginAccountHostedArtifactRead';
 
@@ -229,7 +226,6 @@ describe('candidate Collection migration Artifact loader', () => {
     });
 
     it('loads the signed migration export from exact target bytes without activating the plugin', async () => {
-        const cache = createPluginReactNativeBundleCache();
         const activate = vi.fn();
         const migration = (row: Readonly<Record<string, unknown>>, context: Readonly<{ currentRevision: number }>) => ({ ...row, migrated: context.currentRevision === 14 });
         const loadInstalledBundle = vi.fn(async () => (() => ({
@@ -245,8 +241,6 @@ describe('candidate Collection migration Artifact loader', () => {
             activate,
         })));
         const loader = createCandidatePluginCollectionMigrationArtifactLoader({
-            getCache: () => cache,
-            createCacheSink: (lifetime) => createPluginReactNativeArtifactLeaseCacheSink({ cache, lifetime }),
             loaderBackend: {
                 backendId: 'commonJs',
                 available: true,
@@ -293,7 +287,15 @@ describe('candidate Collection migration Artifact loader', () => {
     });
 
     it('prepares an external target through its exact Account release slot without borrowing an incumbent Artifact id', async () => {
-        const cache = createPluginReactNativeBundleCache();
+        const cache = getInstalledPluginReactNativeBundleCache();
+        const incumbentBytes = new TextEncoder().encode('// active incumbent');
+        const incumbentIdentity = {
+            ...cacheIdentity,
+            artifactDigest: computePluginUiArtifactSha256DigestV1(incumbentBytes),
+        };
+        expect(cache.putInstalledArtifact({ identity: incumbentIdentity, bytes: incumbentBytes, format: 'plainJs' }).ok).toBe(true);
+        cache.reconcileActiveProjectionIdentities([incumbentIdentity]);
+        onTestFinished(() => cache.reconcileActiveProjectionIdentities([]));
         const targetCacheIdentity = cacheIdentity;
         const targetReadFile = vi.fn(async (_request: Readonly<{ artifact: unknown; accountHostedArtifactId?: string }>) => (
             new Map([[entryPath, new Uint8Array(entryBytes)]])
@@ -303,8 +305,6 @@ describe('candidate Collection migration Artifact loader', () => {
             fetch: targetReadFile,
         }));
         const loader = createCandidatePluginCollectionMigrationArtifactLoader({
-            getCache: () => cache,
-            createCacheSink: (lifetime) => createPluginReactNativeArtifactLeaseCacheSink({ cache, lifetime }),
             createAccountHostedTargetSource,
             loaderBackend: {
                 backendId: 'commonJs',
@@ -324,7 +324,7 @@ describe('candidate Collection migration Artifact loader', () => {
             hostPlatform: 'ios',
         });
 
-        await expect(loader.load({
+        const result = await loader.load({
             accountLifetime,
             isCurrent: () => true,
             target: {
@@ -340,7 +340,15 @@ describe('candidate Collection migration Artifact loader', () => {
             artifactGraph: graph,
             cacheIdentity: targetCacheIdentity,
             accountHosted: {},
-        })).resolves.toMatchObject({ kind: 'available' });
+        });
+        expect(result).toMatchObject({ kind: 'available' });
+        if (result.kind !== 'available') throw new Error(result.code);
+        onTestFinished(result.candidate.dispose);
+        expect(result.candidate.collectionMigrations.tasks?.[0]?.migrate({ id: 'task-1' }, { currentRevision: 14 }))
+            .toEqual({ id: 'task-1', migrated: true });
+
+        expect(cache.readInstalledArtifact(incumbentIdentity)?.bytes).toEqual(incumbentBytes);
+        expect(cache.readInstalledArtifact(targetCacheIdentity)).toBeNull();
 
         expect(createAccountHostedTargetSource).toHaveBeenCalledWith({ accountLifetime });
         const [targetReadInput] = targetReadFile.mock.calls[0]!;
@@ -356,15 +364,12 @@ describe('candidate Collection migration Artifact loader', () => {
     });
 
     it('does not load candidate code after exact target bytes return for a stale selection', async () => {
-        const cache = createPluginReactNativeBundleCache();
         let current = true;
         let resolveRead!: (value: ReadonlyMap<string, Uint8Array> | null) => void;
         const delayedRead = new Promise<ReadonlyMap<string, Uint8Array> | null>((resolve) => { resolveRead = resolve; });
         const readFile = vi.fn(async () => await delayedRead);
         const loadInstalledBundle = vi.fn(async () => (() => ({ manifest, collectionMigrations: {} })));
         const loader = createCandidatePluginCollectionMigrationArtifactLoader({
-            getCache: () => cache,
-            createCacheSink: (lifetime) => createPluginReactNativeArtifactLeaseCacheSink({ cache, lifetime }),
             loaderBackend: {
                 backendId: 'commonJs',
                 available: true,
