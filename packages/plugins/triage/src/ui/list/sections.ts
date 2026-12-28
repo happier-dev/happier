@@ -382,6 +382,10 @@ function sameAgentStatus(left: TriageAgentStatusV1 | null, right: TriageAgentSta
     && samePlainValue(left.agent, right.agent);
 }
 
+export function sameTriageTaskTransitionsV1(left: TriageListItemV1, right: TriageListItemV1): boolean {
+  return samePlainValue(left.task?.transitions, right.task?.transitions);
+}
+
 function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: TriageListTaskFactsV1 | null | undefined): boolean {
   if (left === right) return true;
   if (left == null || right == null) return false;
