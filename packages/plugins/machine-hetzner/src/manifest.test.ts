@@ -316,11 +316,16 @@ describe('public hetzner machine provisioner', () => {
       .toEqual(['/v1/servers/41', '/v1/volumes/7', '/v1/primary_ips/9']);
   });
   it('removes the paid attachments of a server that is gone although its delete action failed', async () => {
+    // The server answers exactly one readable look: absent. Every other look fails.
     let serverReadable = false;
     const runtime = await activated(undefined, 200, undefined, (url, method) => {
       if (url.endsWith('/servers/41') && method === 'DELETE') return { status: 200, body: { action: { id: 10, status: 'running' } } };
       if (url.endsWith('/servers/actions/10')) return { status: 200, body: { action: { id: 10, status: 'error' } } };
-      if (url.endsWith('/servers/41') && !serverReadable) return { status: 503, body: { error: { code: 'service_unavailable' } } };
+      if (url.endsWith('/servers/41') && serverReadable) {
+        serverReadable = false;
+        return { status: 404, body: { error: { code: 'not_found' } } };
+      }
+      if (url.endsWith('/servers/41')) return { status: 503, body: { error: { code: 'service_unavailable' } } };
       if (url.endsWith('/primary_ips/9') && method === 'DELETE') return { status: 204, body: undefined };
       if (url.endsWith('/primary_ips/9')) return { status: 200, body: { primary_ip: { id: 9 } } };
       return { status: 404, body: { error: { code: 'not_found' } } };

@@ -317,10 +317,9 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         if (action?.status === 'error') {
           // Server gone: its paid attachments still need cleanup. An unreadable server throws and stays unknown.
           if ((await inspectServer(resource)).kind !== 'absent') return { kind: 'refused' as const, code: 'native_action_failed' };
-        }
-        // An initial DELETE without an action already returned exact not_found.
-        // A successful action or a later continuation still needs server readback.
-        if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+        } else if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+          // An initial DELETE without an action already returned exact not_found.
+          // A successful action or a later continuation still needs server readback.
           return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
         }
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'incomplete' as const, code: codeOf(error), remaining,
