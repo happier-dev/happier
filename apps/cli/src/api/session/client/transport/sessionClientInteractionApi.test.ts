@@ -1,7 +1,7 @@
 import { AxiosError, AxiosHeaders } from 'axios';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 
 import { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
@@ -94,6 +94,27 @@ function createSocketStub() {
     disconnect: vi.fn(),
   };
   return socket;
+}
+
+function createSocketSupervisorTransport(socket: ReturnType<typeof createSocketStub>): ManagedConnectionTransport {
+  return {
+    connect: async () => { socket.connected = true; },
+    disconnect: async () => { socket.connected = false; },
+    destroy: async () => undefined,
+    isConnected: () => socket.connected,
+    onConnected: (listener) => {
+      socket.on('connect', listener);
+      return () => { socket.off('connect', listener); };
+    },
+    onDisconnected: (listener) => {
+      socket.on('disconnect', listener);
+      return () => { socket.off('disconnect', listener); };
+    },
+    onError: (listener) => {
+      socket.on('connect_error', listener);
+      return () => { socket.off('connect_error', listener); };
+    },
+  };
 }
 
 function mockProviderSocketAck(response: { data: unknown }) {
@@ -331,23 +352,35 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(axiosGetMock).not.toHaveBeenCalled();
   });
 
-  it('reports planned server restart events to the connection supervisor', () => {
+  it('waits for the Home’s announced restart interval before retrying', async () => {
+    vi.useFakeTimers();
     const socket = createSocketStub();
-    const reportProbeResult = vi.fn();
+    const probeReadiness = vi.fn(async () => ({ status: 'ready' as const }));
+    const supervisor = createManagedConnectionSupervisor({
+      ...DEFAULT_MANAGED_CONNECTION_POLICY,
+      probeReadiness,
+      createTransport: () => createSocketSupervisorTransport(socket),
+    });
     const api = createApi({
       getSocket: () => socket as never,
-      getSessionConnectionSupervisor: () => ({ reportProbeResult }) as never,
+      getSessionConnectionSupervisor: () => supervisor,
     });
+    try {
+      await supervisor.start();
+      api.installSessionSocketEventHandlers(socket as never);
+      probeReadiness.mockClear();
+      socket.trigger('server:restarting', { retryAfterMs: 7_000 });
+      socket.connected = false;
+      socket.trigger('disconnect', { reason: 'transport_close' });
 
-    api.installSessionSocketEventHandlers(socket as never);
-    socket.trigger('server:restarting', { retryAfterMs: 7_000 });
-
-    expect(reportProbeResult).toHaveBeenCalledWith({
-      status: 'retry_later',
-      retryAfterMs: 7_000,
-      reason: 'server_restarting',
-      errorMessage: 'Server restart in progress',
-    });
+      await vi.advanceTimersByTimeAsync(6_999);
+      expect(probeReadiness).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probeReadiness).toHaveBeenCalledTimes(1);
+    } finally {
+      await supervisor.stop();
+      vi.useRealTimers();
+    }
   });
 
   it.each([true, false])('preserves a newer pending hint when an accepted materialization ACK omits its projection (materialized: %s)', async (didMaterialize) => {
@@ -361,24 +394,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const supervisor = createManagedConnectionSupervisor({
       ...DEFAULT_MANAGED_CONNECTION_POLICY,
       probeReadiness: async () => ({ status: 'ready' }),
-      createTransport: () => ({
-        connect: async () => { socket.connected = true; },
-        disconnect: async () => { socket.connected = false; },
-        destroy: async () => undefined,
-        isConnected: () => socket.connected,
-        onConnected: (listener) => {
-          socket.on('connect', listener);
-          return () => { socket.off('connect', listener); };
-        },
-        onDisconnected: (listener) => {
-          socket.on('disconnect', listener);
-          return () => { socket.off('disconnect', listener); };
-        },
-        onError: (listener) => {
-          socket.on('connect_error', listener);
-          return () => { socket.off('connect_error', listener); };
-        },
-      }),
+      createTransport: () => createSocketSupervisorTransport(socket),
     });
     socketAckMock.mockImplementationOnce(async () => {
       runtime.applyPendingQueueState({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2 });

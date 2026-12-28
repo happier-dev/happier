@@ -1300,12 +1300,14 @@ export function createSessionClientInteractionApi(
                 replacePendingMessageEditHoldIds(parsed.data.pendingMessageEditHoldIds);
             });
             socket.on('server:restarting', (payload: unknown) => {
-                deps.getSessionConnectionSupervisor()?.reportProbeResult?.({
+                if (!isCurrentSocket()) return;
+                const supervisor = deps.getSessionConnectionSupervisor();
+                supervisor?.reportProbeResult?.({
                     status: 'retry_later',
                     retryAfterMs: readPlannedServerRestartRetryAfterMs(payload),
                     reason: 'server_restarting',
                     errorMessage: 'Server restart in progress',
-                });
+                }, supervisor.captureProbeReportScope?.());
             });
 
             socket.on(SOCKET_RPC_EVENTS.REQUEST, async (data: { method: string; params: unknown }, callback: (response: unknown) => void) => {
