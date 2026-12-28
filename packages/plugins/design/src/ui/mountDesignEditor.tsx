@@ -2684,6 +2684,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const onRefine = input.onRefine && artifact ? input.onRefine.bind(undefined, artifact.revision) : undefined;
     const discussionProjection = projected;
     const appearance = input.appearanceSource?.current();
+    const onBack = input.editorOptions?.onBack;
     const editor = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
         <DesignCanvasEditor
@@ -2692,6 +2693,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           useLinkedPhotoHotlinks={!input.frozenPreview}
           repoTokenModes={repoTokenModes}
           {...input.editorOptions}
+          {...(input.retainSavedRevision && onBack ? { onBack: () => { void closeAfterSaves(onBack); } } : {})}
           {...(appearance?.back && input.hostApi?.pageBack ? { onBack: () => { void input.hostApi?.pageBack?.().catch(error => presentActionFailure(error, say('plugins.design.ui.backCouldNotLeaveThis', 'Back could not leave this page.'))); } } : {})}
           onRefine={onRefine}
           keepImproving={keepImproving}
@@ -3359,6 +3361,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function retryWhenReachable() {
     if (offlineRetry) void retrySave(offlineRetry);
+  }
+
+  async function closeAfterSaves(onBack: () => void) {
+    // Let the save publish its own revision before the controlled return unmounts the editor.
+    while (!stopped() && writes > 0) await pending;
+    if (!stopped()) onBack();
   }
 
   function enqueue(

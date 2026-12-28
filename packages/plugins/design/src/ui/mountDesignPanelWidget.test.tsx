@@ -1179,7 +1179,7 @@ describe('mounted Design panel result', () => {
         const ref = { serverId: session.serverId, artifactId: centered.artifactId };
         const frame = work.frames.f1!;
         frame.layerTree = importDesignHtml('<div>As drawn</div>');
-        const original = { headerVersion: 1, bodyVersion: 3 };
+        const original = { headerVersion: 1, bodyVersion: 1 };
         const home = await createDesignMixFixture({ targetSession: session });
         onTestFinished(home.dispose);
         home.rows.set(ref.artifactId, work);
@@ -1193,12 +1193,17 @@ describe('mounted Design panel result', () => {
             accountScope: { ...accountScope, accountId: author }, signal: new AbortController().signal,
             services: { actions: { execute: home.executeNative } },
         } as unknown as PluginAccountActionContext);
+        const receipt = Promise.withResolvers<void>();
         const executeAction = vi.fn(async (id: string, value: unknown) => {
             if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
                 return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
             }
             if (id === 'artifact.get') return home.executeNative(id, value);
-            if (id === DESIGN_ACTION_IDS.edit) return runEdit(value);
+            if (id === DESIGN_ACTION_IDS.edit) {
+                const saved = await runEdit(value);
+                await receipt.promise;
+                return saved;
+            }
             if (id === 'ui.side_chat.list') return { status: 'ready', sessions: [], nextCursor: null };
             if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
             if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
@@ -1236,13 +1241,14 @@ describe('mounted Design panel result', () => {
             layer.textContent = 'My revision';
             layer.dispatchEvent(new FocusEvent('blur'));
         });
-        expect(revision().bodyVersion).toBe(4);
+        expect(revision().bodyVersion).toBe(2);
         const saved = revision();
         await act(async () => button(card, 'Close refinement').click());
         const savedFrame = home.rows.get(ref.artifactId)!.frames.f1!;
         await act(async () => runEdit({ ref, expectedRevision: saved, frameId: 'f1', expectedFrameRevision: savedFrame.frameRevision,
             mutationId: 'another-person', operations: [{ op: 'set_text', nodeId: textNodeId, text: 'Their revision' }] }, 'another-account'));
-        expect(revision().bodyVersion).toBe(5);
+        expect(revision().bodyVersion).toBe(3);
+        await act(async () => receipt.resolve());
 
         async function implement(surface: typeof card) {
             const button = [...surface.element.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Implement');
