@@ -24,6 +24,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { CollectionColumnPreferencesSchema } from '@happier-dev/protocol/actions/settings/collectionColumnSettingBinding';
+import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { useApplyLocalSettings, useApplySettings } from '@/sync/store/settingsWriters';
@@ -959,7 +960,7 @@ describe('declared setting Action writer', () => {
     });
     it('retains an uncommitted theme editor draft when activation is Off', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: { v: 1,
-            actions: { 'appearance.themes.keep': { disabledSurfaces: ['ui'] } },
+            actions: { [THEME_ACTION_IDS.save]: { disabledSurfaces: ['ui'] } },
         } }) });
         try {
             storage.getState().applyLocalSettings({ themePreference: 'light', themeProfiles: DEFAULT_THEME_PROFILES_LOCAL_STATE });
@@ -974,7 +975,7 @@ describe('declared setting Action writer', () => {
     });
     it('keeps theme activation in originating custody and retains a declined draft', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: { v: 1,
-            actions: { 'appearance.themes.keep': { approvalRequiredSurfaces: ['ui'] } },
+            actions: { [THEME_ACTION_IDS.save]: { approvalRequiredSurfaces: ['ui'] } },
         } }) });
         let answer: ((accepted: boolean) => void) | undefined;
         vi.mocked(Modal.confirm).mockClear();
