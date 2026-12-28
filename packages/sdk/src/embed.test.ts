@@ -1,3 +1,5 @@
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -277,6 +279,28 @@ describe('SDK embed helpers', () => {
         name: 'HappierSessionInitialInputError', requestId: 'another-lead',
         session: { id: 'session-1', requestId: 'another-lead' },
         result: { initialInput: { status: 'rejected', code: 'session_input_archived' } } });
+    } finally { await client.close(); }
+  });
+
+  it.each(['work', 'personal'])('uses the exact Custom ACP definition %s from the Embed grant', async (definitionId) => {
+    const { agentTarget } = buildConfiguredAcpAgentSelectionV1(definitionId);
+    vi.stubGlobal('fetch', vi.fn(async (url: URL, options: RequestInit) => {
+      if (url.pathname.endsWith('/self')) return json({ ...self, grant: {
+        ...grant, create: { ...grant.create, agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
+      } });
+      const actionId = url.pathname.split('/').at(-1);
+      if (actionId === 'agents.backends.list') return new Response(JSON.stringify({ error: 'credential_scope_denied' }), { status: 403 });
+      const body = JSON.parse(String(options.body));
+      expect(body.input.agentTarget).toEqual(agentTarget);
+      return json({ v: 1, actionId, requestId: body.requestId, execution: { ok: true, result: {
+        type: 'success', disposition: 'created', sessionId: definitionId,
+        executionTarget: { serverId: 'home', machineId: 'machine-1' },
+        organizationPlacement: { sectionId: 'leads', tagIds: ['inbound', 'hot'] }, initialInput: { status: 'notRequested' },
+      } } });
+    }));
+    const client = connect({ endpoint: 'https://happier.example', token: TOKEN });
+    try {
+      await expect(client.embed.createSession({})).resolves.toMatchObject({ id: definitionId });
     } finally { await client.close(); }
   });
 

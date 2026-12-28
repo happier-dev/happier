@@ -9,6 +9,8 @@ import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol';
 import { MachinePoolCreateInputV1Schema } from '@happier-dev/protocol/machines/pools';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import {
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES_V2,
@@ -577,7 +579,7 @@ describe('Happier SDK client', () => {
     }
   });
 
-  it("sends a limited token's call only to a computer its person's current statement lists", async () => {
+  it("keeps a limited token's calls current and cancels an individual held lookup", async () => {
     const contentRoot = new Uint8Array(32).fill(5);
     const wrappingSecret = new Uint8Array(32).fill(7);
     const tokenId = '123e4567-e89b-42d3-a456-426614174000';
@@ -596,9 +598,24 @@ describe('Happier SDK client', () => {
     const access = { v: 3, serverIdentityId: owner.homeId, contentPublicKey, embedSessionRecipientPublicKey: recipientPublicKey };
     let served: object = { ...access, embedSessionRecipientBinding: binding };
     const calls: string[] = [];
+    let releaseLookup = (): void => undefined;
+    const heldLookup = new Promise<void>((resolve) => { releaseLookup = resolve; });
+    let markLookupStarted = (): void => undefined;
+    const lookupStarted = new Promise<void>((resolve) => { markLookupStarted = resolve; });
+    let holdNextLookup = false;
     vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
       const path = new URL(String(url)).pathname;
-      if (path.endsWith('/encryption-access')) return response({ v: 1, accountId: owner.accountId, tokenId, encryptionAccess: served });
+      if (path.endsWith('/encryption-access')) {
+        if (holdNextLookup) {
+          holdNextLookup = false;
+          markLookupStarted();
+          await new Promise<void>((resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+            void heldLookup.then(resolve);
+          });
+        }
+        return response({ v: 1, accountId: owner.accountId, tokenId, encryptionAccess: served });
+      }
       if (path === '/v1/machines') return response([]);
       if (path === '/v2/sessions/older-session') return response({ error: 'session_key_pending' }, 409);
       calls.push(String(init?.body));
@@ -618,7 +635,19 @@ describe('Happier SDK client', () => {
       await expect(client.machine('laptop').sessions.list()).rejects.toThrow();
       expect(ExternalActionRequestEnvelopeV2Schema.parse(JSON.parse(calls[0]!)).invocationKeys?.map(entry => entry.installationId)).toEqual(['installation-1']);
       expect(calls.join('')).not.toContain(encodeBase64(wrappingSecret, 'base64url'));
+
+      calls.length = 0;
+      const controller = new AbortController();
+      const reason = new Error('Cancel this call');
+      holdNextLookup = true;
+      const cancelled = client.machine('laptop').sessions.list({}, { signal: controller.signal }).catch((error: unknown) => error);
+      await lookupStarted;
+      controller.abort(reason);
+      await expect(client.machine('laptop').sessions.list()).rejects.toMatchObject({ status: 409 });
+      expect(calls).toHaveLength(1);
+      await expect.poll(async () => Promise.race([cancelled, Promise.resolve('pending')])).toBe(reason);
     } finally {
+      releaseLookup();
       await client.close();
     }
   });
@@ -2572,6 +2601,27 @@ describe('Happier SDK client', () => {
       const { spawned, spawnedIdentities } = spawnWith(listAnswer, agent);
       expect((await spawned).id).toBe('session-1');
       expect(spawnedIdentities).toEqual([identity]);
+    });
+
+    it.each(['work', 'personal'])('starts the exact Custom ACP definition %s selected for a Machine', async (definitionId) => {
+      const { agentTarget } = buildConfiguredAcpAgentSelectionV1(definitionId);
+      vi.stubGlobal('fetch', vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
+        const actionId = decodeURIComponent(new URL(String(url)).pathname.split('/').at(-1) ?? '');
+        if (actionId === 'agents.backends.list') return listAnswers['the Home refuses'](init);
+        const body = JSON.parse(String(init?.body));
+        expect(body.input.agentTarget).toEqual(agentTarget);
+        return responseForRequest(init, { v: 1, actionId, execution: { ok: true, result: {
+          type: 'success', disposition: 'created', sessionId: definitionId,
+          executionTarget: { serverId: 'server-1', machineId: 'machine-7' },
+          organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        } } });
+      }));
+      const client = connect({ endpoint: 'http://daemon', token: TEST_API_TOKEN });
+      try {
+        await expect(client.machine('machine-7').sessions.spawn({
+          directory: { kind: 'path', path: '/repo' }, agent: buildBackendTargetKeyV2(agentTarget),
+        })).resolves.toMatchObject({ id: definitionId });
+      } finally { await client.close(); }
     });
 
     it.each(['writer', 'acme:configured:writer'])('says that the token cannot look up the unknown name %s', async (agent) => {

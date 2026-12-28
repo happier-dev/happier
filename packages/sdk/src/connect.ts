@@ -724,10 +724,10 @@ function createClient(
     ...baseHeaders,
     'content-type': 'application/json',
   });
-  const readEncryptionAccess = async (allowAfterClose = false) => {
+  const readEncryptionAccess = async (allowAfterClose = false, signal?: AbortSignal) => {
     const { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } = await loadAccountApiTokens();
     return requestJson({
-      path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}', allowAfterClose,
+      path: ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1.slice(1), method: 'POST', body: '{}', allowAfterClose, signal,
     });
   };
   const requestJson = async (params: Readonly<{
@@ -1268,7 +1268,7 @@ function createClient(
         if (usingLimitedToken && encryption.getLimitedTokenCaller) {
           const { data: address } = target;
           const [caller, actionSpec, { sealLimitedApiTokenRequestV1 }, sessionDataKey, sessionSpawnAdmission] = await Promise.all([
-            encryption.getLimitedTokenCaller(() => readEncryptionAccess(allowAfterClose)),
+            encryption.getLimitedTokenCaller(() => readEncryptionAccess(allowAfterClose, options.signal)),
             ensureActionSpec(),
             loadExternalActionEncryption(),
             address.kind === 'session' ? requireLimitedTokenSessionKey(address.sessionId, options.signal, allowAfterClose) : undefined,
