@@ -138,9 +138,13 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         if (!next.repositoryProject && seed.directory !== undefined && !props.managedMachineDraft?.selection && props.onChangeDirectory
             && await props.onChangeDirectory(seed.directory) === false) return;
         if (lifetime !== null && !lifetime.isCurrent()) return;
+        const review = readWorkflowReviewCompositionInputs(next.definition);
+        const main = review?.kind === 'repository' ? findWorkflowMainInput(next.definition.inputs, review.instructions) : undefined;
+        const prompt = promptSource.getPrompt();
+        const draft = main && prompt.trim() ? { [main.name]: prompt } : {};
         setSelection({ value: next, lifetime });
-        setValues({}); setRawTextValues({}); pendingRunId.current = null; submittedProject.current = null; clearRefusal();
-    }, [clearRefusal, props.managedMachineDraft?.selection, props.onChangeDirectory, retireManagedAttempt]);
+        setValues(draft); setRawTextValues(draft); pendingRunId.current = null; submittedProject.current = null; clearRefusal();
+    }, [clearRefusal, promptSource, props.managedMachineDraft?.selection, props.onChangeDirectory, retireManagedAttempt]);
     const remove = React.useCallback(() => {
         retireManagedAttempt();
         setSelection(null); setValues({}); setRawTextValues({}); pendingRunId.current = null; submittedProject.current = null; clearRefusal();
@@ -183,12 +187,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 </HappierPressable> : null}
             </View> };
     }, [remove, repositoryProject, select, selection]);
-    const mainCandidate = selection ? findWorkflowMainInput(selection.definition.inputs) : undefined;
-    const reviewInputs = selection && !selection.repositoryProject && props.onChangeDirectory && !props.managedMachineDraft?.selection
-        ? readWorkflowReviewCompositionInputs(selection.definition) : null;
-    const directoryInput = reviewInputs?.kind === 'repository' ? reviewInputs.cwd : undefined;
-    // A repository folder is not the New draft's prompt. Keep that prompt through the existing retained-text path.
-    const main = mainCandidate?.name === directoryInput ? undefined : mainCandidate;
+    const reviewInputs = readWorkflowReviewCompositionInputs(selection?.definition);
+    // Review picker edits own the seeded instructions after selection.
+    const main = selection && reviewInputs?.kind !== 'repository' ? findWorkflowMainInput(selection.definition.inputs) : undefined;
     const changeRawTextValues = React.useCallback((next: Readonly<Record<string, string>>) => {
         if (main && next[main.name] !== undefined) props.setSessionPrompt(next[main.name]);
         setRawTextValues(next);

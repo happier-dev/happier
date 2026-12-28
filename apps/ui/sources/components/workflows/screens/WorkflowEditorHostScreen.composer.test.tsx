@@ -3633,6 +3633,8 @@ describe('editor workflow composer', () => {
         const repositoryReview = screen.root.findByType(WorkflowRunComposer).props;
         expect(repositoryReview.directory).toBe('/repo/elsewhere');
         expect(repositoryReview.retainedText).toBe('Reviewed brief');
+        expect(repositoryReview.values).toMatchObject({ instructions: 'Reviewed brief' });
+        expect(repositoryReview.values).not.toHaveProperty('cwd');
         expect(screen.findByTestId('new-session-composer-input')).toBeNull();
         await screen.unmount();
     });

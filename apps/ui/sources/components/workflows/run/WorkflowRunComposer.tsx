@@ -544,7 +544,9 @@ export function WorkflowRunComposer(
   // On a Pool the folder is that of the computer the Run gets, so there is nothing to change or ask for.
   const repositoryReview = reviewCompositionInputs?.kind === 'repository' ? reviewCompositionInputs : null;
   const pullRequestReview = reviewCompositionInputs?.kind === 'pullRequest' ? reviewCompositionInputs : null;
-  const directoryInput = retained === null && (props.onChangeDirectory || props.startPlacement?.pool) ? repositoryReview?.cwd : undefined;
+  const ownsPlacementDirectory = Boolean(props.onChangeDirectory || props.startPlacement?.pool);
+  const directoryInput = retained === null && (ownsPlacementDirectory || (!acceptedRepeat && props.directory))
+    ? repositoryReview?.cwd : undefined;
   const rawTextValues = retained
     ? EMPTY_RAW_TEXT
     : (props.rawTextValues ?? localRawTextValues);
@@ -552,17 +554,18 @@ export function WorkflowRunComposer(
   const authoredValues = retained
     ? (retained.input.inputs ?? EMPTY_VALUES)
     : props.values;
-  const values = React.useMemo(() => directoryInput
-    ? { ...authoredValues, [directoryInput]: props.directory ?? '' } : authoredValues,
-  [authoredValues, directoryInput, props.directory]);
+  const values = React.useMemo(() => directoryInput ? {
+    ...authoredValues,
+    [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
+  } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
-    if (!directoryInput) { props.onChangeValues(next); return; }
+    if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
     if (typeof directory === 'string' && directory !== props.directory) props.onChangeDirectory?.(directory);
     const inputs = { ...next };
     delete inputs[directoryInput];
     props.onChangeValues(inputs);
-  }, [directoryInput, props.directory, props.onChangeDirectory, props.onChangeValues]);
+  }, [directoryInput, ownsPlacementDirectory, props.directory, props.onChangeDirectory, props.onChangeValues]);
   const changeReviewCompositionValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     changeValues(pullRequestReview ? { ...values, ...next } : next);
     const buffers = { ...rawTextValues };
@@ -771,7 +774,7 @@ export function WorkflowRunComposer(
   const submit = React.useCallback(() => {
     if (disabled) return;
     const inputs = buildWorkflowRunStartInputs(fields);
-    const directory = directoryInput ? inputs?.[directoryInput] : undefined;
+    const directory = directoryInput && ownsPlacementDirectory ? inputs?.[directoryInput] : undefined;
     if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
     else if (visibleTeamId !== null)
       props.onRun(inputs, startRoleOverrides, visibleTeamId);
@@ -781,6 +784,7 @@ export function WorkflowRunComposer(
     disabled,
     directoryInput,
     fields,
+    ownsPlacementDirectory,
     props.definition,
     props.onRun,
     startRoleOverrides,

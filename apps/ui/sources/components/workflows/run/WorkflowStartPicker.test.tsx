@@ -1800,6 +1800,52 @@ describe('WorkflowStartPicker plugin workflows', () => {
       });
     },
   );
+  it('seeds the repository Review instructions when Branch is the first text input', async () => {
+    const { useWorkflowComposerStart } = await import('./useWorkflowComposerStart');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('missing_account_scope');
+    const review = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:repository-review')!;
+    const hook = await renderHook(() => useWorkflowComposerStart({
+      accountLifetime: lifetime, project: { machineId: 'machine-1', directory: '/repo' }, onStarted: vi.fn(),
+    }), { wrapper: withPanes });
+    await act(async () => { hook.getCurrent().start({
+      id: review.id, name: 'Repository Review', description: '', source: { kind: 'catalog', workflow: review.id },
+      definition: { ...review.definition, inputs: [
+        { name: 'branch', valueType: 'string', required: false }, ...review.definition.inputs,
+      ] },
+    }, { retainedDraft: 'Review the cancellation path' }); });
+    expect(hook.getCurrent().composerProps?.values).toEqual({ instructions: 'Review the cancellation path' });
+    expect(hook.getCurrent().composerProps?.rawTextValues).toEqual({ instructions: 'Review the cancellation path' });
+  });
+  it.each(['/session-checkout', '/another-checkout'])('starts a Session repository review with the folder accepted in the sheet (%s)', async (directory) => {
+    const session = createSessionFixture({ serverId: storage.getState().profileScope!.serverId });
+    const machine = createMachineFixture();
+    const checkout = '/session-checkout';
+    storage.setState({
+      sessions: { [session.id]: { ...session, metadata: { ...session.metadata!, path: checkout } } },
+      machines: { [machine.id]: machine },
+    });
+    const draft = 'Look at changes to the queue';
+    const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    writeExistingSessionDraft({ scope: storage.getState().profileScope!, sessionId: session.id,
+      patch: { text: draft }, materializationIntent: 'userEdit' });
+    const hook = await renderHook(() => useSessionBuiltinWorkflowStart({ sessionId: session.id }), { wrapper: withPanes });
+    await act(async () => hook.getCurrent()('builtin:repository-review'));
+    const host = (id: string) => findAllHostTestInstances(hook.tree.root, node => node.props.testID === id)[0]!;
+    await pressTestInstanceAsync(host('workflow-run-inputs-review-composition'));
+    const { ReviewExecutionRunLaunchSelectionModal } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+    await vi.waitFor(() => expect(hook.tree.root.findAllByType(ReviewExecutionRunLaunchSelectionModal)).toHaveLength(1));
+    const picker = hook.tree.root.findByType(ReviewExecutionRunLaunchSelectionModal);
+    expect(picker.props.draft).toMatchObject({ cwd: checkout, instructions: draft });
+    const instructions = 'Review the cancellation path';
+    const reviewers = [{ kind: 'engine', engineId: 'clawpatch' }];
+    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: { cwd: directory, instructions, reviewers } }));
+    await vi.waitFor(() => expect(host('workflow-run-inputs-run').props.accessibilityState.disabled).toBe(false));
+    await pressTestInstanceAsync(host('workflow-run-inputs-run'));
+    await vi.waitFor(() => expect(starts()).toHaveLength(1));
+    expect(WorkflowRunStartRequestV1Schema.parse(starts()[0]!.input).inputs).toMatchObject({ cwd: directory, instructions, reviewers });
+  });
   it('reopens a pinned repository Start in its original checkout and Account', async () => {
     const { Dimensions } = await import('react-native');
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1400, height: 900, fontScale: 1, scale: 1 });
@@ -1814,12 +1860,13 @@ describe('WorkflowStartPicker plugin workflows', () => {
     if (!lifetime) throw new Error('Expected the Session Account');
     const { serverId, accountId } = lifetime.scope;
     const session = createSessionFixture({ serverId });
-    storage.setState({ sessions: { [session.id]: session } });
+    const machine = createMachineFixture({ id: 'machine-1' });
+    storage.setState({ sessions: { [session.id]: session }, machines: { [machine.id]: machine } });
     storage.getState().applyLocalSettings({ paneArrangement: 'session', uiMultiPanePanelsEnabled: true }, { source: 'ui' });
     const path = '.happier/workflows/pinned.yaml';
     const workflow = `repo:${path}`;
-    const project = { machineId: 'machine-1', directory: '/original-checkout' };
-    const definition = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:plan-with-a-panel')!.definition;
+    const project = { machineId: machine.id, directory: '/original-checkout' };
+    const definition = BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === 'builtin:repository-review')!.definition;
     const reads: unknown[] = [];
     repositoryDefinitionAction = await createExternalActionAccountHttpBoundary({
       serverUrl: 'http://workflow-picker.test', serverIdentityId: 'srv_workflow-picker-home',
@@ -1871,6 +1918,17 @@ describe('WorkflowStartPicker plugin workflows', () => {
       const expectedRead = { input: { workflow }, target: { kind: 'machine', machineId: project.machineId, project } };
       expect(reads).toMatchObject([expectedRead, expectedRead]);
       const retainedDetails = screen.root.findByType<typeof SessionWorkflowStartDetails>(SessionWorkflowStartDetails).props;
+      await screen.pressByTestIdAsync('workflow-run-inputs-review-composition');
+      const { ReviewExecutionRunLaunchSelectionModal } = await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
+      const picker = screen.findByType(ReviewExecutionRunLaunchSelectionModal);
+      expect(picker.props.draft.cwd).toBe(project.directory);
+      const cwd = '/chosen-review-folder';
+      await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: {
+        cwd, instructions: 'Review the cancellation path', reviewers: [{ kind: 'engine', engineId: 'clawpatch' }],
+      } }));
+      await screen.pressByTestIdAsync('workflow-run-inputs-run');
+      await vi.waitFor(() => expect(starts()).toHaveLength(1));
+      expect(WorkflowRunStartRequestV1Schema.parse(starts()[0]!.input).inputs?.cwd).toBe(cwd);
       await act(async () => home.switchAccount('picker', 'second-account'));
       const next = captureActiveServerAccountScopeLifetime();
       expect(next?.scope).toEqual({ serverId, accountId: 'second-account' });

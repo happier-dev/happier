@@ -55,7 +55,8 @@ export function isWorkflowChoiceInput(definition: Pick<WorkflowInputDefinition, 
     return definition.optionsSourceId !== undefined || definition.enum !== undefined || definition.inputType !== undefined;
 }
 
-/** The input a typed draft fills: the first free-text input a person is asked for. */
-export function findWorkflowMainInput<T extends WorkflowInputDefinition>(inputs: readonly T[]): T | undefined {
-    return listWorkflowPersonInputs(inputs).find((input) => input.valueType === 'string' && !isWorkflowChoiceInput(input));
+/** A bound prose field takes precedence over the first free-text input. */
+export function findWorkflowMainInput<T extends WorkflowInputDefinition>(inputs: readonly T[], boundName?: string): T | undefined {
+    return listWorkflowPersonInputs(inputs).find((input) => (boundName === undefined || input.name === boundName)
+        && input.valueType === 'string' && !isWorkflowChoiceInput(input));
 }

@@ -18,6 +18,7 @@ import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeL
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
+import { readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
 
 type PendingStart = Readonly<{
     entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
@@ -150,9 +151,9 @@ export function useWorkflowComposerStart(params: Readonly<{
             ? { ...address, taskEntry: entryRef } : undefined;
         const reviewedInputs = taskInputs === undefined ? declarations
             : declarations.filter(({ name }) => !Object.hasOwn(taskInputs, name));
-        // The composer's retained draft is the question: it prefills the first text input, as New does.
         const text = options?.retainedDraft ?? '';
-        const main = findWorkflowMainInput(reviewedInputs);
+        const review = readWorkflowReviewCompositionInputs(entry.definition);
+        const main = findWorkflowMainInput(reviewedInputs, review?.kind === 'repository' ? review.instructions : undefined);
         const draft = main && text.trim() ? { [main.name]: text } : {};
         const dismissed = runNow.reviewedSetup();
         const retained = dismissed?.retainedDraft === text
