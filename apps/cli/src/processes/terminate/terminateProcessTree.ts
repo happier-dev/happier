@@ -199,10 +199,15 @@ export async function terminateProcessTree(proc: ProcessTreeRoot | ProcessTreeTe
     await proc.terminateTree(opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS);
     return;
   }
-  if (isSessionHolderChild(proc) && (proc.target || proc.windowsJob)) {
-    await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
-      ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
-    return;
+  if (isSessionHolderChild(proc)) {
+    if (proc.target || proc.windowsJob) {
+      await proc.terminateGroup({ graceMs: opts?.graceMs ?? loadModuleOwner().DEFAULT_PROCESS_TREE_GRACE_MS,
+        ...(opts?.firstSignal ? { firstSignal: opts.firstSignal } : {}) });
+      return;
+    }
+    // A local holder publishes its Agent PID asynchronously. Attachment also
+    // settles on startup failure, when there's no PID for the terminator.
+    if (proc.pid === undefined) await proc.attached;
   }
   try {
     if ('targets' in proc) return await getDefaultOwner().terminateTargets(proc);

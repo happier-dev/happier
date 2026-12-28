@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+
 import {
     readSupervisedPluginProcessIdForHost,
     spawnSupervisedPluginProcess,
@@ -18,6 +20,9 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDaemonizingProcessFixture } from '@/testkit/process/daemonizingProcess';
 import { isPidAlive, waitForProcessExit } from '@/testkit/process/spawn';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
+import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
+
+const holderExecutable = resolveSessionHolderExecutablePath();
 
 describe('spawnSupervisedPluginProcess', () => {
     it.each([
@@ -677,6 +682,59 @@ describe('spawnSupervisedPluginProcess', () => {
             termination: {
                 requestedBy: { kind: 'abort' },
             },
+        });
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('stops a locally held process before its PID is published', async () => {
+        const supervised = spawnSupervisedPluginProcess({
+            command: process.execPath,
+            args: ['-e', 'setInterval(() => {}, 1000)'],
+            env: {},
+            sessionHolder: {
+                kind: 'spawn',
+                executablePath: holderExecutable!,
+                socketPath: createSessionHolderSocketPath(),
+                role: 'auxiliary',
+            },
+        });
+        expect(supervised.child.pid).toBeUndefined();
+        const started = once(supervised.child, 'spawn');
+        const disposal = supervised.dispose('caller');
+        void disposal.catch(() => undefined);
+        try {
+            await started;
+            await vi.waitFor(() => expect(supervised.child.signalCode).toBe('SIGTERM'));
+            await disposal;
+            await expect(supervised.handle.waitForExit()).resolves.toMatchObject({
+                observed: { kind: 'signal', signal: 'SIGTERM' },
+                requestedBy: { kind: 'dispose', reason: 'caller' },
+            });
+            await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
+        } finally {
+            supervised.child.kill('SIGKILL');
+            await disposal.catch(() => undefined);
+        }
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('settles an early Stop when the holder reports a spawn failure', async () => {
+        await withTempDir('held-spawn-failure-', async directory => {
+            const supervised = spawnSupervisedPluginProcess({
+                command: join(directory, 'missing-executable'),
+                args: [],
+                env: {},
+                sessionHolder: {
+                    kind: 'spawn',
+                    executablePath: holderExecutable!,
+                    socketPath: createSessionHolderSocketPath(),
+                    role: 'auxiliary',
+                },
+            });
+            await supervised.dispose('caller');
+            await expect(supervised.handle.waitForExit()).resolves.toMatchObject({
+                observed: { kind: 'failed', diagnostic: { code: 'PLUGIN_EXEC_PROCESS_FAILED' } },
+                requestedBy: { kind: 'dispose', reason: 'caller' },
+            });
+            await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
         });
     });
 
