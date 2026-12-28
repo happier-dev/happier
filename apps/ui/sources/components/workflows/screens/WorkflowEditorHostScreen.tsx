@@ -112,7 +112,7 @@ import { takeWorkflowRunPress } from '../run/workflowRunPress';
 import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
-import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
+import { enrollWorkflowNativeTriggers, isPendingWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence, type WorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
@@ -1652,7 +1652,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const { description, projectTarget: project } = snapshot;
         let { draft } = snapshot;
         const { pending, edits } = snapshot.incompleteTriggers;
-        const observationRows = pending.filter(row => row.nativeEvent !== undefined || row.deploymentEvent !== undefined);
+        const observationRows = pending.filter(isPendingWorkflowNativeTrigger);
         if (!copying && (triggers.hasInvalidInputText() || triggers.hasExpiredOnceTime()
             || !triggers.complete && (Object.keys(edits).length > 0 || observationRows.length !== pending.length))) {
             return { status: 'refused', reason: 'workflow_trigger_setup_required' };

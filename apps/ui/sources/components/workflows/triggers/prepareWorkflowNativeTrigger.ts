@@ -14,6 +14,11 @@ import { editWorkflowTriggerDraft, type WorkflowTriggerDraft } from './workflowT
 import { subjectStarterEventSeed } from './subjectTriggerStarters';
 import { readWorkflowEventDraftSeed } from '../events/workflowEventFacts';
 
+/** An observed source can finish setup during Save once the draft has a Machine. */
+export function isPendingWorkflowNativeTrigger(row: WorkflowTriggerDraftSeedIntent): boolean {
+    return row.nativeEvent !== undefined || row.deploymentEvent !== undefined;
+}
+
 async function prepareWorkflowNativeTrigger(
     source: WorkflowTriggerDraftSeedIntent,
     runsOnMachineId: string,

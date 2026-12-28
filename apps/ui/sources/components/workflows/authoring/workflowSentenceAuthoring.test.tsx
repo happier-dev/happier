@@ -819,13 +819,36 @@ it('saves and hands over the place the sentence chose, not the place it started 
     expect(JSON.stringify(home.automations.creates[0])).not.toContain('machine-a');
 });
 
+it('reports an unresolved placed Machine source from the sentence Save button', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const nativeEvent = { key: 'machine-online', kind: 'machine', machineId: 'machine-a',
+        event: 'online', sourceRevision: 1, occurredAt: Date.now(), coverage: 'live' } as const;
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'A computer comes online', step: message, nativeEvent, project: { machineId: 'machine-a', directory: '/repo' } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            expect(screen.getTextContent()).toContain(t('automations.form.trigger.sourceUnavailable'));
+            expect(home.creates).toEqual([]);
+            expect(home.automations.creates).toEqual([]);
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+});
+
 it('does not turn an unresolved native Events seed into a manual workflow on Save', async () => {
     const home = await sourceHome();
     // QA-C r14-events-current-automate: a native Machine offline occurrence remains Set up.
     const nativeEvent = { key: 'presence', kind: 'machine', machineId: 'offline-machine', event: 'offline',
         sourceRevision: 999_999, occurredAt: 10, coverage: 'live' } as const;
     const hook = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'A Machine went offline', step: message, nativeEvent }, home.lifetime));
-    await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'invalid_workflow' }); });
+    await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'workflow_trigger_setup_required' }); });
     expect(home.creates).toEqual([]);
     expect(home.automations.creates).toEqual([]);
     expect(hook.getCurrent().saved).toBeNull();
@@ -844,7 +867,7 @@ it('does not turn an unresolved native Events seed into a manual workflow on Sav
     expect(home.automations.creates).toEqual([]);
     await act(async () => hook.getCurrent().triggers.updateIncomplete(() => ({ edits: {},
         pending: [{ clientId: 'another-offline', nativeEvent, when: { kind: 'pluginEvent', value: null } }] })));
-    await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'invalid_workflow' }); });
+    await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'workflow_trigger_setup_required' }); });
     expect(home.creates).toHaveLength(1);
     const resumed = await renderHook(() => authoring.useWorkflowSentenceDraft({ name: 'A Machine went offline',
         step: { ...message, name: 'Tell the team' }, nativeEvent,

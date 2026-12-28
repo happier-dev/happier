@@ -76,6 +76,8 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 // The anchored portal is a platform boundary; the subject starter and Event editor stay real.
 vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover'))
     .createInlinePopoverModuleMock(original, { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
+vi.mock('@/components/ui/popover/Popover', async original => (await import('@/dev/testkit/mocks/popover'))
+    .createInlinePopoverModuleMock(original, { maxHeight: 640, maxWidth: 280, placement: 'bottom' }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Trigger authoring does not stream Markdown; the vendor leaf requires a browser bundler.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
@@ -546,6 +548,93 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     };
     return { inputs, projection, event, fresh, source, machineId, pluginId, checkNowAction };
 }
+
+it('enrolls a placed Machine online source when the person saves the sentence', async () => {
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { WorkflowSentenceBuilder } = await import('@/components/workflows/sentence/WorkflowSentenceBuilder');
+    const { createAuthoringMemoryHttpBoundary } = await import('@/dev/testkit/mocks/authoringMemoryHttp');
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const disposeLoader = await installRealActionExecutorModuleLoader();
+    const accountId = 'machine-online-sentence';
+    const serverIdentityId = 'srv_machine_online_sentence';
+    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const automations = createWorkflowAutomationHttpBoundary();
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const memory = createAuthoringMemoryHttpBoundary();
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://machine-online-sentence.test', serverIdentityId, accountId,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse());
+            }
+            return await automations.handle(url, init) ?? await memory.handle(url, init)
+                ?? await artifacts.handle(url.pathname + url.search, init) ?? await http.request(input, init);
+        },
+    });
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the sentence Account');
+
+    const { event, projection, machineId, fresh } = healthSetupFixture(connection.serverId, serverIdentityId, false, {
+        eventId: 'machine-online', actionId: 'machine-online/setup',
+    });
+    rpc.respond = request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection, automationEligibleEvents: [event] };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ) {
+            return { ok: true, inputSchema: event.setupAction.inputSchema };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            const input = Reflect.get(Object(request.payload), 'input');
+            expect(input).toEqual({ v: 1, serverId: accountLifetime.scope.serverId, machineId });
+            return { ok: true, result: { v: 1, sourceInstanceId: 'presence:online-source', sourceContractVersion: 1,
+                sourceConfig: { ...input, afterRevision: 7 }, displayLabel: 'Selected Machine' } };
+        }
+        return undefined;
+    };
+    const close = vi.fn();
+    const { Dimensions } = await import('react-native');
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1200, height: 800, scale: 1, fontScale: 1 });
+    const restorePopover = withPopoverWebGlobals();
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        await publishMachineInventoryForTest(accountLifetime.scope, [{ ...fresh.machineTarget.machine, activeAt: Date.now() }]);
+        screen = await renderScreen(<WorkflowSentenceBuilder
+            anchorRef={React.createRef<React.ComponentRef<typeof import('react-native').View>>()}
+            intent={{
+                name: 'A computer comes online',
+                nativeEvent: { key: 'online', kind: 'machine', machineId, event: 'online', sourceRevision: 1, occurredAt: 1, coverage: 'live' },
+                project: { machineId, directory: '/repo' },
+                step: { kind: 'action', id: 'list-machines', actionId: 'machines.list', input: {} },
+            }}
+            accountLifetime={accountLifetime} onRequestClose={close}
+        />);
+        await pressTestInstanceAsync(screen.findAllByType(RoundButton)
+            .find(button => button.props.testID === 'workflow-builder-save'), 'workflow-builder-save');
+        await waitForHomeGovernance(() => {
+            expect(automations.creates, screen!.getTextContent()).toHaveLength(1);
+            expect(close).toHaveBeenCalledOnce();
+        });
+        expect(automations.creates[0]).toMatchObject({ triggers: [{ trigger: {
+            kind: 'pluginEvent', eventRef: event.event.identity,
+            subject: { kind: 'machine', machineId },
+            sourceInstanceId: 'presence:online-source',
+            sourceConfig: { machineId, afterRevision: 7 },
+        } }] });
+    } finally {
+        await screen?.unmount();
+        restorePopover();
+        viewport.mockRestore();
+        await connection.dispose();
+        disposeLoader();
+    }
+});
 
 describe('health authoring from an Environment or Machine service', () => {
 it.each([

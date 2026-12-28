@@ -26,7 +26,7 @@ import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkfl
 import { useWorkflowTriggerEditing, type WorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerEvents, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import { createWorkflowTriggerIncompleteSeed, EMPTY_WORKFLOW_TRIGGER_INCOMPLETE, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
-import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
+import { enrollWorkflowNativeTriggers, isPendingWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
 import { formatTriggerSetSentence, type TriggerSummaryContext, type TriggerSummarySource } from '../triggers/formatTriggerSummary';
 import { prepareWorkflowSentenceEditorEntry, type WorkflowSentenceEditorIntent } from './workflowSentenceAuthoring';
 
@@ -155,7 +155,7 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
         if (!isCurrent() || lifetime === null) return { status: 'unavailable' };
         if (savingRef.current) return { status: 'refused', reason: 'save_pending' };
         const incomplete = triggers.incomplete;
-        if (triggers.hasExpiredOnceTime() || Object.keys(incomplete.edits).length > 0 || incomplete.pending.some(row => row.deploymentEvent === undefined)) {
+        if (triggers.hasExpiredOnceTime() || Object.keys(incomplete.edits).length > 0 || incomplete.pending.some(row => !isPendingWorkflowNativeTrigger(row))) {
             setFailed(t('workflows.save.failedBody'));
             return { status: 'refused', reason: 'invalid_workflow' };
         }
