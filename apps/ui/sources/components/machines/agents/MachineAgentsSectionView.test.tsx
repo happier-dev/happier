@@ -52,14 +52,32 @@ describe('machine agent inventory recovery', () => {
         const props = { testID: 'first-agent', machineName: 'Workstation', phone: false, agents: definitions,
             renderMark: () => null, renderForm: (agent: typeof definitions[number]) => <Text testID="chosen-definition">{agent.definitionId}</Text>,
             onAllAgents: () => {}, onDismiss: () => {} };
-        const screen = await renderSettingsView(<FirstAgentSetupBlock {...props} />);
+        function FirstAgent({ agents }: { agents: typeof definitions }) {
+            const [chosen, setChosen] = React.useState<typeof definitions[number] | null>(null);
+            return <FirstAgentSetupBlock {...props} agents={agents} chosen={chosen} onChoose={setChosen} onBack={() => setChosen(null)} />;
+        }
+        const screen = await renderSettingsView(<FirstAgent agents={definitions} />);
         // Choose the second actual setup control, independent of its DOM/test identifier.
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const { act } = await import('react-test-renderer');
         await act(async () => { screen.findAllByType(RoundButton)[1]!.props.onPress(); });
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
-        await screen.update(<FirstAgentSetupBlock {...props} agents={[...definitions].reverse()} />);
+        await screen.update(<FirstAgent agents={[...definitions].reverse()} />);
         expect(screen.findByTestId('chosen-definition')?.props.children).toBe('second');
+    });
+
+    it('opens the compact first-agent form and returns to the choices in the Home specimen', async () => {
+        const { AgentSetupSpecimen } = await import('@/components/dev/agentSetup/AgentSetupSpecimen');
+        const screen = await renderSettingsView(<AgentSetupSpecimen frame="H1p" />);
+        const tile = 'agent-setup-specimen.first';
+        try {
+            await screen.pressByTestIdAsync(`${tile}.choice.gemini.setUp`);
+            expect(screen.findByTestId(`${tile}.form`)).not.toBeNull();
+            await screen.pressByTestIdAsync(`${tile}.back`);
+            expect(screen.findByTestId(`${tile}.choice.gemini.setUp`)).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     // Lab M2: an open row's head carries no action; its form has Show terminal and Cancel.

@@ -242,6 +242,64 @@ const phoneWindow = () => {
 };
 
 describe('HubSetupSection on Home (tiles)', () => {
+    it('keeps the hosted first-agent form on its original Machine through installation and sign-in', async () => {
+        phoneWindow();
+        const original = createMachineFixture({ id: 'first-agent-original', activeAt: Date.now() });
+        const next = createMachineFixture({ id: 'first-agent-next', activeAt: Date.now() });
+        state.machines = [original, next];
+        const screen = await renderSection();
+        try {
+            const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+            const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+            const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const { readNewSessionDraftProjectionFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const { AgentSetupForm } = await import('@/components/machines/agents/AgentSetupForm');
+            const { HOME_COMPOSER_DRAFT_ID } = await import('@/components/machines/agents/useFirstAgentSetupItem');
+            const scope = captureActiveServerAccountScopeLifetime()!.scope;
+            const chooseDraftMachine = (machineId: string) => {
+                writeNewSessionDraft({ scope, draftId: HOME_COMPOSER_DRAFT_ID,
+                    patch: { text: 'Start a session', authoring: { executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId } } } },
+                    materializationIntent: 'userEdit' });
+                expect(readNewSessionDraftProjectionFromRepository({ scope, draftId: HOME_COMPOSER_DRAFT_ID })?.draft.selectedMachineId).toBe(machineId);
+            };
+            const publish = (machineId: string, installed: boolean, status: 'unknown' | 'signedOut' | 'signedIn', checkedAt: number) =>
+                machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machineId), {
+                    status: 'ready', lastCheckedAt: checkedAt, items: [{
+                        agentId: 'codex', title: 'Codex', installed, version: installed ? '1' : null, latestVersion: null,
+                        update: { supported: false, command: null }, signIn: { status, required: true, loginSupport: 'login_terminal' },
+                        platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+                    }],
+                });
+            const tile = 'hub-setup.firstAgent';
+            await act(async () => { chooseDraftMachine(original.id); });
+            await act(async () => { publish(original.id, true, 'signedOut', 1); });
+            expect(screen.findByTestId(tile)).toBeNull();
+            await act(async () => { publish(original.id, false, 'unknown', 2); });
+            await vi.waitFor(() => expect(screen.findByTestId(`${tile}.choice.codex.setUp`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${tile}.choice.codex.setUp`);
+            await act(async () => { publish(original.id, true, 'signedOut', 3); });
+            await vi.waitFor(() => expect(screen.findByType(AgentSetupForm)?.props).toMatchObject({
+                serverId: scope.serverId, machineId: original.id, agentId: 'codex',
+            }));
+            await act(async () => { chooseDraftMachine(next.id); });
+            expect(screen.findByType(AgentSetupForm)?.props.machineId).toBe(original.id);
+            await act(async () => { publish(original.id, true, 'signedIn', 5); });
+            await vi.waitFor(() => expect(screen.findAllByType(AgentSetupForm)).toHaveLength(0));
+            await act(async () => { publish(next.id, false, 'unknown', 4); });
+            await vi.waitFor(() => expect(screen.findByTestId(`${tile}.choice.codex.setUp`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${tile}.choice.codex.setUp`);
+            await vi.waitFor(() => expect(screen.findByType(AgentSetupForm)?.props.machineId).toBe(next.id));
+            await screen.pressByTestIdAsync(`${tile}.back`);
+            expect(screen.findAllByType(AgentSetupForm)).toHaveLength(0);
+            await act(async () => { publish(next.id, false, 'unknown', 6); });
+            await vi.waitFor(() => expect(screen.findByTestId(`${tile}.choice.codex.setUp`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${tile}.choice.codex.setUp`);
+            await vi.waitFor(() => expect(screen.findByType(AgentSetupForm)?.props.machineId).toBe(next.id));
+            await screen.pressByTestIdAsync(`${tile}.dismiss`);
+            await vi.waitFor(() => expect(screen.findByTestId(tile)).toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
     it('exposes settled Account offer visibility and acknowledges Ask Happier dismissal through the real Home Action', async () => {
         const observations: HomeSetupDismissals[] = [];
         function Probe() {
