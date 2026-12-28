@@ -27,6 +27,7 @@ import {
 import { resolveOpenCodeManagedServerDialect } from './managedServerDialect.js';
 import { buildOpenCodeManagedServerAttachSpec } from './attachSpec.js';
 import { buildOpenCodeManagedServerSpawnSpec } from './spawnSpec.js';
+import { startOpenCodeServer } from './startOpenCodeServer.js';
 import {
   readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
 } from '../../providerBinding/runtime.js';
@@ -184,20 +185,22 @@ async function resolveOpenCodeServer(params: Readonly<{
     configParts: params.configParts,
     policyConfigParts: params.policyConfigParts,
   });
-  const startManagedProcess = async () => {
+  const signal = params.signal ?? params.ctx.abort.signal;
+  const startManagedProcess = () => startOpenCodeServer(signal, async ready => {
     const managedService = await params.ctx.managedServices.supervise(
       spec,
-      { signal: params.signal ?? params.ctx.abort.signal,
-        ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
+      { signal, ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
     );
-    return (await waitForHealthyManagedService({
+    await waitForHealthyManagedService({
       ctx: params.ctx,
       managedService,
-      signal: params.signal,
+      signal,
       failureLabel: 'managed server after startup failure',
       managedServerDialect: managedServerResolution.dialect,
-    })).managedService;
-  };
+    });
+    ready();
+    return managedService;
+  });
   return { managedService: await startManagedProcess(), startManagedProcess, managedServerDialect: managedServerResolution.dialect };
 }
 

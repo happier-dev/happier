@@ -8,6 +8,7 @@ import {
 } from '../runtime/server/dialect.js';
 import { resolveOpenCodeManagedServerDialect } from '../runtime/server/managedServerDialect.js';
 import { buildOpenCodeManagedServerSpawnSpec } from '../runtime/server/spawnSpec.js';
+import { startOpenCodeServer } from '../runtime/server/startOpenCodeServer.js';
 import { createOpenCodeServerTransport } from '../runtime/server/transport.js';
 import { createOpenCodeServerClient, type OpenCodeServerClient } from '../runtime/server/openCodeServerClient.js';
 import { normalizeOpenCodeSkills } from '../runtime/server/skills.js';
@@ -86,9 +87,10 @@ export async function withOpenCodePreflightServer<T>(
     dialect: resolution.dialect, healthPath: resolution.healthPath,
     additionalEnv: { OPENCODE_DISABLE_PRUNE: '1' }, durableLog: false,
   });
-  return await context.withDeclaredManagedService(spec, async (service, signal) => {
+  return await startOpenCodeServer(context.signal, ready => context.withDeclaredManagedService(spec, async (service, signal) => {
+    ready();
     const transport = createOpenCodeServerTransport({ managedService: service, signal });
     const client = createOpenCodeServerClient({ transport, directory: context.cwd, dialect: resolution.dialect, signal });
     return await inspect(client);
-  });
+  }));
 }
