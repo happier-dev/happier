@@ -151,6 +151,28 @@ describe('ActionOperationLedgerView', () => {
         expect(screen.getTextContent()).not.toContain('Source computer');
     });
 
+    it.each(['inbox', 'activity'] as const)('tells the failures of two Project scripts apart by script and Project in %s', async (presentation) => {
+        const failed = (operationId: string, rootPath: string, script: object) => ({
+            serverId: homeA, observation: 'available' as const, isUnavailableProjection: false,
+            snapshot: ActionOperationSnapshotV1Schema.parse({
+                version: 1, operationId, revision: 2, actionId: 'projects.script.run',
+                state: 'failed', scope: { accountId: 'account', machineId: 'machine' },
+                title: getActionSpec('projects.script.run').title, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+                error: { errorCode: 'project_command_failed', error: 'project_command_failed' },
+                domainRef: { kind: 'projectCommand', purpose: 'script', serverId: homeA, machineId: 'machine',
+                    workspaceRefId: 'checkout', cwd: rootPath, script,
+                    sourceWorkspace: { serverId: homeA, workspaceId: 'checkout', machineId: 'machine', rootPath } },
+            }),
+        });
+        const screen = await renderScreen(<ActionOperationRows operations={[
+            failed('named', '/work/shop', { name: 'nightly', source: { kind: 'command', command: 'make nightly' } }),
+            failed('unnamed', '/work/blog', { source: { kind: 'command', command: 'make publish' } }),
+        ]} presentation={presentation} onOpenOperation={() => {}} />);
+        const text = screen.getTextContent();
+        for (const word of ['nightly', 'shop', 'make publish', 'blog']) expect(text).toContain(word);
+        expect(text).not.toContain('make nightly');
+    });
+
     it('distributes a parent ItemGroup row across every rendered operation row', async () => {
         const operation = {
             serverId: 'server-1',

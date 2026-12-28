@@ -2,12 +2,14 @@ import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureRe
 import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import {
     type PluginWebhookEndpointUiActionExecutor,
 } from '@/sync/api/plugins/webhooks/endpointActions';
+import { HappyError } from '@/utils/errors/errors';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { resolvePluginEventAutomationObserverMaterialization } from './pluginEventAutomationObservationBinding';
@@ -45,7 +47,8 @@ export type PluginEventAutomationWebhookEndpointResult =
         /** An endpoint whose deliveries are named by the installation that sends them rather than by the source. */
         connected?: NonNullable<PluginEventAutomationSetupResultV1['webhookEndpoint']>;
     }>
-    | Readonly<{ kind: 'unavailable' }>;
+    /** `failureCause`: why the Home or its Action refused, when it said so. */
+    | Readonly<{ kind: 'unavailable'; failureCause?: ActionFailureCauseV1 }>;
 
 /**
  * Folds a reread of the same endpoint into the value the composer is already
@@ -178,8 +181,9 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
         result = PluginWebhookEndpointEnsureResultV1Schema.parse(
             await execute('plugin.webhook.endpoint.ensure', input.data),
         );
-    } catch {
-        return { kind: 'unavailable' };
+    } catch (error) {
+        const failureCause = error instanceof HappyError ? error.failureCause : undefined;
+        return failureCause ? { kind: 'unavailable', failureCause } : { kind: 'unavailable' };
     }
     if (aborted() || !params.accountLifetime.isCurrent()) {
         return { kind: 'unavailable' };

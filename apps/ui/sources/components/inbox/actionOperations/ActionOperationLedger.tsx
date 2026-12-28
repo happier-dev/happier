@@ -52,6 +52,7 @@ import {
     resolveActionOperationStatus,
 } from './actionOperationPresentation';
 import { requestAcceptedActionOperationStop, type ActionOperationStopResponse, type ActionOperationStopContext, type ActionOperationStopTarget } from './requestActionOperationStop';
+import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useActionOperationTitle } from './useActionOperationTitle';
 import { useActionOperationStopControl } from './useActionOperationStopControl';
 import { projectActionOperationSourceContext } from './actionOperationSourceContext';
@@ -140,6 +141,8 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         homeObservation,
     });
     const sourceTitle = sourceContext.sessionTitle ?? sourceContext.machineTitle ?? snapshot.actionId;
+    const projectRoot = snapshot.domainRef?.kind === 'projectCommand' ? snapshot.domainRef.sourceWorkspace?.rootPath : undefined;
+    const projectName = projectRoot ? resolveWorkspacePathBasenameV1(projectRoot) : null;
     const determinateProgress = snapshot.progress?.kind === 'determinate'
         ? t('inbox.actionOperations.progress', {
             current: snapshot.progress.current,
@@ -157,7 +160,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const subtitleText = canReview && !heldSetup
         ? joinHappierFacts(statusLabel, sourceTitle)
         // Among the recent rows only a stopped one says how it ended.
-        : runCard?.line ?? joinHappierFacts(snapshot.state === 'cancelled' ? statusLabel : null, deploymentPlace, sourceTitle);
+        : runCard?.line ?? joinHappierFacts(snapshot.state === 'cancelled' ? statusLabel : null, deploymentPlace, projectName, sourceTitle);
     const openOperation = () => props.onOpenOperation(props.operation);
     const failureReason = snapshot.state === 'failed' ? presentFailure(snapshot)?.reason : undefined;
     const detailText = runCard ? '' : joinHappierFacts(...(inboxPresentation
@@ -170,7 +173,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         ]));
     // A failure can be a heading and a sentence on separate lines; a one-line row shows them as two facts.
     const failureFacts = failureReason?.split(/\n+/) ?? [];
-    const accessibleDetail = joinHappierFacts(deploymentPlace, ...failureFacts, detailText);
+    const accessibleDetail = joinHappierFacts(deploymentPlace, projectName, ...failureFacts, detailText);
     const attemptCount = props.attempts?.length ?? 1;
     const stateWord = attemptCount > 1 ? t('inbox.actionOperations.status.failedTimes', { count: attemptCount }) : statusLabel;
     const accessibilityLabel = `${operationTitle}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
@@ -213,7 +216,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     if (inboxPresentation) return <InboxWorkRow
         testID={`inbox.action-operation.${snapshot.operationId}`} title={operationTitle} narrow={props.narrow}
         // A narrow row has no state column, so a folded row's count leads its line ("Failed 3× · Exit code 1 · 1m").
-        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, deploymentPlace, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
+        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, deploymentPlace, projectName, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
         phase={workStatus.bucket === 'working' ? 'live' : workStatus.bucket === 'needs_you' ? 'attention' : 'finished'}
         // Repeated failures of one work item read as one row: "Failed 3×" at the latest failure's time.
         status={attemptCount > 1 ? { ...workStatus, word: stateWord } : workStatus}

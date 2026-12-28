@@ -15,7 +15,7 @@ import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
 import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -352,7 +352,10 @@ export function PluginEventAutomationComposerContent(props: Props) {
         : null;
     const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
         ?? (props.model.sourceFailure && selectedEvent
-            ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason : null);
+            ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason : null)
+        ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
+            ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
+                failureCause: props.model.sourceFailure.failureCause }, t('automations.form.trigger.sourceUnavailable')) : null);
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)

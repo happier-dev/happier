@@ -39,6 +39,7 @@ import {
     getPluginEventAutomationEligibleSetupPresentationKey,
 } from './pluginEventAutomationSetup';
 import { ensurePluginEventAutomationWebhookEndpoint } from './pluginEventAutomationWebhookEndpoint';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
@@ -1036,6 +1037,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(result.webhookEndpoint?.oneTimeGeneratedSecret).toBe('one-time-secret');
     });
     it.each(['automatic', 'required'] as const)('settles an unavailable %s endpoint without claiming webhook readiness', async (webhookDelivery) => {
+        const failureCause = { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError' as const, errorCode: 'not_found', httpStatus: 404 };
         const event = durablePushEligibleEvent();
         const params = durablePushSetupParams(event);
         const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
@@ -1043,11 +1045,11 @@ describe('Plugin Event Automation setup orchestration', () => {
                 sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
                 observationOnly: { kind: 'observationOnly' }, webhookDelivery } }),
             ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input,
-                executeAction: async () => { throw new Error('route_unavailable'); } }),
+                executeAction: async () => requireActionSuccess({ ok: false, errorCode: 'not_found', error: 'not_found', failureCause }) }),
         });
         expect(result).toMatchObject(webhookDelivery === 'automatic'
             ? { kind: 'configured', webhookEndpoint: null, webhookEndpointUnavailable: true }
-            : { kind: 'unavailable', code: 'webhook_endpoint_unavailable' });
+            : { kind: 'unavailable', code: 'webhook_endpoint_unavailable', failureCause });
     });
     it.each([[true, true], [true, false], [false, true], [false, false]])('seeds the declared deployment setup Action without inventing an unseeded account: %s/%s', async (knownAccount, knownMachine) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');

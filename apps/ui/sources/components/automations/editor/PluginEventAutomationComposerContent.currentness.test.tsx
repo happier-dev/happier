@@ -335,6 +335,18 @@ describe('PluginEventAutomationComposerContent currentness', () => {
             .toBe('errors.machineNotAnswering');
     });
 
+    it('says that this Home receives no webhooks when that is why the source could not be set up', async () => {
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...createModel({ eventAvailable: true }),
+            sourceStatus: 'unavailable',
+            sourceFailure: { code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable',
+                failureCause: { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError', errorCode: 'not_found', httpStatus: 404 } },
+        }} />);
+
+        expect(screen.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('errors.heartbeatPluginWebhooksDisabled');
+    });
+
     it("says a plugin's own set-up refusal in that plugin's words", async () => {
         const model = createModel({ eventAvailable: true });
         const selected = model.selectedEvent!;

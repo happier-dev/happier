@@ -159,7 +159,7 @@ describe('managed GitHub App present-user mutations', () => {
         expect(replaceMock).not.toHaveBeenCalled();
         expect(Boolean(screen.findByTestId('github-app-save')!.props.accessibilityState?.busy)).toBe(false);
         expect(screen.findByTestId('github-app-host')?.props.value).toBe('https://github.corp.example');
-        expect(screen.findByTestId('github-app-private-key')?.props.value).toBe('private-key');
+        expect(screen.findByTestId('github-app-private-key')?.props.value).toBe('connectedServicesSettings.secretDocumentAdded');
         expect(findTestInstanceByTypeContainingText(screen.findByTestId('github-enterprise-origin-policy')!, 'Text', 'homeGovernance.githubEnterpriseOrigins')).toBeDefined();
         expect(screen.findAll((node) => node.props.description
             === 'identityAdministration.githubEnterpriseOriginNotApproved')).not.toHaveLength(0);
