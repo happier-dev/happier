@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { githubRegistryAdapterV1, readGitHubRepositoryV1 } from './github.js';
+import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1 } from './github.js';
 import { createRegistryHostV1 } from '../registryHostV1.js';
 import { computeGitBlobShaV1,computeGitTreeShaV1 } from '../registryGitTreeV1.js';
 import { RegistryFetchResponseV1Schema } from '../registryRpcV1.js';
@@ -62,6 +62,32 @@ describe('GitHub registry producer and pinned strict consumer',()=>{
   it('reports truncated trees as invalid source',async()=>{
     const http:RegistryHttpV1={getJson:async(url)=>({ok:true,fetchedAt:1,value:url.includes('/commits/')?{sha:commit}:{sha:'tree',tree:[],truncated:true}}),getText:async()=>({ok:true,fetchedAt:1,value:''}),getBytes:async()=>({ok:true,fetchedAt:1,value:new Uint8Array()})};
     expect((await githubRegistryAdapterV1.list({http},{source,kind:'skill'})).status).toEqual({state:'invalid_source'});
+  });
+  it('reads a linked Skill folder of a repository whose complete list is too long',async()=>{
+    const folder='.agents/skills/review';
+    let head=commit;
+    const entry=(path:string,sha:string)=>({path,mode:'100644',type:'blob',sha,size:8});
+    const http:RegistryHttpV1={async getJson(url){
+      const requested=decodeURIComponent(new URL(url).pathname);
+      const [revision,path]=requested.slice(requested.indexOf('/git/trees/')+'/git/trees/'.length).split(':');
+      return {ok:true,fetchedAt:1,value:requested.includes('/commits/')?{sha:head}
+        :path===folder?{sha:`folder-${revision}`,tree:[entry('SKILL.md','skill'),entry('references/a.md','reference')]}
+        :{sha:'root',truncated:true,tree:[entry('README.md','readme')]}};
+    },async getText(url){expect(url).toContain(`/${folder}/SKILL.md`);return {ok:true,fetchedAt:1,value:'# Hello\n'};},
+    async getBytes(){throw new Error('no download');}};
+    const linked={...source,url:`https://github.com/a/b/tree/main/${folder}`};
+    for(const adapter of [githubRegistryAdapterV1,createGitHubRegistryOperationV1()]) {
+      const listed=await adapter.list({http},{source:linked,kind:'skill'});
+      expect(listed).toMatchObject({status:{state:'ok'},total:1,items:[{itemId:'',title:'Repo'}]});
+      const item=await adapter.read({http},{source:linked,kind:'skill',itemId:''});
+      expect(item.payload).toMatchObject({kind:'skill',skill:{ref:{path:folder,commit,treeSha:`folder-${commit}`},
+        files:[{path:'SKILL.md'},{path:'references/a.md'}]}});
+    }
+    head=next;
+    const installed={sourceId:source.id,itemId:'',format:'git' as const,sourceUrl:linked.url,importedAt:1,
+      ref:{kind:'gitTree' as const,repo:'https://github.com/a/b',path:folder,commit,treeSha:`folder-${commit}`}};
+    expect((await githubRegistryAdapterV1.latest!({http},[installed],{source:linked})).get('')).toEqual({...installed.ref,commit:next,treeSha:`folder-${next}`});
+    head=commit;
   });
   it('rejects corrupt downloaded bytes and never queries a disabled source',async()=>{
     const http:RegistryHttpV1={getJson:async(url)=>({ok:true,fetchedAt:1,value:url.includes('/commits/')?{sha:commit}:
