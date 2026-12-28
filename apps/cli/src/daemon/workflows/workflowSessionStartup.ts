@@ -1045,6 +1045,7 @@ export async function runObservedWorkflowSessionStartup(
           // The explicit review read publishes the hold. Its original operation
           // then owns consent and birth while this terminal-only read waits.
           operation = await read(true, false);
+          if (operation.state === 'failed') await input.onObservation?.(operation);
         }
       }
       if (operation.state === 'cancelled') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
