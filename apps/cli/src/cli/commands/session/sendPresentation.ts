@@ -1,4 +1,5 @@
 import { ok } from '@happier-dev/cli-common/output';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -182,7 +183,9 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     else if (result.status === 'accepted') summary = 'Message queued';
     else if (result.status === 'alreadyAccepted') summary = 'Message already accepted';
     console.log(ok(localId ? `${summary} (local id ${localId})` : summary));
-    if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
+    if (readRecord(result.startFailure).code === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
+      console.log('Send once from the App to start the queued message.');
+    } else if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
     if (replied) {
       const outcome = readRecord(result.outcome);
       const text = readString(outcome.text) ?? readString(outcome.partialText);

@@ -2802,7 +2802,9 @@ export async function sendSessionMessage(
       const hold = await readSessionStartSignInHold({ token: params.credentials.token, sessionId, localId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
-      if (hold) return { ...hold, admissionResult, startFailure: { kind: 'launch_error', code: hold.code, message: hold.message } };
+      if (hold) return { ...hold, admissionResult, startFailure: {
+        kind: 'launch_error', code: hold.failureCause.nativeErrorReason, message: hold.message,
+      } };
     }
   }
 

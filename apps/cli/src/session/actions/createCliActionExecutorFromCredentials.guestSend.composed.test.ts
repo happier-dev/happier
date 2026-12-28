@@ -400,6 +400,12 @@ it.each([
           failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
         expect.soft(queued).toEqual(['open-held']);
 
+        const sendAtRest = await executor.execute('session.message.send',
+          { sessionId, message: 'Continue the conversation', reply: 'none', localId: 'send-at-rest' }, { surface: 'cli' });
+        expect.soft(sendAtRest).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'send-at-rest',
+          startFailure: { code: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } } });
+        expect.soft(queued).toEqual(['send-at-rest']);
+
         const stop = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop',
           executionAuthority: 'present_user', requestId: 'person-stop', requestedAtMs: 1 });
         if (stop.kind !== 'hold') throw new Error('Expected the person’s own Stop');
@@ -409,7 +415,7 @@ it.each([
         Object.assign(session, { metadata: stoppedFields.sharedMetadata.ciphertext, ownerMetadata: stoppedFields.ownerMetadata });
         const sendHeld = await executor.execute('session.message.send', { sessionId, message: 'Go on', reply: 'none', localId: 'send-held' }, person);
         expect.soft(sendHeld).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'send-held',
-          startFailure: { code: 'requester_account_material_unavailable', message: openInApp } } });
+          startFailure: { code: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } } });
         expect.soft(queued).toEqual(['send-held']);
         return;
       }
