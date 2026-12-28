@@ -197,7 +197,8 @@ export type WorkflowTriggerSectionProps = Readonly<{
      */
     incomplete?: Readonly<{
         state: WorkflowTriggerIncomplete;
-        onChange: (update: (current: WorkflowTriggerIncomplete) => WorkflowTriggerIncomplete) => void;
+        onChange: WorkflowTriggerEditing['updateIncomplete'];
+        onChangeWithDraft?: (next: WorkflowTriggerDraft, update: Parameters<WorkflowTriggerEditing['updateIncomplete']>[0]) => void;
     }>;
 }>;
 
@@ -358,7 +359,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const compact = useViewportClass() === 'compact';
     const { theme } = useUnistyles();
 
-    const change = props.onChangeDraft;
+    const change = (next: WorkflowTriggerDraft, update?: Parameters<WorkflowTriggerEditing['updateIncomplete']>[0]) => {
+        if (update && props.incomplete?.onChangeWithDraft) {
+            props.incomplete.onChangeWithDraft(next, update);
+            return;
+        }
+        if (update) updateIncomplete(update);
+        props.onChangeDraft(next);
+    };
     const removeRow = (row: WorkflowTriggerRowModel) => {
         if (props.onRemoveRow) {
             props.onRemoveRow(rowRef(row), row.key, formatTriggerSummary(row.trigger, { form: 'name' }));
@@ -492,26 +500,31 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId });
         if (next === null && row.kind === 'new') {
             // A previously complete add must leave the save draft while its replacement is incomplete.
-            setPending(current => [...current, { clientId: row.clientId, when, enabled: row.enabled }]);
-            change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
+            change(removeWorkflowTriggerRow(props.draft, rowRef(row)), current => ({
+                ...current, pending: [...current.pending, { clientId: row.clientId, when, enabled: row.enabled }],
+            }));
             return;
         }
-        setEdits(({ [row.key]: _previous, ...rest }) => next === null ? { ...rest, [row.key]: when } : rest);
-        if (next !== null) change(next);
-        else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId }));
+        const update: Parameters<WorkflowTriggerEditing['updateIncomplete']>[0] = (current) => {
+            const { [row.key]: _previous, ...rest } = current.edits;
+            return { ...current, edits: next === null ? { ...rest, [row.key]: when } : rest };
+        };
+        if (next !== null) change(next, update);
+        else if (row.kind === 'saved') change(editWorkflowTriggerDraft(props.draft, { kind: 'discardWhen', triggerId: row.triggerId }), update);
     };
     const editPending = (clientId: string, when: TriggerWhenValue) => {
         rememberScheduleMode(`new:${clientId}`, when);
         const enabled = pending.find(item => item.clientId === clientId)?.enabled ?? true;
         const next = commitWorkflowTriggerWhen({ draft: props.draft, row: { kind: 'new', clientId }, when, enabled,
             sessionId: lifetimeSessionId });
-        setPending(current => next === null
-            ? current.some(item => item.clientId === clientId)
-                ? current.map(item => item.clientId === clientId
-                    ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, eventEditSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined, deploymentEnvironmentName: undefined }) }
-                    : item) : [...current, { clientId, when }]
-            : current.filter(item => item.clientId !== clientId));
-        if (next !== null) change(next);
+        if (next !== null) {
+            change(next, current => ({ ...current, pending: current.pending.filter(item => item.clientId !== clientId) }));
+            return;
+        }
+        setPending(current => current.some(item => item.clientId === clientId)
+            ? current.map(item => item.clientId === clientId
+                ? { ...item, when, ...(readWorkflowTriggerStartId(item.when) === readWorkflowTriggerStartId(when) ? {} : { eventSeed: undefined, eventEditSeed: undefined, nativeEvent: undefined, deploymentEvent: undefined, deploymentEnvironmentName: undefined }) }
+                : item) : [...current, { clientId, when }]);
     };
     const readSelectedPluginStart = (when: TriggerWhenValue) => {
         if (when.kind !== 'pluginEvent') return null;

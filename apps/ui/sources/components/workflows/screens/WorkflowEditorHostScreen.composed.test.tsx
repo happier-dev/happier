@@ -8593,6 +8593,62 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
 });
 
 describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
+    it('undoes clearing and repairing a Decision trigger as single row edits', async () => {
+        await serveMountedDraftActionHome();
+        const { WorkflowTriggerBlock } = await import('../triggers/WorkflowTriggerBlock');
+        const project = { machineId: 'machine-a', directory: '/repo/attention' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+        let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        const rows = () => screen.root.findAllByType(WorkflowTriggerBlock).filter(row => row.props.when?.kind === 'needsYou');
+        const showAttention = async () => {
+            await act(async () => readBodyProps()!.onChangeView('steps'));
+            if (screen.findByTestId('session-lifecycle-attention-kind-any') === null) {
+                await screen.pressByTestIdAsync('workflow-editor-when-toggle');
+            }
+            await waitForHomeGovernance(() => expect(rows()).toHaveLength(1));
+        };
+        try {
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+            await act(async () => readBodyProps()!.onChangeProjectTarget!(project));
+            await act(async () => { await readBodyProps()!.onAddTriggerWhen!({ kind: 'needsYou' }); });
+            await showAttention();
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
+            await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/launchProfileId');
+            const changeValue = async (value: string) => {
+                const input = screen.findByTestId('automation-event-filter-clause-draft-0-value')
+                    ?? screen.findByTestId('automation-event-filter-clause-persisted-1-value');
+                if (!input) throw new Error('Expected the launch profile filter');
+                await act(async () => input.props.onChangeText(value));
+            };
+            await changeValue('primary-profile');
+            const configured = rows()[0]!.props.when;
+            expect(configured.filter).toMatchObject({ all: [
+                { field: '/attentionKind', value: 'decision' }, { field: '/launchProfileId', value: 'primary-profile' },
+            ] });
+            await changeValue('');
+            expect(rows()).toHaveLength(1);
+            const save = () => readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+            await act(async () => expect(await save()).toMatchObject({ status: 'refused', reason: 'workflow_trigger_setup_required' }));
+            await changeValue('primary-profile');
+            await act(async () => readBodyProps()!.history!.undo());
+            expect.soft(rows()).toHaveLength(1);
+            expect.soft(rows()[0]?.props.when?.filterInvalid).toBe(true);
+            await act(async () => readBodyProps()!.history!.redo());
+            expect(rows()).toHaveLength(1);
+            expect(rows()[0]!.props.when.filterInvalid).toBeUndefined();
+            await screen.unmount();
+            screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('unsaved'));
+            await showAttention();
+            expect(rows()[0]!.props.when.filter).toEqual(configured.filter);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['plain', 'e2ee'] as const)('persists question attention on Save and removes it when Any is saved across reopening (%s)', async mode => {
         const boundary = await serveMountedDraftActionHome(undefined, undefined, undefined, undefined, mode);
         const project = { machineId: 'machine-a', directory: '/repo/attention' };

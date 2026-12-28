@@ -2501,8 +2501,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return workflowEditorSnapshotsEqual(value, cached.draft);
     }, [hasDescription, isSaved]);
     const draftIsEmpty = useWorkflowEditorSelector(draftStore, selectDraftIsEmpty);
-    const onChangeTriggerDraft = useEventCallback((next: React.ComponentProps<typeof WorkflowTriggerSection>['draft']) => {
-        return editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { triggers: triggers.captureSnapshot(next) } }, t('workflows.editor.history.triggers'));
+    const onChangeTriggerDraft = useEventCallback((
+        next: React.ComponentProps<typeof WorkflowTriggerSection>['draft'],
+        update?: Parameters<typeof triggers.updateIncomplete>[0],
+    ) => {
+        const current = snapshotRef.current;
+        if (current === null) return { status: 'unavailable' } as const;
+        return editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: {
+            triggers: triggers.captureSnapshot(next),
+            ...(update === undefined ? {} : { incompleteTriggers: update(current.incompleteTriggers) }),
+        } }, t('workflows.editor.history.triggers'));
     });
     const readLatestChange = history.readLatestChange;
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
@@ -3208,8 +3216,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             incompleteTriggers: update(current.incompleteTriggers),
         } }, t('workflows.editor.history.triggers'));
     });
-    const triggerIncomplete = React.useMemo(() => ({ state: triggers.incomplete, onChange: onChangeIncompleteTriggers }),
-        [triggers.incomplete, onChangeIncompleteTriggers]);
+    const triggerIncomplete = React.useMemo(() => ({ state: triggers.incomplete, onChange: onChangeIncompleteTriggers,
+        onChangeWithDraft: onChangeTriggerDraft }), [triggers.incomplete, onChangeIncompleteTriggers, onChangeTriggerDraft]);
     const startContext = definitionDraftSeed?.startContext;
     const retainedEvent = definitionDraftSeed?.retainedEvent;
     const savedDefinitionId = saved?.definitionId;
