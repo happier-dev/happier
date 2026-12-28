@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { signInConnectionStatusLabel } from '@/components/settings/identity/signInConnectionStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
@@ -17,7 +18,9 @@ import { HOME_GITHUB_APP_SETTINGS, TEAM_GITHUB_APP_SETTINGS } from '@/components
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { normalizeExternalHttpUrl, openExternalUrl } from '@/utils/url/openExternalUrl';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { HomeAdministrationSection } from '../governance/HomeAdministrationSection';
@@ -55,7 +58,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     const [organizationId, setOrganizationId] = React.useState('');
     const [pending, setPending] = React.useState<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
-    const [notice, setNotice] = React.useState<string | null>(null);
+    const [notice, setNotice] = React.useState<Readonly<{ message: string; authorizeUrl?: string }> | null>(null);
     const copyFeedback = useHappierCopyFeedback();
     const writeClipboard = useClipboardWrite(scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
@@ -72,7 +75,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     const reportApprovalPending = (approval: ActionApprovalRegistration) => {
         props.surface.onApprovalPending?.(approval);
         const message = t('connect.waitingForApproval');
-        setNotice(message);
+        setNotice({ message });
         announceAccessibilityMessage(message);
     };
     if (state.kind === 'loading') return <ItemGroup><ItemLoadStateRows testID="github-app-loading" state={{ kind: 'loading' }} rows={2} accessibilityLabel={t('identityAdministration.githubApps')} /></ItemGroup>;
@@ -115,14 +118,16 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                 setNotice(null);
                 const returnTo = props.surface.routes.detail(registration.id);
                 recordPendingGitHubAppVerification({ registrationId: registration.id, returnTo });
-                if (!await openExternalUrl(value.authorizeUrl)) {
+                const authorizeUrl = Platform.OS === 'web' && !isDesktopHost()
+                    ? normalizeExternalHttpUrl(value.authorizeUrl)
+                    : null;
+                if (!await openExternalUrl(value.authorizeUrl) && !authorizeUrl) {
                     consumePendingGitHubAppVerification(registration.id);
                     setError('github_verification_open_failed');
                     return;
                 }
-                // GitHub opens beside this page; say where the verification continues so the
-                // finished request does not read like nothing happened.
-                setNotice(t('identityAdministration.githubVerificationOpened'));
+                // With noopener, the browser gives no reliable signal that the tab opened.
+                setNotice({ message: t('identityAdministration.githubVerificationOpened'), authorizeUrl: authorizeUrl ?? undefined });
             };
             const result = await client.execute('identity.githubApps.verifyInstallation', {
                 owner, registrationId: registration.id,
@@ -166,11 +171,22 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
             refresh();
         } finally { setPending(null); }
     };
+    const continueVerification = async (authorizeUrl: string) => {
+        try {
+            await openExternalAuthenticationUrl(authorizeUrl);
+        } catch {
+            consumePendingGitHubAppVerification(registration.id);
+            setNotice(null);
+            setError('github_verification_open_failed');
+        }
+    };
     const editVerificationId = (setValue: (value: string) => void) => (value: string) => {
         setValue(value);
         setError(null);
+        if (notice?.authorizeUrl) setNotice(null);
     };
     const busy = pending !== null || !props.surface.mutationsAvailable;
+    const authorizeUrl = notice?.authorizeUrl;
     const directoryRoute = props.surface.routes.directory;
     const teamConsumers = installations.flatMap((installation) => installation.teamConsumers);
     // Both projections are computed by the Home. The UI only names the returned
@@ -367,9 +383,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                     <SettingRow setting={settings.settings.githubInstallationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-installation-id" accessibilityLabel={t('identityAdministration.githubInstallationId')} value={installationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setInstallationId)} />} />
                     <SettingRow setting={settings.settings.githubOrganizationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-organization-id" accessibilityLabel={t('identityAdministration.githubOrganizationId')} value={organizationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setOrganizationId)} />} />
                 </ItemGroup>
-                {/* One place answers the press: the opened-on-GitHub notice, an approval wait, or the
-                    failure, with its recovery row when one exists. */}
-                <ItemGroup surface="none" description={notice ?? (error ? managedGitHubAppFailureMessage(error) : undefined)}>
+                <ItemGroup surface="none" description={notice?.message ?? (error ? managedGitHubAppFailureMessage(error) : undefined)}>
                     <SectionButtonRow>
                         <SettingAnchor setting={settings.settings.verify}>
                             <RoundButton
@@ -384,6 +398,17 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                                 action={verify}
                             />
                         </SettingAnchor>
+                        {authorizeUrl ? (
+                            <RoundButton
+                                testID="github-installation-continue"
+                                title={t('common.continue')}
+                                size="normal"
+                                display="secondary"
+                                titleNumberOfLines="complete"
+                                disabled={busy}
+                                action={() => continueVerification(authorizeUrl)}
+                            />
+                        ) : null}
                     </SectionButtonRow>
                     {error ? <ManagedGitHubAppFailureRecovery code={error} surface={props.surface} /> : null}
                 </ItemGroup>

@@ -9,15 +9,16 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen, findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import type { ManagedGitHubAppSurface } from './managedGitHubAppSurface';
 import { homeAdministrationGitHubAppPath, homeAdministrationGitHubAppEditPath, homeAdministrationPoliciesPath, homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
-import { teamDirectoryPath } from '../../teams/teamsRoutes';
+import { teamAuthenticationPath, teamDirectoryPath, teamGitHubAppEditPath, teamGitHubAppPath } from '../../teams/teamsRoutes';
 
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 const replaceMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
 const openPopup = vi.fn(() => null);
 const assignLocation = vi.fn();
 const previousPlatform = Platform.OS;
 const approvalPendingMock = vi.hoisted(() => vi.fn());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: replaceMock, push: pushMock } }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => routeParams.value, router: { replace: replaceMock, push: pushMock } }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const harness = createHomeGovernanceHarness();
@@ -98,6 +99,7 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, valu
 
 beforeEach(async () => {
     standardCleanup();
+    routeParams.value = {};
     Platform.OS = 'web';
     openPopup.mockClear();
     assignLocation.mockReset();
@@ -323,6 +325,55 @@ describe('managed GitHub App present-user mutations', () => {
         } else if (kind === 'remove') {
             await waitForHomeGovernance(() => expect(listReads()).toHaveLength(2));
         } else expect(replaceMock).toHaveBeenCalledWith(surface.routes.detail('registration-1'));
+    });
+
+    it.each(['home', 'team'] as const)('continues a blocked verification popup and returns to the original %s App', async kind => {
+        const address = { serverId: surface.scope.serverId, teamId: 'team-1' };
+        const verificationSurface: ManagedGitHubAppSurface = kind === 'home' ? surface : {
+            ...surface,
+            owner: { kind: 'team', teamId: address.teamId },
+            routes: {
+                detail: id => teamGitHubAppPath(address, id),
+                edit: id => teamGitHubAppEditPath(address, id),
+                signIn: teamAuthenticationPath(address),
+            },
+        };
+        harness.answer(address.serverId, listPath, {
+            body: { ...apps, registrations: [{ ...apps.registrations[0], owner: verificationSurface.owner }] },
+        });
+        const held = createDeferred<void>();
+        const authorizeUrl = 'https://github-home.test/verify/authorize';
+        harness.answer(address.serverId, verifyPath, { body: { authorizeUrl, attemptId: 'attempt-1' }, respondAfter: held.promise });
+        const screen = await renderReady(<ManagedGitHubAppDetailContent surface={verificationSurface} registrationId="registration-1" />);
+        await changeText(screen, { 'github-installation-id': '3', 'github-organization-id': '4' });
+
+        const pressing = screen.pressByTestIdAsync('github-installation-verify');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(verifyPath)).toHaveLength(1));
+        expect(screen.findByTestId('github-installation-continue')).toBeNull();
+        expect(openPopup).not.toHaveBeenCalled();
+        await act(async () => held.resolve());
+        await pressing;
+
+        expect(openPopup).toHaveBeenCalledExactlyOnceWith(authorizeUrl, '_blank', 'noopener,noreferrer');
+        expect(screen.findByTestId('github-installation-continue')).not.toBeNull();
+        expect(assignLocation).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('github-installation-continue');
+        expect(assignLocation).toHaveBeenCalledExactlyOnceWith(authorizeUrl);
+        expect(harness.requestsFor(verifyPath).map(request => request.input)).toEqual([
+            expect.objectContaining({ owner: verificationSurface.owner, registrationId: 'registration-1' }),
+        ]);
+
+        await screen.unmount();
+        routeParams.value = {
+            provider: 'github-app', flow: 'connect', purpose: 'github_app_installation_verification',
+            verified: '1', registrationId: 'registration-1', installationId: 'installation-1',
+        };
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { default: OAuthProviderReturn } = await import('@/app/(app)/oauth/[provider]');
+        const returned = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await waitForHomeGovernance(() => expect(replaceMock).toHaveBeenCalledExactlyOnceWith(verificationSurface.routes.detail('registration-1')));
+        expect(consumePendingGitHubAppVerification('registration-1')).toBeNull();
+        await returned.unmount();
     });
 
     it.each([false, true])('preserves the mounted manifest draft after handoff (manual edit during approval: %s)', async (manualEdit) => {
