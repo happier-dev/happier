@@ -1,0 +1,81 @@
+/** @vitest-environment jsdom */
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createScmCapabilities } from '@happier-dev/protocol/scm';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+
+// The Machine's answer is the boundary; the draft store, the operation lock and both forms stay real.
+const openOrReuse = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/sessionScm', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/ops/sessionScm')>(),
+    sessionScmPullRequestOpenOrReuse: openOrReuse,
+    sessionScmBranchList: vi.fn(async () => ({ success: true, branches: [] })),
+}));
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { createDeferred, renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { storage } = await import('@/sync/domains/state/storage');
+const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
+const { scmStatusSync } = await import('@/scm/scmStatusSync');
+const { GitPullRequestForm } = await import('./GitPullRequestForm');
+
+const provider = { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+    urlSafety: { allowedSchemes: ['https:'] } } as const;
+const snapshot = {
+    fetchedAt: 1, projectKey: 'machine-1:/repo',
+    repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', defaultBranch: 'dev',
+        remotes: [{ name: 'origin', fetchUrl: 'https://github.com/o/r.git' }] },
+    capabilities: createScmCapabilities({ writeRemotePush: true, writeRemotePublish: true, writePullRequestCreate: true }),
+    branch: { head: 'topic', upstream: 'origin/topic', ahead: 0, behind: 0, detached: false },
+    hostingProvider: provider,
+    pullRequestStatus: { provider, authState: 'authenticated', openPullRequest: null },
+    stashCount: 0, hasConflicts: false, entries: [],
+    totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+} as unknown as ScmWorkingSnapshot;
+
+afterEach(async () => {
+    scmStatusSync.stop('s1');
+    projectManager.clear();
+    standardCleanup();
+    await homes.reset();
+    openOrReuse.mockReset();
+});
+
+describe('a pull request that is created while its form is open somewhere else', () => {
+    it.each([
+        ['keeps the text written since', 'Written while it was being created'],
+        ['spends the text that was sent', null],
+    ])('%s', async (_name, later) => {
+        const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://pr-late-create.example.test', accountId: 'draft-account' });
+        const machine = createMachineFixture();
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
+            metadata: { machineId: machine.id, host: 'tester.local', path: '/repo' } })]);
+        const answer = createDeferred<unknown>();
+        openOrReuse.mockReturnValue(answer.promise);
+        const onCreated = vi.fn();
+        const form = (placement: 'sidebar' | 'details') => <GitPullRequestForm key={placement} sessionId="s1" serverId={serverId}
+            snapshot={snapshot} machineReachable placement={placement} onClose={() => {}} onCreated={onCreated} />;
+        const screen = await renderScreen(form('sidebar'));
+        await act(async () => { screen.changeTextByTestId('git-pull-request-form-title', 'Title sent'); });
+        await act(async () => { screen.changeTextByTestId('git-pull-request-form-body', 'Body sent'); });
+        await screen.pressByTestIdAsync('git-pull-request-form-create');
+        expect(openOrReuse).toHaveBeenCalledWith('s1', expect.objectContaining({ title: 'Title sent', body: 'Body sent' }), serverId);
+
+        await screen.update(form('details'));
+        const body = () => screen.findByTestId('git-pull-request-form-body')?.props.value;
+        expect(body()).toBe('Body sent');
+        if (later) await act(async () => { screen.changeTextByTestId('git-pull-request-form-body', later); });
+        await act(async () => {
+            answer.resolve({ success: true, reused: false, nextAction: { kind: 'none' }, pullRequest: { provider, number: 7,
+                title: 'Title sent', url: 'https://github.com/o/r/pull/7', baseBranch: 'dev', headBranch: 'topic', state: 'open' } });
+            await vi.waitFor(() => expect(projectManager.getSessionProjectScmInFlightOperation('s1')).toBeNull());
+        });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(body()).toBe(later ?? '');
+    });
+});
