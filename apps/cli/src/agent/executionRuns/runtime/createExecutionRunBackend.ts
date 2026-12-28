@@ -231,7 +231,7 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
     async waitForResponseComplete(timeoutMs) {
       const backend = await resolveBackend();
       if (typeof backend.waitForResponseComplete !== 'function') return;
-      await backend.waitForResponseComplete(timeoutMs);
+      return await backend.waitForResponseComplete(timeoutMs);
     },
     async dispose() {
       runPermissionScope?.dispose('Execution run disposed');

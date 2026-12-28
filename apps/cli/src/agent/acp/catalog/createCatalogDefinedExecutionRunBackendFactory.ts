@@ -1,3 +1,4 @@
+import type { StopReason } from '@agentclientprotocol/sdk';
 import { getAgentModelConfig, type AgentId } from '@happier-dev/agents';
 
 import { permissionModeForExecutionRunPolicy } from '@/agent/executionRuns/policy/permissionModeForExecutionRunPolicy';
@@ -8,6 +9,8 @@ import { sendAgentPromptPayload, sendAgentSteerPromptPayload } from '@/agent/cor
 import { createCatalogAcpBackend } from '@/agent/acp/createCatalogAcpBackend';
 import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
+import { requireCatalogEntry } from '@/backends/catalog';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 
 type ConfigurableCatalogBackend = AgentBackend & Partial<{
   setSessionModel: (sessionId: SessionId, modelId: string) => Promise<void>;
@@ -27,6 +30,23 @@ function createLazyCatalogExecutionRunBackend(
   const registeredHandlers = new Set<AgentMessageHandler>();
   let backendPromise: Promise<ConfigurableCatalogBackend> | null = null;
   let resolvedBackend: ConfigurableCatalogBackend | null = null;
+  type RuntimeTurnHooks = Awaited<ReturnType<NonNullable<ReturnType<typeof requireCatalogEntry>['getAcpRuntimeTurnHooks']>>>;
+  let turnHooksPromise: Promise<RuntimeTurnHooks | null> | null = null;
+
+  const resolveTurnHooks = (): Promise<RuntimeTurnHooks | null> => {
+    if (!turnHooksPromise) {
+      const entry = requireCatalogEntry(agentId);
+      turnHooksPromise = entry.getAcpRuntimeTurnHooks
+        ? entry.getAcpRuntimeTurnHooks().then((hooks) => hooks ?? null)
+        : Promise.resolve(null);
+    }
+    return turnHooksPromise;
+  };
+  const effectiveChildEnv = buildEffectiveProcessEnv(
+    process.env,
+    options.isolation?.env,
+    options.isolation?.unsetEnv,
+  );
 
   // Run instructions and follow-ups are written by Happier or a delegating agent, never typed by
   // the user into this Session, so quoted slash commands stay inert for an agent that runs them anywhere.
@@ -108,7 +128,19 @@ function createLazyCatalogExecutionRunBackend(
       await (await resolveBackend()).respondToPermission?.(requestId, approved);
     },
     async waitForResponseComplete(timeoutMs) {
-      await (await resolveBackend()).waitForResponseComplete?.(timeoutMs);
+      return await (await resolveBackend()).waitForResponseComplete?.(timeoutMs);
+    },
+    async classifyAssistantTurnFailure(input) {
+      const hooks = await resolveTurnHooks();
+      if (!hooks?.classifyAssistantTurnFailure) return null;
+      return hooks.classifyAssistantTurnFailure({
+        text: input.text,
+        lastMessageText: input.lastMessageText,
+        turnText: input.turnText,
+        processEnv: effectiveChildEnv,
+        stopReason: (input.stopReason ?? null) as StopReason | null,
+        providerSessionId: input.providerSessionId ?? null,
+      });
     },
     async probeTurnLiveness(sessionId) {
       return await (await resolveBackend()).probeTurnLiveness?.(sessionId) ?? { active: false };
