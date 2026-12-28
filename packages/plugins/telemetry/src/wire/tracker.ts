@@ -214,6 +214,11 @@ export class PostgresWireTracker {
         const rollbackEndsTransaction = commandTag === 'ROLLBACK' && closeShape !== undefined
             ? !/^rollback(?: work| transaction)? to(?: |$)/.test(closeShape) : undefined;
         if (this.transaction && (commandTag === 'COMMIT' || (commandTag === 'ROLLBACK' && rollbackEndsTransaction !== false))) this.transaction.outcome = commandTag === 'COMMIT' ? 'commit' : 'rollback';
+        // A failed explicit commit has no CommandComplete. Settle it only if ReadyForQuery confirms idle.
+        if (this.transaction && outcome === 'error' && (operation.kind === 'query' || operation.kind === 'execute')
+            && /^(?:commit|end)(?: (?:work|transaction))?(?: and (?:no )?chain)?$/.test(
+                this.transactionCloseShape(operation, portal.statement.rawSql) ?? '',
+            )) this.transaction.outcome = 'rollback';
         const count = commandTag?.match(/ (\d+)$/)?.[1];
         this.emit({ kind: 'execution', id, connectionId: this.options.connectionId, ...(this.transaction ? { transactionId: this.transaction.id } : {}), protocol: operation.kind === 'query' ? 'simple' : 'extended', rawSql: portal.statement.rawSql, ...(operation.kind === 'query' && !operation.statementRanges ? { sqlUnavailable: true as const } : {}), parameters: portal.parameters, statementIndex: operation.statementIndex, role: commandTag && /^(BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)( |$)/.test(commandTag) ? 'control' : 'query', startedAt: operation.startedAt, durationMs: performance.now() - operation.monotonicStart, outcome, ...(commandTag ? { commandTag } : {}), rowCount: count === undefined ? operation.rows : Number(count), ...(error ? { error } : {}) });
         if (this.transaction?.outcome === 'commit' || (this.transaction?.outcome === 'rollback' && rollbackEndsTransaction === true)) {

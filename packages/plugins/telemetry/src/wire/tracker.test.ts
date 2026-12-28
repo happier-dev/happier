@@ -133,6 +133,29 @@ describe('PostgresWireTracker', () => {
         expect(observations).toMatchObject([{ kind: 'execution', rawSql: 'SELECT 3', outcome: 'success' }]);
     });
 
+    it.each(['idle', 'disconnect'] as const)('settles a rejected explicit COMMIT on %s', end => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        tracker.frontend(frame('Q', 'BEGIN\0'));
+        tracker.backend(Buffer.concat([frame('C', 'BEGIN\0'), ready('T')]));
+        tracker.frontend(frame('Q', 'COMMIT\0'));
+        tracker.backend(frame('E', 'SERROR\0C23503\0Mforeign key violation\0\0'));
+        expect(observations).toHaveLength(2);
+        if (end === 'idle') tracker.backend(ready());
+        else tracker.close();
+        expect(observations).toMatchObject([
+            { kind: 'execution', rawSql: 'BEGIN' },
+            { kind: 'execution', rawSql: 'COMMIT', outcome: 'error', error: { code: '23503' } },
+            { kind: 'transaction', outcome: end === 'idle' ? 'rollback' : 'incomplete', executionIds: ['connection:q1', 'connection:q2'] },
+        ]);
+        if (end === 'idle') {
+            tracker.frontend(frame('Q', 'SELECT 1\0'));
+            tracker.backend(Buffer.concat([frame('C', 'SELECT 1\0'), ready()]));
+            expect(observations.at(-1)).toMatchObject({ rawSql: 'SELECT 1', outcome: 'success' });
+            expect(observations.at(-1)).not.toHaveProperty('transactionId');
+        }
+    });
+
     it('records a fatal simple-query error once when PostgreSQL closes without ReadyForQuery', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);
