@@ -9,7 +9,7 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { hostedMachineProvisionerTargets, readHostedMachineProvisionerSizes,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import type { Tx } from '@/storage/inTx';
-import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
+import { isPaidComputeTeamGuestInTx, readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { openComputeLeaseKeyInTx, readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readHomeComputeProviderSlots, teamOwnsStandingComputeProviderInTx } from './homeComputeProviderStorage';
 import { readHomeComputeDailySpendUsd, resolveHomeComputerPlans } from './homeComputeSettings';
@@ -169,7 +169,9 @@ export async function planHomeComputerStartInTx(tx: Tx, home: HomeCompute, input
             env ??= await readHomeEffectiveEnv({ tx });
             seatedTeams = await readSeatedComputeTeamsInTx(tx, accountId, now, resolveHomeComputerPlans(env, now).plansDecide);
             if (!seatedTeams.some(({ team }) => team.id === teamId)) {
-                return { kind: 'refused' as const, error: new SandboxCreditError('insufficient_credits') };
+                const error = await isPaidComputeTeamGuestInTx(tx, accountId, teamId, now)
+                    ? new ManagedMachineError('team_seat_required') : new SandboxCreditError('insufficient_credits');
+                return { kind: 'refused' as const, error };
             }
         }
         const team = await loadTeamComputeInTx(tx, teamId, home);

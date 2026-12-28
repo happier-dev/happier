@@ -703,6 +703,14 @@ export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now:
     });
 }
 
+/** Only a current member gets the seat remedy for a paid Team. */
+export async function isPaidComputeTeamGuestInTx(tx: Tx, accountId: string, teamId: string, now: Date): Promise<boolean> {
+    return await tx.teamMembership.findFirst({
+        where: { accountId, teamId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', team: paidTeamWhere(now) },
+        select: { teamId: true },
+    }) !== null;
+}
+
 /**
  * Where a person's hours of cloud computers come from, on a Home with plans: their own plan, and each Team they have a paid seat in.
  * Nobody wins here as for other limits, so the hours of one never stand in for another's.

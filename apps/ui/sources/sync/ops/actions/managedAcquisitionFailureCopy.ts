@@ -15,6 +15,7 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
     switch (code) {
         case SESSION_MANAGED_TARGET_BUSY_CODE: return t('sessionInfo.managedTargetBusy');
         case 'permission_denied': return t('session.startFailure.cause.permission_denied');
+        case 'team_seat_required': return t('session.startFailure.teamCredentialBinding.presetSeatRequired');
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
         // The provider account it was made with was removed or connected again under another identity.
         case 'plugin_connected_account_binding_unavailable':

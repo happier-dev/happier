@@ -367,7 +367,7 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
             return reply.code(status).send({ code: error.code });
         }
         if (!(error instanceof ManagedMachineError || error instanceof ManagedControllerDeclarationError)) throw error;
-        const status = error.code === "permission_denied" ? 403 : error.code === "managed_not_found" ? 404 : 409;
+        const status = error.code === "permission_denied" || error.code === "team_seat_required" ? 403 : error.code === "managed_not_found" ? 404 : 409;
         if (!(error instanceof ManagedMachineError) || !error.authorizationRefusal) return reply.code(status).send({ code: error.code });
         // A signed-proof refusal carries Home's canonical refusal shape and one warn
         // with only the phase and the redacted route.

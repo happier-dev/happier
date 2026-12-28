@@ -662,9 +662,10 @@ it('uses a seated member Team provider through start, stop, wake and delete with
     const providerId = connected.body.providers[0].entry.id;
     for (const response of [connected, await call('get')]) expect(response.text.includes(teamKey)).toBe(false);
 
-    for (const [actor, teamId] of [[guest, team.id], [outsider, team.id], [unseated, unseatedTeam.id]] as const) {
-        expect(await pressComputer({ owner: actor }, teamId)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
-    }
+    expect(await pressComputer({ owner: outsider }, team.id)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    expect(await pressComputer({ owner: unseated }, unseatedTeam.id)).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    expect.soft(await pressComputer({ owner: guest }, team.id)).toMatchObject({ status: 403, body: { code: 'team_seat_required' } });
+    expect(await db.hostedSandboxLease.count({ where: { accountId: guest.id } })).toBe(0);
     const offer = (path: string) => member.get(path);
     expect(await offer(DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1)).toMatchObject({ status: 200, body: { sources: expect.arrayContaining([
         expect.objectContaining({ team: expect.objectContaining({ id: team.id }), directTeamProviderSizes: expect.arrayContaining(['small']) }),
