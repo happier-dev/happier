@@ -76,6 +76,7 @@ import { SessionCrewTree, type CrewTreeRun } from './SessionCrewTree';
 import { SessionCrewLine } from './SessionCrewLine';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
@@ -440,9 +441,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
             icon: 'shield-check' as const,
             title: t('roles.delegation.approvalReviewer'),
             inlineTestID: 'session-work-more.roles.approvalReviewer',
-            onPress: () => { Modal.show({ component: ApprovalReviewerSheet, props: { sessionId: props.sessionId, serverId: sessionServerId } }); },
+            onPress: () => { Modal.show({ component: ApprovalReviewerSheet, props: {
+                sessionId: props.sessionId, serverId: sessionServerId, accountScope: lifetime?.scope ?? null,
+            } }); },
         }]
-        : roleMenuActions, [canConfigureReviewer, props.sessionId, roleMenuActions, sessionServerId]);
+        : roleMenuActions, [canConfigureReviewer, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
     // The lead this Session reports to is the pane's first fact, its "Managed by" row (lab P1w); the
     // header line says what is going on under it.
     const lineage = useSessionLineage(props.sessionId, sessionServerId);
@@ -1106,10 +1109,12 @@ export const WorkStateSection = React.memo(function WorkStateSection(props: Read
     return groupedQuestions ? <QuestionSendGroup>{body}</QuestionSendGroup> : body;
 });
 
-function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{ sessionId: string; serverId: string }>) {
+function ApprovalReviewerSheet(props: CustomModalInjectedProps & Readonly<{
+    sessionId: string; serverId: string; accountScope: ServerAccountScope | null;
+}>) {
     const chrome = React.useMemo(() => ({ kind: 'card' as const, title: t('roles.delegation.approvalReviewer'), phonePresentation: 'sheet' as const }), []);
     useModalCardChrome(props.setChrome, chrome);
-    return <SessionApprovalReviewerRow sessionId={props.sessionId} serverId={props.serverId} />;
+    return <SessionApprovalReviewerRow sessionId={props.sessionId} serverId={props.serverId} accountScope={props.accountScope} />;
 }
 
 /** The saved Crew behind a list, whether it is still that Crew or was edited in a Session. */

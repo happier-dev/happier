@@ -72,7 +72,7 @@ vi.mock('@/text', async () => {
     // Counted copy keeps its count so a summary can be read back ("roles.session.countChanged:2").
     return createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => (
-            params && 'count' in params ? `${key}:${String(params.count)}` : key
+            params && 'count' in params ? `${key}:${String(params.count)}` : params && 'value' in params && key.startsWith('roles.session.approvalReviewer') ? `${key}:${String(params.value)}` : key
         ),
     });
 });
@@ -80,6 +80,7 @@ vi.mock('@/text', async () => {
 installDisconnectedServerSocketBoundary();
 const { SessionApprovalReviewerRow } = await import('./SessionApprovalReviewerRow');
 const { roleActions } = await import('@/sync/ops/roles/roleActions');
+const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { SessionNotesSection } = await import('./SessionNotesSection');
 const { useSessionWorkMenuActions } = await import('../sessionWorkMenuActions');
 const { SessionHandsOffRow, SessionRoleValueRow } = await import('@/components/roles/session/sessionRole');
@@ -148,7 +149,10 @@ async function prepareRolesHome() {
             body: request.body === undefined ? undefined : JSON.stringify(request.body) }) ?? undefined;
     });
     const activeConnection = await serveSessionActionHome({
-        homes: [{ key: 'roles', serverUrl: 'https://session-roles.test', accountId: 'account-1', currentAccount: true }],
+        homes: [
+            { key: 'reviewer', serverUrl: 'https://session-reviewer.test', accountId: 'account-2', currentAccount: true },
+            { key: 'roles', serverUrl: 'https://session-roles.test', accountId: 'account-1', currentAccount: true },
+        ],
         route: request => sessionReads.handle(request),
     });
     connection = activeConnection;
@@ -286,7 +290,7 @@ describe('Session Role and notes controls', () => {
         it.each([false, true])('follows the Account default (%s) until it is set here', async (accountDefault) => {
             await act(async () => { storage.setState({ settings: { ...storage.getState().settings, approvalReviewerEnabled: accountDefault } }); });
             const screen = await renderScreen(<SessionApprovalReviewerRow sessionId="lead" />);
-            expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerFollowsDefault', value: 'default' });
+            expect(reviewerState(screen)).toEqual({ subtitle: `roles.session.approvalReviewerFollowsDefault:${accountDefault ? 'common.on' : 'common.off'}`, value: 'default' });
         });
 
         it('reads the session\'s own choice over the Account default', async () => {
@@ -295,7 +299,33 @@ describe('Session Role and notes controls', () => {
                 setMetadata({ approvalReviewerEnabled: true, work: { sessionRolesV1: { roleId: 'orchestrator', overrides: {}, sessionRoles: {}, notes: '' } } });
             });
             const screen = await renderScreen(<SessionApprovalReviewerRow sessionId="lead" />);
-            expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerOverride', value: 'on' });
+            expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerOverride:common.off', value: 'on' });
+        });
+
+        it('shows the addressed Home’s default and clears only its Session choice', async () => {
+            const serverId = connection!.homes.reviewer!.id;
+            const accountScope = { serverId, accountId: 'account-2' };
+            await act(async () => {
+                const state = storage.getState();
+                saveAccountSettings(accountScope, { ...state.settings, approvalReviewerEnabled: true }, 1);
+                const metadata = { path: '/repo', host: 'test-machine', approvalReviewerEnabled: false };
+                storage.setState({
+                    settings: { ...state.settings, approvalReviewerEnabled: false },
+                    sessions: {
+                        ...state.sessions,
+                        addressed: createSessionFixture({ id: 'addressed', serverId, metadataLayoutVersion: 1,
+                            metadata: parseDecryptedSessionMetadata(projectSessionSharedMetadataV1({ metadata }), 1),
+                            ownerMetadataView: metadata }),
+                    },
+                });
+            });
+            const addressedSession = { sessionId: 'addressed', serverId, accountScope };
+            const screen = await renderScreen(<SessionApprovalReviewerRow {...addressedSession} />);
+            expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerOverride:common.on', value: 'off' });
+            expect(await choose(screen, 'default')).not.toHaveProperty('approvalReviewerEnabled');
+            expect(shared.metadataUpdates).toEqual([expect.objectContaining({ sessionId: 'addressed', serverId })]);
+            expect(getAppliedActiveServerSnapshot().serverId).toBe(connection!.serverId);
+            expect(storage.getState().settings.approvalReviewerEnabled).toBe(false);
         });
 
         it('sets it for this session through session.approval_reviewer.set', async () => {
@@ -322,7 +352,7 @@ describe('Session Role and notes controls', () => {
                 expect(metadata).toBeTruthy();
                 expect(metadata).not.toHaveProperty('approvalReviewerEnabled');
             });
-            await vi.waitFor(() => expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerFollowsDefault', value: 'default' }));
+            await vi.waitFor(() => expect(reviewerState(screen)).toEqual({ subtitle: 'roles.session.approvalReviewerFollowsDefault:common.off', value: 'default' }));
         });
     });
 
