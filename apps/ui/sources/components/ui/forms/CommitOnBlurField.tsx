@@ -3,7 +3,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 
 /**
  * A page text field whose draft commits when focus leaves it. A value that changes elsewhere meanwhile waits: what
- * is being typed stays, and the commit says which value it started from.
+ * is being typed stays, and the commit says which value it started from, until another value arrives.
  */
 export function CommitOnBlurField(
   props: Readonly<{
@@ -26,25 +26,32 @@ export function CommitOnBlurField(
 ) {
   const [draft, setDraft] = React.useState(props.value);
   const lastValueRef = React.useRef(props.value);
-  const typingFromRef = React.useRef<string | null>(null);
+  const startedFromRef = React.useRef<string | null>(null);
+  const typingRef = React.useRef(false);
   if (lastValueRef.current !== props.value) {
     lastValueRef.current = props.value;
-    if (typingFromRef.current === null) setDraft(props.value);
+    if (!typingRef.current) {
+      startedFromRef.current = null;
+      setDraft(props.value);
+    }
   }
   return (
     <FieldTextInput
       testID={props.testID}
       value={draft}
       onChangeText={(next) => {
-        typingFromRef.current ??= props.value;
+        startedFromRef.current ??= props.value;
+        typingRef.current = true;
         setDraft(next);
         props.onDraftChange?.(next);
       }}
       onBlur={() => {
-        const startedFrom = typingFromRef.current ?? props.value;
-        typingFromRef.current = null;
-        if (draft === startedFrom) setDraft(props.value);
-        else if (draft !== props.value) props.onCommit(draft, startedFrom);
+        typingRef.current = false;
+        const startedFrom = startedFromRef.current ?? props.value;
+        if (draft === startedFrom || draft === props.value) {
+          startedFromRef.current = null;
+          setDraft(props.value);
+        } else props.onCommit(draft, startedFrom);
         props.onBlurred?.();
       }}
       autoFocus={props.autoFocus}

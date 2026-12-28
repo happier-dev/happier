@@ -144,6 +144,13 @@ it('keeps a job being typed when the Crew is saved elsewhere, and asks whose tex
     await act(async () => { job().onBlur(); });
     expect(api.update).not.toHaveBeenCalled();
     expect(view.getTextContent()).toContain(t('crews.conflict'));
+    // Leaving the field again is no answer, with or without more typing.
+    await act(async () => { job().onBlur(); });
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft the notes'); });
+    await act(async () => { view.changeTextByTestId('crew.row.writer.job', 'Draft the notes and the post'); });
+    await act(async () => { job().onBlur(); });
+    expect(api.update).not.toHaveBeenCalled();
+    expect(view.getTextContent()).toContain(t('crews.conflict'));
     await view.pressByTestIdAsync('crew.row.writer.failure.action');
     await vi.waitFor(() => expect(api.update).toHaveBeenCalledOnce());
     expect(api.update).toHaveBeenCalledWith('release', { headerVersion: 1, bodyVersion: 3 },
