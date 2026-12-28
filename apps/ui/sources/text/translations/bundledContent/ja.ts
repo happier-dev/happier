@@ -465,6 +465,8 @@ export const bundledContentJa = {
                 reviewedDaemonJsonSettingsToMergeEnter: "マージする、確認済みのdaemon.jsonの設定。現在の設定を維持するには {} を入力してください。",
                 exclusiveWebPortsAndSwarmChanges: "Webポートの専有とSwarmの変更",
                 dokployNeedsExclusiveUseOfHostPorts: "Dokployは、ホストのポート80、443、3000を独占して使います。このマシンでは、DokployかCoolifyのどちらかを選んでください。既定のプロキシは、ポート80と443を共有できません。これらのポートを使っている他のサービスは、先に移動または削除してください。インストーラーはDocker Swarmを再初期化するため、既存のSwarmワークロードに影響する可能性があります。起動時にはサービスの正常性を待ちます。完了しない場合は、操作の「キャンセル」を使ってください。",
+                startDokployProxy: "Dokploy のプロキシを起動",
+                dokployProxyNeedsWebPorts: "別のサービスがポート 80 または 443 を使用している場合は、そのポートを空けてから再試行してください。",
                 deletesDokploysData: "Dokployのデータを削除します",
                 removingDokployAlsoDeletesItsAppsSettings: "Dokployを削除すると、アプリの設定とデータも削除されます。",
                 tcpPorts: "TCPポート",

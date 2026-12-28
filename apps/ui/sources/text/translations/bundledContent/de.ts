@@ -465,6 +465,8 @@ export const bundledContentDe = {
                 reviewedDaemonJsonSettingsToMergeEnter: "Geprüfte Einstellungen, die in die daemon.json übernommen werden. Gib {} ein, um die aktuellen beizubehalten.",
                 exclusiveWebPortsAndSwarmChanges: "Exklusive Web-Ports und Änderungen an Swarm",
                 dokployNeedsExclusiveUseOfHostPorts: "Dokploy braucht die Host-Ports 80, 443 und 3000 für sich allein. Wähle auf diesem Rechner entweder Dokploy oder Coolify; ihre Standard-Proxys können sich die Ports 80 und 443 nicht teilen. Andere Dienste, die diese Ports nutzen, müssen vorher verlegt oder entfernt werden. Das Installationsprogramm initialisiert Docker Swarm neu und kann bestehende Swarm-Workloads unterbrechen. Der Start wartet, bis der Dienst betriebsbereit ist; brich den Vorgang mit „Abbrechen“ ab, falls er nicht fertig wird.",
+                startDokployProxy: "Dokploy-Proxy starten",
+                dokployProxyNeedsWebPorts: "Wenn ein anderer Dienst Port 80 oder 443 verwendet, gib diesen Port frei, bevor du es erneut versuchst.",
                 deletesDokploysData: "Löscht die Daten von Dokploy",
                 removingDokployAlsoDeletesItsAppsSettings: "Beim Entfernen von Dokploy werden auch die Einstellungen und Daten seiner Apps gelöscht.",
                 tcpPorts: "TCP-Ports",

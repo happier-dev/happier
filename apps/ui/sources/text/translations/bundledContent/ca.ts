@@ -465,6 +465,8 @@ export const bundledContentCa = {
                 reviewedDaemonJsonSettingsToMergeEnter: "Configuració revisada de daemon.json que s’ha de combinar. Introdueix {} per conservar l’actual.",
                 exclusiveWebPortsAndSwarmChanges: "Ports web exclusius i canvis a Swarm",
                 dokployNeedsExclusiveUseOfHostPorts: "Dokploy necessita l’ús exclusiu dels ports 80, 443 i 3000 de l’amfitrió. Tria Dokploy o Coolify en aquesta màquina; els seus intermediaris per defecte no poden compartir els ports 80 i 443. Els altres serveis que facin servir aquests ports s’han de moure o treure abans. L’instal·lador reinicialitza Docker Swarm i pot interrompre les càrregues de treball de Swarm existents. L’inici espera que el servei estigui en bon estat; fes servir l’acció Cancel·la de l’operació si no acaba.",
+                startDokployProxy: "Inicia el proxy de Dokploy",
+                dokployProxyNeedsWebPorts: "Si un altre servei fa servir el port 80 o 443, allibera aquest port abans de tornar-ho a provar.",
                 deletesDokploysData: "Elimina les dades de Dokploy",
                 removingDokployAlsoDeletesItsAppsSettings: "En treure Dokploy també s’eliminen la configuració i les dades de les seves aplicacions.",
                 tcpPorts: "Ports TCP",

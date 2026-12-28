@@ -5034,9 +5034,13 @@ proven initial absence; script-only presence stays unknown. Explicit
 recipe-script Docker impact uses the existing native engine impact owner,
 including a positively missing Docker executable on a fresh host. These
 additions are unreleased 0.3 development contracts.
-The bundled Coolify and Dokploy recipes keep the official installer bodies
-literal and check Linux eligibility before the interpreter makes any change.
-Their removals name only vendor resources and retain Docker and shared networks.
+The bundled Coolify and Dokploy recipes use adapted vendor installers as
+literal scripts and check Linux eligibility during planning. Coolify offers
+repair unless its application container is running and healthy. A failed
+Docker query makes the check unavailable. Dokploy checks the Swarm service and
+the proxy separately. Apply reports a proxy start failure at the proxy step,
+and retry can start the proxy without reinitializing Swarm. Removal targets
+vendor resources and retains Docker and shared networks.
 
 Recipe plans use the one setup interpreter and one operation's
 elevated process: all reviewed digests are checked before its first mutation,

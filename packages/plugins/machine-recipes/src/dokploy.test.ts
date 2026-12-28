@@ -2,6 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend, runMachineSetupNativeCommand,
+} from '@happier-dev/cli-common/machineSetup';
+import { MachineRecipeStepV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { expect, it, onTestFinished } from 'vitest';
 import { dokploy } from './dokploy.js';
 
@@ -81,6 +85,121 @@ it.skipIf(process.platform === 'win32').each(['denied', 'query-failed'] as const
   'surfaces a genuine Docker %s failure without claiming removal', mode => {
     const fixture = removal(mode);
     expect(fixture.run().status).toBe(1);
+    expect(fixture.calls()).toEqual([]);
+  },
+);
+
+function installation(initial: 'fresh' | 'service-only' | 'working' | 'denied' | 'service-query-failed') {
+  const root = mkdtempSync(join(tmpdir(), 'happier-dokploy-install-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const executable = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const calls = join(root, 'calls');
+  const shellEnv = join(root, 'bash-env');
+  writeFileSync(calls, '');
+  // Supply an eligible Linux host without exposing the test runner's /etc or
+  // depending on whether the runner itself is containerized.
+  writeFileSync(shellEnv, `function [ {
+  if [[ "$*" == '-f /.dockerenv ]' ]]; then return 1; fi
+  builtin [ "$@"
+}
+`);
+  executable('uname', 'echo Linux');
+  executable('id', 'echo 0');
+  for (const name of ['mkdir', 'chmod', 'ss', 'ip', 'sleep']) executable(name, 'exit 0');
+  executable('curl', 'exit 99');
+  executable('openssl', 'echo fixture-placeholder-0123456789-abcdef');
+  if (initial !== 'fresh') writeFileSync(join(root, 'swarm'), '');
+  if (initial === 'service-only' || initial === 'working') writeFileSync(join(root, 'service'), '');
+  if (initial === 'working') writeFileSync(join(root, 'proxy'), 'running');
+  executable('docker', `
+set -eu
+cd "$FIXTURE_ROOT"
+case "$1 \${2-}" in
+  'info '|'info --format')
+    [ "$FIXTURE_MODE" != denied ] || exit 1
+    if [ "\${2-}" = --format ]; then
+      if [ -f swarm ]; then echo active; else echo inactive; fi
+    fi ;;
+  'service ls')
+    [ -f swarm ] && [ "$FIXTURE_MODE" != service-query-failed ] || exit 1
+    if [ -f service ]; then echo dokploy; fi ;;
+  'container ls')
+    if [ -f proxy ]; then
+      state=$(cat proxy)
+      if [ "$state" = running ] || echo "$*" | grep -q -- --all; then
+        printf 'dokploy-traefik %s\\n' "$state"
+      fi
+    fi ;;
+  'swarm leave') echo swarm-leave >> calls; rm -f swarm service ;;
+  'swarm init') echo swarm-init >> calls; touch swarm ;;
+  'network rm'|'network create'|'secret create') ;;
+  'service create')
+    if [ "$4" = dokploy ]; then touch service; fi ;;
+  'run -d')
+    echo proxy-run >> calls
+    if [ -f proxy ]; then exit 1; fi
+    if [ "$FIXTURE_FAILURE" = created ]; then echo created > proxy; exit 1; fi
+    if [ "$FIXTURE_FAILURE" = missing ]; then exit 1; fi
+    if [ "$FIXTURE_FAILURE" = exits ]; then echo exited > proxy; else echo running > proxy; fi ;;
+  'start dokploy-traefik')
+    echo proxy-start >> calls
+    [ -f proxy ] || exit 1
+    echo running > proxy ;;
+  *) echo "Unexpected Docker command: $*" >&2; exit 99 ;;
+esac`);
+  let failure: 'missing' | 'created' | 'exits' | 'none' = 'none';
+  const backend = createMachineSetupNativeBackend({ platform: 'linux', run: command => {
+    if (command.executable !== 'bash' && command.executable !== 'sh') throw new Error(`Unexpected command ${command.executable}`);
+    return runMachineSetupNativeCommand({ ...command, env: {
+      ...command.env, PATH: `${root}:/usr/bin:/bin`, BASH_ENV: shellEnv, FIXTURE_ROOT: root, FIXTURE_MODE: initial,
+      FIXTURE_FAILURE: failure, DOKPLOY_VERSION: 'latest', ENDPOINT_MODE: 'dnsrr', ADVERTISE_ADDR: '192.0.2.1',
+    } });
+  } });
+  // The footprint directory is covered by the native recipe tests. Run every
+  // authored installer step through the same Plan and Apply interpreter.
+  const steps = dokploy.steps.filter(step => step.kind === 'script').map(step => MachineRecipeStepV1Schema.parse(step));
+  const plan = () => checkMachineSetupEffectPlan({ basis: { kind: 'setup', machineId: 'dokploy-fixture', desiredRevision: 0 }, steps, backend });
+  return {
+    plan,
+    apply: async () => applyMachineSetupEffectPlan({ plan: await plan(), backend }),
+    failProxy: (value: typeof failure) => { failure = value; },
+    calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
+  };
+}
+
+it.skipIf(process.platform === 'win32')('considers the service and running proxy together when planning Dokploy', async () => {
+  const working = installation('working');
+  expect((await working.plan()).nativeFacts.every(fact => fact.status === 'satisfied')).toBe(true);
+  expect(await working.apply()).toMatchObject({ status: 'applied', completedStepIds: [] });
+  expect(working.calls()).toEqual([]);
+
+  const partial = installation('service-only');
+  expect((await partial.plan()).nativeFacts.some(fact => fact.status === 'drifted')).toBe(true);
+});
+
+it.skipIf(process.platform === 'win32').each(['missing', 'created', 'exits'] as const)(
+  'fails Apply when the proxy does not start (%s) and retries just the proxy',
+  async failure => {
+    const fixture = installation('fresh');
+    fixture.failProxy(failure);
+    expect(await fixture.apply()).toMatchObject({
+      status: 'failed', stepId: 'proxy',
+      reason: failure === 'exits' ? 'required_fact_unavailable' : 'native_effect_failed',
+    });
+    expect((await fixture.plan()).nativeFacts.some(fact => fact.status === 'drifted')).toBe(true);
+
+    fixture.failProxy('none');
+    expect(await fixture.apply()).toMatchObject({ status: 'applied', completedStepIds: ['proxy'] });
+    expect((await fixture.plan()).nativeFacts.every(fact => fact.status === 'satisfied')).toBe(true);
+    expect(fixture.calls()).toEqual(['swarm-leave', 'swarm-init', 'proxy-run', failure === 'missing' ? 'proxy-run' : 'proxy-start']);
+  },
+);
+
+it.skipIf(process.platform === 'win32').each(['denied', 'service-query-failed'] as const)(
+  'keeps Dokploy unavailable when Docker cannot establish Swarm state (%s)',
+  async state => {
+    const fixture = installation(state);
+    expect(await fixture.apply()).toMatchObject({ status: 'unavailable', reason: 'required_fact_unavailable' });
     expect(fixture.calls()).toEqual([]);
   },
 );

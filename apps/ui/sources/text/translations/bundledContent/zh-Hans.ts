@@ -465,6 +465,8 @@ export const bundledContentZhHans = {
                 reviewedDaemonJsonSettingsToMergeEnter: "要合并的、已审核的 daemon.json 设置。输入 {} 可保留当前设置。",
                 exclusiveWebPortsAndSwarmChanges: "独占的 Web 端口与 Swarm 更改",
                 dokployNeedsExclusiveUseOfHostPorts: "Dokploy 需要独占主机的 80、443 和 3000 端口。在这台机器上请在 Dokploy 和 Coolify 中二选一；它们的默认代理无法共用 80 和 443 端口。占用这些端口的其他服务必须先迁移或移除。安装程序会重新初始化 Docker Swarm，可能影响现有的 Swarm 工作负载。启动时会等待服务健康；如果迟迟未完成，请使用该操作的“取消”。",
+                startDokployProxy: "启动 Dokploy 代理",
+                dokployProxyNeedsWebPorts: "如果其他服务正在使用端口 80 或 443，请先释放该端口再重试。",
                 deletesDokploysData: "会删除 Dokploy 的数据",
                 removingDokployAlsoDeletesItsAppsSettings: "移除 Dokploy 也会删除其应用的设置和数据。",
                 tcpPorts: "TCP 端口",

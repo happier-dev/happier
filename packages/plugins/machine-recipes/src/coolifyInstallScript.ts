@@ -1,4 +1,12 @@
-/** Exact official installer retrieved 2026-11-04 from https://cdn.coollabs.io/coolify/install.sh. */
+// Docker lists running containers by default. Keep the exact name match
+// because Docker's name filter also matches names containing "coolify".
+export const COOLIFY_CONTAINER_READY = `coolify_container_ready() {
+    containers=$(docker container ls --filter name=coolify --filter health=healthy --format '{{.Names}}') || return 2
+    printf '%s\\n' "$containers" | grep -Fxq coolify
+}
+`;
+
+/** Adapted from the installer at https://cdn.coollabs.io/coolify/install.sh (2026-11-04). */
 export const COOLIFY_INSTALL_SCRIPT = `#!/bin/bash
 ## Do not modify this file. You will lose the ability to install and auto-update!
 
@@ -1124,9 +1132,9 @@ fi
 echo " - Verifying Coolify is healthy..."
 HEALTH_WAIT=60
 HEALTH_WAITED=0
+${COOLIFY_CONTAINER_READY}
 while [ $HEALTH_WAITED -lt $HEALTH_WAIT ]; do
-    HEALTH=$(docker inspect --format='{{.State.Health.Status}}' coolify 2>/dev/null || echo "unknown")
-    if [ "$HEALTH" = "healthy" ]; then
+    if coolify_container_ready; then
         log "Coolify container is healthy"
         echo " - Coolify is ready!"
         break
@@ -1135,8 +1143,8 @@ while [ $HEALTH_WAITED -lt $HEALTH_WAIT ]; do
     HEALTH_WAITED=$((HEALTH_WAITED + 2))
 done
 
-if [ "$HEALTH" != "healthy" ]; then
-    echo " - ERROR: Coolify container is not healthy after \${HEALTH_WAIT}s. Status: $HEALTH"
+if [ $HEALTH_WAITED -ge $HEALTH_WAIT ]; then
+    echo " - ERROR: Coolify container is not healthy after \${HEALTH_WAIT}s."
     echo " - Please check: docker logs coolify"
     exit 1
 fi

@@ -465,6 +465,8 @@ export const bundledContentZhHant = {
                 reviewedDaemonJsonSettingsToMergeEnter: "要合併的、已審核的 daemon.json 設定。輸入 {} 可保留目前的設定。",
                 exclusiveWebPortsAndSwarmChanges: "獨占的網頁連接埠與 Swarm 變更",
                 dokployNeedsExclusiveUseOfHostPorts: "Dokploy 需要獨占主機的 80、443 和 3000 連接埠。在這台機器上請在 Dokploy 和 Coolify 中二選一；它們的預設代理無法共用 80 和 443 連接埠。佔用這些連接埠的其他服務必須先移轉或移除。安裝程式會重新初始化 Docker Swarm，可能影響現有的 Swarm 工作負載。啟動時會等待服務健康；如果遲遲未完成，請使用該作業的「取消」。",
+                startDokployProxy: "啟動 Dokploy 代理",
+                dokployProxyNeedsWebPorts: "如果其他服務正在使用連接埠 80 或 443，請先釋放該連接埠再重試。",
                 deletesDokploysData: "會刪除 Dokploy 的資料",
                 removingDokployAlsoDeletesItsAppsSettings: "移除 Dokploy 也會刪除其應用程式的設定和資料。",
                 tcpPorts: "TCP 連接埠",
