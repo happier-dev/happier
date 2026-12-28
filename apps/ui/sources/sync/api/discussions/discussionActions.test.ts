@@ -79,6 +79,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
     let stored: DiscussionCreateResponseV1 | null = null;
     const creates: DiscussionCreateRequestV1[] = [];
     const posts: DiscussionPostRequestV1[] = [];
+    let createLookups = 0;
     const messages: DiscussionCreateResponseV1['firstMessage'][] = [];
     const request = async (path: string, init?: RequestInit): Promise<Response> => {
         const url = new URL(path, 'https://home.invalid');
@@ -99,6 +100,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
             access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
         if (url.pathname === '/v1/discussions' && init?.method === 'GET') {
             const creationId = url.searchParams.get('creationLocalId');
+            if (creationId) createLookups += 1;
             if ((url.searchParams.has('anchorDocArtifactId') || url.searchParams.has('anchorCanvasArtifactId')) && stored) {
                 const { content: _latestContent, ...latestMessage } = stored.discussion.latestMessage;
                 return json({ discussions: [{ ...stored.discussion, latestMessage, firstMessage: stored.firstMessage }], nextCursor: null });
@@ -158,7 +160,7 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
         if (url.pathname.endsWith('/messages') && stored) return json({ messages, hasMoreOlder: false, messageSeq: messages.length });
         return json({ error: 'discussion_not_found' }, 404);
     };
-    return { request, creates, posts, messages, readStored: () => stored,
+    return { request, creates, posts, messages, readStored: () => stored, countCreateLookups: () => createLookups,
         replaceStored: (value: DiscussionCreateResponseV1) => { stored = value; } };
 }
 
@@ -1488,7 +1490,7 @@ describe('Discussion UI Action adapter', () => {
         expect(transport.creates[0]?.creationLocalId).not.toBe(transport.creates[0]?.firstMessage.localId);
     });
 
-    it('recovers the original independent key after a lost create response, then retries a lost post with its own ID', async () => {
+    it('uses the same key without a list read after a lost create response, then retries a lost post with its own ID', async () => {
         const transport = http('e2ee', true, true);
         const first = await adapter('e2ee', transport);
         expect(await first({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'outcome_unknown' });
@@ -1497,8 +1499,14 @@ describe('Discussion UI Action adapter', () => {
         const second = await adapter('e2ee', transport);
         const created = await second({ actionId: 'discussion.create', input, context });
         expect(created).toMatchObject({ discussion: { id: createdId, title: input.title }, firstMessage: { content } });
-        // The Home already holds the first key; the retry proves the same intent with it and never offers another.
-        expect(transport.creates[1]).not.toHaveProperty('dataEncryptionKey');
+        expect(transport.countCreateLookups()).toBe(0);
+        const encryption = await Encryption.create(ownerSecret);
+        const open = (request: DiscussionCreateRequestV1) => encryption.decryptEncryptionKey(request.dataEncryptionKey!,
+            { ...scope, dataKeyPurpose: 'discussion' });
+        const [firstKey, retryKey] = await Promise.all(transport.creates.map(open));
+        expect(Boolean(firstKey && retryKey && firstKey.every((byte, index) => byte === retryKey[index]))).toBe(true);
+        firstKey?.fill(0);
+        retryKey?.fill(0);
         expect(transport.creates[1]?.creationEqualityEvidenceV1).toEqual(transport.creates[0]?.creationEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.requestEqualityEvidenceV1).toEqual(transport.creates[0]?.firstMessage.requestEqualityEvidenceV1);
         expect(transport.creates[1]?.firstMessage.content).not.toEqual(transport.creates[0]?.firstMessage.content);

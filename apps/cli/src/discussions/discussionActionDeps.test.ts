@@ -1781,7 +1781,36 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST')).toBe(false);
   });
 
-  it.each(['active', 'archived'])('recovers the original encrypted create key through authorized %s pages after a lost response', async state => {
+  it('repeats an encrypted own create with the same key before any committed row can be read', async () => {
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
+    const material: Uint8Array[] = [];
+    let listReads = 0;
+    axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
+      const url = new URL(request.url);
+      if (readDiscussionCurrentnessFixture(url)) return { status: 200, data: currentnessResponse };
+      if (request.method === 'GET') {
+        listReads++;
+        return { status: 200, data: { discussions: [], nextCursor: null } };
+      }
+      const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data!));
+      const key = await openResourceDataKey({ credentials: caller, mode: 'e2ee', purpose: 'discussion',
+        dataEncryptionKey: body.dataEncryptionKey ?? null });
+      if (key.mode !== 'e2ee') throw new Error('Expected encrypted Discussion');
+      material.push(key.dataKey);
+      const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+      return { status: 200, data: { discussion: wireSummary(crypto, key.dataEncryptionKey), firstMessage: wireMessage(crypto) } };
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await action({ credentials: caller, serverIdentityId: homeId })({
+        actionId: 'discussion.create', input: createInput, context,
+      })).toMatchObject({ discussion: { id: discussionId, title: 'Title' } });
+    }
+    expect(material).toHaveLength(2);
+    expect(material[0]?.every((byte, index) => byte === material[1]?.[index])).toBe(true);
+    expect(listReads).toBe(0);
+  });
+
+  it.each(['active', 'archived'])('recovers a shared Discussion create key through authorized %s pages after a lost response', async state => {
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } };
@@ -1789,6 +1818,10 @@ describe('Home Discussion resource transport', () => {
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
       const url = new URL(request.url);
       if (url.pathname.endsWith('/encryption/currentness')) return { status: 200, data: currentness('e2ee') };
+      if (url.pathname.endsWith('/data-key/recipients')) {
+        return { status: 200, data: { discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
+          dataEncryptionKey: resource.dataEncryptionKey, callerDataEncryptionKey: resource.dataEncryptionKey, recipients: [] } };
+      }
       if (request.method === 'GET') {
         expect(url.searchParams.get('creationLocalId')).toBe('creation-1');
         if (url.searchParams.get('state') !== state) return { status: 200, data: { discussions: [], nextCursor: null } };
@@ -1797,11 +1830,13 @@ describe('Home Discussion resource transport', () => {
       }
       const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data!));
       submitted = body;
-      expect(body.dataEncryptionKey).toBe(resource.dataEncryptionKey);
+      expect(body.dataEncryptionKey).toBeUndefined();
       expect(openSessionStoredContent({ ...crypto, content: body.firstMessage.content })).toEqual(content);
       return { status: 200, data: { discussion: wireSummary(crypto, resource.dataEncryptionKey), firstMessage: wireMessage(crypto) } };
     });
-    await action({ credentials })({ actionId: 'discussion.create', input: createInput, context });
+    expect(await action({ credentials, serverIdentityId: discussionHomeId })({ actionId: 'discussion.create',
+      input: { ...createInput, participants: [{ kind: 'account', accountId: 'invited' }] }, context,
+    })).toMatchObject({ discussion: { id: discussionId } });
     expect(submitted).toMatchObject({ creationLocalId: 'creation-1', firstMessage: { localId: 'message-1' } });
     expect(axiosRequest.mock.calls.some(([request]) => request.url.includes('cursor=next'))).toBe(true);
   });
@@ -2099,7 +2134,7 @@ describe('Home Discussion resource transport', () => {
     expect(titles).toEqual(renamed);
   });
 
-  it('refuses a plain row when retrying creation of an encrypted Discussion', async () => {
+  it('refuses a plain row when retrying creation of a shared encrypted Discussion', async () => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
     const writes: unknown[] = [];
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
@@ -2109,7 +2144,7 @@ describe('Home Discussion resource transport', () => {
       return { status: 200, data: { discussion: wireSummary(), firstMessage: wireMessage() } };
     });
     const result = await action({ credentials: caller, serverIdentityId: homeId })({
-      actionId: 'discussion.create', input: createInput, context,
+      actionId: 'discussion.create', input: { ...createInput, participants: [{ kind: 'account', accountId: 'invited' }] }, context,
     });
     expect(writes).toEqual([]);
     expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });

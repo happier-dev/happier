@@ -16,13 +16,14 @@ export type ResourceDataKeyOpener = (encryptedDataKey: string) => Promise<Uint8A
 export async function createResourceDataKey(input: Readonly<{
     mode: 'plain' | 'e2ee';
     encryptDataEncryptionKey?: ResourceDataKeySealer;
-    sealToAccount?: Readonly<{ recipient: AdmittedAccountSealRecipient; purpose: ResourceDataKeyPurpose }>;
+    sealToAccount?: Readonly<{ recipient: AdmittedAccountSealRecipient; purpose: ResourceDataKeyPurpose; dataKey?: Uint8Array }>;
 }>): Promise<ResourceDataKey | null> {
     if (input.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
     if (input.sealToAccount) {
-        const dataKey = getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
+        const { recipient, purpose } = input.sealToAccount;
+        const dataKey = input.sealToAccount.dataKey ?? getRandomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
         try {
-            const envelope = await sealAccountRecipientDataKey({ ...input.sealToAccount, dataKey, randomBytes: getRandomBytes });
+            const envelope = await sealAccountRecipientDataKey({ recipient, purpose, dataKey, randomBytes: getRandomBytes });
             return { mode: 'e2ee', dataKey, dataEncryptionKey: envelope.encryptedDataKey,
                 recipientFingerprint: envelope.recipientContentPublicKeyFingerprint };
         } catch (error) {

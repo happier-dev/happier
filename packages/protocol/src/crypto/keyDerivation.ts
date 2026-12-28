@@ -207,6 +207,22 @@ export function deriveDeploymentReceiptDataKeyV1(contentRoot: Uint8Array, receip
   }
 }
 
+/** The creator's private Discussion uses the same content key on every attempt with the same creation id. */
+export function deriveDiscussionCreationDataKeyV1(contentRoot: Uint8Array, creation: Readonly<{
+  homeId: string;
+  accountId: string;
+  creationLocalId: string;
+}>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:discussion_creation_root:v1');
+  try {
+    return hkdf(sha256, root, undefined, encodeUtf8(JSON.stringify([
+      'happier:discussion_creation:v1', creation.homeId, creation.accountId, creation.creationLocalId,
+    ])), 32);
+  } finally {
+    root.fill(0);
+  }
+}
+
 /** The key the person's app proves a remote assistant consent with; see `remoteAssistantConsentProof`. */
 export function deriveRemoteAssistantConsentKeyV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:remote_assistant_consent:v1');

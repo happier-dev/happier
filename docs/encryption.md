@@ -168,6 +168,9 @@ details; this list is the overview.
   was shared with it can open the Task once its owner's App has been open again. If another
   person shared the Task on, later members wait until somebody who can share it sends the keys
   again. For such a Task, whose it is stays the Home's answer.
+- **Repeating the creation of a private Discussion uses the same key until you replace
+  your recovery key.** If the first request already created it and you replaced your
+  recovery key before retrying, open the existing Discussion from the list.
 - **The person who shared a Discussion gives its key to later members.** Somebody who joins a
   Team after a Discussion was shared with it can open the Discussion once the person who shared
   it has opened it again. After an owner transfer, or when an admin who shared it leaves, later

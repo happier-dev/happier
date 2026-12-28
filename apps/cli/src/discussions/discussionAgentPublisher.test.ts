@@ -128,7 +128,8 @@ describe('trusted Discussion reply publisher', () => {
       const body = metadata.input;
       const isRetry = committed !== undefined;
       if (mode === 'e2ee') {
-        expect((body.dataEncryptionKey === undefined)).toBe(isRetry);
+        // A private Discussion's repeat carries the same key again.
+        expect(body.dataEncryptionKey).toBeDefined();
         if (!isRetry) originalKey = await openResourceDataKey({ credentials, mode, purpose: 'discussion', dataEncryptionKey: body.dataEncryptionKey ?? null });
         if (originalKey?.mode !== 'e2ee') throw new Error('Missing fixture resource key');
         const sealed = Buffer.concat(leaves);

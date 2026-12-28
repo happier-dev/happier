@@ -3,6 +3,7 @@ import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-de
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveDiscussionCreationDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { readCommentedArtifactIdV1, resolveDiscussionCreationModeV1, withDiscussionCreationAnchorV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -45,7 +46,7 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { encryptWithDataKey, getRandomBytes } from '@/api/encryption';
-import { createResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, withResourceContentRoot, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -576,10 +577,14 @@ export function createDiscussionActionDeps(options: Readonly<{
           credentials: options.credentials, token: options.credentials.token, serverBaseUrl: serverUrl, allowCredentialRecovery: false, signal,
           request: () => rawRequest('GET', ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1),
         }) : null;
-        const existing = signedBinding?.discussionTask === undefined
+        const commentedArtifactId = readCommentedArtifactIdV1(args);
+        const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
+        const ownCreation = actsForOwnAccount && !internalTask && !commentedArtifactId && !discussionCreateHasOtherReadersV1({
+          creatorAccountId: accountId, participants,
+        });
+        const existing = !ownCreation && signedBinding?.discussionTask === undefined
           && (workflowCanvas || args.creationLocalId || context.approvedActionReplay) && (currentness?.mode === 'e2ee' || internalTask)
           ? await readCommittedDiscussionCreation(creationLocalId, request) : null;
-        const commentedArtifactId = readCommentedArtifactIdV1(args);
         const followsItemMode = commentedArtifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
         if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');
         const commentedItem = commentedArtifactId && existing?.encryptionMode !== 'e2ee' && actsForOwnAccount && args.expectedItemEncryptionMode !== 'plain'
@@ -616,9 +621,9 @@ export function createDiscussionActionDeps(options: Readonly<{
           const mode = resolveDiscussionCreationModeV1(currentness!.mode,
             followsItemMode ? args.expectedItemEncryptionMode ?? commentedItem?.mode : undefined);
           let accountRecipient;
+          let dataKey: Uint8Array | undefined;
           if (mode === 'e2ee') {
             const homeId = options.serverIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
-            const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
             if (!homeId || !accountId) throw new DiscussionRequestError('recipient_key_unavailable');
             try {
               accountRecipient = await requireOwnAccountSealRecipient({ credentials: options.credentials,
@@ -628,14 +633,18 @@ export function createDiscussionActionDeps(options: Readonly<{
               throw error;
             }
             signal?.throwIfAborted();
+            if (ownCreation) {
+              if (!options.credentials.encryption) return failure('encryption_material_unavailable');
+              dataKey = withResourceContentRoot(options.credentials.encryption, root =>
+                deriveDiscussionCreationDataKeyV1(root, { homeId, accountId, creationLocalId }));
+            }
           }
           key = await createResourceDataKey({ credentials: options.credentials, mode, purpose: 'discussion',
-            ...(accountRecipient ? { accountRecipient } : { suite: 'legacy' }),
+            ...(accountRecipient ? { accountRecipient, dataKey } : { suite: 'legacy' }),
             ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           });
           if (key.mode === 'e2ee' && key.recipientFingerprint) ownerContentPublicKeyFingerprint = key.recipientFingerprint;
         }
-        const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
         const createdId = key.mode === 'e2ee' && accountId ? deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId, anchor: args.anchor }) : null;
         if (existing && createdId && existing.id !== createdId) return failure('outcome_unknown');
         const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title, ...(createdId ? { discussionId: createdId } : {}) });

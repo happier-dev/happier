@@ -2528,10 +2528,7 @@ describe('Discussion repository', () => {
                 content: { v: 1, parts: [{ t: 'text', text: 'Already saved' }] }, draftSubmission: draftSubmission('discussion') })).toMatchObject({ kind: 'checking' });
             reconnect();
             await vi.waitFor(() => expect(repository.getSnapshot().mutations['offline-committed']?.status).toBe('observed_success'));
-            // The encrypted create first checks for an existing Discussion, so
-            // this fixture interrupts it before the first write.
-            const createWrites = accountMode === 'e2ee' ? [creationLocalId] : [creationLocalId, creationLocalId];
-            expect(writes).toEqual([...createWrites, 'offline-post', 'offline-post', 'offline-committed']);
+            expect(writes).toEqual([creationLocalId, creationLocalId, 'offline-post', 'offline-post', 'offline-committed']);
             expect(repository.getSnapshot().threads[discussionId]?.messages.map(row => row.localId))
                 .toEqual([messageLocalId, 'offline-post', 'offline-committed']);
         } finally { leave(); repository.clear(); }

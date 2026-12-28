@@ -5,6 +5,7 @@ import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-de
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
 import type { DiscussionTextMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { deriveDiscussionCreationDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
@@ -110,7 +111,7 @@ type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': D
     'artifact.public_link.comments.reply': ArtifactActionInputV1<'artifact.public_link.comments.reply'> };
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
 type DiscussionAccountEncryption = Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'>
-    & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey'>>;
+    & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey' | 'copyCurrentAccountContentRoot'>>;
 type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption'>;
 export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>>;
 
@@ -542,8 +543,12 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 const participants = args.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(args.participants);
                 const creationLocalId = args.creationLocalId ?? randomUUID();
                 const messageLocalId = args.firstMessage.localId ?? randomUUID();
-                const retained = account?.accountMode === 'e2ee' || internalTask ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
                 const artifactId = readCommentedArtifactIdV1(args);
+                const ownCreation = !internalTask && !artifactId && !discussionCreateHasOtherReadersV1({
+                    creatorAccountId: options.scope.accountId, participants,
+                });
+                const retained = !ownCreation && (account?.accountMode === 'e2ee' || internalTask)
+                    ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
                 const followsItemMode = artifactId !== null && !isDiscussionArtifactEditProposalContentV1(args.firstMessage.content);
                 if (!followsItemMode && args.expectedItemEncryptionMode !== undefined) return failure('discussion_invalid_content');
                 const openedItem = retained?.encryptionMode !== 'e2ee' && artifactId && args.expectedItemEncryptionMode !== 'plain'
@@ -573,7 +578,15 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     const recipient = await readAccountResourceSealRecipient({ request: options.request,
                         homeId: options.serverIdentityId, accountId: options.scope.accountId, signal, assertCurrent,
                         readLocalXWingPublicKey: async () => await account?.encryption?.readOwnAccountXWingPublicKey?.() });
-                    key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion' } });
+                    let dataKey: Uint8Array | undefined;
+                    if (ownCreation) {
+                        const { serverIdentityId: homeId, scope: { accountId } } = options;
+                        const root = await account?.encryption?.copyCurrentAccountContentRoot?.();
+                        if (!root || !homeId) { root?.fill(0); return failure('encryption_material_unavailable'); }
+                        try { dataKey = deriveDiscussionCreationDataKeyV1(root, { homeId, accountId, creationLocalId }); }
+                        finally { root.fill(0); }
+                    }
+                    key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion', dataKey } });
                 } else key = await createResourceDataKey({ mode: 'plain',
                     ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
                 const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint : undefined;

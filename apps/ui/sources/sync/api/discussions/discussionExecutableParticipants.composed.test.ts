@@ -261,6 +261,7 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
             ? { status: 409, body: { error: 'discussion_content_unavailable' } }
             : { body: { discussions: [], nextCursor: null } } });
         homes.answer(serverId, 'POST /v1/discussions', { select: () => {
+            if (dispatched) return { status: 409, body: { error: 'discussion_content_unavailable' } };
             dispatched = true;
             return { dispatchThenFail: true };
         } });
