@@ -3,12 +3,13 @@
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { journeyHTML, journeyShot, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
-import { reserveHTML } from '../engines/reserve.js';
-import * as agents from '../scenes/deployments/agents.js';
+import { facts } from '../scenes/markup.js';
 import * as cloud from '../scenes/deployments/cloud.js';
 import * as data from '../scenes/deployments/data.js';
 import * as describe from '../scenes/deployments/describe.js';
 import * as job from '../scenes/deployments/job.js';
+import * as kit from '../scenes/deployments/kit.js';
+import * as launch from '../scenes/deployments/launch.js';
 import * as previews from '../scenes/deployments/previews.js';
 import * as road from '../scenes/deployments/road.js';
 import * as watch from '../scenes/deployments/watch.js';
@@ -32,7 +33,6 @@ const JOURNEY_PICS = {
 };
 const JOURNEY = SHIP_STOPS.map((stop) => ({ ...stop, vis: () => journeyShot(JOURNEY_PICS[stop.id]) }));
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
   const size = +c.dataset.size;
   paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 40 ? 1.8 : 2.4, depth: 0.9, accent: 0.5 });
@@ -79,319 +79,6 @@ CLI    <span class="c-sun">Scoped</span>      Single-Environment API token
 
 <span class="c-dim"># Pricing facts: declared target manifests ("as of date · source")</span>`,
 };
-
-/* ── Zero-config builds, temporary addresses & Machine Security grade (#railpack-grade) ──
-   Grounded in .project/plans/2026-11-28-build-address-grade/PLAN.md: Railpack hints are
-   labelled "Found in repo"; temporary offers carry their audience; the grade uses the D1
-   rubric (A = 0, B = 1, C = 2, D = 3, F ≥ 4 penalty) and every Fix goes through a review. */
-const RG_MACHINE = 'hetzner-fsn1';
-
-const RG_HINTS = [
-  { k: 'Framework', v: 'Next.js' },
-  { k: 'Start command', v: 'next start', code: true },
-  { k: 'Port', v: '3000' },
-];
-
-const RG_STEPS = [
-  { t: 'Read the repo', d: 'No Dockerfile, no compose file, just your code' },
-  { t: 'Plan the build', d: 'Railpack writes the build plan for you' },
-  { t: 'Build the image', d: 'The exact plan is kept in the deploy receipt' },
-  { t: 'Start and check health', d: `Healthy on ${RG_MACHINE}` },
-  { t: 'Open the address', d: 'HTTPS ready' },
-];
-
-const RG_ADDRS = [
-  {
-    id: 'public',
-    label: 'Public link',
-    tags: ['Temporary', 'Public'],
-    url: 'bakery-menu.203-0-113-24.sslip.io',
-    note: 'Anyone with the link can open it, and the name shows the server’s IP. Add your own domain whenever you’re ready.',
-  },
-  {
-    id: 'tunnel',
-    label: 'Quick tunnel',
-    tags: ['Temporary', 'Public', 'Test only'],
-    url: 'calm-otter-river.trycloudflare.com',
-    note: 'Works behind a home router with no open ports and no Cloudflare account. The link ends when the tunnel stops.',
-  },
-  {
-    id: 'tailnet',
-    label: 'Tailnet only',
-    tags: ['Temporary', 'Tailnet only'],
-    url: `${RG_MACHINE}.tail4c2e.ts.net`,
-    note: 'Only devices on your tailnet can open it. Nothing is exposed to the internet.',
-  },
-];
-
-const RG_BANDS = ['A', 'B', 'C', 'D', 'F'];
-
-const RG_FIXES = [
-  {
-    id: 'updates',
-    weight: 1,
-    title: 'Updates waiting',
-    detail: '6 updates waiting, none for security',
-    review: `Install 6 updates on ${RG_MACHINE}`,
-    reviewBody: 'Nothing else changes. You can leave the page; it shows in Activity.',
-    confirm: 'Install now',
-    working: 'Installing 6 updates…',
-    passed: 'Up to date',
-  },
-  {
-    id: 'restart',
-    weight: 1,
-    title: 'Needs a restart to finish updating',
-    detail: 'Installed updates take effect after a restart',
-    review: `Restart ${RG_MACHINE}`,
-    reviewBody: 'Happier checks nothing is running there first.',
-    confirm: 'Restart',
-    working: 'Restarting, waiting for it to come back…',
-    passed: 'No restart waiting',
-  },
-];
-
-const RG_PASSED = [
-  'Root can’t sign in over SSH',
-  'SSH doesn’t accept passwords',
-  'No private service is open to anyone',
-  'Firewall in place',
-  'Agents run isolated',
-];
-
-const rgCheck = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l2.8 2.8 6.2-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const rgLock = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.2" y="7" width="9.6" height="6.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.4 7V5.2a2.6 2.6 0 015.2 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
-
-function railpackGradeHTML() {
-  const hints = RG_HINTS.map((h) => `<div class="dpl-rg__hint"><dt>${esc(h.k)}</dt><dd>${h.code ? `<code>${esc(h.v)}</code>` : esc(h.v)}<span class="dpl-rg__found">Found in repo</span></dd></div>`).join('');
-  const steps = RG_STEPS.map((s, i) => `<li class="dpl-rg__step" data-rg-step="${i}" data-state="idle"><i aria-hidden="true">${rgCheck}</i><div><b>${esc(s.t)}</b><span>${esc(s.d)}</span></div></li>`).join('');
-  const addrs = RG_ADDRS.map((a, i) => `<button type="button" class="dpl-rg__addr" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-rg-addr="${a.id}"><b>${esc(a.label)}</b><span>${a.tags.map(esc).join(' · ')}</span></button>`).join('');
-  const fixes = RG_FIXES.map((f) => `<li class="dpl-rg__fix" data-rg-fix="${f.id}" data-state="open">
-      <div class="dpl-rg__fixrow">
-        <i class="dpl-rg__dot" aria-hidden="true"></i>
-        <div class="dpl-rg__fixtxt"><b>${esc(f.title)}</b><span class="ed-reserve"><span data-rg-fixdetail>${esc(f.detail)}</span>${reserveHTML([esc(f.detail), esc(f.working)])}</span></div>
-        <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-review aria-expanded="false" aria-controls="rg-review-${f.id}">Review fix</button>
-      </div>
-    </li>`).join('');
-  // A fix's review opens in place of the list, and "Nothing to fix" takes the list's place once both are fixed: all of
-  // them share one grid cell (deployments.css .dpl-rg__fixstack), so reviewing and fixing never change the panel's height.
-  const reviews = RG_FIXES.map((f) => `<div class="dpl-rg__review" id="rg-review-${f.id}" data-rg-reviewfor="${f.id}" data-away>
-        <p><b>${esc(f.review)}</b>${esc(f.reviewBody)}</p>
-        <div class="dpl-rg__reviewbtns">
-          <button type="button" class="dpl-rg__btn" data-rg-confirm>${esc(f.confirm)}</button>
-          <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-cancel>Cancel</button>
-        </div>
-      </div>`).join('');
-  const passed = RG_PASSED.map((p) => `<li><i aria-hidden="true">${rgCheck}</i>${esc(p)}</li>`).join('');
-  const bands = RG_BANDS.map((b) => `<li data-band="${b}">${b}</li>`).join('');
-  const first = RG_ADDRS[0];
-
-  return `<div class="dpl-rg" data-rg>
-    <article class="dpl-rg__panel" aria-labelledby="rg-build-h">
-      <header class="dpl-rg__head">
-        <h3 id="rg-build-h">Drop in a bare repo. Open a live link before you touch DNS.</h3>
-      </header>
-      <div class="dpl-rg__repo">
-        <span class="dpl-rg__reponame">bakery-menu <small>main</small></span>
-        <span class="dpl-rg__chips"><span>No Dockerfile</span><span>No compose file</span></span>
-        <button type="button" class="dpl-rg__btn dpl-rg__btn--primary" data-rg-run>Build and open</button>
-      </div>
-      <div class="dpl-rg__url" data-rg-url data-state="idle" aria-live="polite">
-        <span class="dpl-rg__lock">${rgLock}</span>
-        <span class="dpl-rg__urltxt" data-rg-urltxt>https://${esc(first.url)}</span>
-        <span class="dpl-rg__pill" data-rg-pill>Not built yet</span>
-      </div>
-      <div class="dpl-rg__addrs" role="radiogroup" aria-label="Temporary address">${addrs}</div>
-      <p class="dpl-rg__note" data-rg-note>${esc(first.note)}</p>
-      <dl class="dpl-rg__hints">${hints}</dl>
-      <ol class="dpl-rg__steps" aria-label="Build progress">${steps}</ol>
-      <p class="dpl-rg__hintline">Wrong guess? Override any hint before you deploy.</p>
-    </article>
-
-    <article class="dpl-rg__panel" aria-labelledby="rg-grade-h">
-      <header class="dpl-rg__head">
-        <h3 id="rg-grade-h">See how safe ${RG_MACHINE} is, and fix it in place.</h3>
-      </header>
-      <div class="dpl-rg__gradebox">
-        <div class="dpl-rg__grade" data-rg-grade data-band="C" aria-hidden="true"><span data-rg-letter>C</span></div>
-        <div class="dpl-rg__gradetxt">
-          <b data-rg-gradelabel aria-live="polite">Grade C</b>
-          <span data-rg-gradecount>2 things to fix</span>
-          <ol class="dpl-rg__bands" aria-hidden="true">${bands}</ol>
-        </div>
-      </div>
-      <section class="dpl-rg__group" aria-labelledby="rg-fix-h">
-        <h4 id="rg-fix-h">To fix</h4>
-        <div class="dpl-rg__fixstack" data-rg-fixstack>
-          <ul class="dpl-rg__fixes" data-rg-fixes>${fixes}</ul>
-          ${reviews}
-          <p class="dpl-rg__done" data-rg-done data-away>Nothing to fix. ${RG_MACHINE} passes every check.</p>
-        </div>
-      </section>
-      <section class="dpl-rg__group" aria-labelledby="rg-pass-h">
-        <h4 id="rg-pass-h">Passed <span class="tnum" data-rg-passcount>${RG_PASSED.length}</span></h4>
-        <ul class="dpl-rg__passed" data-rg-passed>${passed}</ul>
-      </section>
-      <div class="dpl-rg__foot">
-        <p>A check Happier couldn’t read says “Not checked”, it never counts as a pass.</p>
-        <button type="button" class="dpl-rg__btn dpl-rg__btn--ghost" data-rg-reset data-away>Start over</button>
-      </div>
-    </article>
-  </div>`;
-}
-
-function mountRailpackGrade(sec) {
-  const root = sec.querySelector('[data-rg]');
-  if (!root) return;
-  const still = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const wait = (ms) => new Promise((r) => setTimeout(r, still ? 0 : ms));
-
-  /* Build + address */
-  const steps = [...root.querySelectorAll('[data-rg-step]')];
-  const addrBtns = [...root.querySelectorAll('[data-rg-addr]')];
-  const urlBox = root.querySelector('[data-rg-url]');
-  const urlTxt = root.querySelector('[data-rg-urltxt]');
-  const pill = root.querySelector('[data-rg-pill]');
-  const note = root.querySelector('[data-rg-note]');
-  const runBtn = root.querySelector('[data-rg-run]');
-  let addr = RG_ADDRS[0];
-  let built = false;
-  let running = false;
-  let swapToken = 0;
-
-  const setUrl = (state, text) => {
-    urlBox.dataset.state = state;
-    pill.textContent = text;
-  };
-
-  const pickAddr = async (id, focus = false) => {
-    addr = RG_ADDRS.find((a) => a.id === id) || RG_ADDRS[0];
-    addrBtns.forEach((b) => {
-      const on = b.dataset.rgAddr === addr.id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus({ preventScroll: true });
-    });
-    urlTxt.textContent = `https://${addr.url}`;
-    note.textContent = addr.note;
-    if (!built || running) return;
-    const token = ++swapToken;
-    setUrl('working', 'Setting up…');
-    await wait(700);
-    if (token === swapToken) setUrl('live', 'Live');
-  };
-
-  addrBtns.forEach((b, i) => {
-    b.addEventListener('click', () => pickAddr(b.dataset.rgAddr));
-    b.addEventListener('keydown', (e) => {
-      const next = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1 }[e.key];
-      if (next === undefined) return;
-      e.preventDefault();
-      pickAddr(addrBtns[(next + addrBtns.length) % addrBtns.length].dataset.rgAddr, true);
-    });
-  });
-
-  runBtn.addEventListener('click', async () => {
-    if (running) return;
-    running = true;
-    built = false;
-    swapToken++;
-    runBtn.disabled = true;
-    runBtn.textContent = 'Building…';
-    steps.forEach((s) => { s.dataset.state = 'idle'; });
-    setUrl('working', 'Building…');
-    for (const s of steps) {
-      s.dataset.state = 'run';
-      await wait(620);
-      s.dataset.state = 'done';
-    }
-    built = true;
-    running = false;
-    setUrl('live', 'Live');
-    runBtn.disabled = false;
-    runBtn.textContent = 'Build again';
-  });
-
-  /* Security grade */
-  const fixRows = [...root.querySelectorAll('[data-rg-fix]')];
-  const gradeEl = root.querySelector('[data-rg-grade]');
-  const letter = root.querySelector('[data-rg-letter]');
-  const gradeLabel = root.querySelector('[data-rg-gradelabel]');
-  const gradeCount = root.querySelector('[data-rg-gradecount]');
-  const done = root.querySelector('[data-rg-done]');
-  const fixStack = root.querySelector('[data-rg-fixstack]');
-  const passedList = root.querySelector('[data-rg-passed]');
-  const passCount = root.querySelector('[data-rg-passcount]');
-  const resetBtn = root.querySelector('[data-rg-reset]');
-  const fixed = new Set();
-  /** Out of sight, with its place kept (deployments.css). */
-  const away = (el, on) => el.toggleAttribute('data-away', on);
-
-  const paintGrade = () => {
-    const penalty = RG_FIXES.filter((f) => !fixed.has(f.id)).reduce((n, f) => n + f.weight, 0);
-    const band = RG_BANDS[Math.min(penalty, RG_BANDS.length - 1)];
-    const left = RG_FIXES.length - fixed.size;
-    if (gradeEl.dataset.band !== band) {
-      gradeEl.dataset.band = band;
-      letter.textContent = band;
-      gradeEl.classList.remove('is-bump');
-      void gradeEl.offsetWidth;
-      gradeEl.classList.add('is-bump');
-    }
-    gradeLabel.textContent = `Grade ${band}`;
-    gradeCount.textContent = left === 0 ? 'Nothing to fix' : left === 1 ? '1 thing to fix' : `${left} things to fix`;
-    away(done, left !== 0);
-    away(resetBtn, fixed.size === 0);
-    passCount.textContent = String(RG_PASSED.length + fixed.size);
-  };
-
-  fixRows.forEach((row) => {
-    const fix = RG_FIXES.find((f) => f.id === row.dataset.rgFix);
-    const reviewBtn = row.querySelector('[data-rg-review]');
-    const review = root.querySelector(`[data-rg-reviewfor="${fix.id}"]`);
-    const detail = row.querySelector('[data-rg-fixdetail]');
-    const close = () => { away(review, true); fixStack.dataset.view = ''; reviewBtn.setAttribute('aria-expanded', 'false'); };
-    reviewBtn.addEventListener('click', () => {
-      away(review, false);
-      fixStack.dataset.view = 'review';
-      reviewBtn.setAttribute('aria-expanded', 'true');
-      review.querySelector('[data-rg-confirm]').focus({ preventScroll: true });
-    });
-    review.querySelector('[data-rg-cancel]').addEventListener('click', () => { close(); reviewBtn.focus({ preventScroll: true }); });
-    review.querySelector('[data-rg-confirm]').addEventListener('click', async () => {
-      close();
-      row.dataset.state = 'working';
-      reviewBtn.disabled = true;
-      detail.textContent = fix.working;
-      await wait(1300);
-      if (row.dataset.state !== 'working') return;
-      row.dataset.state = 'gone';
-      await wait(260);
-      away(row, true);
-      const li = document.createElement('li');
-      li.className = 'is-new';
-      li.dataset.rgFixed = fix.id;
-      li.innerHTML = `<i aria-hidden="true">${rgCheck}</i>${esc(fix.passed)}`;
-      passedList.prepend(li);
-      fixed.add(fix.id);
-      paintGrade();
-    });
-  });
-
-  resetBtn.addEventListener('click', () => {
-    fixed.clear();
-    passedList.querySelectorAll('[data-rg-fixed]').forEach((li) => li.remove());
-    fixRows.forEach((row) => {
-      const fix = RG_FIXES.find((f) => f.id === row.dataset.rgFix);
-      away(row, false);
-      row.dataset.state = 'open';
-      row.querySelector('[data-rg-review]').disabled = false;
-      row.querySelector('[data-rg-fixdetail]').textContent = fix.detail;
-    });
-    paintGrade();
-    fixRows[0]?.querySelector('[data-rg-review]').focus({ preventScroll: true });
-  });
-}
 
 export default {
   docs: 'https://docs.happier.dev/extras/deploy-an-app',
@@ -506,9 +193,15 @@ export default {
       type: 'custom',
       id: 'railpack-grade',
       title: 'No Dockerfile? No problem.',
-      lede: 'Happier reads your code, builds it with Railpack and opens a temporary HTTPS address, so you can try it right away. Your server gets a grade from A to F, and every fix is one review away.',
-      html: railpackGradeHTML(),
-      mount: mountRailpackGrade,
+      lede: 'Drop in a bare repo and open a live link before you touch DNS. Happier reads your code, builds it with Railpack and gives it a temporary HTTPS address.',
+      html: kit.html + facts([
+        ['It finds out by itself', 'The framework (Next.js), the start command (<code>next start</code>) and the port (3000) were found in the repo. Wrong guess? Override any hint before you deploy.'],
+        ['See how safe the server is', 'It gets a grade from A to F. Here hetzner-fsn1 has grade C, with 2 things to fix: 6 updates waiting, none for security, and a restart to finish updating.'],
+        ['Fix it in place', 'Every fix is one review away. Install now, and nothing else changes. Restart, and Happier checks nothing is running there first. It shows in Activity.'],
+        ['What it looks at', 'Root can’t sign in over SSH, SSH doesn’t accept passwords, no private service is open to anyone, a firewall is in place and agents run isolated. A check Happier couldn’t read says “Not checked”, it never counts as a pass.'],
+      ]),
+      mount: kit.mount,
+      bleed: true,
     },
 
     {
@@ -561,8 +254,13 @@ export default {
       id: 'agents',
       title: 'An agent at every step.<br>You at the one that counts.',
       lede: 'They write the setup, try the preview, read the logs and keep watch. Production waits for you.',
-      html: agents.html,
-      mount: agents.mount,
+      html: launch.html + facts([
+        ['22:04, Claude writes the setup', 'No Dockerfile? It writes one, adds a health check and opens a pull request.'],
+        ['22:19, Codex tries the preview', 'It builds the app, opens the page and orders a loaf.'],
+        ['22:26, Antigravity reads the logs', 'Two warnings, both known. Nothing in the way.'],
+        ['22:41, Claude stays and watches', 'It compares the new version with the last one and tells you if anything changed.'],
+      ]),
+      mount: launch.mount,
       bleed: true,
     },
 
