@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "无法获取捕获状态。",
   "plugins.database.catalogue.connections": "连接",
   "plugins.database.catalogue.description": "已保存的连接，以及针对它们保存的查询。",
+  "plugins.database.catalogue.discoveryUnavailable": "无法读取部分数据库连接。",
   "plugins.database.catalogue.empty": "没有已保存的连接",
   "plugins.database.catalogue.emptyDetail": "连接一个数据库，即可浏览数据表、运行 SQL 并查看性能。",
   "plugins.database.catalogue.emptyDetailTeams": "连接一个数据库，或在上方选择团队以查看其与你共享的内容。",

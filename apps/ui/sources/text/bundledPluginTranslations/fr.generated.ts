@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "L’état de la capture est indisponible.",
   "plugins.database.catalogue.connections": "Connexions",
   "plugins.database.catalogue.description": "Connexions enregistrées et requêtes enregistrées pour elles.",
+  "plugins.database.catalogue.discoveryUnavailable": "Certaines connexions aux bases de données n’ont pas pu être lues.",
   "plugins.database.catalogue.empty": "Aucune connexion enregistrée",
   "plugins.database.catalogue.emptyDetail": "Connecte-en une pour parcourir ses tables, exécuter du SQL et voir ses performances.",
   "plugins.database.catalogue.emptyDetailTeams": "Connecte-en une, ou choisis une équipe ci-dessus pour voir ce qu’elle partage avec toi.",

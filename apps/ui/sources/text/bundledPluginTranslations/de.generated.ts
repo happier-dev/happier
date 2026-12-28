@@ -2350,6 +2350,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.capture.unavailable": "Der Erfassungsstatus ist nicht verfügbar.",
   "plugins.database.catalogue.connections": "Verbindungen",
   "plugins.database.catalogue.description": "Gespeicherte Verbindungen und die dazu gespeicherten Abfragen.",
+  "plugins.database.catalogue.discoveryUnavailable": "Einige Datenbankverbindungen konnten nicht gelesen werden.",
   "plugins.database.catalogue.empty": "Keine gespeicherten Verbindungen",
   "plugins.database.catalogue.emptyDetail": "Verbinde eine, um ihre Tabellen zu durchsuchen, SQL auszuführen und ihre Leistung zu sehen.",
   "plugins.database.catalogue.emptyDetailTeams": "Verbinde eine oder wähle oben ein Team, um zu sehen, was es mit dir teilt.",
