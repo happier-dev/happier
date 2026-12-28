@@ -10,6 +10,7 @@ import { isManagedDependencyDeclaration, resolveAgentRuntimeManagedDependencyId,
 import { executeInstallCommand } from './executeInstallCommand';
 import { resolveAgentSetupPlatform } from '@happier-dev/protocol/agents/setup';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { getAcpArchiveInstallableDescriptor, getAcpNpmRuntimeSpec, getAcpUvRuntimeSpec, installAcpLaunch, resolveAcpLaunch, type AcpLaunchInstallResult } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { hasPinnedArchiveManagedInstall } from '@/packagedRuntime/installables/sourceAdapters/pinnedArchive';
 import { removeManagedAcpInstall, removeManagedUvInstallForRepair } from '@/agent/acp/catalog/registry/managedAgentInstalls';
@@ -81,7 +82,7 @@ export async function executeAgentInstall(input: DaemonAgentInstallStartRequest,
       } else {
         const params = { accountId: options.accountId, definition, env, platform: host.platform, arch: host.architecture, signal,
           onProgress: progressFor(stepId), intent: input.intent, force: input.force };
-        const archive = getAcpArchiveInstallableDescriptor(definition, options.accountId!);
+        const archive = getAcpArchiveInstallableDescriptor(definition, options.accountId!, resolveAcpPlatformFitV1(definition.launch, params));
         const npm = getAcpNpmRuntimeSpec(definition, options.accountId!);
         const uv = getAcpUvRuntimeSpec(definition, options.accountId!);
         const resolutionBeforeInstall = await resolveAcpLaunch(params);

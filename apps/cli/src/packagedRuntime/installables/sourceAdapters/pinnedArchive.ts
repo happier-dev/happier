@@ -161,6 +161,7 @@ export async function installPinnedArchive(params: Readonly<{
         definitionId: params.managedAcpDefinition.definitionId,
         title: params.managedAcpDefinition.title,
         kind: 'archive',
+        sha256: params.asset.sha256 ?? null,
       }))
       : params.retainArchiveDigest
         ? JSON.stringify(ArchiveReleaseReceiptSchema.parse({

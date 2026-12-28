@@ -1,4 +1,5 @@
 import { createServer, type ServerResponse, type IncomingMessage } from 'node:http';
+import { createHash } from 'node:crypto';
 import type { RequestOptions } from 'node:https';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -48,6 +49,53 @@ function definition(id: string, url: string): AcpBackendDefinitionV1 {
 }
 
 describe('definition-qualified managed Agent jobs', () => {
+  it('starts a new job when the selected archive checksum changes during an install', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-definition-archive-job-'));
+    const first = Buffer.from('#!/bin/sh\nexit 0\n');
+    const next = Buffer.from('#!/bin/sh\n# new archive\nexit 0\n');
+    const responses: ServerResponse[] = [];
+    const server = createServer((_request, response) => responses.push(response));
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    let owner: AgentInstallJobOwner | undefined;
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture HTTP address');
+      transport.origin = `http://127.0.0.1:${address.port}`;
+      const current = definition('fixture', 'https://definition-job-fixture.invalid/agent');
+      if (current.launch.kind !== 'archive') throw new Error('Expected archive fixture');
+      const [asset] = Object.values(current.launch.assetsByPlatform);
+      if (!asset) throw new Error('Missing fixture archive asset');
+      asset.sha256 = createHash('sha256').update(first).digest('hex');
+      owner = createAgentInstallJobOwner({ accountId: 'alice', env: { HAPPIER_HOME_DIR: root, PATH: root },
+        readRegistry: () => ({ agents: [{ id: 'custom-acp', pluginId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId,
+          identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }] }),
+        readAcpCatalog: () => ({ status: 'ready', record: { v: 1, definitions: [current] }, revision: 1 }),
+        readTrackedSessions: () => [] });
+      const request = { agentId: 'custom-acp', definitionId: current.id, intent: 'install', consent: { vendorRecipe: false } } as const;
+      const oldJob = owner.start(request);
+      if (!oldJob.ok) throw new Error(oldJob.error);
+      await vi.waitFor(() => expect(responses).toHaveLength(1), { timeout: fixtureTimeout });
+      asset.sha256 = createHash('sha256').update(next).digest('hex');
+      const newJob = owner.start(request);
+      if (!newJob.ok) throw new Error(newJob.error);
+      expect(newJob.jobId).not.toBe(oldJob.jobId);
+      expect(owner.start(request)).toMatchObject({ ok: true, jobId: newJob.jobId });
+      await vi.waitFor(() => expect(responses).toHaveLength(2), { timeout: fixtureTimeout });
+      const oldResult = owner.read({ jobId: oldJob.jobId, cursor: 0, waitForTerminal: true });
+      const newResult = owner.read({ jobId: newJob.jobId, cursor: 0, waitForTerminal: true });
+      responses[0]!.end(first);
+      responses[1]!.end(next);
+      for (const result of [oldResult, newResult]) {
+        await expect(result).resolves.toMatchObject({ ok: true, done: true, outcome: { kind: 'succeeded', checksum: 'verified' } });
+      }
+    } finally {
+      server.closeAllConnections();
+      await owner?.shutdown();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a reviewed pin that no longer matches the captured Account definition before admitting a job', async () => {
     const current = AcpBackendDefinitionV1Schema.parse({ id: 'reviewed-agent', name: 'reviewed-agent', title: 'Reviewed Agent',
       launch: { kind: 'npm', package: '@fixture/reviewed-agent', version: '2.0.0' }, createdAt: 1, updatedAt: 2 });

@@ -14,10 +14,12 @@ import type { LiveWorkItemV1, LiveWorkProducerV1 } from '@/daemon/lifecycle/mana
 import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { isAgentInstallTargetInUse } from '@/agent/acp/catalog/registry/managedAgentInstalls';
+import { getAcpArchiveInstallableDescriptor } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import type { TrackedSession } from '@/daemon/types';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
@@ -294,8 +296,12 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
         }
       }
       const recentKey = targetKey(request, requestedAccountId);
+      const archive = definition?.launch.kind === 'archive' && requestedAccountId
+        ? getAcpArchiveInstallableDescriptor(definition, requestedAccountId,
+          resolveAcpPlatformFitV1(definition.launch, { platform: host.platform, arch: host.architecture }))
+        : null;
       const activeKey = request.definitionId === undefined ? recentKey : JSON.stringify([recentKey,
-        definition?.launch.kind !== 'command' ? definition?.launch.version ?? null : null]);
+        archive?.capabilityId ?? (definition?.launch.kind !== 'command' ? definition?.launch.version ?? null : null)]);
       const canonicalActive = activeByAgent.get(activeKey) ?? [...activeByAgent.values()].find(active =>
         active.recentKey === recentKey && (request.intent === 'uninstall' || active.snapshot.intent === 'uninstall'));
       if (canonicalActive?.cleanupError) return { ok: false, errorCode: 'install_unavailable', reason: 'previous_install_unfinished', error: 'The previous install process cleanup could not be verified.' };

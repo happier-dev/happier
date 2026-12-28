@@ -123,7 +123,7 @@ describe('pinned archive acquisition progress and cancellation', () => {
       ok: true, installedKeys: ['registry-agent'],
     });
     expect(JSON.parse(await readFile(join(toolsRoot, descriptor.capabilityId, 'current', '.happier-managed-version'), 'utf8'))).toEqual({
-      version: '1', definitionId: 'definition-1', title: 'Registry agent', kind: 'archive',
+      version: '1', definitionId: 'definition-1', title: 'Registry agent', kind: 'archive', sha256: asset.sha256,
     });
     const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: 'account-agent' });
     await expect(adapter.resolveLaunchCommand?.({ env })).resolves.toMatchObject({ ok: true, command: join(toolsRoot, descriptor.capabilityId, 'current', asset.executableSubpath) });

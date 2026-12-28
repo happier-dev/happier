@@ -45,10 +45,9 @@ export async function listManagedAcpInstalls(params: Readonly<{ env?: NodeJS.Pro
   const [archiveInstalls, providerInstalls] = await Promise.all([
     Promise.all(archiveCandidates.map(async (installId): Promise<ManagedAcpInstall | null> => {
       const metadata = await readPinnedArchiveManagedVersion({ installId, env: params.env });
-      const accountNamespace = metadata?.kind === 'archive' && installId.startsWith('dep.')
-        ? readManagedAcpInstallNamespace(installId.slice(4), metadata.definitionId, metadata.version) : null;
-      if (accountNamespace && metadata?.kind === 'archive') {
-        return { accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title, kind: 'archive', version: metadata.version, installRoot: join(tools, installId) };
+      if (metadata?.kind === 'archive' && metadata.accountNamespace) {
+        return { accountNamespace: metadata.accountNamespace, installId, definitionId: metadata.definitionId, title: metadata.title,
+          kind: 'archive', version: metadata.version, installRoot: join(tools, installId) };
       }
       return null;
     })),
@@ -114,7 +113,7 @@ export async function removeManagedUvInstallForRepair(params: Readonly<{
 }
 
 export async function removeManagedAcpInstall(params: Readonly<{
-  accountId?: string; accountNamespace?: string; version?: string; installKind?: ManagedAcpInstall['kind'];
+  accountId?: string; accountNamespace?: string; installId?: string;
   definitionId: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
   isDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
 }>): Promise<Readonly<{ ok: true } | { ok: false; code: 'not_managed' | 'in_use' }>> {
@@ -123,8 +122,7 @@ export async function removeManagedAcpInstall(params: Readonly<{
   const namespace = params.accountId ? managedAcpAccountNamespace(params.accountId) : params.accountNamespace;
   if (!namespace) return { ok: false, code: 'not_managed' };
   const installs = (await listManagedAcpInstalls({ env: params.env, accountNamespace: namespace })).filter(install =>
-    install.definitionId === params.definitionId && (params.version === undefined || install.version === params.version)
-    && (params.installKind === undefined || install.kind === params.installKind));
+    install.definitionId === params.definitionId && (params.installId === undefined || install.installId === params.installId));
   if (!installs.length) return { ok: false, code: 'not_managed' };
   for (const install of installs) {
     params.signal?.throwIfAborted();
