@@ -10,7 +10,7 @@ import {
   projectActionFailureCauseV1,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
+import { SessionToolsCallInputV1Schema, SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
@@ -143,11 +143,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         },
       },
     };
-    const normalizedArgs = args && typeof args === 'object' && !Array.isArray(args)
-      ? args as Record<string, unknown> : {};
     try {
       const observed = await requestApproval({ actionId: SESSION_TOOLS_CALL_ACTION_ID_V1,
-        input: { source, tool: toolName, args: normalizedArgs }, context: callContext,
+        input: { source, tool: toolName, args }, context: callContext,
         execute: async () => { await stateProjection; return await execute(); } });
       if (!observed.ok) return { ok: false, errorCode: observed.errorCode, error: observed.error,
         ...(observed.details === undefined ? {} : { details: observed.details }),
@@ -354,13 +352,17 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       }
       const source = typeof input.source === 'string' ? input.source : 'happier';
       const tool = typeof input.tool === 'string' ? input.tool : '';
-      const args = input.args ?? {};
       if (!tool) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'Tool name is required.' };
       }
       if (source === 'happier') {
-        return await runAction(tool, args, signal);
+        return await runAction(tool, input.args ?? {}, signal);
       }
+      const call = SessionToolsCallInputV1Schema.safeParse({ source, tool, args: input.args });
+      if (!call.success) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'MCP tool arguments must be a JSON object.' };
+      }
+      const { args = {} } = call.data;
       const bridge = await resolveMcpBridge(signal).catch((error: unknown): WorkflowCodeMcpBrokerFailure => ({
         failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: error instanceof Error ? error.message : String(error) },
       }));
@@ -376,7 +378,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const outcome = await bridge.call({
           source,
           toolName: tool,
-          args: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {},
+          args,
           ...(requesterAccountId ? { requesterAccountId } : {}),
         }, signal);
         return outcome.ok
