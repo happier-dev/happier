@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createHash } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -705,6 +706,77 @@ describe('resolveExistingSessionAttachContext', () => {
       },
       vendorResumeId: null,
       backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
+    });
+  });
+
+  describe('configured ACP native resume', () => {
+    const released = {
+      flavor: 'acp:review-bot',
+      path: '/tmp',
+      acpConfiguredBackendV1: { v: 1 as const, updatedAt: 1, backendId: 'review-bot', title: 'Review Bot' },
+      customAcpSessionId: 'released-native-conversation',
+    };
+    const { customAcpSessionId: _releasedId, ...withoutReleasedId } = released;
+    const currentDescriptor = buildConfiguredAcpAgentSelectionV1('review-bot').runtimeDescriptorV1;
+    const current = {
+      ...withoutReleasedId,
+      flavor: currentDescriptor.agentId,
+      runtimeDescriptorV1: currentDescriptor,
+      nativeResumeIdentityV1: { v: 1, vendorResumeId: 'current-native-conversation' },
+    };
+
+    function stageAttach(metadata: object, layout?: 'owner') {
+      accountMode = 'plain';
+      const sessionId = 'configured-acp-session';
+      const ownerMetadata = layout === 'owner' ? {
+        v: 1 as const,
+        workspace: { path: released.path, flavor: released.flavor },
+        nativeSession: { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: released.customAcpSessionId } },
+        runtime: { acpConfiguredBackendV1: released.acpConfiguredBackendV1 },
+      } : undefined;
+      const response = createSessionRecordFixture({
+        id: sessionId,
+        encryptionMode: 'plain',
+        dataEncryptionKey: null,
+        metadata: JSON.stringify(ownerMetadata ? { v: 1 } : metadata),
+        ...(ownerMetadata ? { metadataLayoutVersion: 1, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) } : {}),
+      });
+      return () => {
+        vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(response);
+        return resolveExistingSessionAttachContext({ token: 't', sessionId, credentials: { token: 't', encryption: null } });
+      };
+    }
+
+    it.each([undefined, 'owner'] as const)('opens the same released conversation twice (layout: %s)', async (layout) => {
+      const open = stageAttach(released, layout);
+      const first = await open();
+      expect(first).toMatchObject({
+        ok: true,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
+        vendorResumeId: released.customAcpSessionId,
+      });
+      expect(await open()).toEqual(first);
+    });
+
+    it.each([
+      ['missing', { ...released, acpConfiguredBackendV1: undefined }, 'configuredAcpResumeDefinitionMissing'],
+      ['conflicting', { ...released, flavor: 'acp:different-bot' }, 'configuredAcpResumeDefinitionConflict'],
+    ] as const)('refuses a released conversation with %s definition metadata', async (_label, metadata, reason) => {
+      await expect(stageAttach(metadata)()).resolves.toEqual({ ok: false, reason });
+    });
+
+    it('keeps the descriptor and native id written by 0.3', async () => {
+      await expect(stageAttach(current)()).resolves.toMatchObject({
+        ok: true,
+        metadata: current,
+        vendorResumeId: current.nativeResumeIdentityV1.vendorResumeId,
+      });
+    });
+
+    it('does not recover a 0.3 native id without exact runtime attribution', async () => {
+      await expect(stageAttach({ ...current, runtimeDescriptorV1: undefined })()).resolves.toMatchObject({
+        ok: true, vendorResumeId: null,
+      });
     });
   });
 

@@ -53,6 +53,9 @@ import {
 } from './sessionModelCatalogV1.js';
 export { parseSessionModelCatalogV1, readSessionModelCatalogV1, type SessionOwnerModelCatalogV1 } from './sessionModelCatalogV1.js';
 import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
+import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
+import { readLegacyConfiguredAcpBackendId } from '../../backends/targets/compat/customAcp.js';
+import { readAcpConfiguredBackendV1FromMetadata } from './acpConfiguredBackendV1.js';
 import {
   GENERATED_SESSION_PRESENTATION_COMPAT_V1,
   resolveGeneratedSessionPresentationAgentIdV1,
@@ -1918,6 +1921,30 @@ export function projectSessionOwnerCompatibilityViewV1(
   return projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata });
 }
 
+/**
+ * Released configured ACP metadata attributed its opaque native id to the Account backend id.
+ * The first owner-layout adapter kept that id but did not project its runtime descriptor.
+ */
+export function projectReleasedConfiguredAcpNativeResumeV1(metadata: UnknownRecord | null) {
+  if (!metadata || metadata.runtimeDescriptorV1 != null || metadata.agentRuntimeDescriptorV1 != null
+    || metadata.externalSessionV1 != null || metadata.directSessionV1 != null) return null;
+  const flavorBackendId = readLegacyConfiguredAcpBackendId(metadata.flavor);
+  if (!flavorBackendId) return null;
+  const nativeResumeIdentity = AgentNativeResumeIdentityV1Schema.safeParse(metadata.nativeResumeIdentityV1
+    ?? { v: 1, vendorResumeId: metadata.customAcpSessionId });
+  if (!nativeResumeIdentity.success) return null;
+  const nativeResumeIdentityV1 = nativeResumeIdentity.data;
+  const definition = readAcpConfiguredBackendV1FromMetadata(metadata);
+  if (!definition) {
+    return { ok: false, reason: 'configuredAcpResumeDefinitionMissing' } as const;
+  }
+  if (definition.backendId !== flavorBackendId) {
+    return { ok: false, reason: 'configuredAcpResumeDefinitionConflict' } as const;
+  }
+  return { ok: true, nativeResumeIdentityV1,
+    runtimeDescriptorV1: buildConfiguredAcpAgentSelectionV1(definition.backendId).runtimeDescriptorV1 } as const;
+}
+
 /** The containing owner read has already admitted both metadata components. */
 export function projectAdmittedSessionOwnerCompatibilityViewV1(
   params: Readonly<{
@@ -2027,7 +2054,10 @@ export function projectAdmittedSessionOwnerCompatibilityViewV1(
     ...(Object.keys(privateWork).length > 0 ? { work: privateWork } : {}),
     ...(ownerMetadata.system ?? {}),
   });
-  return projectSessionMetadataAgentVocabularyWriteCompatibilityV1(canonical);
+  const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(canonical);
+  return projectSessionMetadataAgentVocabularyWriteCompatibilityV1(releasedAcp?.ok
+    ? { ...canonical, runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1 }
+    : canonical);
 }
 
 const SHARED_ONLY_METADATA_KEYS = new Set([
@@ -2434,11 +2464,12 @@ export function createSessionOwnerMetadataV1(params: Readonly<{
   if (hasReleasedCodexBackendMode && !releasedCodexRuntimeDescriptorV1) {
     unsupportedFields.push('codexBackendMode');
   }
+  const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(metadata);
   const explicitRuntimeDescriptorInput = metadata.runtimeDescriptorV1
     ?? metadata.agentRuntimeDescriptorV1;
   const runtimeDescriptorInput = explicitRuntimeDescriptorInput
     ?? releasedCodexRuntimeDescriptorV1
-    ?? undefined;
+    ?? (releasedAcp?.ok ? releasedAcp.runtimeDescriptorV1 : undefined);
   const runtimeDescriptorV1 = runtimeDescriptorInput === undefined
     ? undefined
     : normalizeOwnerRuntimeDescriptorV1(runtimeDescriptorInput, purpose);

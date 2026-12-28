@@ -37,6 +37,27 @@ describe('Session share statement', () => {
 });
 
 describe('retained metadata projection', () => {
+  it('writes released configured ACP identity once and preserves it through the next owner write', () => {
+    const metadata = {
+      path: '/work',
+      flavor: 'acp:review-bot',
+      acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'review-bot', title: 'Review Bot' },
+      customAcpSessionId: 'released-native-conversation',
+    };
+    const converted = createSessionOwnerMetadataV1({ metadata }, 'stored');
+    if (!converted.ok) throw new Error('Expected owner metadata');
+    expect(converted.ownerMetadata.nativeSession).toMatchObject({
+      nativeResumeIdentityV1: { v: 1, vendorResumeId: metadata.customAcpSessionId },
+      runtimeDescriptorV1: { agent: { definitionId: 'review-bot' } },
+    });
+
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata });
+    const projected = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: converted.ownerMetadata });
+    const rewritten = createSessionOwnerMetadataV1({ metadata: projected }, 'stored');
+    if (!rewritten.ok) throw new Error('Expected owner metadata on rewrite');
+    expect(rewritten.ownerMetadata.nativeSession).toEqual(converted.ownerMetadata.nativeSession);
+  });
+
   it('reads the first present Session model alias, including an explicitly undefined primary', () => {
     const current = { currentModelId: 'native/current' };
     const legacy = { currentModelId: 'native/legacy' };

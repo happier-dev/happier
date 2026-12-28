@@ -80,6 +80,10 @@ export function mapExistingSessionAttachFailureToSpawnError(
       return projectSpawnValidationFailure('resume_owner_metadata_unavailable', 'Owner session metadata is unavailable for resume.');
     case 'linkedResumeIdentityUnavailable':
       return projectSpawnValidationFailure('resume_linked_agent_identity_unavailable', 'Linked session Agent identity is unavailable for resume.');
+    case 'configuredAcpResumeDefinitionMissing':
+      return projectSpawnValidationFailure('configured_acp_resume_definition_missing', 'The original Custom ACP definition is missing from this Session.');
+    case 'configuredAcpResumeDefinitionConflict':
+      return projectSpawnValidationFailure('configured_acp_resume_definition_conflict', 'This Session names conflicting Custom ACP definitions.');
     case 'clientE2eeRequired':
       return {
         type: 'error',

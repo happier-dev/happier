@@ -1,6 +1,6 @@
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
-import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, projectReleasedConfiguredAcpNativeResumeV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
@@ -67,6 +67,8 @@ export type ExistingSessionAttachContextFailureReason =
   | 'invalidEncryptionKey'
   | 'invalidOwnerMetadata'
   | 'linkedResumeIdentityUnavailable'
+  | 'configuredAcpResumeDefinitionMissing'
+  | 'configuredAcpResumeDefinitionConflict'
   | 'clientE2eeRequired';
 
 export type ExistingSessionAttachContextFailure = Readonly<{
@@ -330,7 +332,14 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
       ownerMetadata,
     })
     : null;
-  const authorityMetadataRecord = ownerLocalRuntimeMetadata ?? metadataRecord;
+  const storedMetadata = ownerLocalRuntimeMetadata ?? metadataRecord;
+  const releasedAcp = projectReleasedConfiguredAcpNativeResumeV1(storedMetadata);
+  if (releasedAcp?.ok === false) return { ok: false, reason: releasedAcp.reason };
+  const authorityMetadataRecord = releasedAcp?.ok
+    ? { ...storedMetadata,
+        runtimeDescriptorV1: releasedAcp.runtimeDescriptorV1,
+        nativeResumeIdentityV1: releasedAcp.nativeResumeIdentityV1 }
+    : storedMetadata;
   const backendTarget = resolveExistingSessionBackendTarget(authorityMetadataRecord);
   const linkedSessionResolution = resolveLinkedExternalSessionMetadataV1(
     authorityMetadataRecord,
@@ -368,7 +377,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const lastObservedMessageSeq = resolveLastObservedMessageSeq(params.rawSession);
   const snapshot = buildAttachSnapshot({
     rawSession: params.rawSession,
-    metadataRecord,
+    metadataRecord: ownerLocalRuntimeMetadata ? metadataRecord : authorityMetadataRecord,
     mode,
     sessionCrypto,
     restrictedRuntimeAdmission: params.restrictedRuntimeAdmission,
