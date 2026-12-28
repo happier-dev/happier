@@ -11,7 +11,7 @@ import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestSto
 import type { PermissionRespondRpcResult } from '@/agent/permissions/BasePermissionHandler';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
-import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { getDaemonRuntimeContributionRegistry } from '@/plugins/projection/registry/builtIn/daemonRuntimeSnapshot';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
@@ -229,7 +229,7 @@ export interface EngineConversation {
 }
 
 function readAgent(engine: SimulatedEngine) {
-  const active = readAgentCatalogSnapshot();
+  const active = readCurrentContributionRegistry();
   // Authored Home fixtures retire their catalog to an empty projection. The
   // simulated vendor still represents the bundled Agent in that case.
   const contributions = active.agentDefinitionsById.has(engine.agentId as never)
