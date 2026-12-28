@@ -31,11 +31,6 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
     turn = result;
     return result;
   };
-  async function read(at: DesignDraftDevice): Promise<DesignWaitingEdit[]> {
-    const result = await at.request({ operation: 'read', scope: 'plugin', key: at.key });
-    return result.status === 'ready' && isRecord(result.value)
-      ? Object.values(result.value).flatMap(edit => WaitingEditSchema.safeParse(edit).data ?? []) : [];
-  }
   /** Take out one change where the device keeps it: another open editor may have added its own meanwhile. */
   function forget(id: string) {
     void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {}, unset: [id] }));
@@ -46,13 +41,21 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
   };
   return {
     /** What an earlier visit left behind; this page waits for these from now on. */
-    restore: () => next(async at => {
-      return (await read(at)).filter(edit => {
-        if (own.has(edit.id)) return false;
-        own.add(edit.id);
-        return true;
-      });
-    }),
+    async restore(): Promise<DesignWaitingEdit[] | null | undefined> {
+      if (!device) return undefined;
+      // A refused or failed read leaves the stored edits in place for a later visit.
+      return (await next(async at => {
+        const result = await at.request({ operation: 'read', scope: 'plugin', key: at.key });
+        if (result.status !== 'ready') return null;
+        if (!isRecord(result.value)) return [];
+        return Object.values(result.value).flatMap(value => {
+          const edit = WaitingEditSchema.safeParse(value).data;
+          if (!edit || own.has(edit.id)) return [];
+          own.add(edit.id);
+          return [edit];
+        });
+      })) ?? null;
+    },
     /** Keep one change while `send` is out. A restored one passes its `id` and is already kept. */
     keep(edit: NewWaitingEdit, id?: string) {
       const kept = id ?? globalThis.crypto.randomUUID();

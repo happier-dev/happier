@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Füllen",
   "plugins.design.ui.fillOrDesign": "Füllen oder Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "Diese Zeichnung konnte nicht auf diesem Gerät gespeichert werden.",
+  "plugins.design.ui.keptEditsUnreadable": "Die auf diesem Gerät gespeicherten Änderungen konnten nicht gelesen werden. Öffne diesen Entwurf erneut, um es noch einmal zu versuchen.",
   "plugins.design.ui.thisGradientCannotBePainted": "Dieser Verlauf kann noch nicht als Maske gemalt werden. Verwende einen linearen oder radialen Verlauf.",
   "plugins.design.ui.openAFrameToInsert": "Öffne einen Frame, um ein Bild einzufügen.",
   "plugins.design.ui.createAFrameToPlace": "Erstelle einen Frame, um einen Bibliotheksblock zu platzieren.",

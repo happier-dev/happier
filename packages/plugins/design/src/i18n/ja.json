@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "入力",
   "plugins.design.ui.fillOrDesign": "入力またはデザイン",
   "plugins.design.ui.couldNotSaveThisDrawing": "この描き込みをこのデバイスに保存できませんでした。",
+  "plugins.design.ui.keptEditsUnreadable": "このデバイスに保存された編集内容を読み込めませんでした。もう一度試すには、このデザインを開き直してください。",
   "plugins.design.ui.thisGradientCannotBePainted": "このグラデーションはまだマスクとして描けません。線形または円形グラデーションを使ってください。",
   "plugins.design.ui.openAFrameToInsert": "画像を挿入するには、フレームを開いてください。",
   "plugins.design.ui.createAFrameToPlace": "ライブラリブロックを配置するには、フレームを作成してください。",

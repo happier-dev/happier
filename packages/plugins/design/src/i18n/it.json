@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Compila",
   "plugins.design.ui.fillOrDesign": "Compila o Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "Impossibile salvare questo disegno su questo dispositivo.",
+  "plugins.design.ui.keptEditsUnreadable": "Non è stato possibile leggere le modifiche conservate su questo dispositivo. Riapri questo progetto per riprovare.",
   "plugins.design.ui.thisGradientCannotBePainted": "Questo gradiente non può ancora essere dipinto come maschera. Usa un gradiente lineare o radiale.",
   "plugins.design.ui.openAFrameToInsert": "Apri un frame per inserire un’immagine.",
   "plugins.design.ui.createAFrameToPlace": "Crea un frame per posizionare un blocco della libreria.",

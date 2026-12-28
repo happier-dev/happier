@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Preencher",
   "plugins.design.ui.fillOrDesign": "Preencher ou Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "Não foi possível salvar este desenho neste dispositivo.",
+  "plugins.design.ui.keptEditsUnreadable": "Não foi possível ler as edições mantidas neste dispositivo. Reabra este design para tentar novamente.",
   "plugins.design.ui.thisGradientCannotBePainted": "Este gradiente ainda não pode ser pintado como máscara. Use um gradiente linear ou radial.",
   "plugins.design.ui.openAFrameToInsert": "Abra um quadro para inserir uma imagem.",
   "plugins.design.ui.createAFrameToPlace": "Crie um quadro para posicionar um bloco da biblioteca.",

@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "填写",
   "plugins.design.ui.fillOrDesign": "填写或设计",
   "plugins.design.ui.couldNotSaveThisDrawing": "无法在此设备上保存此绘图。",
+  "plugins.design.ui.keptEditsUnreadable": "无法读取保存在此设备上的编辑内容。请重新打开此设计以重试。",
   "plugins.design.ui.thisGradientCannotBePainted": "此渐变暂时无法绘制为蒙版。请使用线性或径向渐变。",
   "plugins.design.ui.openAFrameToInsert": "打开一个画框以插入图片。",
   "plugins.design.ui.createAFrameToPlace": "创建一个画框以放置库区块。",

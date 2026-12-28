@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Wypełnij",
   "plugins.design.ui.fillOrDesign": "Wypełnij lub Projekt",
   "plugins.design.ui.couldNotSaveThisDrawing": "Nie udało się zapisać tego rysunku na tym urządzeniu.",
+  "plugins.design.ui.keptEditsUnreadable": "Nie udało się odczytać zmian zachowanych na tym urządzeniu. Otwórz ponownie ten projekt, aby spróbować jeszcze raz.",
   "plugins.design.ui.thisGradientCannotBePainted": "Tego gradientu nie można jeszcze namalować jako maski. Użyj gradientu liniowego lub radialnego.",
   "plugins.design.ui.openAFrameToInsert": "Otwórz ramkę, aby wstawić obraz.",
   "plugins.design.ui.createAFrameToPlace": "Utwórz ramkę, aby umieścić blok z biblioteki.",

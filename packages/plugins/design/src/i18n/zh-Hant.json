@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "填寫",
   "plugins.design.ui.fillOrDesign": "填寫或設計",
   "plugins.design.ui.couldNotSaveThisDrawing": "無法在此裝置上儲存此繪圖。",
+  "plugins.design.ui.keptEditsUnreadable": "無法讀取儲存在此裝置上的編輯內容。請重新開啟此設計再試一次。",
   "plugins.design.ui.thisGradientCannotBePainted": "此漸層目前無法繪製為遮罩。請使用線性或放射狀漸層。",
   "plugins.design.ui.openAFrameToInsert": "開啟畫框以插入圖片。",
   "plugins.design.ui.createAFrameToPlace": "建立畫框以放置資料庫區塊。",

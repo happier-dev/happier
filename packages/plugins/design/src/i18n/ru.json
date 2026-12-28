@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Заполнение",
   "plugins.design.ui.fillOrDesign": "Заполнение или дизайн",
   "plugins.design.ui.couldNotSaveThisDrawing": "Не удалось сохранить этот рисунок на этом устройстве.",
+  "plugins.design.ui.keptEditsUnreadable": "Не удалось прочитать изменения, сохранённые на этом устройстве. Откройте этот дизайн заново, чтобы повторить попытку.",
   "plugins.design.ui.thisGradientCannotBePainted": "Этот градиент пока нельзя нарисовать как маску. Используйте линейный или радиальный градиент.",
   "plugins.design.ui.openAFrameToInsert": "Откройте фрейм, чтобы вставить изображение.",
   "plugins.design.ui.createAFrameToPlace": "Создайте фрейм, чтобы разместить блок из библиотеки.",

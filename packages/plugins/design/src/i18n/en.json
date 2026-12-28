@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Fill",
   "plugins.design.ui.fillOrDesign": "Fill or Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "Could not save this drawing on this device.",
+  "plugins.design.ui.keptEditsUnreadable": "Edits kept on this device couldn’t be read. Reopen this design to try again.",
   "plugins.design.ui.thisGradientCannotBePainted": "This gradient cannot be painted as a mask yet. Use a linear or radial gradient.",
   "plugins.design.ui.openAFrameToInsert": "Open a frame to insert an image.",
   "plugins.design.ui.createAFrameToPlace": "Create a frame to place a library block.",

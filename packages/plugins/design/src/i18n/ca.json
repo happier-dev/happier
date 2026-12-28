@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Omple",
   "plugins.design.ui.fillOrDesign": "Omple o Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "No s’ha pogut desar aquest dibuix en aquest dispositiu.",
+  "plugins.design.ui.keptEditsUnreadable": "No s’han pogut llegir els canvis desats en aquest dispositiu. Torna a obrir aquest disseny per tornar-ho a provar.",
   "plugins.design.ui.thisGradientCannotBePainted": "Aquest degradat encara no es pot pintar com a màscara. Fes servir un degradat lineal o radial.",
   "plugins.design.ui.openAFrameToInsert": "Obre un marc per inserir una imatge.",
   "plugins.design.ui.createAFrameToPlace": "Crea un marc per col·locar un bloc de la biblioteca.",

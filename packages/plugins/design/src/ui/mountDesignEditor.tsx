@@ -4354,7 +4354,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   });
   observeLibraries();
   if (editable()) void waitingEdits.restore().then(edits => {
-    if (edits?.length && !stopped() && editable()) restoreWaitingEdits(edits);
+    if (stopped() || !editable()) return;
+    if (edits === null) input.onStatus(say('plugins.design.ui.keptEditsUnreadable', 'Edits kept on this device couldn’t be read. Reopen this design to try again.'));
+    else if (edits?.length) restoreWaitingEdits(edits);
   });
   const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
     if (root && !input.signal.aborted) render();

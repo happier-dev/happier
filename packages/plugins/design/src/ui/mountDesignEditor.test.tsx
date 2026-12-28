@@ -5032,6 +5032,33 @@ describe('Studio editing commands', () => {
     /** What the host answers without sending anything once the browser itself says that it is offline. */
     const browserOffline = () => new PluginError({ code: 'action_failed', message: 'server_unreachable' });
 
+    it.each(['refused', 'rejected'] as const)('reports a %s device read while reopening a waiting Design edit', async failure => {
+        const f = await studio({ device: true });
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const saved = layer().textContent;
+        f.conflict(browserOffline());
+        await act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = 'Text kept on this device';
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(layer().textContent).toBe('Text kept on this device');
+        expect(f.persist).not.toHaveBeenCalled();
+        f.status.mockClear();
+        if (failure === 'refused') f.deviceReads.mockResolvedValue(false);
+        else f.deviceReads.mockRejectedValue(new Error('Device unavailable'));
+        await f.reload();
+        expect(layer().textContent).toBe(saved);
+        expect(f.status).toHaveBeenLastCalledWith('Edits kept on this device couldn’t be read. Reopen this design to try again.');
+        expect(f.persist).not.toHaveBeenCalled();
+        f.deviceReads.mockResolvedValue(true);
+        f.recover();
+        await f.reload();
+        expect(layer().textContent).toBe('Text kept on this device');
+        expect(f.persist).toHaveBeenCalledOnce();
+    });
+
     it.each([
         [1, 'en', "Can’t reach this Home", 'Keep this page open until your edits are saved.', '. '],
         [2, 'en', 'Your Home cannot be reached.', 'Keep this page open until your edits are saved.', ' '],

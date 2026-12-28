@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Remplir",
   "plugins.design.ui.fillOrDesign": "Remplir ou Design",
   "plugins.design.ui.couldNotSaveThisDrawing": "Impossible d’enregistrer ce dessin sur cet appareil.",
+  "plugins.design.ui.keptEditsUnreadable": "Impossible de lire les modifications conservées sur cet appareil. Rouvre ce design pour réessayer.",
   "plugins.design.ui.thisGradientCannotBePainted": "Ce dégradé ne peut pas encore être peint comme masque. Utilise un dégradé linéaire ou radial.",
   "plugins.design.ui.openAFrameToInsert": "Ouvre un cadre pour insérer une image.",
   "plugins.design.ui.createAFrameToPlace": "Crée un cadre pour placer un bloc de bibliothèque.",

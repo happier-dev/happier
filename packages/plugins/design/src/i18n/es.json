@@ -439,6 +439,7 @@
   "plugins.design.ui.fill": "Rellenar",
   "plugins.design.ui.fillOrDesign": "Rellenar o Diseño",
   "plugins.design.ui.couldNotSaveThisDrawing": "No se pudo guardar este dibujo en este dispositivo.",
+  "plugins.design.ui.keptEditsUnreadable": "No se pudieron leer los cambios guardados en este dispositivo. Vuelve a abrir este diseño para intentarlo de nuevo.",
   "plugins.design.ui.thisGradientCannotBePainted": "Este degradado aún no se puede pintar como máscara. Usa un degradado lineal o radial.",
   "plugins.design.ui.openAFrameToInsert": "Abre un marco para insertar una imagen.",
   "plugins.design.ui.createAFrameToPlace": "Crea un marco para colocar un bloque de la biblioteca.",
