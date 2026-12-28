@@ -135,6 +135,7 @@ it.each([
     { judge: 'improve_replay_refused', allFailed: false },
     { judge: 'improve_image_requester_refused', allFailed: false },
     { judge: 'improve_save_failed', allFailed: false },
+    { judge: 'improve_concurrent_edit_after_rejection', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
@@ -187,7 +188,7 @@ it.each([
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const structureReview = judge === 'improve_structure' || sandboxUnavailable;
     const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
-        || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
+        || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
         || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
@@ -788,6 +789,12 @@ it.each([
                 }
                 if (params.step.id !== 'improveJudge') throw new Error(`Unexpected improvement step ${params.step.id}`);
                 improvementReviews.push(round);
+                if (judge === 'improve_concurrent_edit_after_rejection' && round === 1) {
+                    const colleagueWork = structuredClone(seed);
+                    colleagueWork.nodes.hero!.title = 'Colleague’s edit';
+                    improvementWorks.set(afterSaveRevision.bodyVersion, colleagueWork);
+                    improvementHead = afterSaveRevision;
+                }
                 const { invocationDetails } = await readInvocations();
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
@@ -1184,6 +1191,15 @@ it.each([
             await vi.waitFor(() => expect(reopened.notes().map(note => note.textContent)).toEqual([
                 expect.stringContaining('Consider the overall flow'),
             ]));
+            return;
+        }
+        if (judge === 'improve_concurrent_edit_after_rejection') {
+            await expect(outcome).resolves.toMatchObject({ state: 'interrupted', reason: 'version_mismatch' });
+            expect(improvementLaunches[1]?.values).toContainEqual(seed);
+            expect(improvementSaves).toEqual([]);
+            expect(improvementHead).toEqual(afterSaveRevision);
+            expect(improvementWorks.get(afterSaveRevision.bodyVersion)!.nodes.hero!.title).toBe('Colleague’s edit');
+            expect(seedReads.filter(read => !('revision' in read))).toHaveLength(2);
             return;
         }
         if (judge === 'improve_save_failed') {

@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { compile } from 'css-select';
-import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
+import { AttributeAction, parse, SelectorType, stringify, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designHtmlVoidTags, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
@@ -9,7 +9,7 @@ import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsp
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
-import { collectDesignLayerSubtree, type DesignFrameV1 } from './designWorkV1.js';
+import { collectDesignLayerSubtree, designLayerLocks, designLockAttribute, type DesignFrameV1 } from './designWorkV1.js';
 
 function designDom(tree: DesignLayerTreeV1) {
     const document = new Document([]);
@@ -354,6 +354,26 @@ function getParsedCascadeRules(stylesheetText: string): readonly ParsedCascadeRu
 export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {
     if (!frame.stylesheet.trim()) return inlineStylesOnly(frame);
     return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet));
+}
+
+/** Keep author rules for locked subtrees without applying them to newly authored layers. */
+export function retainDesignLockedStylesheet(frame: DesignFrameV1): string {
+    if (!frame.stylesheet || !designLayerLocks(frame.layerTree).size) return '';
+    const stylesheet = postcss.parse(frame.stylesheet);
+    const guard = parse(`:where([${designLockAttribute}], [${designLockAttribute}] *)`)[0]![0]!;
+    const guardSelector = stringify([[guard]]);
+    stylesheet.walkRules(rule => {
+        let selectors: Selector[][];
+        try { selectors = parse(rule.selector); }
+        catch { rule.remove(); return; }
+        for (const selector of selectors) {
+            if (selector.some(token => token.type === SelectorType.Pseudo && stringify([[token]]) === guardSelector)) continue;
+            const pseudoElement = selector.findIndex(token => token.type === SelectorType.PseudoElement);
+            selector.splice(pseudoElement === -1 ? selector.length : pseudoElement, 0, guard);
+        }
+        rule.selector = stringify(selectors);
+    });
+    return stylesheet.toString();
 }
 
 export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId, nodeId?: string): DesignFrameV1 {

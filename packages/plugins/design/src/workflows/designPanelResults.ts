@@ -80,6 +80,8 @@ export const DesignPanelImproveBestSchema = z.strictObject({
     ref: DesignPanelVariantRefSchema.omit({ revision: true }),
     revision: ArtifactRevisionV1Schema,
     image: DesignPanelVariantRefSchema.optional(),
+    /** The recorded save basis carried by a rejected round. */
+    saveRevision: z.optional(ArtifactRevisionV1Schema),
 });
 
 /** The one transient exact Work opened for the next authoring and Judge pass. */

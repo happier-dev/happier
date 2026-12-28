@@ -2,6 +2,7 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { inlineDesignCascade } from '../artifacts/designCode.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 
 it.each([true, false])('checks nested locks when Keep improving reorders sibling branches (%s)', async swap => {
@@ -82,3 +83,36 @@ it.each(['remove', 'change-copy', 'change-style', 'reorder-full', 'reorder-conte
         }
     },
 );
+
+it.each(['full', 'content'] as const)('keeps local CSS on a %s lock without restyling the draft', async lock => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const source = pinned('destination');
+    const head = work('Original copy', source);
+    const frame = head.frames[frameId]!;
+    const card = frame.layerTree.nodes.card!;
+    if (card.kind !== 'element') throw new Error('Expected the card element');
+    card.attributes['data-design-lock'] = lock;
+    card.attributes.class = 'brand';
+    frame.stylesheet = '.brand { padding: 41px; color: var(--sc-brand) } footer, section { margin: 8px } footer { color: red }';
+    home.advance(source.ref.artifactId, head);
+    const revision = home.revisions.get(source.ref.artifactId)!;
+    const selection = { ref: source.ref, revision, frameId, rounds: 1 };
+    const id = designRepoMarkup.layerIdAttribute;
+    const html = `<div ${designRepoMarkup.repoFrameAttribute}=""><section ${id}="card" class="brand" data-design-lock="${lock}" style="font-size:20px"><!--${designRepoMarkup.repoTextPrefix}"copy"-->Original copy</section><footer ${id}="new-footer" class="brand">New help</footer></div>`;
+    const prepared = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+        source: selection, best: { ref: source.ref, revision, scene: head },
+        draft: { html, title: 'Reviewed layout', hypothesis: 'Add help beside the header.' },
+    }) as { draft: ReturnType<typeof work> };
+    const check = (scene: typeof head) => {
+        const styles = inlineDesignCascade(scene.frames[frameId]!);
+        expect(styles.get('card')).toMatchObject({ padding: '41px', color: 'var(--sc-brand)', margin: '8px' });
+        expect(styles.get('new-footer')).toEqual({});
+    };
+    check(prepared.draft);
+    await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source: selection, bestRef: source.ref, bestRevision: revision, saveRevision: revision, draft: prepared.draft, title: 'Reviewed layout',
+        decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
+    });
+    check(home.rows.get(source.ref.artifactId)!);
+});

@@ -4,6 +4,7 @@ import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actio
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
@@ -126,7 +127,7 @@ export const designPanelResultActions = {
                     const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
                     const basis = draftImage && consumedImageCount > 0 ? 'rendered' : 'structure';
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
-                    if (!decision.better) return { ...decision, basis, best };
+                    if (!decision.better) return { ...decision, basis, best: { ...best, ...(saveRevision ? { saveRevision } : {}) } };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;
                     const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: saveRevision ?? bestRevision, frame, title }, context);
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
@@ -192,7 +193,7 @@ export const designPanelResultActions = {
                     const frame = current.frames[source.frameId]!;
                     return projectNativeJsonValueForTransport({ title, revision: best.revision, frameRevision: frame.frameRevision, draft: { ...current,
                         nodes: { ...current.nodes, [source.frameId]: { ...current.nodes[source.frameId]!, title } },
-                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: '', ...importPanelFrame(html) } },
+                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: retainDesignLockedStylesheet(frame), ...importPanelFrame(html) } },
                     } });
                 }
                 if ('source' in input) {
@@ -203,7 +204,9 @@ export const designPanelResultActions = {
                         ? (await openDesignWorkRevision(context, saved.ref, saved.revision, { includeAssets: false })).work
                         : seed;
                     // The chosen version can be an earlier one: the first saved round then becomes the design's newest version.
-                    const saveRevision = saved?.revision ?? (await openDesignArtifactRef(context, source.ref)).artifact.revision;
+                    const saveRevision = previous
+                        ? previous.saveRevision ?? previous.revision
+                        : (await openDesignArtifactRef(context, source.ref)).artifact.revision;
                     const best = previous ?? { ref: source.ref, revision: source.revision, ...(baseImage ? { image: baseImage } : {}) };
                     return projectNativeJsonValueForTransport({ source, best: { ...best, scene }, saveRevision });
                 }

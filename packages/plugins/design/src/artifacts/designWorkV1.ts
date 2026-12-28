@@ -517,7 +517,7 @@ function applyInlineStyleEdit(
     ];
 }
 
-const designLockAttribute = 'data-design-lock';
+export const designLockAttribute = 'data-design-lock';
 /** What an image shows and credits is content, which a Style lock leaves editable. */
 const contentAttributes: ReadonlySet<string> = new Set(['alt', ...DESIGN_MEDIA_CREDIT_ATTRIBUTES]);
 type DesignLayerLock = 'full' | 'content';
