@@ -101,14 +101,14 @@ describe("W74 Zero-Allocation Structural Equality Cost Contracts", () => {
             policy: { indexable: true, fields },
             layout,
             appearance: { theme: "dark", accent: "blue" },
-            metadata: { displayName: "Ada", bio: "Builder" },
+            metadata: { bio: "Builder" },
             query: { period: { relative: "90days" } },
         } as unknown as Parameters<typeof resolvePublicProfileDraftChanges>[0];
         const draft = {
             policy: { indexable: true, fields: { ...fields } },
             layout: { sections: [{ id: "overview", visible: true }, { id: "activity", visible: false }] },
             appearance: { kind: "saved", value: { theme: "dark", accent: "blue" }, theme: "dark" },
-            metadata: { displayName: "Ada", bio: "Builder" },
+            metadata: { bio: "Builder" },
             period: "90days",
         } as unknown as PublicProfileDraft;
 

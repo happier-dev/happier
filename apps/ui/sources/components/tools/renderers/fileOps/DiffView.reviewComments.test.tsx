@@ -170,7 +170,7 @@ describe('DiffView (review comments)', () => {
         expect(upsertSessionReviewCommentDraftSpy).toHaveBeenCalledTimes(0);
 
         lastInlineRendererConfig.onDeleteReviewCommentDraft('draft-1');
-        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('server-1:m1:/repo', 'draft-1');
+        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('server-1:m1:/repo', 'draft-1', undefined);
         expect(deleteSessionReviewCommentDraftSpy).toHaveBeenCalledTimes(0);
 
         const node = props.renderInlineUnifiedDiff({

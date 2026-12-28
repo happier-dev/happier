@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildUiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -709,8 +710,10 @@ describe('Marked picture copy through the desktop Media stage', () => {
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: native.invokeSecureStorage });
         const canvas = installImageAnnotationCanvasBoundary();
         const source = { uri: 'blob:marked-picture', width: 40, height: 30, scale: 1 };
-        const stage = await renderHook(() => useMediaStageAnnotation({ kind: 'image', title: 'Review.png',
-            source: { enabled: true, source: { kind: 'uri', uri: source.uri } } }));
+        // The gallery keeps one item for a shown picture; marks belong to that item.
+        const item: MediaStageItem = { kind: 'image', title: 'Review.png',
+            source: { enabled: true, source: { kind: 'uri', uri: source.uri } } };
+        const stage = await renderHook(() => useMediaStageAnnotation(item));
         try {
             await act(async () => { await stage.getCurrent().enter(source); });
             const { uri: _uri, ...image } = source;
