@@ -20,6 +20,9 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = 
   'src/plugins/authoring/toolchain.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/packaging/pack.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/scaffold/scaffold.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui'],
+  'src/providers/settings/catalogStore.test.ts': [
+    '@happier-dev/plugins-deepseek', '@happier-dev/plugins-ollama', '@happier-dev/plugins-openrouter', '@happier-dev/plugins-zai',
+  ],
   'src/utils/externalSessionsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
   'src/utils/protocolBugReportsRuntimeImport.integration.test.ts': ['@happier-dev/protocol'],
 }

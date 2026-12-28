@@ -43,6 +43,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/deepseek/src/provider/contribution';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
 import { PLUGIN_MANIFEST as VERCEL_GATEWAY_MANIFEST } from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
 import { VERCEL_GATEWAY_ACCOUNT_PURPOSE, VERCEL_GATEWAY_PROVIDER_IDENTITY } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -1443,13 +1444,17 @@ it('reopens an in-flight catalog read after a source visibility mutation before 
   });
 });
 
-it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest-connected-account'] as const)(
+it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest-connected-account', 'openrouter', 'openrouter-management-key'] as const)(
   'adheres to Account Provider usage custody (%s)', async scenario => {
   const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
   const { homeSavedSecretFixture } = await import('@/settings/secrets/savedSecretCatalog.testkit');
   const pinnedHttp = await import('@/network/pinnedHttp');
-  const key = 'fixture-deepseek-key-unshared';
+  const withManagementKey = scenario === 'openrouter-management-key';
+  const openRouter = scenario === 'openrouter' || withManagementKey;
+  const key = 'fixture-provider-key-unshared';
   const secret = homeSavedSecretFixture({ resourceId: 'balance-key', value: key, ownerAccountId: 'requester' });
+  const managementKey = 'fixture-provider-management-key-unshared';
+  const managementSecret = homeSavedSecretFixture({ resourceId: 'management-key', value: managementKey, ownerAccountId: 'requester' });
   const serverId = 'balance-home';
   const serverHttpBaseUrl = 'https://balance-home.invalid';
   const sessionId = 'balance-session';
@@ -1473,9 +1478,9 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
   const snapshot = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
     settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) };
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true });
-  const contributionKey = 'happier.provider.deepseek/deepseek';
+  const contributionKey = openRouter ? 'happier.provider.openrouter/openrouter' : 'happier.provider.deepseek/deepseek';
   const readDefinitions = async () => [
-    { contributionKey, definition: DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' as const },
+    { contributionKey, definition: openRouter ? OPENROUTER_PROVIDER_CONTRIBUTION : DEEPSEEK_PROVIDER_CONTRIBUTION, provenance: 'first_party' as const },
     { contributionKey: buildQualifiedPluginContributionKey(VERCEL_GATEWAY_PROVIDER_IDENTITY),
       definition: ProviderContributionV1Schema.parse(VERCEL_GATEWAY_MANIFEST.contributes.providers?.[0]), provenance: 'first_party' as const },
   ];
@@ -1488,6 +1493,11 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
     connectionId: 'pc_balance', contributionKey, displayName: null, savedSecretId: secret.ref, enable: true,
   }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: true });
   if (scenario === 'missing-grant') catalog = { ...catalog, accountGrants: [] };
+  if (withManagementKey) {
+    await expect(seed(parseProviderActionRequestV1('providers.connections.secrets.bind', {
+      scope: 'account', action: 'bindSecret', connectionId: 'pc_balance', credentialSlotId: 'managementKey', savedSecretId: managementSecret.ref,
+    }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } })).resolves.toMatchObject({ ok: true });
+  }
 
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'unrelated-custodian', encryption: null });
   const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
@@ -1501,7 +1511,8 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
       mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (endpoint.pathname === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
       status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
-    if (endpoint.pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: secret.materials };
+    if (endpoint.pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: withManagementKey
+      ? { resources: [...secret.materials.resources, ...managementSecret.materials.resources] } : secret.materials };
     if (endpoint.pathname === '/v4/connect/qualified/credential') return { status: 200, data: {
       ...version, ref: account,
       content: { t: 'plain', v: { v: 1, values: { token: connectedKey } } },
@@ -1519,19 +1530,28 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
     return reply;
   });
   const lookupAll: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]> = dnsPromises.lookup;
-  vi.mocked(lookupAll).mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+  const address = [{ address: '93.184.216.34', family: 4 }];
+  vi.mocked(lookupAll).mockResolvedValueOnce(address);
+  if (withManagementKey) vi.mocked(lookupAll).mockResolvedValueOnce(address);
   const vendor = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
-    expect(request.url).toBe(connected ? 'https://ai-gateway.vercel.sh/v1/credits?teamId=team_balance' : 'https://api.deepseek.com/user/balance');
+    const readsCredits = withManagementKey && request.url === 'https://openrouter.ai/api/v1/credits';
+    const response = readsCredits
+      ? { url: 'https://openrouter.ai/api/v1/credits', body: { data: { total_credits: 10, total_usage: 12 } } }
+      : openRouter
+      ? { url: 'https://openrouter.ai/api/v1/key', body: { data: { usage_daily: 1, usage_weekly: 2, usage_monthly: 3, usage: 4, limit: null, limit_remaining: null } } }
+      : connected
+        ? { url: 'https://ai-gateway.vercel.sh/v1/credits?teamId=team_balance', body: { balance: '42.50', total_used: '1.75' } }
+        : { url: 'https://api.deepseek.com/user/balance', body: { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '42.50' }] } };
+    expect(request.url).toBe(response.url);
     expect(request.method).toBe('GET');
-    expect(request.headers).toMatchObject({ authorization: `Bearer ${connected ? connectedKey : key}` });
-    let body: Buffer | null = Buffer.from(JSON.stringify(connected
-      ? { balance: '42.50', total_used: '1.75' }
-      : { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '42.50' }] }));
+    expect(request.headers).toMatchObject({ authorization: `Bearer ${readsCredits ? managementKey : connected ? connectedKey : key}` });
+    let body: Buffer | null = Buffer.from(JSON.stringify(response.body));
     return { status: 200, headers: { 'content-type': 'application/json' },
       async read() { const current = body; body = null; return current; }, contentLength: null, cancel() {} };
   });
   const logs = [vi.spyOn(logger, 'debug'), vi.spyOn(logger, 'debugLargeJson')];
-  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl, operationContext, readDefinitions });
+  const providerActionExecute = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl, operationContext,
+    ...(openRouter ? {} : { readDefinitions }) });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), providerActionExecute });
   const result = await executor.execute('providers.usage.refresh',
     connected ? { scope: 'account', connectedAccountSource } : { scope: 'account', connectionId: 'pc_balance' },
@@ -1551,6 +1571,17 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
     expect(result).toMatchObject({ ok: false, errorCode: 'provider_connection_disabled' });
     expect(vendor).not.toHaveBeenCalled();
     expect(home.mock.calls.some(([url]) => String(url).includes('/resources/materials'))).toBe(false);
+  } else if (openRouter) {
+    expect(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
+      { sourceId: 'key-usage', status: 'ok', snapshot: { meters: expect.arrayContaining([
+        expect.objectContaining({ meterId: 'key-spend-lifetime', used: 4 }),
+        expect.objectContaining({ meterId: 'key-allowance', remaining: null }),
+      ]) } },
+      withManagementKey
+        ? { sourceId: 'account-credits', status: 'ok', snapshot: { meters: [{ meterId: 'account-credits', remaining: -2 }] } }
+        : { sourceId: 'account-credits', status: 'not_configured' },
+    ] } });
+    expect(vendor).toHaveBeenCalledTimes(withManagementKey ? 2 : 1);
   } else {
     expect(result).toMatchObject({ ok: true, result: { status: 'success', sources: [
       { sourceId: 'balance', status: 'ok', snapshot: { meters: [{ meterId: 'balance-USD', remaining: 42.5 }] } },
@@ -1560,4 +1591,35 @@ it.each(['cli', 'mcp', 'missing-grant', 'own-machine', 'guest-saved-key', 'guest
   const publicOutput = JSON.stringify([result, logs.flatMap(log => log.mock.calls)]);
   expect(publicOutput).not.toContain(key);
   expect(publicOutput).not.toContain(connectedKey);
+  expect(publicOutput).not.toContain(managementKey);
+});
+
+it.each([
+  { pluginId: 'happier.provider.deepseek', localId: 'deepseek', format: 'deepseek-balance' },
+  { pluginId: 'happier.provider.ollama', localId: 'ollama-cloud', format: 'ollama-cloud-balance' },
+  { pluginId: 'happier.provider.zai', localId: 'zai', format: 'zai-coding-plan-quota' },
+  { pluginId: 'happier.provider.openrouter', localId: 'openrouter', format: 'openrouter-key-usage' },
+])('acquires the bundled Account usage parser for $localId', async ({ pluginId, localId, format }) => {
+  const { resolveAccountExecutionRuntime } = await import('@/plugins/runtime/accountExecutionRuntime');
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const response = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+    if (!response) throw new Error('Unexpected Home write');
+    return response;
+  });
+  const { registry } = await resolveAccountExecutionRuntime({
+    pluginIds: [pluginId],
+    accountExecution: {
+      credentials: { token: 'fixture.parser-account.signature', encryption: null },
+      serverId: 'parser-home',
+      serverUrl: 'https://parser-home.invalid',
+      isCurrent: () => true,
+      isCredentialCurrent: async () => true,
+    },
+  });
+  try {
+    const parsers = await registry.acquireProviderUsageParsers?.({ pluginId, localId });
+    expect(parsers?.parsersByFormat[format], JSON.stringify(registry.pluginDiagnosticsByPluginId[pluginId])).toBeTypeOf('function');
+  } finally {
+    await registry.dispose();
+  }
 });

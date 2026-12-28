@@ -6490,10 +6490,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             candidate.identity.pluginId === ref.pluginId
             && candidate.identity.localId === ref.localId
         ));
-        const target = resolveExactActivationTarget(ref.pluginId);
         if (
-            !target
-            || !provider
+            !provider
             || (kind === 'requestCost' || kind === 'batch' ? provider.definition[kind] === undefined
                 : (kind === 'catalog' ? readContributedProviderCatalogParserIds : readContributedProviderUsageParserIds)(
                     provider.definition as unknown as Readonly<Record<string, unknown>>,
@@ -6507,7 +6505,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }]);
         const projected = projectTargetProviderRuntimes({
             providers: Object.freeze([provider]),
-            activationTargets: Object.freeze([target]),
+            activationTargets: authoritativeContributes.activationTargets,
             targetRegistrations: activatedRegistry.targetRegistrations.filter((entry) => (
                 entry.pluginId === ref.pluginId
                 && entry.registration.family === 'providers'

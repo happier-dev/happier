@@ -1,6 +1,6 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
-import { accountParsers, usageParsers } from './accountProviderParsers.js';
+import { accountParsers, catalogParsers, usageParsers } from './accountProviderParsers.js';
 import { OLLAMA_CLOUD_PROVIDER_CONTRIBUTION, OLLAMA_PROVIDER_CONTRIBUTION, parseOllamaListTable, parseOllamaTags } from './provider/contribution.js';
 import { OLLAMA_PUBLIC_MANAGED_PROVIDER_RUNTIME } from './provider/publicManagedRuntime.js';
 
@@ -34,7 +34,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     },
     'ollama-cloud': {
       declaration: { ...OLLAMA_CLOUD_PROVIDER_CONTRIBUTION, accountParsers },
-      catalogParsers: { 'ollama-tags': parseOllamaTags },
+      catalogParsers,
       usageParsers,
     },
   },
