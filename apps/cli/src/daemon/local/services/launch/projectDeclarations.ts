@@ -157,6 +157,7 @@ type Review = Readonly<{
     runtime: ProjectFiniteActionRuntime;
     preparation: ProjectSetupPreparationInput;
     plan: PreparedProjectSetupPlan;
+    approvalTarget: LocalServiceStartApprovalReviewV1['target'];
     setupNotRequired: boolean;
     setupReview?: Readonly<{ code: 'project_setup_consent_required' | 'project_setup_effect_changed'; reviewedEffect: JsonValue; reviewedEffectDigest: string }>;
     declaration: ProjectServiceDeclarationRefV1;
@@ -300,7 +301,6 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         };
         const approval = context.nativeServiceStartApproval;
         if (approval && !sameStrictJsonValue(approval.request, request)) throw new ServiceStartRefusal('project_service_effect_changed');
-        const runtime = { ...authorityRuntime, serverId: request.workspace.serverId };
         const admission = ingress.machineAdmission;
         const signal = context.signal ? AbortSignal.any([ingress.signal, context.signal]) : ingress.signal;
         const assertNotCancelled = () => {
@@ -309,8 +309,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         // Admission belongs to the request. Effect reviews retain local cancellation;
         // each Home call and the native resource owner enforce their own boundary.
         assertNotCancelled();
-        let association = await phase('source_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: request.workspace!, ...projectRuntimeAccountRowsInput(runtime),
-            serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
+        // Resolve the submitted address with the admitted profile and its Home aliases.
+        let association = await phase('source_workspace', () => resolveProjectSetupAcceptedWorkspace({
+            address: request.workspace, ...projectRuntimeAccountRowsInput(authorityRuntime),
+            serverId: authorityRuntime.serverId, serverHttpBaseUrl: authorityRuntime.serverHttpBaseUrl, signal }));
+        const runtime = { ...authorityRuntime, serverId: association.workspace.serverId };
         assertNotCancelled();
         if (request.declaration.workspaceRefId !== association.workspace.id || request.workspaceId && request.workspaceId !== association.workspace.id) throw new ServiceStartRefusal('wrong_workspace');
         const sourceAssociation = association;
@@ -405,8 +408,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 await phase('clean_preparation', () => runtime.prepareDequeue!({ workspace: basis.source, choice, basis, signal }));
                 assertNotCancelled();
             }
-            association = await phase('target_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: workspaceAddressFromRefV1(basis.target), ...projectRuntimeAccountRowsInput(runtime),
-                serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
+            association = await phase('target_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: workspaceAddressFromRefV1(basis.target), ...projectRuntimeAccountRowsInput(authorityRuntime),
+                serverId: authorityRuntime.serverId, serverHttpBaseUrl: authorityRuntime.serverHttpBaseUrl, signal }));
             assertNotCancelled();
             const copiedInputs = await phase('copied_inputs', () => readProjectExecutionInputs(association.workspace.rootPath, executionInputs.map(fact => fact.file)));
             assertNotCancelled();
@@ -430,7 +433,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         const { environmentBindings, secretEnvironment } = await phase('requester_environment', () => resolveProjectRequesterSecretInputs(runtime, {
             project: sourceAssociation.project, requirements: manifest?.environmentVariables ?? [],
         }, signal));
-        if (approval && !sameStrictJsonValue(approval.target, workspaceAddressFromRefV1(association.workspace))) {
+        // An approval addresses the resolved checkout using the Home ID in the signed request.
+        const approvalTarget = { ...workspaceAddressFromRefV1(association.workspace), serverId: request.workspace.serverId };
+        if (approval && !sameStrictJsonValue(approval.target, approvalTarget)) {
             throw new ServiceStartRefusal('project_service_effect_changed');
         }
         const dotenvKey = JSON.stringify([association.workspace.machineId, association.workspace.rootPath]);
@@ -678,7 +683,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             ...(worker && !worker.serviceEffectDigest ? { sourceReview: worker.reviewedEffect } : {}) });
         const declaration = { ...request.declaration, workspaceRefId: association.workspace.id };
         assertNotCancelled();
-        return { kind: 'target', runtime, preparation, plan, declaration,
+        return { kind: 'target', runtime, preparation, plan, declaration, approvalTarget,
             ...(worker ? { source: worker } : {}),
             serviceId: createProjectServiceDeclarationTargetIdV1(association.workspace, declaration.selection),
             execution: service?.execution ?? 'primary',
@@ -742,7 +747,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 throw new ServiceStartRefusal('project_service_effect_changed', current);
             }
             return LocalServiceStartApprovalReviewV1Schema.parse({ request,
-                target: workspaceAddressFromRefV1(current.plan.workspace),
+                target: current.approvalTarget,
                 reviewedEffect: current.reviewedEffect, reviewedEffectDigest: current.reviewedEffectDigest,
                 setup: { required: !current.setupNotRequired, project: current.plan.project,
                     reviewedEffect: projectNativeJsonValueForTransport(current.plan.reviewedEffect),
@@ -1045,8 +1050,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 specIdentity: selected.reviewedEffectDigest, signal: current.preparation.signal, isCurrent,
                 processSpec: { mode: current.processMode, ...(interactive && spawnManagedService ? { interactiveTerminal: {
                     sessions: { spawnManagedService }, terminalKey: current.serviceId, custody: {
-                        // Terminal custody retains the admitted daemon profile; review's
-                        // runtime uses the portable Home identity for workspace reads.
+                        // Terminal custody retains the admitted daemon profile even
+                        // when the accepted workspace uses another qualifier.
                         serverId: selected.runtime.serverId, machineId: ingress.machineAdmission!.machineId,
                         requesterAccountId: ingress.machineAdmission!.actorAccountId, installationId: ingress.machineAdmission!.installationId,
                         workspaceRefId: current.plan.workspace.id, rootPath: current.plan.workspace.rootPath,
