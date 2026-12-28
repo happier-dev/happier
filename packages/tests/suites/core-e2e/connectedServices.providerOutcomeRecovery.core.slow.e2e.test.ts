@@ -861,7 +861,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         { timeoutMs: 60_000, context: 'the daemon admits the continuation at Home' });
       const phases = continuationAdmission.startupLog?.split('\n') ?? [];
       expect(phases.filter(line => line.includes('"phase":"publisher_claim","status":"completed"'))).toHaveLength(2);
-      expect(phases.filter(line => line.includes('"phase":"startup_presentation"'))).toHaveLength(1);
+      // One presentation for each of the two starts. The replacement's own is absent while it still opens,
+      // and present when it finished opening before the continuation reached Home.
+      const presentations = phases.filter(line => line.includes('"phase":"startup_presentation"'));
+      expect([1, 2]).toContain(presentations.length);
       await writeFile(join(testDir, 'continuation-admission.log'), phases.filter(line => line.includes('Startup authority phase')
         || line.includes('"phase":"startup_presentation"') || line.includes('"phase":"open_preparation"')).join('\n') + '\n');
       expect((await events()).some(event => event.type === 'sdk_pool_tool_result')).toBe(true);
