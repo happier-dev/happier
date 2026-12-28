@@ -293,9 +293,23 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     if (!step) throw new Error('Expected the Agent save to be undoable');
                     const retained = await readWork(previous);
                     const restored = restoreDesignWork(head.work, retained.work, head.revision.bodyVersion + 1);
-                    const result = await memberStore.update({ artifactId: work.artifactId, expectedRevision: head.revision, header,
-                        body: JSON.stringify(restored), savedBy: { kind: 'person', accountId: member.accountId } });
-                    expect(result.ok).toBe(true);
+                    const writeAsOwner = createCliArtifactActions({ store: ownerStore, beforeDelete: async () => {},
+                        resolvePublishCaller: async () => null });
+                    const result = await writeAsOwner({
+                        actionId: 'artifact.update', readOnly: false, signal,
+                        input: { artifactId: work.artifactId, expectedRevision: head.revision, header,
+                            body: JSON.stringify(restored), restoredFromBodyVersion: retained.revision.bodyVersion },
+                        context: { authority: 'present_user', surface: 'ui', runtimeAccountId: owner.accountId },
+                    });
+                    expect(result, JSON.stringify(result)).toHaveProperty('revision.bodyVersion', head.revision.bodyVersion + 1);
+                    const restoredForOwner = await ownerStore.read(work.artifactId, { prepareRecipients: false });
+                    expect(restoredForOwner?.provenance).toMatchObject({
+                        savedBy: { kind: 'person', accountId: owner.accountId },
+                        restoredFromBodyVersion: retained.revision.bodyVersion,
+                    });
+                    const restoredForEditor = await memberStore.read(work.artifactId, { prepareRecipients: false });
+                    expect(restoredForEditor?.bodySavedBy).toEqual({ kind: 'person', accountId: owner.accountId });
+                    expect(restoredForEditor?.provenance?.restoredFromBodyVersion).toBeUndefined();
                     history.record(step, { direction: 'undo', entry: step });
                     head = await readWork();
                 }

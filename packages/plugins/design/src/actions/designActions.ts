@@ -235,7 +235,8 @@ export function conflict(expected: z.infer<typeof revision>, actual: z.infer<typ
 }
 
 type RepoMutationBasis = OpenRepoWork & Readonly<{ expectedRepoSaveBasis: DesignRepoSaveBasis; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation }>;
-type WorkMutationBasis = OpenArtifactWork | RepoMutationBasis;
+type ArtifactMutationBasis = OpenArtifactWork & Readonly<{ restoredFromBodyVersion?: number }>;
+type WorkMutationBasis = ArtifactMutationBasis | RepoMutationBasis;
 
 function encodeRepoMedia(media: DesignParameterMedia) {
     return encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces });
@@ -267,26 +268,27 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
 }
 
 type SavedArtifactWork = Awaited<ReturnType<typeof saveDesignPackageContent>> | Awaited<ReturnType<typeof saveDesignSnapshotContent>>;
-function persistWork(context: PluginAccountActionContext, basis: OpenArtifactWork, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
+function persistWork(context: PluginAccountActionContext, basis: ArtifactMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
 function persistWork(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): ReturnType<typeof saveRepo>;
 function persistWork(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork | Awaited<ReturnType<typeof saveRepo>>>;
 async function persistWork(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia) {
     if ('repoSaveBasis' in basis) return saveRepo(context, basis, work, title, media);
+    const { restoredFromBodyVersion } = basis;
     if (media) {
         const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets: [...media.assets.values()], faces: media.fontFaces });
-        return saveDesignPackageContent(context, basis.artifact, bytes, title);
+        return saveDesignPackageContent(context, basis.artifact, bytes, title, undefined, restoredFromBodyVersion);
     }
     if (basis.media) {
         const snapshot = JSON.stringify(work);
         const bytes = basis.media.rewriteSnapshot?.(snapshot) ?? encodeDesignPackageV1({
             snapshot, assets: [...basis.media.assets.values()], fontFaces: basis.media.fontFaces,
         });
-        return saveDesignPackageContent(context, basis.artifact, bytes, title);
+        return saveDesignPackageContent(context, basis.artifact, bytes, title, undefined, restoredFromBodyVersion);
     }
-    return saveDesignSnapshotContent(context, basis.artifact, JSON.stringify(work), title);
+    return saveDesignSnapshotContent(context, basis.artifact, JSON.stringify(work), title, restoredFromBodyVersion);
 }
 
-export function save(context: PluginAccountActionContext, basis: OpenArtifactWork, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
+export function save(context: PluginAccountActionContext, basis: ArtifactMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork>;
 export function save(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): ReturnType<typeof saveRepo>;
 export function save(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia): Promise<SavedArtifactWork | Awaited<ReturnType<typeof saveRepo>>>;
 export async function save(context: PluginAccountActionContext, basis: WorkMutationBasis, work: DesignWorkV1, title?: string, media?: DesignParameterMedia) {
@@ -313,19 +315,21 @@ function designPackageUpload(context: WorkActionContext, artifactId: string, byt
     return { uploadHandle, options: { signal: context.signal, artifactBinaryTransfer } };
 }
 
-export async function saveDesignPackageContent(context: WorkActionContext, artifact: OpenArtifactWork['artifact'], bytes: Uint8Array, title?: string, expectedHomeServerId?: string) {
+export async function saveDesignPackageContent(context: WorkActionContext, artifact: OpenArtifactWork['artifact'], bytes: Uint8Array, title?: string, expectedHomeServerId?: string, restoredFromBodyVersion?: number) {
     const { uploadHandle, options } = designPackageUpload(context, artifact.artifactId, bytes, artifact.revision, expectedHomeServerId);
     return completed(await context.services.actions.execute('artifact.update', {
         artifactId: artifact.artifactId, expectedRevision: artifact.revision, uploadHandle,
+        ...(restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion }),
         header: { ...artifact.header, ...(title === undefined ? {} : { title }) },
     }, options), 'Your Design Work was unchanged. Review the Artifact update approval setting, then try again.');
 }
 
-export function saveDesignSnapshotContent(context: PluginAccountActionContext, artifact: OpenArtifactWork['artifact'], body: string, title?: string) {
+export function saveDesignSnapshotContent(context: PluginAccountActionContext, artifact: OpenArtifactWork['artifact'], body: string, title?: string, restoredFromBodyVersion?: number) {
     return context.services.actions.execute('artifact.update', {
         artifactId: artifact.artifactId,
         expectedRevision: artifact.revision,
         header: { ...artifact.header, ...(title === undefined ? {} : { title }) },
+        ...(restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion }),
         body,
     }, { signal: context.signal }).then(completed);
 }
@@ -1056,7 +1060,9 @@ export const designActions = {
         const previous = await previousPromise;
         const historical = decodeDesignWorkContent(previous.artifact, previous.bytes);
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
-        return save(context, { ...basis, media: historical.media }, restored);
+        return save(context, {
+            ...basis, media: historical.media, restoredFromBodyVersion: previous.artifact.revision.bodyVersion,
+        }, restored);
     }, {
         invokingUi: true, editsRefArtifact: true,
         description: 'Undo: puts a Design back exactly as it was in an earlier version. Pass { ref, expectedRevision, bodyVersion }: '

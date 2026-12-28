@@ -149,6 +149,7 @@ type ArtifactCreateOperation = Readonly<{ artifactId?: string; idScope?: Artifac
 type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperations['update']>[0], 'body' | 'savedBy'> & Readonly<{
     body?: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
+    restoredFromBodyVersion?: number;
     reviewMetadata?: ReviewMetadataWriteV1;
     authorityCeiling?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['authorityCeiling'];
     submitUpdate?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['submitUpdate'];
@@ -1139,7 +1140,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             if (!created?.isDecrypted || created.bodyVersion === undefined) throw artifactContentUnavailable();
             return { artifactId: created.id, artifact: created, revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1158,7 +1159,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
+                        header: prepared.header, body, restoredFromBodyVersion, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, basis: current,
                         getArtifact: (id) => canPublish() ? storage.getState().artifacts[id] : undefined,
                         updateArtifact: (artifact, acknowledgement) => {
                             publication.artifact = artifact;

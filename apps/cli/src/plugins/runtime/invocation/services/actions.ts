@@ -1035,6 +1035,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(pressedSend ? { presentUserSessionSend: pressedSend } : {}),
             ...(source?.mountedHostedUiEffect && actionId !== ACTION_INVOKE_ACTION_ID_V1
                 ? { mountedHostedUiEffect: true as const } : {}),
+            ...(source?.presentUserArtifactUpdate && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+                ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),

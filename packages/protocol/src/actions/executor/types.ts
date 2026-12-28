@@ -1051,6 +1051,8 @@ export type ActionExecutorContext = Readonly<{
   mountedHostedUiAction?: true;
   /** Private approval default for direct host effects of an admitted own-Account hosted UI Action. */
   mountedHostedUiEffect?: true;
+  /** A direct built-in Artifact update from an admitted host UI press. Used only for write attribution. */
+  presentUserArtifactUpdate?: true;
   /** The Account surface selected its local executor before Session read admission. */
   localAccountSessionReadSet?: true;
   /** Host-stamped review required for an admitted requester App relay or a sign-in stored on another person's Machine. */

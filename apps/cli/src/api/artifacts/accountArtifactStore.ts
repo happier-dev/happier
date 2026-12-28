@@ -70,7 +70,7 @@ import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRu
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, readArtifactRevisionTrimHttpFailureV1, createStorageInventoryQueryV1, parseStorageInventoryResultV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
-  projectArtifactDocumentV1, type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+  projectArtifactDocumentV1, readArtifactUpdateRestoreSourceV1, type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
@@ -480,6 +480,7 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
 type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
   receiptEnvironmentOwner?: ArtifactOwnerV1;
   approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
+  restoredFromBodyVersion?: number;
   authorityCeiling?: 'account_automation'; crewMutation?: true }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
 
 type ArtifactUpdateNotFound = Readonly<{ ok: false; errorCode: 'not_found'; error: 'artifact_not_found' }>;
@@ -1893,6 +1894,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const source = cannotOpenAuthorNote ? undefined : readProvenance(provenanceCodec, stored.provenance, stored.id, stored.bodyVersion)?.source;
       const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: input.expectedRevision.bodyVersion + 1,
         savedBy: input.savedBy, source, sealedFor: current.sealedFor, signal: input.signal,
+        restoredFromBodyVersion: readArtifactUpdateRestoreSourceV1(currentHeader.data.kind, nextHeader.kind, input.restoredFromBodyVersion),
         mutationAuthorizationHeaders: input.mutationAuthorizationHeaders, authorizationHeaders: input.authorizationHeaders }, stored, codec, provenanceCodec);
       const approval = approvalArtifactBodyMatchesHeaderV1(nextHeader, typeof content.body === 'string' ? content.body : null);
       const transcriptVisualPublication = readApprovalTranscriptVisualPublicationV1({ artifactId: input.artifactId, approval });

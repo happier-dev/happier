@@ -85,7 +85,7 @@ import { admitArtifactRecipientsV1, runArtifactRecipientKeyPreparationV1, sealAr
 import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
-import { ArtifactPublicAudienceV1ReadSchema, type ArtifactRevisionV1, type ArtifactStoredBodyRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactPublicAudienceV1ReadSchema, readArtifactUpdateRestoreSourceV1, type ArtifactRevisionV1, type ArtifactStoredBodyRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { isArtifactHtmlHeaderV1, artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -2200,6 +2200,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     header: Readonly<Record<string, unknown>>;
     body?: ArtifactBodyInput;
     savedBy?: ArtifactSavedByV1 | null;
+    restoredFromBodyVersion?: number;
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
@@ -2275,8 +2276,9 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (!storageMode) {
         throw new Error('Artifact storage mode is unavailable');
     }
+    const restoredFromBodyVersion = readArtifactUpdateRestoreSourceV1(currentArtifact.rawHeader?.kind, rawHeader.kind, params.restoredFromBodyVersion);
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance,
-        provenance: artifactRevisionProvenance(credentials, params.savedBy, undefined, currentProvenance?.source) });
+        provenance: artifactRevisionProvenance(credentials, params.savedBy, restoredFromBodyVersion, currentProvenance?.source) });
     const envelope = createArtifactBodyEnvelopeV1(body, currentArtifact.owner, provenance?.savedBy);
     const currentStorageMode = storageMode;
     if (currentStorageMode === 'plain' && !recoveredArtifact) {

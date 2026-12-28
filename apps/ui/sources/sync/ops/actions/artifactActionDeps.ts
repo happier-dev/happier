@@ -593,6 +593,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(attributionContext, body !== undefined);
                     const result = await account.updateArtifactDocument({
                         artifactId: args.artifactId, expectedRevision: args.expectedRevision, header: args.header, body, savedBy, signal,
+                        restoredFromBodyVersion: 'restoredFromBodyVersion' in args ? args.restoredFromBodyVersion : undefined,
                         ...(crewMutation ? { crewMutation } : {}),
                         authorityCeiling,
                     }, admittedUpdateTarget);

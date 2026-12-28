@@ -254,6 +254,7 @@ export function createCliArtifactActions(params: Readonly<{
           const { savedBy, authorityCeiling } = artifactWriteAttributionFromActionContextV1(args.context, content !== undefined);
           const result = await params.store.update({ artifactId: input.artifactId, header: input.header,
             expectedRevision: input.expectedRevision, ...content, savedBy, ...(signal ? { signal } : {}),
+            restoredFromBodyVersion: 'restoredFromBodyVersion' in input ? input.restoredFromBodyVersion : undefined,
             authorityCeiling,
             ...(args.crewMutation ? { crewMutation: args.crewMutation } : {}),
             ...((params.signedPluginArtifact || args.crewMutation) && readAuthorization

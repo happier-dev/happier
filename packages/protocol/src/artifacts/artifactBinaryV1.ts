@@ -93,6 +93,9 @@ export function artifactWriteAttributionFromActionContextV1(caller?: ActionExecu
   const author = origin?.caller ?? caller.actionCaller;
   const sessionId = author?.kind === 'session' ? author.sessionId : origin?.sessionId ?? caller.defaultSessionId;
   const surface = origin?.surface ?? caller.surface;
+  if (contentUpdate && caller.presentUserArtifactUpdate && !origin) {
+    return { authorityCeiling, savedBy: ArtifactSavedByV1Schema.parse({ kind: 'person', accountId }) };
+  }
   if (authorityCeiling) {
     return { authorityCeiling, savedBy: ArtifactSavedByV1Schema.parse({ kind: 'agent', accountId, ...(sessionId ? { sessionId } : {}) }) };
   }

@@ -716,6 +716,10 @@ export async function executeContributedAction(params: Readonly<{
   const declarationAuthority = accountTarget && pressedOnPluginPage
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
+  const presentUserArtifactUpdate = accountTarget && actionSurface === 'ui' && presentsOwnUiReview
+    && !replayingApproval && !approvalContextForPress.approvedActionReplay && !sharedRequester
+    && !approvalContextForPress.sessionInputSource && !approvalContextForPress.causalPermissionAuthority
+    && !approvalContextForPress.foreignPage && !approvalContextForPress.callerSurface;
   const guestAgentChild = isGuestAgentPluginChild(actionSurface, params.approvalContext);
   const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
   const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
@@ -1297,7 +1301,8 @@ export async function executeContributedAction(params: Readonly<{
         ? { ...params.approvalContext, actionAutomationPort: undefined, actionAutomationAdmission: undefined }
         // The Action's host steps read the same saved choices as the Action itself.
         : { ...params.approvalContext, ...(accountActionsSettings ? { actionsSettings: accountActionsSettings } : {}),
-          ...(mountedHostedUiEffect ? { mountedHostedUiEffect: true as const } : {}) } } : {}),
+          ...(mountedHostedUiEffect ? { mountedHostedUiEffect: true as const } : {}),
+          ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}) } } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
             installationId: params.approvalReplayInstallationId } }

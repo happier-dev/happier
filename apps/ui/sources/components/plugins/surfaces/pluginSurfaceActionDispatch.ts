@@ -2251,6 +2251,9 @@ async function executeClientContributedAction(
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
                             ? options.cloudSocialPost : undefined;
                         const isCurrentChild = () => isCurrent() && options.isCurrent();
+                        const presentUserArtifactUpdate = action === ARTIFACT_UPDATE_ACTION_ID_V1 && ownUiPress
+                            && !hostContext.approvedActionReplay && !hostContext.foreignPage && !hostContext.callerSurface
+                            && !hostContext.sessionInputSource && !hostContext.causalPermissionAuthority;
                         const mountedArtifactWriteApprovalIsCurrent = activeOwnMountedUi
                             && (action === ARTIFACT_CREATE_ACTION_ID_V1
                                 || (action === ARTIFACT_UPDATE_ACTION_ID_V1 && !isArtifactHeaderOnlyUpdateV1(value)))
@@ -2270,9 +2273,10 @@ async function executeClientContributedAction(
                             ...(ownUiPress || pressedOnOwnPage ? { [startedByPersonPress]: true as const } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost || mountedArtifactWriteApprovalIsCurrent || presentUserArtifactUpdate
                                 ? { ...hostAction, context: { ...hostAction.context, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}),
                                     ...(cloudSocialPost ? { cloudSocialPost } : {}),
+                                    ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}),
                                     ...(mountedArtifactWriteApprovalIsCurrent ? { mountedArtifactWriteApprovalIsCurrent } : {}) } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),
                             ...(input.isMachineAvailable ? { isMachineAvailable: input.isMachineAvailable } : {}),

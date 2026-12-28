@@ -119,12 +119,18 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   { message: 'Team resource kind requires a Team scope' }),
   z.refine(input => input.artifactIds === undefined || Object.entries(input).every(([key, value]) => key === 'artifactIds' || value === undefined),
     { message: 'Selected Artifact identities cannot be combined with inventory selectors' })));
+const artifactUpdateRestoreSource = { restoredFromBodyVersion: ArtifactRevisionProvenanceV1Schema.shape.restoredFromBodyVersion };
 export const ArtifactUpdateInputV1Schema = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, body: z.string() })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, ...upload })),
-  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, body: z.string(), ...artifactUpdateRestoreSource })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, ...upload, ...artifactUpdateRestoreSource })),
+  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid(), ...artifactUpdateRestoreSource }),
   z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema }),
 ]));
+// A Design restore transforms the retained snapshot. Its private restore note travels with that content update.
+export function readArtifactUpdateRestoreSourceV1(currentKind: unknown, nextKind: unknown, bodyVersion: number | undefined): number | undefined {
+  return currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 && nextKind === DESIGN_WORK_ARTIFACT_KIND_V1 ? bodyVersion : undefined;
+}
+
 export function isArtifactHeaderOnlyUpdateV1(value: unknown): boolean {
   const update = ArtifactUpdateInputV1Schema.safeParse(value);
   return update.success && !('body' in update.data || 'uploadPath' in update.data || 'uploadHandle' in update.data);
