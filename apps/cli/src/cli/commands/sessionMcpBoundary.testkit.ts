@@ -47,6 +47,7 @@ export async function openSessionMcpBoundary(useHappierOwner = false, actionExec
       : new Server({ name: 'owning-session', version: '1' }, { capabilities: { tools: {} } });
     if (actionExecutor && mcp instanceof McpServer) {
       const bridge = createActionToolExecutorBridge({ surface: 'agent', actionsSettings: deploymentSettings, defaultSessionMachineId: 'runtime-machine',
+        prepareContributedToolInputAtExecution: true,
         executor: { execute: (actionId, input, context) => actionExecutor.execute(actionId, input, {
           ...context, serverId: 'home', runtimeAccountId: 'owner',
           actionCaller: { kind: 'session', sessionId: actionSessionId, starterDepth: 0, turnDepth: 0 },
