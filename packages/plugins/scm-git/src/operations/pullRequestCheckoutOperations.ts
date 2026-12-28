@@ -23,11 +23,12 @@ import { mapGitErrorCode } from '../remote.js';
 import { fetchGitRemoteCheckoutRef, trackFetchedRemoteBranch } from './fetchRemoteCheckoutRef.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
-import { resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
+import { readRemoteUrl, resolveDefaultPullRequestStatusProjectionRegistry } from './pullRequestStatusProjection.js';
 import { realizeGitWorkspaceCheckout, resolveGitRepoRoot, resolveGitWorktreesRoot } from '../workspaceIntegration.js';
 import {
     assertGitWorkspaceCheckoutMutationPathsAuthorized,
     resolveGitExistingBranchWorktreePath,
+    sameGitRemoteTarget,
 } from './materializeGitWorkspaceCheckout.js';
 import type {
     ScmWorkspaceIntegrationWorkspaceCheckoutRealizationInput,
@@ -93,6 +94,23 @@ function validateBranchName(branch: string): { ok: true } | { ok: false; error: 
         return { ok: false, error: 'Pull request branch contains unsupported syntax' };
     }
     return { ok: true };
+}
+
+/**
+ * Where the selected repository's refs are fetched. A remote can fetch from one repository and push to another, and
+ * the pull request was selected in the one it pushes to: then take the remote that fetches from it, or its address.
+ */
+function resolvePullRequestFetchSource(
+    snapshot: ScmWorkingSnapshot,
+    provider: ScmHostingProviderRef,
+): Readonly<{ remoteName?: string; repositoryUrl?: string }> {
+    const remotes = snapshot.repo.remotes ?? [];
+    const remoteName = provider.remoteName ?? remotes[0]?.name;
+    const selected = remotes.find((remote) => remote.name === remoteName);
+    const repositoryUrl = selected ? readRemoteUrl(selected) : null;
+    if (!selected?.fetchUrl || !repositoryUrl || sameGitRemoteTarget(selected.fetchUrl, repositoryUrl)) return { remoteName };
+    const reaching = remotes.find(({ fetchUrl }) => fetchUrl && sameGitRemoteTarget(fetchUrl, repositoryUrl));
+    return reaching ? { remoteName: reaching.name } : { repositoryUrl };
 }
 
 async function readRef(input: Readonly<{ cwd: string; ref: string }>): Promise<string | null> {
@@ -188,8 +206,8 @@ export function createGitPullRequestCheckoutOperations(
                 : null;
         }
 
-        const fetched = await fetchGitRemoteCheckoutRef({ context: input.context, snapshot: input.snapshot,
-            ...(input.provider.remoteName !== undefined ? { remoteName: input.provider.remoteName } : {}),
+        const source = resolvePullRequestFetchSource(input.snapshot, input.provider);
+        const fetched = await fetchGitRemoteCheckoutRef({ context: input.context, snapshot: input.snapshot, ...source,
             remoteRef: input.metadata.remoteRef });
         if (!fetched.success) return { ...fetched, ...errorResponse(
             fetched.error ?? 'Remote ref fetch failed', fetched.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED) };
@@ -217,7 +235,7 @@ export function createGitPullRequestCheckoutOperations(
             return errorResponse(created.stderr || 'Pull request branch creation failed', mapGitErrorCode(created.stderr));
         }
         // A fork's branch lives in another repository, so this remote has nothing to track.
-        const remoteName = input.provider.remoteName ?? input.snapshot.repo.remotes?.[0]?.name;
+        const { remoteName } = source;
         if (remoteName && input.metadata.pullRequest?.isCrossRepository === false) {
             const commitSha = await readRef({ cwd: input.context.cwd, ref: `refs/heads/${input.branch}` });
             if (commitSha) await trackFetchedRemoteBranch({ cwd: input.context.cwd, remoteName, branch: input.branch, commitSha });

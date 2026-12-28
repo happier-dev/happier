@@ -247,7 +247,8 @@ function readRemoteEndpointPort(identity: ScmTransportIdentityV1): number | null
     return identity.port === IMPLIED_TRANSPORT_PORTS[identity.protocol] ? null : identity.port;
 }
 
-function sameGitRemoteTarget(left: string, right: string): boolean {
+export function sameGitRemoteTarget(left: string, right: string): boolean {
+    if (left === right) return true;
     const leftParsed = parseScmRemoteUrl(left);
     const rightParsed = parseScmRemoteUrl(right);
     return leftParsed !== null
