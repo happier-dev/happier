@@ -94,6 +94,7 @@ export type WalkthroughViewProps = Readonly<{
   onRetryRestore?: () => void;
   /** Unknown Start observation, separate from the still-admissible pending output. UI recovery must reread before an explicit new attempt. */
   admission?: ScmDiffSummaryViewModel['admission'];
+  admissionCheckError?: string | null;
   onCheckAdmission?: () => void | Promise<void>;
   scopeLabel: string;
   scopeDetail?: string | null;
@@ -623,7 +624,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
         tone="warning"
         iconName="question"
         title={t('walkthrough.notice.unknownStart')}
-        description={t('walkthrough.notice.unknownStartReason')}
+        description={props.admissionCheckError ?? t('walkthrough.notice.unknownStartReason')}
         secondaryAction={
           props.onCheckAdmission
             ? {

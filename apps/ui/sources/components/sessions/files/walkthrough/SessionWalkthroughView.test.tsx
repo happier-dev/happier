@@ -30,6 +30,7 @@ const boundary = vi.hoisted(() => ({
     savedResult: null as import('@happier-dev/protocol/scm').ScmDiffSummaryResult | null,
     savedSessionId: '',
     undoConflict: false,
+    resultReadRefusal: null as string | null,
     listBarrier: null as (() => Promise<void>) | null,
     runResponse: null as import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunGetResponse | null,
     nativeRunBarrier: null as (() => Promise<void>) | null,
@@ -93,6 +94,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             if (input.cwd !== boundary.savedResult.output.comparison?.repository.rootPath || input.resultId !== boundary.savedResult.resultId) {
                 return { success: false, errorCode: 'result_not_found', error: 'Saved result is unavailable in this repository/session.' };
             }
+            if (boundary.resultReadRefusal) return { success: false, errorCode: 'result_not_found', error: boundary.resultReadRefusal };
             return { success: true, result: boundary.savedResult };
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && boundary.savedResult) {
@@ -295,6 +297,7 @@ afterEach(async () => {
     boundary.accountRoute = null;
     boundary.generate = null;
     boundary.undoConflict = false;
+    boundary.resultReadRefusal = null;
     boundary.catalog = null;
     catalogMachine = null;
     boundary.discoveredModels = [];
@@ -1477,6 +1480,36 @@ describe('SessionWalkthroughView START through real generation and model owners'
             .filter(entry => entry.sessionId === 'reopened-stale').map(entry => entry.latestOutput))
             .toContainEqual(expect.objectContaining({ success: true, sourceKey: 'comparison:reopened-stale' })));
     }, 120_000);
+
+    it('keeps the inventory and shows a refused admission check until Check again succeeds', async () => {
+        boundary.savedSessionId = 'uncertain-check';
+        const uncertain = ScmDiffSummaryResultSchema.parse({ resultId: 'uncertain-result', revision: 1, canUndo: false,
+            output: { success: true, resultId: 'uncertain-result', revision: 1, admission: 'outcomeUnknown',
+                sourceKey: 'uncertain-comparison', requestedOutputs: ['walkthrough'],
+                metadata: { sourceKey: 'uncertain-comparison', source: { kind: 'workingTree' } },
+                comparison: { id: 'uncertain-comparison', source: { kind: 'workingTree' }, repository: { rootPath: '/repo/exact' },
+                    endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+                outputs: { walkthrough: { state: 'pending' } },
+                analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
+            } });
+        boundary.savedResult = uncertain;
+        const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId);
+        await vi.waitFor(() => expect(screen.findByTestId('walkthrough-notice-unknown')).not.toBeNull());
+        boundary.resultReadRefusal = 'The saved receipt could not be read.';
+        await screen.pressByTestIdAsync('walkthrough-check-admission');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The saved receipt could not be read.'));
+        expect(screen.findByTestId('walkthrough-notice-unknown')).not.toBeNull();
+        boundary.resultReadRefusal = null;
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ ...uncertain, revision: 2,
+            output: { ...uncertain.output, revision: 2, admission: undefined,
+                outputs: { walkthrough: { state: 'complete', value: { title: 'The original reading', intro: '', stops: [], otherChangeRefs: [] } } },
+            } });
+        await screen.pressByTestIdAsync('walkthrough-check-admission');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The original reading'));
+        expect(screen.findByTestId('walkthrough-notice-unknown')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('The saved receipt could not be read.');
+        expect(generationCalls()).toEqual([]);
+    });
 
     it('adopts a persisted pending result’s later Run binding and prose on exact Machine result hints without model admission', async () => {
         boundary.capabilities = async () => ({ protocolVersion: 1, results: {

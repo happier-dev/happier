@@ -316,6 +316,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                 restoreState={bound.restoreState}
                 onRetryRestore={bound.retryRestore}
                 admission={bound.admission}
+                admissionCheckError={bound.error}
                 onCheckAdmission={bound.checkAdmission}
                 scopeLabel={props.scopeLabel}
                 scopeDetail={props.scopeDetail}
