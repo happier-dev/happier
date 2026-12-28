@@ -66,6 +66,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure, type Action
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -317,6 +318,12 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && needsKnownAccountSettings(actionId, context) ? UNREAD_ACCOUNT_SETTINGS_FAILURE : null;
   const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: RpcActionExecutorContext | undefined) => {
     const runActionId = readRecord(input)?.actionId;
+    // Refused before any question: a token's publication of a verdict can't finish, whoever says yes.
+    const publication = actionId === ACTION_INVOKE_ACTION_ID_V1 ? readRecord(input)?.input : input;
+    if (context?.externalActionCredential && publishesReviewDecisionV1(publication)
+      && (actionId === 'reviews.comments.claimPublicationDispatch' || readRecord(publication)?.publicationPlan)) {
+      return { ok: false as const, errorCode: 'present_user_required', error: 'present_user_required' };
+    }
     // On its person's own computer, a token or connected assistant uses exactly the Review comment Action
     // Home signed for it. Its own authority makes every call; Home decides what that person may read or change.
     const isReviewComment = ACTION_ID_FAMILIES_V1.review_comments.some(id => id === actionId);

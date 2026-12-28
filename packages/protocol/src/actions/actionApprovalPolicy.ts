@@ -128,6 +128,8 @@ export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefin
     ? getBuiltInApprovalProfileV1(ctx.approvalProfileId) : ctx.approvalProfile?.profile)) return null;
   if (ctx?.surface === 'cli' && (isOwnPersonInvocation(actionId, ctx) || isTypedTerminalCommand(ctx, actionId))
     && !asksDespiteTypedCommandV1(actionId)) return 'typed_command';
+  // Naming a publish Action on a token doesn't approve every pull request it is used on.
+  if (publishesReviewDecisionV1(input)) return null;
   const grant = ctx?.externalActionCredential?.grant;
   const caller = ctx?.actionCaller;
   const tokenSurface = readWorkflowTokenApprovalSurface(ctx)

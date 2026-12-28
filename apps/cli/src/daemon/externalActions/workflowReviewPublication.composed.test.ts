@@ -30,7 +30,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
-import { GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_FIXTURE_REPOSITORY_ID, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { publishGithubPullRequestReviewAction } from '../../../../../packages/plugins/scm-github/src/triage/mutationOperations';
 import { CONFIGURED_ACCOUNT, configuredInstance, json, OBSERVED_BASE, OBSERVED_HEAD, PULL_REQUEST_PATH, PULL_REQUEST_REF, pullRequestBody,
   REPOSITORY_KEY, REPOSITORY_PATH } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
@@ -62,6 +62,9 @@ type StoredStart = 'by hand' | 'by a trigger' | 'by an Agent the owner said yes 
 /** The widest API token there is, deciding included. */
 const tokenContext = { surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, externalActionCredential: {
   accountId: 'owner', principalId: 'principal', credentialId: 'credential', grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true } } } as const;
+
+const namedPublishToken = { ...tokenContext, externalActionCredential: { ...tokenContext.externalActionCredential,
+  grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } } } } as const;
 
 /** The Run as its computer stored it, at the publish step the owner wrote. The step's context and its consent come from here. */
 async function storePublishRun(start: StoredStart, verdict: Verdict) {
@@ -131,7 +134,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
   savedAsk?: true;
   /** The Run comes from its own stored record, with default settings, and its question is stored and answered. */
   stored?: Readonly<{ start: StoredStart; answer?: 'approve' | 'reject'; answeredWith?: 'token' }>;
-  /** An API token with every grant calls the publish Action itself. */
+  /** An API token with the named grant calls the publish Action itself. */
   token?: true }>) {
   let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
   // Unless the test answers the step's question, the person saved Allow for the publish Action in their Workflows.
@@ -186,7 +189,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         }
         if (request.method !== 'GET') return undefined;
         if (path === PULL_REQUEST_PATH) return json(pullRequestBody());
-        if (path === REPOSITORY_PATH) return json(GITHUB_REPOSITORY_RESPONSE);
+        if (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`) return json(GITHUB_REPOSITORY_RESPONSE);
         return json([]);
       },
     });
@@ -226,8 +229,9 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         triggerRevision: 1, occurredAt: 2_000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2_000 } }),
     }, { serverId: 'srv_home', accountId: requester, installationId: 'installation-1', machineId: 'machine-local' } as never);
     try {
-      const result = await workflows.execute('action.invoke', { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: publicationInput(input.verdict) },
-        { ...(input.token ? tokenContext : context), serverId: run ? 'server-external' : 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: 'machine-local' });
+      // A token's call reaches the computer through its own host, so it goes through the real one here.
+      const result = await (input.token ? executor : workflows).execute('action.invoke', { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: publicationInput(input.verdict) },
+        { ...(input.token ? namedPublishToken : context), serverId: run ? 'server-external' : 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: 'machine-local' });
       const countWrites = () => github.requests.filter(request => request.method !== 'GET').length;
       const answer = async () => {
         const open = await readQuestion();
@@ -328,12 +332,16 @@ describe('with default settings', () => {
     expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
   });
 
-  it('keeps the verdict from an API token, as the answer and as its own call', async () => {
+  it('keeps an API token from answering a question about a verdict', async () => {
     const answered = await publishFromWorkflow({ verdict: 'approve', stored: { start: 'by hand', answer: 'approve', answeredWith: 'token' } });
     expect(answered.stored).toMatchObject({ asked: 'Write', decided: { ok: false, errorCode: 'present_user_required' } });
-    const called = await publishFromWorkflow({ verdict: 'approve', token: true });
-    expect(called.result, JSON.stringify(called.result)).toMatchObject({ ok: false });
-    expect([answered.writes, called.writes]).toEqual([0, 0]);
+    expect(answered.writes).toBe(0);
+  });
+
+  it.each(['approve', 'requestChanges'] as const)('refuses %s even with the named publish grant', async verdict => {
+    const { result, claims, writes } = await publishFromWorkflow({ verdict, token: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
   });
 
   it.each(['by hand', 'by a trigger'] as const)('publishes a comment from a Run started %s without a question', async start => {

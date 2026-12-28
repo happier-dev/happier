@@ -301,7 +301,10 @@ To approve or request changes, its publish step asks you first, and your yes
 sends that verdict. If you set that step's Action to **Allowed** for Agents, your
 own Workflow sends it without asking.
 GitHub's **Submit a pending review** asks by default too, but if you turn that
-question off, it submits the verdict set in the Workflow.
+question off, it submits the verdict set in the Workflow. A personal API token
+or connected assistant cannot approve a pull request or request changes with the
+publish Action. With **Submit a pending review** it asks you first, even when you
+picked that Action for the token.
 
 In development, choose **Review new commits** to review the changes between
 the previous round’s captured head and the verified head when the new round
