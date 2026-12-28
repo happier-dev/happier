@@ -865,6 +865,22 @@ it('ends an unapproved native rental when the requesting App leaves and pairing 
     });
 }, 60_000);
 
+it('removes a computer that its person stops before their App connected it', async () => {
+    await withEncryptedNativeGuest(async ({ managedId, row, lease, web, errors, read, pairing, power }) => {
+        await pairing();
+        expect((await power(managedId, 'stop')).status).toBe(200);
+        // Nobody can use this computer any more, so it doesn't run on at the operator's cost.
+        await vi.waitFor(async () => {
+            expect(web.sandboxes.size, errors()).toBe(0);
+            expect(await row(managedId)).toMatchObject({ enrolledMachineId: null, allocation: 'confirmed-absent' });
+        }, { timeout: 20_000 });
+        const { body } = await read();
+        expect(body).toMatchObject({ machine: { homeCreation: { errorCode: 'creation_canceled' } } });
+        expect(body).not.toHaveProperty('foregroundPairing');
+        expect(await lease(managedId)).toMatchObject({ endedAt: expect.any(Date) });
+    });
+}, 60_000);
+
 it('withdraws expired native pairing when the worker restarts before the provider deletes the rental', async () => {
     await withEncryptedNativeGuest(async ({ managedId, row, lease, net, web, errors, read, pairing, expiresAt, startWorker }) => {
         const original = await pairing();

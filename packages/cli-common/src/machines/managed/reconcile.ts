@@ -390,8 +390,11 @@ export async function reconcileManagedBoundNativeIntent(input: Readonly<{
         observation: retainPendingEnrollmentPolicy(machine, observation) }, null);
 }
 
-export function canInspectManagedMachineWithoutProvider(machine: Pick<ManagedMachineFullV1, 'allocation' | 'resource' | 'nativeOperationRef'>): boolean {
+export function canInspectManagedMachineWithoutProvider(machine: Pick<ManagedMachineFullV1,
+    'allocation' | 'resource' | 'nativeOperationRef' | 'homeStop' | 'controller' | 'reviewedFacts'>): boolean {
     return machine.allocation === 'confirmed-absent'
+        // The Home rents this one with its own key; its row already is the answer.
+        || machine.homeStop === true && !machine.controller && !machine.reviewedFacts?.provisioner
         || !machine.resource && !machine.nativeOperationRef && machine.allocation !== 'may-exist';
 }
 

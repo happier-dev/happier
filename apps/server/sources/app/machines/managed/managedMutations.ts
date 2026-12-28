@@ -504,8 +504,10 @@ export async function admitManagedControl(params: Readonly<{
                         afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: row.admittedActionRequestId }));
                     }
                     // Whoever turns it off before it started the Run it was pressed for ends that Run as well, so no later Start brings it back.
-                    const heldRun = homePower && data.desired === 'stop' && admitted.homeCreation?.pending && readHeldRunStart(admitted.homeCreation.agentStart);
-                    if (heldRun) data.admittedInput = { ...admitted, currentAdmission, homeCreation: { errorCode: 'creation_canceled', agentStart: admitted.homeCreation!.agentStart } };
+                    // One that never connected can't be started again: its creation ends, and Home's cleanup removes it.
+                    const endsCreation = homePower && data.desired === 'stop' && admitted.homeCreation?.pending
+                        && (readHeldRunStart(admitted.homeCreation.agentStart) || !row.enrolledMachineId && data.desiredWhen === 'now');
+                    if (endsCreation) data.admittedInput = { ...admitted, currentAdmission, homeCreation: { errorCode: 'creation_canceled', agentStart: admitted.homeCreation!.agentStart } };
                     if (request.input.intent === "delete") data.cleanup = { disposition: "pending", reason: "delete_requested" };
                 }
             } else {
