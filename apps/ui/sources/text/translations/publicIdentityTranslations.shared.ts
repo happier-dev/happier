@@ -60,7 +60,6 @@ export const publicIdentityEn = {
       removeRepository: ({ name }: { name: string }) => `Remove ${name}`,
       addRepository: "Add repository",
       repositoryPlaceholder: "owner/repository or its address",
-      repositoryPrivate: "This repository isn’t public, so it can’t be on your page.",
       add: "Add",
       pageTitle: "Your page",
       periodDescription: "Every number, the calendar, badges and card cover the same days.",
@@ -243,7 +242,7 @@ export const publicIdentityEn = {
         usage_query_result_invalid:
           'Your usage came back incomplete. Try again.',
         project_visibility_unavailable:
-          'Couldn’t confirm a project is public. It stays off your page.',
+          'Couldn’t confirm a project is public. Try again.',
         preparation_unavailable:
           'This device can’t prepare your page right now.',
       },

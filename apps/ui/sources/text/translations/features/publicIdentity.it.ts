@@ -79,7 +79,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Rimuovi ${name}`,
       addRepository: "Aggiungi repository",
       repositoryPlaceholder: "proprietario/repository o il suo indirizzo",
-      repositoryPrivate: "Questo repository non è pubblico, quindi non può stare sulla tua pagina.",
       add: "Aggiungi",
       pageTitle: "La tua pagina",
       periodDescription: "Tutti i numeri, il calendario, i badge e la scheda coprono gli stessi giorni.",
@@ -250,7 +249,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Non è stato possibile preparare il tuo uso per la condivisione. Riprova.',
         usage_query_result_invalid: 'Il tuo uso è arrivato incompleto. Riprova.',
         project_visibility_unavailable:
-          'Impossibile confermare che un progetto sia pubblico. Resta fuori dalla tua pagina.',
+          'Impossibile confermare che un progetto sia pubblico. Riprova.',
         preparation_unavailable: 'Questo dispositivo non può preparare la tua pagina in questo momento.',
       },
     },

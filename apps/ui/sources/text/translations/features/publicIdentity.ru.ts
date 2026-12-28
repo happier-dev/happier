@@ -79,7 +79,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Удалить ${name}`,
       addRepository: "Добавить репозиторий",
       repositoryPlaceholder: "владелец/репозиторий или его адрес",
-      repositoryPrivate: "Этот репозиторий не публичный, поэтому его нельзя добавить на страницу.",
       add: "Добавить",
       pageTitle: "Ваша страница",
       periodDescription: "Все числа, календарь, значки и карточка охватывают одни и те же дни.",
@@ -250,7 +249,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Не удалось подготовить данные об использовании для публикации. Повторите попытку.',
         usage_query_result_invalid: 'Данные об использовании пришли неполными. Попробуйте ещё раз.',
         project_visibility_unavailable:
-          'Не удалось подтвердить, что проект публичный. Он остаётся вне вашей страницы.',
+          'Не удалось подтвердить, что проект публичный. Попробуйте ещё раз.',
         preparation_unavailable: 'Сейчас это устройство не может подготовить вашу страницу.',
       },
     },

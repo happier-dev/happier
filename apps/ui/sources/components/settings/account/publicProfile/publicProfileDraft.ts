@@ -123,19 +123,15 @@ export function resolvePublicFieldPlacements(input: Readonly<{ context: PublicPr
   })) as Record<PublicProfileField, PublicFieldPlacement>;
 }
 
-/**
- * The page's own preview of the draft's metadata. Repository choices show as the link the applied
- * edition already holds, or the repository's own address until Publish or Apply asks the hosting owner
- * again; the reviewed write still goes through the canonical preparer, which refuses anything not public.
- */
+/** The draft preview can reuse applied links. Publish and Apply resolve new choices at the forge. */
 export function draftPreviewMetadata(draft: Pick<PublicProfileDraft, 'metadata'>,
   record: PublicProfileOwnerRecordV1 | null): PublicProfileMetadataV1 {
   const { projectSelections = [], ...metadata } = draft.metadata;
-  const known = record?.metadata?.projects ?? [];
-  const projects = projectSelections.flatMap(selection => {
-    const label = selection.repository.nameWithOwner;
-    const url = known.find(link => link.label === label)?.url ?? selection.repository.webUrl;
-    return url ? [{ label, url }] : [];
-  });
+  const projects = (record?.metadata?.projects ?? []).filter(link => projectSelections.some(selection => {
+    const { nameWithOwner, webUrl } = selection.repository;
+    const address = webUrl ?? `${selection.provider.baseUrl.replace(/\/+$/, '')}/${nameWithOwner}`;
+    return link.label === nameWithOwner && link.url === address
+      && record?.projectSelections.some(applied => sameStrictJsonValue(applied, selection));
+  }));
   return { ...metadata, ...(projects.length ? { projects } : {}) };
 }

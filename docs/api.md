@@ -108,6 +108,12 @@ selections. Ready previews and acknowledged Publish/Update Action results carry
 `omittedPrivateProjectCount` when any were left out. That feedback stays local to
 the Action result, outside the public view, HTTP body and stored edition;
 unknown visibility or a failed repository read still refuses preparation.
+The App uses an explicit Machine or the Session’s Machine when supplied.
+Otherwise each operation uses the current Source Control Machine choice from
+the captured Home. With no Machine available, preparation returns
+`project_visibility_unavailable` and sends no edition write. Refresh and Resume
+check saved selections and can prune previously acknowledged links. The forge
+read supplies visibility and the App address parser supplies the locator.
 An empty Public Profile Action query period uses the rolling `all` period.
 For metadata-only profiles, Preview and Publish resolve that period without
 reading Usage facts. Explicit relative and absolute periods keep their meaning.

@@ -24,6 +24,8 @@ import type { PublicProfileSnapshotBuildResult } from '../../account/publicProfi
 export type { PublicProfileSnapshotBuildResult } from '../../account/publicProfileSnapshot.js';
 
 type ProjectSelection = z.infer<typeof ScmCredentialFreeRepositorySelectorV1Schema>;
+type RepositoryObservation = ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure;
+type ReadRepository = (selector: ProjectSelection, context: ActionExecutorContext) => Promise<RepositoryObservation>;
 
 /** A live host retains the canonical preview computation, never a caller-supplied snapshot. */
 export type PublicProfilePreviewAdmission = (query: UsageQuery, policy: PublicProfilePolicyV1) => PublicProfileSnapshotBuildResult | undefined;
@@ -36,7 +38,7 @@ export type PublicProfileActionPorts = Readonly<{
   usage?: UsageActionPorts;
   /** Only key-holding hosts bind the canonical public snapshot computation. */
   buildSnapshot?(input: Readonly<{ queryResult: UsageQueryResultSlice; policy: PublicProfilePolicyV1; nowMs: number }>): PublicProfileSnapshotBuildResult;
-  getRepository?(selector: ProjectSelection, context: ActionExecutorContext): Promise<ScmHostingRepositoryGetResponseV1 | ActionExecuteFailure>;
+  openRepositoryReader?(context: ActionExecutorContext): ((selector: ProjectSelection) => Promise<RepositoryObservation>) | null;
 }>;
 
 /** Both key-holding hosts bind the incumbent captured Account HTTP port here. */
@@ -44,11 +46,17 @@ export function bindPublicProfileActionPorts(input: Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   assertCurrent: PublicProfileActionPorts['assertCurrent'];
   usage?: UsageActionPorts;
-  getRepository?: PublicProfileActionPorts['getRepository'];
+  getRepository?: ReadRepository;
+  resolveRepositoryContext?(context: ActionExecutorContext): ActionExecutorContext | null;
   buildSnapshot?: PublicProfileActionPorts['buildSnapshot'];
 }>): PublicProfileActionPorts {
+  const { getRepository, resolveRepositoryContext } = input;
   return {
-    assertCurrent: input.assertCurrent, usage: input.usage, getRepository: input.getRepository, buildSnapshot: input.buildSnapshot,
+    assertCurrent: input.assertCurrent, usage: input.usage, buildSnapshot: input.buildSnapshot,
+    openRepositoryReader: getRepository ? context => {
+      const placement = resolveRepositoryContext ? resolveRepositoryContext(context) : context;
+      return placement ? selector => getRepository(selector, placement) : null;
+    } : undefined,
     read: async context => {
       const raw = await input.homeDomainAction({ actionId: 'account.public_profile.get', input: {}, context,
         ...(context.signal ? { signal: context.signal } : {}) });
@@ -112,8 +120,9 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
   const projectSelections: ProjectSelection[] = [];
   let omittedPrivateProjectCount = 0;
   if (!candidates.length) return { metadata, projectSelections, omittedPrivateProjectCount };
-  if (!ports.getRepository) return null;
-  const observed = await Promise.all(candidates.map(selector => ports.getRepository!(selector, context)));
+  const readRepository = ports.openRepositoryReader?.(context);
+  if (!readRepository) return null;
+  const observed = await Promise.all(candidates.map(readRepository));
   throwIfAborted(context.signal);
   const projects: NonNullable<PublicProfileMetadataV1['projects']> = [];
   for (const [index, observation] of observed.entries()) {
@@ -134,18 +143,19 @@ async function resolveMetadata(input: PublicProfileMetadataSelectionV1, policy: 
 
 async function recheckProjects(record: PublicProfileOwnerRecordV1, ports: PublicProfileActionPorts, context: ActionExecutorContext) {
   if (!record.policy?.fields.projects || !record.projectSelections.length) return undefined;
-  const observed = await Promise.all(record.projectSelections.map(selector => ports.getRepository?.(selector, context)));
+  const readRepository = ports.openRepositoryReader?.(context);
+  if (!readRepository) return null;
+  const observed = await Promise.all(record.projectSelections.map(readRepository));
   throwIfAborted(context.signal);
   // A link that must go now goes, even when another lookup failed.
-  const mustRemove = observed.some(observation => observation && 'success' in observation && observation.success && observation.kind !== 'public');
+  const mustRemove = observed.some(observation => 'success' in observation && observation.success && observation.kind !== 'public');
   for (const observation of mustRemove ? [] : observed) {
-    const failed = observation && readRepositoryLookupFailure(observation);
+    const failed = readRepositoryLookupFailure(observation);
     if (failed) return failed;
   }
   // Refresh can remove consented links; even a newly public or renamed repository
   // cannot add a link that was absent from the acknowledged public edition.
-  return (record.metadata?.projects ?? []).filter(link => observed.some(observation => observation
-    && 'kind' in observation && observation.kind === 'public' && observation.repository.label === link.label
+  return (record.metadata?.projects ?? []).filter(link => observed.some(observation => 'kind' in observation && observation.kind === 'public' && observation.repository.label === link.label
     && observation.repository.url === link.url));
 }
 
@@ -248,6 +258,7 @@ export async function preparePublicProfileAction(actionId: PublicProfilePreparat
     if (built.kind === 'unavailable') return unavailable(built.reason);
     const projectLinks = await recheckProjects(record, ports, context);
     throwIfAborted(context.signal);
+    if (projectLinks === null) return unavailable('project_visibility_unavailable');
     if (projectLinks && 'ok' in projectLinks) return { kind: 'settled', result: projectLinks };
     return { kind: 'prepared', effect: { actionId, publicationContext: owner.context,
       request: PublicProfilePreparedRequestV1Schema.parse({ operation: actionId === 'account.public_profile.resume' ? 'resume' : 'refresh',

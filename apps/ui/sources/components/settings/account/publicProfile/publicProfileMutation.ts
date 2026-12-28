@@ -24,6 +24,9 @@ export function settlePublicProfileMutation(result: unknown,
   // Settled host outcomes may also carry credential-use annotations; read the
   // failure cause without reparsing them as a strict public wire envelope.
   if (result !== null && typeof result === 'object' && 'ok' in result && result.ok === false) {
+    if ('errorCode' in result && result.errorCode === 'repository_unavailable') {
+      return t('publicIdentity.profile.reasons.project_visibility_unavailable');
+    }
     const details = 'details' in result ? result.details : null;
     const reason = 'errorCode' in result && result.errorCode === 'public_profile_preparation_unavailable'
       && details !== null && typeof details === 'object' && 'reason' in details

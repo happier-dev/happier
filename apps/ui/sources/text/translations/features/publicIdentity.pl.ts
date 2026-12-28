@@ -79,7 +79,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Usuń ${name}`,
       addRepository: "Dodaj repozytorium",
       repositoryPlaceholder: "właściciel/repozytorium lub jego adres",
-      repositoryPrivate: "To repozytorium nie jest publiczne, więc nie może być na Twojej stronie.",
       add: "Dodaj",
       pageTitle: "Twoja strona",
       periodDescription: "Wszystkie liczby, kalendarz, odznaki i karta obejmują te same dni.",
@@ -250,7 +249,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'Nie udało się przygotować Twojego użycia do udostępnienia. Spróbuj ponownie.',
         usage_query_result_invalid: 'Twoje użycie wróciło niekompletne. Spróbuj ponownie.',
         project_visibility_unavailable:
-          'Nie udało się potwierdzić, że projekt jest publiczny. Pozostaje poza Twoją stroną.',
+          'Nie udało się potwierdzić, że projekt jest publiczny. Spróbuj ponownie.',
         preparation_unavailable: 'To urządzenie nie może teraz przygotować Twojej strony.',
       },
     },

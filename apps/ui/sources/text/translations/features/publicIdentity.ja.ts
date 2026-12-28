@@ -79,7 +79,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `${name}を削除`,
       addRepository: "リポジトリを追加",
       repositoryPlaceholder: "owner/repository またはそのアドレス",
-      repositoryPrivate: "このリポジトリは公開されていないため、ページに載せられません。",
       add: "追加",
       pageTitle: "あなたのページ",
       periodDescription: "すべての数値、カレンダー、バッジ、カードは同じ期間を対象にします。",
@@ -250,7 +249,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: '共有用の利用状況を準備できませんでした。もう一度お試しください。',
         usage_query_result_invalid: '利用状況が不完全な状態で返されました。もう一度お試しください。',
         project_visibility_unavailable:
-          'プロジェクトが公開であることを確認できませんでした。ページには載せません。',
+          'プロジェクトが公開であることを確認できませんでした。もう一度お試しください。',
         preparation_unavailable: '現在、このデバイスではページを準備できません。',
       },
     },

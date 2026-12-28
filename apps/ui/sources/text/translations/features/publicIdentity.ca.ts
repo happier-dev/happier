@@ -79,7 +79,6 @@ export const publicIdentity: PublicIdentityTranslations = {
       removeRepository: ({ name }: { name: string }) => `Treu ${name}`,
       addRepository: "Afegeix un repositori",
       repositoryPlaceholder: "propietari/repositori o la seva adreça",
-      repositoryPrivate: "Aquest repositori no és públic, així que no pot ser a la teva pàgina.",
       add: "Afegeix",
       pageTitle: "La teva pàgina",
       periodDescription: "Totes les xifres, el calendari, les insígnies i la targeta cobreixen els mateixos dies.",
@@ -250,7 +249,7 @@ export const publicIdentity: PublicIdentityTranslations = {
         invalid_snapshot: 'No s’ha pogut preparar el teu ús per compartir-lo. Torna-ho a provar.',
         usage_query_result_invalid: 'El teu ús ha arribat incomplet. Torna-ho a provar.',
         project_visibility_unavailable:
-          'No s’ha pogut confirmar que un projecte és públic. Es queda fora de la teva pàgina.',
+          'No s’ha pogut confirmar que un projecte és públic. Torna-ho a provar.',
         preparation_unavailable: 'Aquest dispositiu no pot preparar la teva pàgina ara mateix.',
       },
     },

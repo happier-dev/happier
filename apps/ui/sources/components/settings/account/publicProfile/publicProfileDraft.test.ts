@@ -5,7 +5,7 @@ import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfileOwnerRecordV1Schema,
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ScmCredentialFreeRepositorySelectorV1Schema } from '@happier-dev/protocol/scm/repositoryClone';
 
-import { createPublicProfileDraft, draftLookPresentation, draftVisitorTheme, publicProfileDraftQuery, resolvePublicFieldPlacements, resolvePublicProfileDraftChanges, setPublicProfileDraftField,
+import { createPublicProfileDraft, draftPreviewMetadata, draftLookPresentation, draftVisitorTheme, publicProfileDraftQuery, resolvePublicFieldPlacements, resolvePublicProfileDraftChanges, setPublicProfileDraftField,
   setPublicProfileDraftTheme } from './publicProfileDraft';
 
 const coverage = { status: 'complete_for_supplied_facts', method: 'runtime' } as const;
@@ -25,6 +25,20 @@ const record = (overrides: Partial<PublicProfileOwnerRecordV1> = {}) => PublicPr
 });
 
 describe('public profile draft', () => {
+  it('previews only applied project links that are still selected', () => {
+    const select = (name: string) => ScmCredentialFreeRepositorySelectorV1Schema.parse({
+      provider: { id: 'example/forge', kind: 'custom', displayName: 'Forge', baseUrl: 'https://forge.test' },
+      repository: { nameWithOwner: `owner/${name}`, webUrl: `https://forge.test/owner/${name}` }, protocol: 'https',
+    });
+    const retained = select('retained');
+    const removed = select('removed');
+    const unchecked = select('unchecked');
+    const links = [retained, removed].map(selection => ({ label: selection.repository.nameWithOwner, url: selection.repository.webUrl! }));
+    const applied = record({ projectSelections: [retained, removed], metadata: { projects: links } });
+    expect(draftPreviewMetadata({ metadata: { projectSelections: [retained, unchecked] } }, applied))
+      .toEqual({ projects: [links[0]] });
+  });
+
   it('counts every field used by multi-field and repeated blocks without walking snapshot facts', () => {
     const presentations = [
       { kind: 'usage', widgetId: 'usage_period_summary', inputs: {} },
