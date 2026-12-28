@@ -801,6 +801,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
     }, [codeLinesByAdditionLine, codeLinesByDeletionLine]);
 
     const commitSelection = props.interactionMode === 'commitSelection';
+    const hasPressAddComment = !commitSelection && Boolean(props.onPressAddComment);
     // Pierre's controlled range can consume a repeated gutter click as a null range.
     // In commit selection, let the line toggle own the gutter until Range is active.
     const rangeSelectionEnabled = (props.interactionMode ?? 'read') !== 'read'
@@ -820,7 +821,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return start != null && end != null ? { start, side, end, endSide } : null;
     }, [codeLines, props.selectedLineIds]);
 
-    const onLineSelected = useEventCallback((range: SelectedLineRange | null) => {
+    const handleSelectedRange = useEventCallback((range: SelectedLineRange | null) => {
         if (!range || !codeLines || !rangeSelectionEnabled) return;
         const start = mapPierreDiffLineToCodeLine({ lineNumber: range.start, annotationSide: range.side ?? 'additions' });
         const end = mapPierreDiffLineToCodeLine({ lineNumber: range.end, annotationSide: range.endSide ?? range.side ?? 'additions' });
@@ -1034,7 +1035,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return `${[...lineSelectors, ...numberSelectors].join(',\n')} {\n  box-shadow: inset 0 0 0 100vmax ${band};\n}\n`;
     }, [codeLines, props.highlightLineId, props.highlightLineIds, theme.colors.accent.blue]);
 
-    const reviewCommentHoverSlotUnsafeCSS = props.onPressAddComment
+    const reviewCommentHoverSlotUnsafeCSS = hasPressAddComment
         ? PIERRE_REVIEW_COMMENT_HOVER_SLOT_UNSAFE_CSS
         : '';
 
@@ -1099,7 +1100,6 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         pressAddCommentForPierreLine(event);
     });
     const hasPressLine = Boolean(props.onPressLine);
-    const hasPressAddComment = Boolean(props.onPressAddComment);
     const interactiveOptions = React.useMemo(() => {
         if (!needsCodeLines) return null;
 
@@ -1108,7 +1108,9 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             enableGutterUtility: hasPressAddComment,
             enableLineSelection: rangeSelectionEnabled,
             controlledSelection: rangeSelectionEnabled,
-            onLineSelected,
+            // Pierre also calls onLineSelected when the controlled highlight is repainted.
+            onLineSelected: commitSelection ? undefined : handleSelectedRange,
+            onLineSelectionEnd: commitSelection ? handleSelectedRange : undefined,
             lineHoverHighlight: hasPressAddComment ? 'line' : options.lineHoverHighlight,
             onLineClick: hasPressLine ? onLineClick : undefined,
             onLineNumberClick: rangeSelectionEnabled ? undefined
@@ -1117,7 +1119,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         };
 
         return withClicks;
-    }, [commitSelection, hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, onLineSelected, options, rangeSelectionEnabled]);
+    }, [commitSelection, hasPressAddComment, hasPressLine, needsCodeLines, onLineClick, onLineNumberClick, handleSelectedRange, options, rangeSelectionEnabled]);
 
     const renderGutterUtility = React.useCallback((getHoveredLine: () => { lineNumber: number; side: 'additions' | 'deletions' } | undefined) => {
         if (!props.onPressAddComment) return null;
@@ -1441,7 +1443,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                     options={interactiveOptions ?? options}
                     lineAnnotations={lineAnnotations}
                     renderAnnotation={lineAnnotations ? renderAnnotation : undefined}
-                    renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
+                    renderGutterUtility={hasPressAddComment ? renderGutterUtility : undefined}
                     style={{ display: 'block', width: '100%' }}
                 />
                 {leadingLane}
@@ -1459,7 +1461,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
                 options={interactiveOptions ?? options}
                 lineAnnotations={lineAnnotations}
                 renderAnnotation={lineAnnotations.length > 0 ? renderAnnotation : undefined}
-                renderGutterUtility={props.onPressAddComment ? renderGutterUtility : undefined}
+                renderGutterUtility={hasPressAddComment ? renderGutterUtility : undefined}
                 style={{ display: 'block', width: '100%' }}
             />
             {leadingLane}

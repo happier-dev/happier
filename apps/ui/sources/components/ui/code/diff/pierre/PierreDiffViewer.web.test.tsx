@@ -690,6 +690,65 @@ describe('PierreDiffViewer (web)', () => {
             await screen.unmount(); host.remove(); instance.cleanUp(); virtualizer.cleanUp();
         }
     });
+    it('stages a number drag once without turning a controlled repaint or the comment gutter into an action', async () => {
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        const patch = '--- a/a.ts\n+++ b/a.ts\n@@ -1 +1,4 @@\n context\n+first\n+second\n+third\n';
+        const additions = buildCodeLinesFromUnifiedDiff({ unifiedDiff: patch, hideFilePrelude: true })
+            .filter(line => line.kind === 'add');
+        const onPressLineRange = vi.fn();
+        const onPressAddComment = vi.fn();
+        const host = document.createElement('div');
+        document.body.append(host);
+        const root = createRoot(host);
+        const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync');
+        Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() {} });
+        vi.stubGlobal('requestAnimationFrame', undefined);
+        vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+        realDomRenderer.enabled = true;
+        const render = (selectedLineIds: ReadonlySet<string>) => React.act(async () => root.render(
+            <PierreDiffViewer mode="unified" unifiedDiff={patch} interactionMode="commitSelection" rangeSelectionActive
+                selectedLineIds={selectedLineIds} onPressLineRange={onPressLineRange} onPressAddComment={onPressAddComment} />,
+        ));
+
+        try {
+            await render(new Set(additions.map(line => line.id)));
+            await vi.waitFor(() => expect(host.querySelector('diffs-container')?.shadowRoot
+                ?.querySelector('[data-column-number="4"][data-line-type="change-addition"]')).toBeTruthy());
+            expect.soft(onPressLineRange).not.toHaveBeenCalled();
+            await render(new Set());
+            onPressLineRange.mockClear();
+
+            const diff = host.querySelector('diffs-container')!;
+            const row = (line: number) => diff.shadowRoot!
+                .querySelector(`[data-column-number="${line}"][data-line-type="change-addition"]`)!;
+            const pointer = (type: string, line: number, buttons: number) => {
+                const event = new MouseEvent(type, { bubbles: true, composed: true, buttons });
+                Object.defineProperties(event, {
+                    pointerId: { value: 1 },
+                    pointerType: { value: 'mouse' },
+                });
+                row(line).dispatchEvent(event);
+            };
+            await React.act(async () => pointer('pointermove', 2, 0));
+            expect.soft(diff.shadowRoot!.querySelector('[data-gutter-utility-slot]')).toBeNull();
+
+            await React.act(async () => {
+                pointer('pointerdown', 4, 1);
+                pointer('pointermove', 3, 1);
+                pointer('pointermove', 2, 1);
+                pointer('pointerup', 2, 0);
+            });
+            await render(new Set(additions.map(line => line.id)));
+            expect(onPressLineRange).toHaveBeenCalledExactlyOnceWith(additions);
+            expect(onPressAddComment).not.toHaveBeenCalled();
+        } finally {
+            await React.act(async () => root.unmount());
+            host.remove();
+            realDomRenderer.enabled = false;
+            if (replaceSync) Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', replaceSync);
+            else Reflect.deleteProperty(CSSStyleSheet.prototype, 'replaceSync');
+        }
+    });
     it('maps a reversed cross-side range through the same row selection as the Happier renderer', async () => {
         fileDiffSpy.mockClear();
         const onPressLineRange = vi.fn();
@@ -706,12 +765,12 @@ describe('PierreDiffViewer (web)', () => {
         expect(call.options.controlledSelection).toBe(true);
         expect(call.selectedLines).toEqual({ start: 5, side: 'deletions', end: 10, endSide: 'additions' });
         await renderer.act(async () => {
-            call.options.onLineSelected({ start: 10, side: 'additions', end: 5, endSide: 'deletions' });
+            call.options.onLineSelectionEnd({ start: 10, side: 'additions', end: 5, endSide: 'deletions' });
         });
         expect(onPressLineRange.mock.calls[0]?.[0]).toEqual(resolveCodeLineRangeSelection({
             lines, startLineId: after.id, endLineId: before.id,
         }));
-        await renderer.act(async () => { call.options.onLineSelected(null); });
+        await renderer.act(async () => { call.options.onLineSelectionEnd(null); });
         expect(onPressLineRange).toHaveBeenCalledTimes(1);
         call.options.onLineClick({ annotationSide: 'additions', lineNumber: 10, lineType: 'change-addition', numberColumn: true });
         expect(onPressLine).not.toHaveBeenCalled();
