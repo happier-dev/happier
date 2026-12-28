@@ -7,6 +7,7 @@ import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runti
 import type { AgentBackend, AgentMessageHandler, AgentPromptPayload, SessionId } from '@/agent/core';
 import { sendAgentPromptPayload, sendAgentSteerPromptPayload } from '@/agent/core/AgentPromptPayload';
 import { createCatalogAcpBackend } from '@/agent/acp/createCatalogAcpBackend';
+import type { CatalogDefinedAcpBackendOptions } from './createCatalogDefinedAcpBackend';
 import { makeHappierAuthoredPromptTextInert } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 import { requireCatalogEntry } from '@/backends/catalog';
@@ -22,9 +23,20 @@ type ConfigurableCatalogBackend = AgentBackend & Partial<{
   getSessionConfigOptionsState: () => ReadonlyArray<SessionConfigOption> | null;
 }>;
 
+export type CatalogExecutionRunBackendOptions = Pick<
+  ExecutionRunModelOptions,
+  'resolveSessionModelConfigUpdate' | 'resolveSessionConfigOptionUpdate'
+> & Readonly<{
+  resolveCatalogBackendOptions?: (
+    options: Parameters<ExecutionRunBackendFactory>[0],
+    defaults: CatalogDefinedAcpBackendOptions,
+  ) => Record<string, unknown>;
+}>;
+
 function createLazyCatalogExecutionRunBackend(
   agentId: AgentId,
   options: Parameters<ExecutionRunBackendFactory>[0],
+  resolveCatalogBackendOptions?: CatalogExecutionRunBackendOptions['resolveCatalogBackendOptions'],
 ): ConfigurableCatalogBackend {
   const handlers = new Set<AgentMessageHandler>();
   const registeredHandlers = new Set<AgentMessageHandler>();
@@ -55,16 +67,22 @@ function createLazyCatalogExecutionRunBackend(
 
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
     if (!backendPromise) {
-      backendPromise = (async () => createCatalogAcpBackend(agentId, {
-        cwd: options.cwd,
-        env: options.isolation?.env,
-        ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
-        permissionHandler: options.permissionHandler,
-        formElicitation: false,
-        permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
-        accountSettings: options.accountSettings,
-        mcpServers: await options.resolveMcpServers?.() ?? {},
-      }))().then(({ backend }) => {
+      backendPromise = (async () => {
+        const defaultCatalogOptions: CatalogDefinedAcpBackendOptions = {
+          cwd: options.cwd,
+          env: options.isolation?.env,
+          ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
+          permissionHandler: options.permissionHandler,
+          formElicitation: false,
+          permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
+          accountSettings: options.accountSettings,
+          mcpServers: await options.resolveMcpServers?.() ?? {},
+        };
+        const catalogOptions = resolveCatalogBackendOptions
+          ? resolveCatalogBackendOptions(options, defaultCatalogOptions)
+          : defaultCatalogOptions;
+        return createCatalogAcpBackend(agentId, catalogOptions);
+      })().then(({ backend }) => {
         const resolved = backend as ConfigurableCatalogBackend;
         resolvedBackend = resolved;
         for (const handler of handlers) {
@@ -167,11 +185,12 @@ type ExecutionRunModelOptions = Parameters<typeof withExecutionRunBackendModelOp
 /** `modelControls` is the provider's runtime model adapter, so runs map saved model ids as sessions do. */
 export function createCatalogDefinedExecutionRunBackendFactory(
   agentId: AgentId,
-  modelControls: Pick<ExecutionRunModelOptions, 'resolveSessionModelConfigUpdate' | 'resolveSessionConfigOptionUpdate'> = {},
+  modelControls: CatalogExecutionRunBackendOptions = {},
 ): ExecutionRunBackendFactory {
   const modelConfig = getAgentModelConfig(agentId);
+  const { resolveCatalogBackendOptions, ...modelOptionControls } = modelControls;
   return (options) => withExecutionRunBackendModelOptions(
-    createLazyCatalogExecutionRunBackend(agentId, options),
+    createLazyCatalogExecutionRunBackend(agentId, options, resolveCatalogBackendOptions),
     {
       ...(options.modelId ? { modelId: options.modelId } : {}),
       modelApply: {
@@ -181,7 +200,7 @@ export function createCatalogDefinedExecutionRunBackendFactory(
       ...(options.sessionConfigOptionOverrides
         ? { sessionConfigOptionOverrides: options.sessionConfigOptionOverrides }
         : {}),
-      ...modelControls,
+      ...modelOptionControls,
     },
   );
 }

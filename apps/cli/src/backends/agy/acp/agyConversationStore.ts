@@ -1,7 +1,10 @@
+import { existsSync } from 'node:fs';
 import { realpath, rm, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { importConnectedServiceSessionFiles } from '@/daemon/connectedServices/stateSharing/importConnectedServiceSessionFiles';
+import { logger } from '@/ui/logger';
+import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 import { AGY_APP_DATA_DIR } from './agyAcpLaunch';
 
 /** Conversation store written by the retired `agy_acp_server` (0.2.21 and earlier). */
@@ -93,7 +96,62 @@ export async function importLegacyAgyConversation(profileDir: string, conversati
   return true;
 }
 
-/** Remove a conversation's saved history: its CLI store database, artifacts and title. */
+const SUMMARY_DB_FILE = 'conversation_summaries.db';
+const SUMMARY_PURGE_BUSY_TIMEOUT_MS = 3_000;
+
+/**
+ * Best-effort removal of a discarded conversation from agy's shared summary/FTS index so ephemeral
+ * helper prompts never linger in `conversation_summaries.db`. Missing DBs, absent tables, and lock
+ * contention are tolerated without failing run cleanup.
+ */
+function purgeAgyConversationSummary(storeDir: string, conversationId: string): void {
+  const summariesDbPath = join(storeDir, SUMMARY_DB_FILE);
+  if (!existsSync(summariesDbPath)) return;
+  let database: ReturnType<typeof openSqliteDatabaseSync> | null = null;
+  try {
+    database = openSqliteDatabaseSync(summariesDbPath);
+    database.exec(`PRAGMA busy_timeout = ${SUMMARY_PURGE_BUSY_TIMEOUT_MS};`);
+    const existingTables = new Set(
+      database
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('conversation_summaries', 'conversations_fts', 'conversation_parents')`)
+        .all()
+        .map((row) => (row && typeof row === 'object' ? (row as { name?: unknown }).name : undefined))
+        .filter((name): name is string => typeof name === 'string'),
+    );
+    if (existingTables.size === 0) return;
+
+    database.exec('BEGIN IMMEDIATE;');
+    try {
+      if (existingTables.has('conversation_summaries')) {
+        database.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(conversationId);
+      }
+      if (existingTables.has('conversations_fts')) {
+        database.prepare('DELETE FROM conversations_fts WHERE conversation_id = ?').run(conversationId);
+      }
+      if (existingTables.has('conversation_parents')) {
+        database.prepare('DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?').run(conversationId, conversationId);
+      }
+      database.exec('COMMIT;');
+    } catch (txError) {
+      try {
+        database.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback failures after a failed transaction
+      }
+      throw txError;
+    }
+  } catch (error) {
+    logger.warnFile('[agy] Could not purge discarded conversation summary', error);
+  } finally {
+    try {
+      database?.close();
+    } catch {
+      // ignore close errors during best-effort cleanup
+    }
+  }
+}
+
+/** Remove a conversation's saved history: its CLI store database, artifacts, title and summary rows. */
 export async function discardAgyConversation(profileDir: string, conversationId: string): Promise<void> {
   const id = conversationId.trim();
   if (!isSafeConversationId(id)) return;
@@ -103,4 +161,5 @@ export async function discardAgyConversation(profileDir: string, conversationId:
     rm(join(store, 'brain', id), { recursive: true, force: true }),
     rm(join(store, 'annotations', `${id}.pbtxt`), { force: true }),
   ]);
+  purgeAgyConversationSummary(store, id);
 }

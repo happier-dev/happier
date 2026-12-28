@@ -8,7 +8,10 @@ import { agySessionModelAdapter, withOfferedAgyThoughtLevels } from './modelCont
 import { createAgySubagentWork } from './subagents/agySubagentWork';
 import { AgyTransport } from './transport';
 
-export type AgyAcpBackendOptions = CatalogDefinedAcpBackendOptions;
+export type AgyAcpBackendOptions = CatalogDefinedAcpBackendOptions & Readonly<{
+  /** Enable `--sandbox` terminal restrictions on `agy acp` (used by restrictive headless execution runs). */
+  sandbox?: boolean;
+}>;
 
 export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promise<AgentBackend> {
   // One owner of the session's child conversations, read by the transport and the turn source alike.
@@ -23,9 +26,12 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
       const launch = resolveAgyAcpLaunch(env);
       const profileDir = launch.profileDir ?? resolveAgyMachineProfileDir(env);
       if (loadSessionId) await importLegacyAgyConversation(profileDir, loadSessionId);
+      const sandboxArgs = options.sandbox === true && !command.args.includes('--sandbox') && !launch.args.includes('--sandbox')
+        ? ['--sandbox']
+        : [];
       return {
         command: command.command,
-        args: [...command.args, ...launch.args],
+        args: [...command.args, ...launch.args, ...sandboxArgs],
         env: launch.env,
         unsetEnv: launch.unsetEnv,
         ...(launch.admitInitializedAgent ? { admitInitializedAgent: launch.admitInitializedAgent } : {}),

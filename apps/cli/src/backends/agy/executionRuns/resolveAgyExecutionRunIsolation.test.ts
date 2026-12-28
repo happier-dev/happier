@@ -185,7 +185,7 @@ describe.skipIf(process.platform === 'win32')('agy execution-run connected-servi
 
       const launches = await readLaunches(dir);
       expect(launches).toEqual([{
-        args: ['acp', '--gemini-dir', parentProfile, '--app-data-dir', 'antigravity-cli'],
+        args: ['acp', '--gemini-dir', parentProfile, '--app-data-dir', 'antigravity-cli', '--sandbox'],
         geminiHome: parentProfile,
         selections: PARENT_SELECTIONS,
         materializedKeys: JSON.stringify(['GEMINI_HOME']),
