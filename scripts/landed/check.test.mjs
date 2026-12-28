@@ -733,7 +733,7 @@ test('ordinary tests of several packages share two runs', async t => {
   assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
 });
 
-test('a round takes the last landed files first, the others keep their turn through a restart', async t => {
+test('a round takes the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
   const { entry, write, commit, tests } = await repositoryWithTests(t);
   const add = (name, count) => { for (let i = 0; i < count; i += 1) write(`packages/a/src/${name}${i}.test.ts`, "import { it } from 'vitest';\nit('is there', () => {});\n"); };
   add('early', 165);
@@ -743,8 +743,9 @@ test('a round takes the last landed files first, the others keep their turn thro
   const first = await tests();
   const late = [0, 1, 2].map(i => `packages/a/src/late${i}.test.ts`);
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
+  assert.ok(first.ran['packages/a/src/early99.test.ts'], 'the one that waits longest has its turn');
   assert.equal(Object.keys(first.ran).length, 160);
-  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, the last landed comes first; the oldest landed \d{4}-[^\n]* UTC/u);
+  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
   const kept = JSON.parse(JSON.stringify(entry));
@@ -813,17 +814,64 @@ test('the slow tests have a loop of their own, and a file that lands again while
   commit('test: add an ordinary and a slow one', 'TWO');
   const { tests: round } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const sha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
-  await round({ entry, sha: sha(), tell: () => {}, quick: true });
+  await round({ entry, sha: sha(), tell: () => {}, only: 'ordinary' });
   assert.deepEqual(Object.keys(entry.ran), ['packages/a/src/one.test.ts']);
   const old = sha();
   file('slow.integration', "it('is slow', () => expect(value).toBe(2));");
   commit('test: change the slow one', 'THREE');
-  const running = round({ entry, sha: old, tell: () => {}, quick: false });
-  await round({ entry, sha: sha(), tell: () => {}, quick: true });
+  const running = round({ entry, sha: old, tell: () => {}, only: 'integration' });
+  await round({ entry, sha: sha(), tell: () => {}, only: 'ordinary' });
   await running;
   assert.equal(entry.open['packages/a/src/slow.integration.test.ts'].next, 'round');
   const { failures } = await tests();
   assert.deepEqual(Object.keys(failures), ['packages/a/src/slow.integration.test.ts is slow']);
+});
+
+test('a test that waits for Docker holds up no other kind, and nothing runs twice', async t => {
+  const { repo, entry, write, commit, file } = await repositoryWithTests(t);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('echo run', 'case "$*" in *tools=docker*) echo "$*" >>asked; while [ ! -e free ]; do sleep 0.05; done; exit 1 ;; esac\necho run'));
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/*.integration.*'] } };\n");
+  write('apps/server/package.json', JSON.stringify({ name: 'server' }));
+  write('apps/server/sources/rows.dbcontract.spec.ts', "import { it } from 'vitest';\nit('has rows', () => {});\n");
+  file('one.integration', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one for a database and one other', 'TWO');
+  const { tests: round } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const one = only => round({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {}, only });
+  const waiting = one('database');
+  await one('integration');
+  file('two.integration', "it('is two', () => expect(value).toBe(1));");
+  commit('test: add another', 'THREE');
+  await one('integration');
+  assert.deepEqual(Object.keys(entry.ran).sort(), ['packages/a/src/one.integration.test.ts', 'packages/a/src/two.integration.test.ts']);
+  write('free', '');
+  await waiting;
+  assert.deepEqual(Object.keys(entry.open), ['apps/server/sources/rows.dbcontract.spec.ts']);
+  assert.equal(readFileSync(join(repo, 'asked'), 'utf8').match(/^--base=/gmu).length, 3);
+});
+
+test('a green result from GitHub counts for what landed before it and did not change since', async t => {
+  const { repo, entry, commit, file } = await repositoryWithTests(t);
+  const { credit } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const path = name => `packages/a/src/${name}.test.ts`;
+  for (const name of ['same', 'edited', 'red', 'late']) file(name, "it('is there', () => expect(value).toBe(1));");
+  commit('test: add four', 'TWO');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const [sha, time] = git('show', '-s', '--format=%H %ct', 'HEAD').split(' ');
+  file('edited', "it('is there', () => expect(value).toBe(2));");
+  commit('test: change one', 'THREE');
+  const waits = since => ({ reason: 'waits for its turn', next: 'round', since });
+  Object.assign(entry, { sha: git('rev-parse', 'HEAD'), ran: {}, open: { [path('same')]: waits(time * 1000), [path('edited')]: waits(time * 1000), [path('red')]: waits(time * 1000), [path('late')]: waits(time * 1000 + 1) } });
+  assert.equal(credit(entry, sha, { green: ['same', 'edited', 'late', 'never'].map(path), red: [path('red')] }), 1);
+  assert.deepEqual([entry.ran, Object.keys(entry.open).sort(), entry.open[path('red')].tried], [{ [path('same')]: sha }, ['edited', 'late', 'red'].map(path), 1]);
+});
+
+test('a log of GitHub gives the files it names as finished, each in its folder', async () => {
+  const { resultsOf } = await import('./github.mjs');
+  const log = ['\u001b[1m RUN \u001b[22m v4.0.1 /home/runner/work/x/x/apps/ui', ' ✓ |unit| sources/a.test.ts (3 tests) 5ms', ' ❯ sources/b.test.tsx (2 tests | 1 failed) 9ms', ' ✓ sources/c.test.ts (1 test) 1ms', ' FAIL  sources/c.test.ts > is there', ' ✓ sources/cut.test.ts > one case', ' ✓ @x/b src/d.spec.ts (1 test) 2ms'];
+  assert.deepEqual(resultsOf(log.map(line => `2026-12-28T03:24:16.1234567Z ${line}`).join('\n'), new Map([['@x/b', 'packages/b']])),
+    { green: ['apps/ui/sources/a.test.ts', 'packages/b/src/d.spec.ts'], red: ['apps/ui/sources/b.test.tsx', 'apps/ui/sources/c.test.ts'] });
 });
 
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
