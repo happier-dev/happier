@@ -7,6 +7,7 @@ import {
   projectDeploymentReceiptFactsV1,
   projectDeploymentReceiptHistoryEntryV1,
   type DeploymentEnvironmentTabV1,
+  type DeploymentReadScopeV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -1385,7 +1386,7 @@ function controllerFor<TDetail extends OpenedEnvironmentDetailFixture = MachineB
   input: Readonly<{
     detail?: TDetail;
     homeId?: string;
-    accountScope?: typeof scope;
+    accountScope?: DeploymentReadScopeV1;
     receipt?: ReturnType<typeof createDeploymentReceiptDetailV1>;
     history?: readonly ReturnType<typeof createDeploymentReceiptDetailV1>[];
     destinations?: readonly ReturnType<typeof createDeploymentEnvironmentHeaderV1>[];

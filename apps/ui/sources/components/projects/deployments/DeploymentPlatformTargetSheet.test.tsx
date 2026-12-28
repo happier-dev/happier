@@ -1946,7 +1946,7 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
     await waitForHomeGovernance(() => {
       expect(inspections).toHaveLength(completedChecks + 1);
       expect(inspections.at(-1)?.input).toMatchObject({ sourceMethod: 'upload' });
-      const dispatch = homes.requests.findLast(request => request.path === '/v1/actions/action.invoke');
+      const dispatch = homes.requests.filter(request => request.path === '/v1/actions/action.invoke').at(-1);
       const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.parse(dispatch?.input);
       expect(admitted.envelope.target).toEqual({ kind: 'machine', machineId: 'replacement' });
       expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'existing' }));

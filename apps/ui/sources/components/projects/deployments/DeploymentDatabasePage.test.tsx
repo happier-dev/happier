@@ -627,14 +627,12 @@ async function renderDatabase(
           ? { blockingOperationKind: 'deployments.backups.restore' } : {}, result),
       } : null,
       execute: async (operand, context) => {
-        effects.push({
-          actionId,
-          input: DeploymentBackupActionInputSchemasV1[actionId].parse(operand),
-        });
+        const parsedOperand = DeploymentBackupActionInputSchemasV1[actionId].parse(operand);
+        effects.push({ actionId, input: parsedOperand });
         if (actionId === 'deployments.backups.history' && input.answers?.backupHistoryUnavailable) return 'repository_password_incorrect';
         if (actionId === 'deployments.backups.run') {
           if (input.answers?.backupRunBusy) return 'effect_in_progress';
-          if (input.answers?.backupConfigRevision && operand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
+          if (input.answers?.backupConfigRevision && parsedOperand.configRevision !== input.answers.backupConfigRevision()) return 'stale_input';
         }
         if (actionId === 'deployments.backups.inventory') {
           const refusal = await input.answers?.inventoryBeforeRead?.(context.signal);

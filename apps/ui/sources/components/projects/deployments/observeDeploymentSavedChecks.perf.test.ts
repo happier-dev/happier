@@ -101,9 +101,10 @@ it('batches multi-environment saved-check definition reads into one Environment 
 
     listWorkflowTriggerPageMock.mockImplementation(async (request: { healthSource?: { environmentId?: string; environmentIds?: readonly string[]; sourceInstanceIds?: readonly string[] } }) => {
         const hs = request.healthSource;
-        if (hs?.environmentIds) {
-            return { healthSources: [...fixtures.map(f => f.source), paused].filter(
-                source => hs.environmentIds!.includes(source.source.subject.environmentId)) };
+        const environmentIds = hs?.environmentIds;
+        if (environmentIds) {
+            return { healthSources: [...fixtures.map(f => f.source), paused].filter(({ source: { subject } }) =>
+                subject.kind === 'environment' && environmentIds.includes(subject.environmentId)) };
         }
         if (hs?.sourceInstanceIds) {
             return { healthSources: fixtures.filter(f => hs.sourceInstanceIds!.includes(f.sourceInstanceId)).map(f => f.source) };

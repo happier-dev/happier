@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import {
@@ -576,7 +577,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
         default: throw new Error(`Unexpected Machine upload method: ${method}`);
       }
     });
-    const restore = vi.fn<Parameters<typeof showDeploymentRestoreSheet>[0]['restore']>(async input => {
+    const restore = vi.fn<Parameters<typeof showDeploymentRestoreSheet>[0]['restore']>(async (input): Promise<DeploymentBackupRestoreResultV1> => {
       if (input.mode === 'confirm') return { kind: 'restored', verified: true, nextAction: 'none', evidence: {} };
       if (input.destination?.kind !== 'volume') throw new Error('Expected named volume');
       const { source: _source, repository: _repository, ...native } = prepared(input.environmentId, false).evidence.native.prepared;

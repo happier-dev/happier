@@ -155,7 +155,9 @@ describe('restore lookup from receipt history', () => {
         source: { ...source, schemaVersion: 1, environmentId: target.environmentId, configRevision: 1, repositoryId,
           snapshot: safety, totalBytesProcessed: 1, totalFilesProcessed: 1, producerChecksumSha256: 'e'.repeat(64) } });
       const base = createDeploymentReceiptDetailV1();
-      const receipt = createDeploymentReceiptDetailV1({ deployment: matching,
+      const { contentArtifactId } = matching;
+      if (!contentArtifactId) throw new Error('Expected the matching receipt to have content');
+      const receipt = createDeploymentReceiptDetailV1({ deployment: { ...matching, contentArtifactId },
         content: { ...base.content, ownServer: { approvedInputBasis: {
           v: 1, environmentId: target.environmentId, environmentRevision: 1, targetLinkId: target.targetLinkId,
           targetLinkRevision: 1, sourceIntent: base.content.sourceIntent, manifestFingerprint: 'manifest',
