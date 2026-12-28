@@ -17,7 +17,7 @@ import { readRegistryAgentCliLocatorV1 } from '@happier-dev/protocol/actions/spe
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { readStoredCredentials, readStoredCredentialsForServerId, sameStoredCredentials } from '@/persistence';
+import { readStoredCredentials, sameStoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -107,7 +107,7 @@ export async function tryHandleAgentCliCommand(params: AgentCliOptions): Promise
   const deps = params.actionExecutionDeps;
   const captured = await resolveActionCliCredentialTarget({ requestedServerId, deps: {
     readCredentialsFn: deps?.readCredentialsFn ?? readStoredCredentials,
-    readCredentialsForServerIdFn: deps?.readCredentialsForServerIdFn ?? readStoredCredentialsForServerId,
+    readCredentialsForServerIdFn: deps?.readCredentialsForServerIdFn ?? (serverId => readStoredCredentials({ serverId })),
     getServerProfileFn: deps?.getServerProfileFn ?? getServerProfile,
   } });
   const capturedCredentials = captured.credentials;

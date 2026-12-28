@@ -43,7 +43,7 @@ import { sessionPlacementRefusal } from '@/cli/actions/flags';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
+import { readStoredCredentials } from '@/persistence';
 import { getServerProfile } from '@/server/serverProfiles';
 import {
   ACTION_CLI_SERVER_ID_FLAG,
@@ -91,7 +91,7 @@ type ActionCommandError = Error & Readonly<{
 }>;
 const DEFAULT_DEPS: ActionsDeps = {
   readCredentialsFn: readStoredCredentials,
-  readCredentialsForServerIdFn: readStoredCredentialsForServerId,
+  readCredentialsForServerIdFn: serverId => readStoredCredentials({ serverId }),
   getServerProfileFn: getServerProfile,
   createExecutorFn: async (params) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')

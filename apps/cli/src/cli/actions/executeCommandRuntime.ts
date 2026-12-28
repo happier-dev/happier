@@ -34,7 +34,6 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { NOT_AUTHENTICATED_MESSAGE } from '@/api/client/httpStatusError';
 import {
   readStoredCredentials,
-  readStoredCredentialsForServerId,
   type StoredCredentials,
 } from '@/persistence';
 import { describeNoActiveHome, getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
@@ -180,7 +179,7 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
 
 const DEFAULT_DEPS: ActionCliExecutionDeps = {
   readCredentialsFn: readStoredCredentials,
-  readCredentialsForServerIdFn: readStoredCredentialsForServerId,
+  readCredentialsForServerIdFn: serverId => readStoredCredentials({ serverId }),
   getServerProfileFn: getServerProfile,
   createExecutorFn: async (params) => (
     await import('@/session/actions/createCliActionExecutorFromCredentials')

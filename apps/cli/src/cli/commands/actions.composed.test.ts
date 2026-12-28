@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<() => Promise<StoredCredentials | null>>(async () => null) }));
+const credentialBoundary = vi.hoisted(() => ({ readStoredCredentials: vi.fn<typeof import('@/persistence').readStoredCredentials>(async () => null) }));
 const approvalTerminal = vi.hoisted(() => ({ promptInput: vi.fn(async (_message?: string, _options?: { signal?: AbortSignal }) => 'yes'), isInteractiveTerminal: vi.fn(() => false) }));
 vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   ...await importOriginal<typeof import('@/terminal/prompts/promptInput')>(),
@@ -22,7 +22,8 @@ vi.mock('@/persistence', async (importOriginal) => ({
 import { handleActionsCommand, resolveActionDefinitionForCliCompletion } from './actions';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { FeaturesResponseSchema, createBlockingApprovalCoordinator, createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ApprovalRequest, type ActionExecutorDeps } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { withCliApiToken } from '@/auth/cliApiToken';
+import { writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
@@ -724,6 +725,45 @@ describe('actions root command', () => {
     expect(stderr.mock.calls.flat().join(' ')).toMatch(guidance);
     expect(stderr.mock.calls.flat().join(' ')).toContain('No effect attempted');
     expect(process.exitCode).toBe(1);
+  });
+
+  it.each(['native', 'generic'] as const)('uses the given API token for a named Home, else its saved sign-in, in %s commands', async mode => {
+    vi.spyOn(process.stdout, 'write').mockImplementation((_chunk, ...args) => {
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await seedTestServerProfile({ id: 'named-home', homeId: 'srv_named_home', serverUrl: 'https://named-home.example' });
+    await writeStoredCredentialsForServerId('named-home', { token: 'saved-sign-in', encryption: null });
+    const apiToken = `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`;
+    const persistence = await vi.importActual<typeof import('@/persistence')>('@/persistence');
+    credentialBoundary.readStoredCredentials.mockImplementation(persistence.readStoredCredentials);
+    onTestFinished(() => { credentialBoundary.readStoredCredentials.mockImplementation(async () => null); });
+    const used: unknown[] = [];
+    const args = ['--server-id', 'named-home', '--input-json', JSON.stringify({
+      serverId: 'srv_named_home', machineId: 'machine', source: { kind: 'folder', path: '/repo' },
+      materialization: { kind: 'attach' },
+    })];
+    const run = async () => {
+      const deps: Parameters<typeof handleActionsCommand>[1] = {
+        createExecutorFn: params => ({
+          execute: async () => {
+            used.push([params.credentials.token, (await params.readCredentials?.())?.token]);
+            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+          },
+          resolveSessionTarget: async () => { throw new Error('No Session'); },
+        }),
+      };
+      if (mode === 'generic') return await handleActionsCommand(['invoke', 'projects.open', ...args], deps);
+      const [command] = compileActionCliCommands([{ spec: getActionSpec('projects.open'),
+        binding: { path: ['projects', 'open'], visibility: 'canonical' } }]);
+      if (!command) throw new Error('Missing native Projects Open command');
+      await runCompiledActionCliCommand({ command, argv: ['projects', 'open', ...args], deps });
+    };
+    await withCliApiToken(apiToken, run);
+    await run();
+    expect(used).toEqual([[apiToken, apiToken], ['saved-sign-in', 'saved-sign-in']]);
   });
 
   it('reports a Projects Open refusal without its own guidance as a failure', async () => {

@@ -30,7 +30,7 @@ type AutomationCommandDeps = Readonly<{
 const DEFAULT_DEPS: AutomationCommandDeps = {
   readCredentialsFn: async (serverId) => {
     const persistence = await import('@/persistence');
-    return persistence.readStoredCredentialsForServerId(serverId);
+    return persistence.readStoredCredentials({ serverId });
   },
   listAutomationDefinitionsFn: async (params) => (
     await import('@/api/automations')
