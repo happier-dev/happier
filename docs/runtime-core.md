@@ -233,10 +233,12 @@ does not establish turn completion.
 An ACP Agent may project an exact native error emitted as assistant text through
 `sessionUpdates.projectOutputDiagnostic`. The host applies that Agent-owned codec
 once to the final assistant segment at terminal completion, validates its existing
-diagnostic carrier and publishes a failed Session turn or finite Run while retaining
-the original text. Copilot uses this for native HTTP errors returned with `end_turn`,
-including authentication failures and exhausted throttling. Its codec combines exact
-notice wording with ACP message provenance so tagged model answers stay answers.
+diagnostic carrier and publishes a failed Session turn or finite Run. Copilot's
+`projectOutputFailureNotice` codec combines the exact native HTTP error wording
+with ACP message provenance. The host consumes the candidate as a failure notice
+when it is the entire final assistant segment of an `end_turn`, so authentication
+failures and exhausted throttling do not appear in the answer. Tagged model
+answers continue through the assistant output path.
 Antigravity uses it for the exact Gemini invalid-API-key response returned the same way.
 Ordinary prose, quoted errors and code examples remain assistant content. This
 executable development-source contract requires matching SDK, host and plugin

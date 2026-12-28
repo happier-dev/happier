@@ -72,8 +72,12 @@ export function projectAcpOutputDiagnostic(
   return validateOutputDiagnostic(codec?.projectOutputDiagnostic?.(text, turn));
 }
 
-export function projectAcpOutputFailureNotice(codec: UpdateCodec | undefined, text: string) {
-  return validateOutputDiagnostic(codec?.projectOutputFailureNotice?.(text));
+export function projectAcpOutputFailureNotice(
+  codec: UpdateCodec | undefined,
+  text: string,
+  chunk: NonNullable<Parameters<NonNullable<UpdateCodec['projectOutputFailureNotice']>>[1]>,
+) {
+  return validateOutputDiagnostic(codec?.projectOutputFailureNotice?.(text, chunk));
 }
 
 function validateOutputDiagnostic(projected: PluginDiagnosticData | null | undefined) {

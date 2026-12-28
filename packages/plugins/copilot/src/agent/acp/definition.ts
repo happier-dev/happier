@@ -117,6 +117,9 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
     projectOutputDiagnostic(text, turn) {
       return projectCopilotOutputDiagnostic(text, undefined, turn?.hasNativeMessageId);
     },
+    projectOutputFailureNotice(text, chunk): PluginDiagnosticData | null {
+      return chunk ? this.projectOutputDiagnostic?.(text, chunk) ?? null : null;
+    },
   },
   history: { forkCommand: {
     kind: 'contentLengthJsonRpc',

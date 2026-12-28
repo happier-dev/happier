@@ -459,7 +459,10 @@ export type AgentAcpRuntimeDefinition = Readonly<{
      */
     isOutputNotice?(text: string): boolean;
     /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
-    projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;
+    projectOutputFailureNotice?(text: string, chunk?: Readonly<{
+      providerSessionId: string | null;
+      hasNativeMessageId: boolean;
+    }>): PluginDiagnosticData | null;
     /**
      * Interpret native terminal evidence (request error data, a prompt response's stop reason and
      * `_meta`); null keeps the host default. `providerSessionId` as for `projectOutputDiagnostic`.

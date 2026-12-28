@@ -9,6 +9,7 @@ import {
   presentExecutionRunFailureSummary,
   presentExecutionRunResultFailure,
 } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
 import { withRecordedCopilotEngine } from './acp';
 import { createRunParentSession, openSession, startRun } from './host';
 
@@ -91,9 +92,9 @@ describe('Copilot terminal provider notices', () => {
     { title: 'authentication refusal', chunks: [chunk(retry), chunk(retry), chunk(authentication)], kind: 'failed' },
     { title: 'exhausted rate limit', chunks: [chunk(retry), chunk(throttled)], kind: 'failed' },
     { title: 'recovered retry', chunks: [chunk(retry), chunk('SAYBACK.', 'native-model-answer')], kind: 'completed' },
-    { title: 'model quoting the refusal', chunks: [chunk(authentication, 'native-model-answer')], kind: 'completed' },
+    { title: 'model quoting the refusal', chunks: [chunk(authentication, 'native-model-answer')], kind: 'completed', answer: authentication },
     { title: 'ordinary text without a message id', chunks: [chunk('Error: a typo in the example.')], kind: 'completed' },
-  ])('reports a $title to the Workflow reader', ({ chunks, kind }) =>
+  ])('reports a $title to the Workflow reader', ({ chunks, kind, answer }) =>
     withRecordedCopilotEngine(() => [...chunks, { stopReason: 'end_turn' }])(async engine => {
       const run = await startRun(engine, 'Report what happened.', { workflowRunId: 'workflow-copilot-refusal' });
       try {
@@ -105,8 +106,41 @@ describe('Copilot terminal provider notices', () => {
         });
         expect(observation).toMatchObject({ kind });
         if (kind === 'failed') expect(observation).not.toHaveProperty('result');
+        if (answer !== undefined) expect(observation).toMatchObject({ result: answer });
       } finally { await run.dispose(); }
     }));
+
+  describe.each([
+    { surface: 'Session', open: openSession },
+    { surface: 'kept Run', open: (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text) },
+    { surface: 'one-time Run', open: (engine: Parameters<typeof startRun>[0], text: string) =>
+      startRun(engine, text, { bounded: true }) },
+  ])('$surface transcript', ({ open }) => {
+    it.each([
+      { title: 'HTTP 401', text: authentication, code: 'provider_endpoint_auth_required' },
+      { title: 'exhausted HTTP 429', text: throttled, code: 'provider_endpoint_rate_limited' },
+    ])('stores $title as a single failure outside the answer', ({ text, code }) =>
+      withRecordedCopilotEngine(() => [chunk(retry), chunk(retry), chunk(text), { stopReason: 'end_turn' }])(async engine => {
+        const conversation = await open(engine, 'Report what happened.');
+        try {
+          expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
+          const { rows } = conversation.readAppTranscriptSources();
+          const textRows = rows.filter(row =>
+            row.role === 'agent' && row.content.some(item => item.type === 'text'));
+          expect(textRows.filter(row => !readRuntimeIssueMessageMeta(row.meta))).toEqual([]);
+          if ('readAppRun' in conversation) {
+            const response = await conversation.readAppRun();
+            expect(response).toMatchObject({ run: { inputTurns: { last: {
+              state: 'failed', error: { runtimeIssueV1: { code } },
+            } } } });
+            expect(response).not.toHaveProperty('run.inputTurns.last.result');
+          } else {
+            const notices = textRows.flatMap(row => readRuntimeIssueMessageMeta(row.meta) ?? []);
+            expect(notices).toEqual([expect.objectContaining({ code })]);
+          }
+        } finally { await conversation.dispose(); }
+      }));
+  });
 
   const estimate = 'Warning: No token count multiplier is known for Anthropic model "example-model". Token estimates will use the 1.0 fallback.';
   const quoted = `${estimate} That is what it printed.`;

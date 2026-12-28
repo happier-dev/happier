@@ -1528,7 +1528,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
         if (text.trim()) turn.hasVisibleOutput = true;
         const notice = outputFailureCodec && text && !turn.assistantSegment.text
-          ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
+          ? projectAcpOutputFailureNotice(outputFailureCodec, text, {
+            providerSessionId, hasNativeMessageId: Boolean(message.messageId),
+          }) : null;
         if (outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegment.text += text;
           if (message.messageId) turn.assistantSegment.hasNativeMessageId = true;
