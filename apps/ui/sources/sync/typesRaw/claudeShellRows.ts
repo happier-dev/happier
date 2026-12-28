@@ -4,11 +4,18 @@ export type ClaudeShellRow =
 
 const STREAM_SEPARATOR = '</bash-stdout><bash-stderr>';
 
+/** One row has one block per tag, so a tag that closes and opens again is prose quoting the markup. */
+function reopens(body: string, tag: string): boolean {
+    const closed = body.indexOf(`</${tag}>`);
+    return closed >= 0 && body.lastIndexOf(`<${tag}>`) > closed;
+}
+
 function readTagBody(text: string, tag: string): string | null {
     const open = `<${tag}>`;
     const close = `</${tag}>`;
     if (text.length < open.length + close.length || !text.startsWith(open) || !text.endsWith(close)) return null;
-    return text.slice(open.length, -close.length);
+    const body = text.slice(open.length, -close.length);
+    return reopens(body, tag) ? null : body;
 }
 
 function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: string }> | null {
@@ -18,10 +25,11 @@ function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: str
     if (stderr !== null) return { stdout: '', stderr };
     const separator = text.lastIndexOf(STREAM_SEPARATOR);
     if (separator < 0 || !text.startsWith('<bash-stdout>') || !text.endsWith('</bash-stderr>')) return null;
-    return {
+    const streams = {
         stdout: text.slice('<bash-stdout>'.length, separator),
         stderr: text.slice(separator + STREAM_SEPARATOR.length, -'</bash-stderr>'.length),
     };
+    return reopens(streams.stdout, 'bash-stdout') || reopens(streams.stderr, 'bash-stderr') ? null : streams;
 }
 
 const ESCAPED_CHARACTERS: Readonly<Record<string, string>> = { '&lt;': '<', '&gt;': '>', '&amp;': '&' };

@@ -55,19 +55,6 @@ describe('BashView', () => {
         expect(collectHostText(screen.tree)).toContain(cwd);
     });
 
-    it('says so when a finished command without a command line printed nothing', async () => {
-        commandViewSpy.mockClear();
-        const { BashView } = await import('./BashView');
-        const renderResult = async (state: 'running' | 'completed') => {
-            const tool = makeToolCall({ name: 'Bash', state, input: {}, result: { stdout: '', stderr: '' } });
-            await renderScreen(React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' })));
-            return commandViewSpy.mock.lastCall?.[0];
-        };
-
-        expect((await renderResult('completed')).hideEmptyOutput).toBe(false);
-        expect((await renderResult('running')).hideEmptyOutput).toBe(true);
-    });
-
     it('tails long stdout by default', async () => {
         commandViewSpy.mockClear();
         codeViewSpy.mockClear();

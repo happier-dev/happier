@@ -53,6 +53,9 @@ describe('typesRaw.normalizeRawMessage (Claude ! shell rows)', () => {
     it.each([
         'What does <bash-input>ls</bash-input> mean?',
         '<bash-stdout>pasted</bash-stdout> why does this fail?',
+        '<bash-stdout>first</bash-stdout> or <bash-stdout>second</bash-stdout>',
+        '<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr> or <bash-stderr>c</bash-stderr>',
+        '<bash-input>ls</bash-input> or <bash-input>pwd</bash-input>',
     ])('leaves prose that only mentions the markup untouched: %s', (text) => {
         expect(project([{ id: 'prose', text }])).toMatchObject([{ kind: 'user-text', text }]);
     });
