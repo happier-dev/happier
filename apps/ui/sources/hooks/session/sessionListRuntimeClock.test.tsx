@@ -51,12 +51,12 @@ it('refreshes a retained external Agent badge once when reopened after its obser
 
     await screen.update(surface(false));
     expect(vi.getTimerCount()).toBe(0);
-    act(() => vi.advanceTimersByTime(500));
+    act(() => { vi.advanceTimersByTime(500); });
     await screen.update(surface(true));
     expect(presented.mock.calls).toEqual([['working']]);
     await screen.update(surface(false));
     expect(vi.getTimerCount()).toBe(0);
-    act(() => vi.advanceTimersByTime(600));
+    act(() => { vi.advanceTimersByTime(600); });
     expect(presented.mock.calls).toEqual([['working']]);
     await screen.update(surface(true));
     expect(presented.mock.calls).toEqual([['working'], ['unknown']]);

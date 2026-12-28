@@ -1483,7 +1483,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(defaultMachine).toBeTruthy();
         await act(async () => {
             wizard.wizardProps.footer.promptStore.setPrompt('Review the deployment');
-            wizard.wizardProps.machine.setSelectedMachineId(null);
+            const setSelectedMachineId = wizard.wizardProps.machine.setSelectedMachineId as React.Dispatch<React.SetStateAction<string | null>>;
+            setSelectedMachineId(null);
         });
         await act(async () => { persistDraftNowRef.current?.(); });
         await waitForModelAssertion(() => {
