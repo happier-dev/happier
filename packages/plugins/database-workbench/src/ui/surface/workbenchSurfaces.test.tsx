@@ -6694,6 +6694,67 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
+  it.each([false, true])('exports selection safely after returning to a cached sort (primary key: %s)', async keyed => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const daemon = daemonAnswers([descriptor], keyed);
+    const readRows = vi.fn(async (request: Parameters<typeof daemon>[0]) => {
+      const result = DatabaseOperationResultV1Schema.parse(await daemon(request));
+      if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected rows');
+      const order = (request.input as { order: { direction: string }[] }).order;
+      const rows = ['Alpha', 'Bravo'].map((name, index) => {
+        return {
+          ...(keyed && { identity: { key: [{ column: 'id', value: { type: 'integer', value: String(48212 + index) } }] } }),
+          cells: [{ type: 'integer', value: String(48212 + index) }, { type: 'text', value: name }, { type: 'text', value: 'open' }],
+        };
+      });
+      return projectNativeJsonValueForTransport({ ...result, result: { ...result.result,
+        rows: order[0]?.direction === 'desc' ? rows.reverse() : rows } });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'data-sort-selection', mountNonce: 'data-sort-selection' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)
+          ? readRows(request) : daemon(request),
+      },
+    });
+    try {
+      const sort = async () => {
+        await fixture.press(await fixture.getByRole('button', { name: 'number' }));
+        await settle(20);
+      };
+      const row = (name: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="option"], [role="row"]'))
+        .find(node => node.textContent?.includes(name));
+      const select = async (label: string) => {
+        const button = document.querySelector(`[role="button"][aria-label="${label}"]`);
+        expect(button).toBeTruthy();
+        await act(async () => { button?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+      };
+      await fixture.findByRole('button', { name: '48212' });
+      await sort();
+      await sort();
+      await select('48213');
+      expect(row('Bravo')?.getAttribute('aria-selected')).toBe('true');
+      const reads = readRows.mock.calls.length;
+      await sort();
+      expect(readRows).toHaveBeenCalledTimes(reads);
+      expect(row('Alpha')?.getAttribute('aria-selected')).toBe('false');
+      expect(row('Bravo')?.getAttribute('aria-selected')).toBe(String(keyed));
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
+
   it('starts fresh pagination after sorting and goes back only within the new order', async () => {
     const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
     const daemon = daemonAnswers([descriptor]);

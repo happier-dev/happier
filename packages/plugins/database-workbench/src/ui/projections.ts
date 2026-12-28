@@ -56,7 +56,13 @@ export function projectRelationColumns(columns: readonly DatabaseColumnV1[], str
 }
 
 export function projectRelationPage(result: DatabaseRowsResultV1, structure: DatabaseRelationStructureV1) {
+    let positionScope: string | undefined;
     return { columns: projectRelationColumns(result.columns, structure),
-        rows: result.rows.map((row, index) => ({ rowKey: row.identity ? JSON.stringify(row.identity.key) : `position:${index}`, cells: row.cells, identity: row.identity })),
+        rows: result.rows.map((row, index) => ({
+            // Without a primary key a position only identifies a row in this result.
+            rowKey: row.identity ? JSON.stringify(row.identity.key) : `position:${positionScope ??= globalThis.crypto.randomUUID()}:${index}`,
+            cells: row.cells,
+            identity: row.identity,
+        })),
         completeness: result.completeness };
 }
