@@ -108,6 +108,28 @@ describe('serverProfiles adoption authority', () => {
         })).toBe(descriptor.canonicalServerUrl);
     });
 
+    it('keeps the address used on this computer when its Home only declares a private connection', async () => {
+        const descriptor = {
+            ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005',
+            endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+        };
+        const target = { canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId };
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        await profiles.upsertServerProfile({ serverUrl: descriptor.canonicalServerUrl, source: 'manual' });
+        await profiles.setServerProfileIdentityForUrl(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId);
+        expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: descriptor.canonicalServerUrl, observedServerIdentityId: descriptor.homeServerIdentityId,
+        })).toMatchObject({ kind: 'applied', profile: { homeConnectionDescriptor: descriptor } });
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.chosenRuntimeOrigin).toBe(descriptor.canonicalServerUrl);
+
+        // Another device learns this address from a code; its own loopback is not this Home.
+        profiles.resetServerProfilesRuntimeForTests();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        await profiles.adoptHomeProfile({ descriptor, source: 'qr' });
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.homeConnectionDescriptor).toEqual(descriptor);
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.chosenRuntimeOrigin).toBeUndefined();
+    });
+
     it('keeps a completed Personal Home on this computer when it declares an HTTPS address', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const descriptor = { ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005' };

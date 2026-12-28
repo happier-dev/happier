@@ -2728,8 +2728,9 @@ function retainFirstHomeApplicationAddress(params: Readonly<{
     // Anonymous identity discovery also writes URL-only profiles. An address the device used
     // or the person configured can retain HTTP when its first descriptor arrives.
     const keepsSavedHttp = params.existing && savedOrigin && (isPrivateHttpHomeApplicationUrl(savedOrigin) || isLoopbackServerUrl(savedOrigin))
-        && previouslyChosePrivateHttpHomeAddress(params.existing) && params.applicationOrigin
-        && isHomeApplicationTransportDowngrade(params.applicationOrigin, savedOrigin)
+        && previouslyChosePrivateHttpHomeAddress(params.existing)
+        // On this computer the Home stays reachable without its private connection.
+        && (params.applicationOrigin ? isHomeApplicationTransportDowngrade(params.applicationOrigin, savedOrigin) : isLoopbackServerUrl(savedOrigin))
         && !(params.reachedApplicationOrigin && isHomeApplicationTransportDowngrade(params.reachedApplicationOrigin, savedOrigin));
     const reachedOrigin = params.reachedApplicationOrigin ?? savedOrigin;
     const applicationOrigin = reachedOrigin && isHomeApplicationTransportDowngrade(reachedOrigin, params.canonicalServerUrl)
