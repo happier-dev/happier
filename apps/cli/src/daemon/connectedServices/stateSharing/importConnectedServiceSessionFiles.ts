@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { appendFile, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { appendFile, copyFile, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
@@ -257,6 +258,10 @@ function isEnoentError(error: unknown): error is NodeJS.ErrnoException {
   return (error as { code?: unknown }).code === 'ENOENT';
 }
 
+function isEexistError(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'EEXIST';
+}
+
 async function importSessionFile(params: Readonly<{
   sourcePath: string;
   destinationPath: string;
@@ -300,41 +305,27 @@ async function importSessionFile(params: Readonly<{
       };
     }
   }
-  const identical = params.mergeSharedStateFile
-    ? currentContents !== null && createHash('sha256').update(currentContents).digest('hex') === sourceHash
-    : await filesHaveSameHash(params.destinationPath, sourceHash);
-  if (identical) {
-    return {
-      sourcePath: params.sourcePath,
-      destinationPath: params.destinationPath,
-      relativePath: params.relativePath,
-      action: 'skipped_identical',
-    };
-  }
-
-  const destination = await resolveWritableDestinationPath(params.destinationPath, sourceHash);
-  if (destination.alreadyImported) {
+  while (true) {
+    const destination = await resolveWritableDestinationPath(params.destinationPath, sourceHash);
+    if (!destination.alreadyImported) {
+      try {
+        // Another process may take the chosen name while the copy is prepared: look again.
+        if (!await publishFileIfAbsent(params.sourcePath, destination.path)) continue;
+      } catch (error) {
+        if (isEnoentError(error)) {
+          return null;
+        }
+        throw error;
+      }
+    }
     return {
       sourcePath: params.sourcePath,
       destinationPath: destination.path,
       relativePath: params.relativePath,
-      action: 'skipped_identical',
+      action: destination.alreadyImported ? 'skipped_identical'
+        : destination.path === params.destinationPath ? 'imported' : 'conflicted',
     };
   }
-  try {
-    await copyFileAtomically(params.sourcePath, destination.path);
-  } catch (error) {
-    if (isEnoentError(error)) {
-      return null;
-    }
-    throw error;
-  }
-  return {
-    sourcePath: params.sourcePath,
-    destinationPath: destination.path,
-    relativePath: params.relativePath,
-    action: destination.path === params.destinationPath ? 'imported' : 'conflicted',
-  };
 }
 
 async function filesHaveSameHash(path: string, expectedHash: string): Promise<boolean> {
@@ -352,6 +343,7 @@ async function resolveWritableDestinationPath(destinationPath: string, sourceHas
   path: string;
   alreadyImported: boolean;
 }>> {
+  if (await filesHaveSameHash(destinationPath, sourceHash)) return { path: destinationPath, alreadyImported: true };
   try {
     await lstat(destinationPath);
   } catch (error) {
@@ -378,15 +370,25 @@ async function resolveWritableDestinationPath(destinationPath: string, sourceHas
   }
 }
 
-async function copyFileAtomically(sourcePath: string, destinationPath: string): Promise<void> {
+/** Publishes a complete copy under a free name. False when the name is taken; its file stays as it is. */
+async function publishFileIfAbsent(sourcePath: string, destinationPath: string): Promise<boolean> {
   await mkdir(dirname(destinationPath), { recursive: true });
   const tempPath = `${destinationPath}.happier-import-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
     await copyFile(sourcePath, tempPath);
-    await rename(tempPath, destinationPath);
+    try {
+      await link(tempPath, destinationPath);
+    } catch (error) {
+      if (isEexistError(error)) return false;
+      // Some file systems have no hard links; an exclusive copy replaces nothing either.
+      await copyFile(tempPath, destinationPath, constants.COPYFILE_EXCL);
+    }
+    return true;
   } catch (error) {
-    await rm(tempPath, { force: true });
+    if (isEexistError(error)) return false;
     throw error;
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => {});
   }
 }
 
