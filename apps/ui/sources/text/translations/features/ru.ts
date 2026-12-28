@@ -22571,7 +22571,7 @@ const ru: VoiceSettingsPagesCopy = {
       dictationPurpose: 'микрофон в поле ввода превращает вашу речь в редактируемый текст',
       summarySessionSummaries: 'Сводки сессий',
       summaryRecentMessages: ({ count }) => `последние сообщения: ${count}`,
-      summaryNothingShared: 'В начале разговора ничего не передаётся',
+      summaryNothingShared: 'Сводки сессий и последние сообщения не передаются',
       summaryRemembers: 'Агент Voice помнит прошлые разговоры',
       summaryForgets: 'Агент Voice забывает после каждого разговора',
       summaryVoiceComputer: ({ machine }) => `Машина Voice: ${machine}`,

@@ -22408,7 +22408,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       dictationPurpose: '输入框中的麦克风会把你的话变成可编辑的文字',
       summarySessionSummaries: '会话摘要',
       summaryRecentMessages: ({ count }) => `最近 ${count} 条消息`,
-      summaryNothingShared: '对话开始时不共享任何内容',
+      summaryNothingShared: '不共享会话摘要和最近的消息',
       summaryRemembers: 'Voice 代理会记住过去的对话',
       summaryForgets: 'Voice 代理在每次对话后遗忘',
       summaryVoiceComputer: ({ machine }) => `Voice 机器：${machine}`,

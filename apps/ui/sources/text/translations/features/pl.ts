@@ -22560,7 +22560,7 @@ const pl: VoiceSettingsPagesCopy = {
       dictationPurpose: 'mikrofon w polu wiadomości zamienia mowę na tekst do edycji',
       summarySessionSummaries: 'Podsumowania sesji',
       summaryRecentMessages: ({ count }) => `ostatnie wiadomości: ${count}`,
-      summaryNothingShared: 'Na początku rozmowy nic nie jest udostępniane',
+      summaryNothingShared: 'Podsumowania sesji i ostatnie wiadomości nie są udostępniane',
       summaryRemembers: 'Agent Voice pamięta wcześniejsze rozmowy',
       summaryForgets: 'Agent Voice zapomina po każdej rozmowie',
       summaryVoiceComputer: ({ machine }) => `Maszyna Voice: ${machine}`,

@@ -22605,7 +22605,7 @@ const fr: VoiceSettingsPagesCopy = {
       dictationPurpose: 'le micro du champ de saisie transforme ta voix en texte modifiable',
       summarySessionSummaries: 'Résumés de session',
       summaryRecentMessages: ({ count }) => `${count} derniers messages`,
-      summaryNothingShared: 'Rien n’est partagé au début d’une conversation',
+      summaryNothingShared: 'Les résumés de session et les derniers messages ne sont pas partagés',
       summaryRemembers: 'L’agent Voice se souvient des conversations passées',
       summaryForgets: 'L’agent Voice oublie après chaque conversation',
       summaryVoiceComputer: ({ machine }) => `Machine Voice : ${machine}`,

@@ -22545,7 +22545,7 @@ const ca: VoiceSettingsPagesCopy = {
       dictationPurpose: 'el micròfon del quadre de redacció converteix la teva veu en text editable',
       summarySessionSummaries: 'Resums de sessió',
       summaryRecentMessages: ({ count }) => `últims ${count} missatges`,
-      summaryNothingShared: 'No es comparteix res en començar una conversa',
+      summaryNothingShared: 'No es comparteixen els resums de sessió ni els missatges recents',
       summaryRemembers: 'L’agent de Voice recorda les converses passades',
       summaryForgets: 'L’agent de Voice oblida després de cada conversa',
       summaryVoiceComputer: ({ machine }) => `Màquina de Voice: ${machine}`,

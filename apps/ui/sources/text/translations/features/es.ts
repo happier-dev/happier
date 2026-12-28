@@ -22467,7 +22467,7 @@ const es: VoiceSettingsPagesCopy = {
       dictationPurpose: 'el micrófono del cuadro de texto convierte tu voz en texto que puedes editar',
       summarySessionSummaries: 'Resúmenes de sesión',
       summaryRecentMessages: ({ count }) => `últimos ${count} mensajes`,
-      summaryNothingShared: 'No se comparte nada al iniciar una conversación',
+      summaryNothingShared: 'No se comparten resúmenes de sesión ni mensajes recientes',
       summaryRemembers: 'El agente de Voice recuerda conversaciones pasadas',
       summaryForgets: 'El agente de Voice olvida tras cada conversación',
       summaryVoiceComputer: ({ machine }) => `Máquina de Voice: ${machine}`,

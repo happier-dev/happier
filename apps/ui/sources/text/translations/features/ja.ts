@@ -22468,7 +22468,7 @@ const ja: VoiceSettingsPagesCopy = {
       dictationPurpose: '入力欄のマイクが話した内容を編集できるテキストに変えます',
       summarySessionSummaries: 'セッションの要約',
       summaryRecentMessages: ({ count }) => `直近 ${count} 件のメッセージ`,
-      summaryNothingShared: '会話の開始時には何も共有しません',
+      summaryNothingShared: 'セッションの要約と直近のメッセージは共有しません',
       summaryRemembers: 'Voice エージェントは過去の会話を覚えています',
       summaryForgets: 'Voice エージェントは会話ごとに忘れます',
       summaryVoiceComputer: ({ machine }) => `Voice マシン: ${machine}`,

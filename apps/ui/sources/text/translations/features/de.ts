@@ -22048,7 +22048,7 @@ const de: VoiceSettingsPagesCopy = {
       dictationPurpose: 'das Mikrofon im Eingabefeld macht aus deiner Sprache bearbeitbaren Text',
       summarySessionSummaries: 'Session-Zusammenfassungen',
       summaryRecentMessages: ({ count }) => `letzte ${count} Nachrichten`,
-      summaryNothingShared: 'Beim Gesprächsbeginn wird nichts geteilt',
+      summaryNothingShared: 'Session-Zusammenfassungen und letzte Nachrichten sind deaktiviert',
       summaryRemembers: 'Der Voice-Agent merkt sich frühere Gespräche',
       summaryForgets: 'Der Voice-Agent vergisst nach jedem Gespräch',
       summaryVoiceComputer: ({ machine }) => `Voice-Rechner: ${machine}`,

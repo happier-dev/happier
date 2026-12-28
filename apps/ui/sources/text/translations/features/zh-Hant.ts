@@ -22428,7 +22428,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       dictationPurpose: '輸入框中的麥克風會把你的話變成可編輯的文字',
       summarySessionSummaries: '工作階段摘要',
       summaryRecentMessages: ({ count }) => `最近 ${count} 則訊息`,
-      summaryNothingShared: '對話開始時不分享任何內容',
+      summaryNothingShared: '不分享工作階段摘要和最近的訊息',
       summaryRemembers: 'Voice 代理會記住過去的對話',
       summaryForgets: 'Voice 代理在每次對話後遺忘',
       summaryVoiceComputer: ({ machine }) => `Voice 機器：${machine}`,

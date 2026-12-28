@@ -423,7 +423,7 @@ export const en: VoiceSettingsPagesCopy = {
       dictationPurpose: 'the mic in the composer turns your speech into text you can edit',
       summarySessionSummaries: 'Session summaries',
       summaryRecentMessages: ({ count }) => `last ${count} messages`,
-      summaryNothingShared: 'Nothing shared when a conversation starts',
+      summaryNothingShared: 'Session summaries and recent messages are off',
       summaryRemembers: 'Voice agent remembers past conversations',
       summaryForgets: 'Voice agent forgets after each conversation',
       summaryVoiceComputer: ({ machine }) => `Voice machine: ${machine}`,
