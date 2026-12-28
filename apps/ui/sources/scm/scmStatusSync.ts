@@ -273,23 +273,31 @@ export class ScmStatusSync {
     // Source of the most recent project invalidation (a mutation refreshes even while suspended)
     private projectLastInvalidationSource = new Map<string, InvalidationSource>();
     // Page requests join the repository's existing refresh queue, including native invalidations.
-    private projectEntriesRequests = new Map<string, NonNullable<ScmStatusSnapshotRequest['entriesPage']>>();
+    private projectEntriesRequests = new Map<string, {
+        request: NonNullable<ScmStatusSnapshotRequest['entriesPage']>;
+        answered: boolean;
+    }>();
 
-    async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<void> {
+    async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<boolean> {
         const projectKey = this.workspaceProjectKey(scope);
         const snapshot = storage.getState().getWorkspaceScmSnapshot(scope);
-        if (!projectKey || !snapshot?.entriesPage || (path ? snapshot.entries.some(entry => entry.path === path)
-            : snapshot.entriesPage.nextCursor === null)) return;
+        if (!projectKey || !snapshot || snapshot.detail) return false;
+        if (path && snapshot.entries.some(entry => entry.path === path)) return true;
+        if (!snapshot.entriesPage || snapshot.entriesPage.nextCursor === null && !path) return true;
         const sync = this.getWorkspaceSync(scope);
-        // Simultaneous scrolling consumers share the pending page, rather than reading it twice.
-        if (this.projectEntriesRequests.has(projectKey)) {
+        const pending = this.projectEntriesRequests.get(projectKey);
+        // Share the queued answer when another consumer requested the same page.
+        if (pending) {
             await sync.awaitQueue();
-            if (path) await this.loadWorkspaceEntries(scope, limit, path);
-            return;
+            if (pending.request.path === path) return pending.answered;
+            return path ? await this.loadWorkspaceEntries(scope, limit, path) : false;
         }
-        this.projectEntriesRequests.set(projectKey, { limit, ...(path ? { path } : { cursor: snapshot.entriesPage.nextCursor! }) });
+        const entries = { request: { limit, ...(path ? { path } : { cursor: snapshot.entriesPage.nextCursor! }) }, answered: false };
+        this.projectEntriesRequests.set(projectKey, entries);
         sync.invalidateCoalesced({ rerunIfStarted: true });
         await sync.awaitQueue();
+        if (this.projectEntriesRequests.get(projectKey) === entries) this.projectEntriesRequests.delete(projectKey);
+        return entries.answered;
     }
 
     private projectEntriesPageSize(scope: WorkspaceScopeBase, projectKey: string): number | undefined {
@@ -404,7 +412,8 @@ export class ScmStatusSync {
         const requestedList = hasScmEntriesDemand({ kind: 'workspace', scope: demandScope }) || this.projectNeedsEntries(projectKey);
         const pageSize = this.projectEntriesPageSize(demandScope, projectKey);
         const previousPage = state.getWorkspaceScmSnapshot(scope);
-        const pendingPage = this.projectEntriesRequests.get(projectKey);
+        const pending = this.projectEntriesRequests.get(projectKey);
+        const pendingPage = pending?.request;
         const requestedPage: ScmStatusSnapshotRequest['entriesPage'] = requestedList && pageSize !== undefined
             ? source === 'unknown' && pendingPage && previousPage?.entriesPage && (pendingPage.path || pendingPage.cursor === previousPage.entriesPage.nextCursor)
                 ? pendingPage : { limit: Math.max(pageSize, previousPage?.entriesPage
@@ -490,6 +499,9 @@ export class ScmStatusSync {
                 state.updateWorkspaceScmSnapshotError(target, settledError);
             }
             for (const ref of refs.values()) state.updateSessionProjectScmSnapshotError(ref.sessionId, settledError, ref.serverId);
+            if (pending && requestedPage === pendingPage && !snapshot.detail && this.projectEntriesRequests.get(projectKey) === pending) {
+                pending.answered = true;
+            }
             const previousSignature = this.projectSnapshotSignature.get(activeKey)
                 ?? (previousSnapshot ? buildSnapshotSignature(previousSnapshot) : undefined);
             const signature = unchangedHeldList && previousSignature !== undefined
@@ -528,7 +540,7 @@ export class ScmStatusSync {
             reportScmStatusSyncError({ serverId: scope.serverId, error });
         } finally {
             if (recovering) projectManager.setWorkspaceScmRecoveryInFlight(scope, false);
-            if (pendingPage && this.projectEntriesRequests.get(projectKey) === pendingPage) this.projectEntriesRequests.delete(projectKey);
+            if (pending && this.projectEntriesRequests.get(projectKey) === pending) this.projectEntriesRequests.delete(projectKey);
             this.autoRefresh.reconcile(projectKey);
             if (activeKey !== projectKey) this.autoRefresh.reconcile(activeKey);
         }

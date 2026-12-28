@@ -210,7 +210,7 @@ const FILE_ROW_ENTRIES_PAGE_SIZE = 1;
 export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, path: string) {
     const snapshot = useWorkspaceScmSnapshot(scope, FILE_ROW_ENTRIES_PAGE_SIZE);
     const entry = React.useMemo(() => snapshot?.entries.find(row => row.path === path) ?? null, [path, snapshot]);
-    const complete = Boolean(snapshot && snapshot.entriesPage?.nextCursor == null);
+    const complete = Boolean(snapshot && !snapshot.detail && snapshot.entriesPage?.nextCursor == null);
     const workspaceKey = scope ? tryBuildWorkspaceCacheKey(scope) : null;
     const countsKey = snapshot ? JSON.stringify(snapshot.totals) : '';
     const requestKey = workspaceKey && snapshot && !complete ? `${workspaceKey}\n${path}\n${countsKey}` : null;
@@ -224,8 +224,8 @@ export function useWorkspaceScmFileSnapshot(scope: WorkspaceScopeBase | null, pa
         const current = scopeRef.current;
         if (!needsRow || !presented || !requestKey || !current) return;
         let live = true;
-        void scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE, path).finally(() => {
-            if (!live) return;
+        void scmStatusSync.loadWorkspaceEntries(current, FILE_ROW_ENTRIES_PAGE_SIZE, path).then(confirmed => {
+            if (!live || !confirmed) return;
             const rows = getStorage().getState().getWorkspaceScmSnapshot(current)?.entries;
             setAnswered({ key: requestKey, absent: !rows?.some(row => row.path === path) });
         });

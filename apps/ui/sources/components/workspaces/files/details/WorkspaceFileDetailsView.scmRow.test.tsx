@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -8,6 +8,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 installSessionFilesViewBoundaries({ platformOS: 'android' });
 await prepareSessionFilesViewTestkit();
+const { FilePageHeader } = await import('../file/FilePageHeader');
+const { t } = await import('@/text');
+const { scmStatusSync } = await import('@/scm/scmStatusSync');
 const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
@@ -21,12 +24,18 @@ const entries = Array.from({ length: totalFiles }, (_, index) => ({ ...entry, pa
 type StatusPayload = Readonly<{ detail?: string; entriesPage?: Readonly<{ limit: number; cursor?: number; path?: string }> }>;
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let statusReads: StatusPayload[];
+let failedPath: string | null;
+let refreshedPath: string | null;
+let beforeStatusResponse: (() => Promise<void>) | undefined;
 const scmPagingMachine = { operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } } satisfies Parameters<typeof createMachineFixture>[0];
 
 beforeEach(async () => {
     standardCleanup();
     statusReads = [];
+    failedPath = null;
+    refreshedPath = null;
+    beforeStatusResponse = undefined;
     const read = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test',
         serverIdentityId: 'srv_scm_row', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
         // The Machine row the Home serves on refresh carries the daemon's paging capability, as the stored fixture does.
@@ -41,18 +50,23 @@ beforeEach(async () => {
             if (parsed.pathname === '/v1/machines/m1') return Response.json({ machine: read.machine });
             return await read.handle(parsed, init) ?? new Response('{}', { status: 404 });
         },
-        rpc: (request) => {
+        rpc: async (request) => {
             if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
                 const input = (request.payload ?? {}) as StatusPayload;
                 statusReads.push(input);
+                await beforeStatusResponse?.();
                 const base = fileViewSnapshot({ entries: [] });
                 const totals = { ...base.totals, pendingFiles: totalFiles, pendingAdded: totalFiles, pendingRemoved: totalFiles };
                 const summary = { changedFiles: totalFiles, includedAdded: 0, includedRemoved: 0, pendingAdded: totalFiles, pendingRemoved: totalFiles };
                 if (input.detail) return { success: true, snapshot: { ...base, totals, summary, detail: input.detail } };
                 const page = input.entriesPage;
+                if (page?.path && page.path === failedPath) {
+                    return { success: false, errorCode: 'COMMAND_TIMEOUT', error: 'Snapshot timed out' };
+                }
                 const cursor = page?.cursor ?? 0;
-                const rows = page?.path ? entries.filter(row => row.path === page.path)
-                    : page ? entries.slice(cursor, cursor + page.limit) : entries;
+                const visibleEntries = refreshedPath ? [{ ...entry, path: refreshedPath }, ...entries.slice(1)] : entries;
+                const rows = page?.path ? visibleEntries.filter(row => row.path === page.path)
+                    : page ? visibleEntries.slice(cursor, cursor + page.limit) : visibleEntries;
                 return { success: true, snapshot: { ...base, entries: rows, totals, summary,
                     ...(page ? { entriesPage: { totalFiles, nextCursor: !page.path && cursor + page.limit < totalFiles ? cursor + page.limit : null } } : {}) } };
             }
@@ -90,5 +104,62 @@ it('asks once for an unchanged file\'s row and settles', async () => {
         await flushHookEffects({ cycles: 30 });
         expect(statusReads.filter(read => read.entriesPage?.path === filePath)).toHaveLength(1);
         expect(statusReads.filter(read => !read.detail && !read.entriesPage)).toHaveLength(0);
+        expect(screen.findByType(FilePageHeader).props.summaryFacts).toContain(t('detailsSurface.file.noChanges'));
     } finally { await screen.unmount(); }
+});
+
+it('keeps No changes hidden after a failed lookup and accepts a same-count checkout refresh', async () => {
+    const filePath = 'src/recovering.ts';
+    failedPath = filePath;
+    const screen = await fixture.render(render(filePath));
+    try {
+        await vi.waitFor(() => expect(statusReads.some(read => read.entriesPage?.path === filePath)).toBe(true));
+        await flushHookEffects({ cycles: 30 });
+        const facts = () => (screen.findByType(FilePageHeader).props.summaryFacts ?? []) as readonly string[];
+        expect(facts()).toContain(t('detailsSurface.file.lines', { count: 1 }));
+        expect(facts()).not.toContain(t('detailsSurface.file.noChanges'));
+        expect(statusReads.filter(read => read.entriesPage?.path === filePath)).toHaveLength(1);
+        failedPath = null;
+        refreshedPath = filePath;
+        await scmStatusSync.invalidateFromUserAndAwait(fixture.scope);
+        await vi.waitFor(() => expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entries)
+            .toContainEqual(expect.objectContaining({ path: filePath })));
+        expect(facts()).not.toContain(t('detailsSurface.file.noChanges'));
+    } finally { await screen.unmount(); }
+});
+
+it('keeps No changes hidden when a checkout refresh supersedes a queued file lookup', async () => {
+    const filePath = 'src/superseded.ts';
+    const held = fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)!;
+    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, {
+        ...held, detail: undefined, entries: entries.slice(0, 1),
+        entriesPage: { totalFiles, nextCursor: 1 },
+        totals: { ...held.totals, pendingFiles: totalFiles, pendingAdded: totalFiles, pendingRemoved: totalFiles },
+    });
+    const firstRead = createDeferred<void>();
+    const finishFirstRead = createDeferred<void>();
+    beforeStatusResponse = () => {
+        beforeStatusResponse = undefined;
+        firstRead.resolve();
+        return finishFirstRead.promise;
+    };
+    const refreshing = scmStatusSync.invalidateFromUserAndAwait(fixture.scope);
+    await firstRead.promise;
+    const screen = await fixture.render(render(filePath));
+    try {
+        await flushHookEffects({ cycles: 30 });
+        expect(scmStatusSync.getSync(fixture.session.id, fixture.scope.serverId)).toBe(scmStatusSync.getWorkspaceSync(fixture.scope));
+        scmStatusSync.invalidateFromMutation(fixture.session.id, fixture.scope.serverId);
+        finishFirstRead.resolve();
+        await refreshing;
+        await flushHookEffects({ cycles: 30 });
+
+        expect(statusReads.filter(read => read.entriesPage?.path === filePath)).toHaveLength(0);
+        const facts = screen.findByType(FilePageHeader).props.summaryFacts;
+        expect(facts).toContain(t('detailsSurface.file.lines', { count: 1 }));
+        expect(facts).not.toContain(t('detailsSurface.file.noChanges'));
+    } finally {
+        finishFirstRead.resolve();
+        await screen.unmount();
+    }
 });
