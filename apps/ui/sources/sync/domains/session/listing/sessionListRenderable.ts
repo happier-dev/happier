@@ -408,10 +408,12 @@ export function areResponsibleAccountSummariesEqual(
     if (previous == null || next == null) return previous === next;
     return previous.kind === next.kind
         && previous.accountId === next.accountId
+        && previous.name === next.name
         && previous.firstName === next.firstName
         && previous.lastName === next.lastName
         && previous.username === next.username
-        && previous.avatarUrl === next.avatarUrl;
+        && previous.avatarUrl === next.avatarUrl
+        && previous.supporter === next.supporter;
 }
 
 type SessionUnreadMetadata = Readonly<{
