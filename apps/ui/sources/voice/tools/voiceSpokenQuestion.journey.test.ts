@@ -12,6 +12,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { createOpenAiHostTextPlayback, type VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
@@ -45,6 +46,7 @@ const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGloba
 const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
 const { createSdkHandleConnection } = await import('../runtime/connection/VoiceRealtimeConnection');
 const { createOpenAiRealtimeProtocolAdapter } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+const { readSpokenApprovalQuestion } = await import('../context/spokenApprovalQuestion');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { createDefaultActionExecutor, executeDefaultActionInCapturedAccount } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -480,6 +482,30 @@ describe('What Voice asks aloud before it does something', () => {
         const asked = await call.calls('sendSessionMessage', { sessionId: SESSION, message: 'Ship it', reply: 'none' });
         for (const fact of ['Blue notes', 'Ship it']) expect(asked.summary).toContain(fact);
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
+    });
+
+    it('names both Sessions when reading a saved Send approval aloud', async () => {
+        const returnSessionId = 'c7825641-f4c1-4094-aa7d-ef3163c8bff6';
+        const privacy = { ...settingsDefaults.voice.privacy, shareSessionSummary: true, shareDeviceInventory: true };
+        await begin(privacy);
+        const destination = storage.getState().sessions[SESSION];
+        storage.setState(state => ({ ...state, sessions: { ...state.sessions,
+            [returnSessionId]: { ...destination, id: returnSessionId, metadata: {
+                ...destination.metadata!, summary: { text: 'Morning review', updatedAt: 1 },
+            } },
+        } }));
+        const account = await captureLazyActionAccountContext(call.serverId);
+        try {
+            const input = { sessionId: SESSION, message: 'What is your status?', reply: 'return' };
+            const artifactId = '8743107f-75d2-47a3-847c-39959b805e29';
+            const request = ApprovalRequestSchema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'voice' }, requestedSurface: 'voice', actionId: 'session.message.send',
+                actionArgs: { ...input, returnToSessionId: returnSessionId }, summary: 'Send a message to a Session' });
+            await account.createArtifactDocument({ artifactId, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) });
+            const { full } = await readSpokenApprovalQuestion({ artifactId, account, input, prefs: privacy });
+            for (const fact of ['Blue notes', 'Morning review', input.message]) expect(full).toContain(fact);
+            for (const id of [SESSION, returnSessionId]) expect(full).not.toContain(id);
+        } finally { account.dispose(); }
     });
 
     it('executes the same request on a yes spoken while the question is playing', async () => {

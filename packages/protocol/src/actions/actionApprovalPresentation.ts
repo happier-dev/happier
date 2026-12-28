@@ -368,7 +368,7 @@ export type ApprovalActionReference =
 // These are declared Action field keys, not a guess from an opaque value or suffix.
 const SESSION_REFERENCE_KEYS = new Set([
   'sessionId', 'managerSessionId', 'expectedManagerSessionId', 'leadSessionId', 'expectedLeadSessionId',
-  'sourceSessionId', 'targetSessionId',
+  'sourceSessionId', 'targetSessionId', 'returnToSessionId',
   'underSessionId', 'parentSessionId', 'originSessionId',
 ]);
 

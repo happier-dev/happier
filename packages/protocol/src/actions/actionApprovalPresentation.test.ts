@@ -32,6 +32,20 @@ import { computeActionReviewDigestV1 } from './decisionAuthority.js';
 import { describeScmWorktreeRemoveApprovalSummary } from './specs/scmApprovalPresentation.js';
 
 describe('approval field presentation', () => {
+  it('resolves both Session names in the approval for a Voice message whose answer comes back later', () => {
+    const sessionId = '8e16da50-0c75-4782-b5cb-79544c18da2b';
+    const returnToSessionId = 'ab8f1fb4-6968-4944-8078-438e04e27ec8';
+    const { rows } = describeApprovalActionFields({
+      actionId: 'session.message.send',
+      actionArgs: { sessionId, returnToSessionId, reply: 'return', message: 'Give a one-sentence status update.' },
+      status: 'open',
+    });
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'sessionId', reference: { kind: 'session', id: sessionId } }),
+      expect.objectContaining({ path: 'returnToSessionId', reference: { kind: 'session', id: returnToSessionId } }),
+    ]));
+  });
+
   it('describes a transport-projected Workflow definition, whose block records carry no prototype', () => {
     // The composer sends the projected request, so every nested record is prototype-free.
     const definition = projectNativeJsonValueForTransport(getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition);

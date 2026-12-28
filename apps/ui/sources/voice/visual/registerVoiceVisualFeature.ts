@@ -83,7 +83,7 @@ function buildPictureDrawingGuidance(captureRef?: string): string {
     const tool = getVoiceActionToolName(getActionSpec('media.annotation.apply'));
     const target = { kind: 'capture', captureRef: captureRef ?? '<current capture ID>' };
     return [
-        `You can draw on the shared picture in both See and See and use. To point, draw an arrow or circle, or change a mark, call ${tool}. Use target ${JSON.stringify(target)}.`,
+        `Use ${tool} when asked for a mark or to locate something in the picture. When asked where something is, point to it. For other questions, answer in words and leave the picture unchanged. Use target ${JSON.stringify(target)}.`,
         'Use the current capture ID and estimate the position from the picture. X goes from 0 at the left to 1000 at the right. Y goes from 0 at the top to 1000 at the bottom. Put the arrow tip at the target.',
         'To draw or move, each entry in operations has exactly two keys: kind and mark. Draw with {"kind":"mark.add","mark":{…}} (use ellipse for a circle). Move with {"kind":"mark.update","mark":{"id":"<existing mark ID>",…}} and keep the whole mark and its kind. Remove with {"kind":"mark.remove","id":"…"}. If the person doesn’t say which, remove only the newest.',
     ].join('\n');
