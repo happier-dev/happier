@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 import type {
     DiscussionCreateResultV1,
@@ -207,10 +208,16 @@ it('carries a mode refusal and retires the stale Discussion key while preserving
     expect(thread.messages).toBe(before);
 });
 
-it.each(['shown', 'covered'] as const)('reads only exact reaction targets in My work when %s, and refreshes the list on a mixed append', async visibility => {
+it.each(['shown', 'covered', 'thread closed'] as const)('reads only exact reaction targets in My work when %s, and refreshes the list on a mixed append', async visibility => {
     const id = 'discussion-a';
     const requests: string[] = [];
     const rows = [1, 2].map(seq => storedMessage(id, seq));
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const reactionFact = (targetId: string) => {
+        const identity = { targetKind: 'discussion_message', targetId, actorId: scope.accountId } as const;
+        return { ...identity, equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+            encryptedPayload: { t: 'plain', v: reaction } } as const;
+    };
     const myWork = { scope: 'myWork' } as const;
     const listReads = () => requests.filter(path => path.includes('scope=myWork'));
     const readSummary = () => ({ ...storedSummary(id), messageSeq: rows.length, unreadCount: rows.length });
@@ -223,29 +230,39 @@ it.each(['shown', 'covered'] as const)('reads only exact reaction targets in My 
             expect(JSON.parse(String(init?.body))).toEqual({ messages: rows.map(row => ({ discussionId: id, messageId: row.id })) });
             return response({ discussions: [{ discussionId: id, titleContent,
                 keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
-                messages: rows.map(row => ({ ...row, reactions: [] })) }] });
+                messages: rows.map(row => ({ ...row, reactions: row.seq === 2 ? [reactionFact(row.id)] : [] })) }] });
         }
         if (path === `/v1/discussions/${id}`) return response({ discussion: readSummary() });
-        return response({ messages: rows, hasMoreOlder: false, messageSeq: rows.length });
+        const incremental = path.includes('afterSeq=2');
+        return response({ messages: incremental ? rows.slice(2) : rows.map(row =>
+            row.seq === 1 ? { ...row, reactions: [reactionFact(row.id)] } : row),
+        hasMoreOlder: false, messageSeq: rows.length });
     }) });
-    const unmount = repository.mount({ discussionId: id });
+    let unmount = repository.mount({ discussionId: id });
     let leaveMyWork = repository.mount(myWork);
     try {
         await repository.refreshList('active', undefined, myWork);
         expect(listReads()).toHaveLength(1);
         if (visibility === 'covered') leaveMyWork();
         await repository.refreshDiscussion(id);
-        expect(repository.getSnapshot().threads[id]?.messages).toHaveLength(2);
+        const reactionCounts = () => repository.getSnapshot().threads[id]?.messages.map(row => row.reactions?.length ?? 0);
+        expect(reactionCounts()).toEqual([1, 0]);
+        if (visibility === 'thread closed') unmount();
         requests.length = 0;
         publishMountedDiscussionChanges({ ...scope, afterCursor: 1, changes: [{
             cursor: 3, kind: 'discussion', entityId: id, changedAt: 3,
             hint: { v: 1, discussions: true, changes: { resource: true },
                 messageChanges: { latestSeq: 2, previous: [{ cursor: 2, seq: 1 }], previousResourceCursor: 1 } },
         }] });
-        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.map(row => row.reactions)).toEqual([[], []]));
+        await vi.waitFor(() => expect(reactionCounts()).toEqual([0, 1]));
         if (visibility === 'covered') leaveMyWork = repository.mount(myWork);
         await flushHookEffects();
         expect(requests).toEqual(['/v1/discussions/messages/read']);
+        if (visibility === 'thread closed') {
+            unmount = repository.mount({ discussionId: id });
+            await repository.refreshDiscussion(id);
+            expect(reactionCounts()).toEqual([0, 1]);
+        }
 
         rows.push(storedMessage(id, 3));
         publishMountedDiscussionChanges({ ...scope, afterCursor: 3, changes: [{

@@ -1793,7 +1793,7 @@ export function createDiscussionRepository(options: Readonly<{
                 notifySummaryObservers(discussionId, [...changed.seqs]);
             }
             if (changed?.exactOnly && !docSourceChanged) {
-                if (thread && mountedThreads.has(discussionId)) work.push(
+                if (thread) work.push(
                     readRetainedMessageBatch(discussionId, thread.messages.filter(row => changed.seqs.has(row.seq))));
                 continue;
             }
