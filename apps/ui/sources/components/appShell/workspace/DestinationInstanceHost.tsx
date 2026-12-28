@@ -4,7 +4,7 @@ import { useGlobalSearchParams, useLocalSearchParams, usePathname, useRouter } f
 import { resolveHref } from 'expo-router/build/link/href';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute, useWorkspaceFocusedRouteSelector, useWorkspaceRouterOperations, type WorkspaceFocusedRoute, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
+import { useHasWorkspaceRouteParams, useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceRouteParamsSelector, useWorkspaceRouterOperations, type WorkspaceNavigationContextValue, type WorkspaceRouteParams } from './WorkspaceNavigationContext';
 import { sameDestinationRef } from './workspaceState';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import { qualifyPaneScopeId } from '@/components/appShell/panes/paneScopeIdentity';
@@ -369,33 +369,29 @@ export function useDestinationGlobalParams<T extends Record<string, string | str
     const hostedParams = useDestinationInstance(selectDestinationParams, sameValue);
     // A hosted body's own params: the focused route is another tab's fact (see useDestinationPathname).
     if (hostedParams) return hostedParams as T;
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const focused = useWorkspaceFocusedRoute();
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = focused ? null : useGlobalSearchParams();
-    if (focused) return focused.target.params as T;
-    return params as T;
+    return useShellRouteParams(selectAllWorkspaceRouteParams) as T;
 }
+const selectAllWorkspaceRouteParams = (params: WorkspaceRouteParams) => params;
 
-type DestinationRouteParams = Readonly<Record<string, string | string[] | undefined>>;
 /**
  * A selected fact of the params `useDestinationGlobalParams` returns. A hosted body selects its own tab's
- * params; a shell reader selects the focused tab's, rendering only when its selection changes. `select`
+ * params; a shell reader selects the current route's, rendering only when its selection changes. `select`
  * must keep its identity (a module-level function).
  */
-export function useDestinationGlobalParamsSelector<T>(select: (params: DestinationRouteParams) => T): T {
+export function useDestinationGlobalParamsSelector<T>(select: (params: WorkspaceRouteParams) => T): T {
     const hosted = useHasDestinationRoute();
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- a mounted body keeps its route owner.
     if (hosted) return useDestinationParamsSelector(select);
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const focused = useWorkspaceFocusedRouteSelector(React.useCallback((route: WorkspaceFocusedRoute | null) =>
-        route ? select(route.target.params) : NO_FOCUSED_SELECTION, [select]));
-    // Without a focused tab Expo's route is current (no workspace leads it); it moves only on Expo navigation.
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is stable for this mounted body.
-    const params = focused === NO_FOCUSED_SELECTION ? useGlobalSearchParams() : null;
-    return focused === NO_FOCUSED_SELECTION ? select(params!) : focused as T;
+    return useShellRouteParams(select);
 }
-const NO_FOCUSED_SELECTION: unique symbol = Symbol('no focused route');
+
+function useShellRouteParams<T>(select: (params: WorkspaceRouteParams) => T): T {
+    const workspaceOwnsParams = useHasWorkspaceRouteParams();
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- the provider stays mounted across tab focus changes.
+    if (workspaceOwnsParams) return useWorkspaceRouteParamsSelector(select);
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- an Expo reader stays outside the workspace provider.
+    return select(useGlobalSearchParams());
+}
 
 export function useDestinationPathname(): string {
     const hostedPathname = useDestinationInstance(selectDestinationPathname, sameValue);

@@ -22,9 +22,11 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+const subscribeRouterPathname = () => () => {};
+const readRouterPathname = () => route.pathname;
 vi.mock('expo-router', async () => ({
     ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
-    usePathname: () => route.pathname,
+    usePathname: () => React.useSyncExternalStore(subscribeRouterPathname, readRouterPathname, readRouterPathname),
     useSegments: () => ['(app)', ...route.pathname.split('/').filter(Boolean)],
     useLocalSearchParams: () => ({}),
 }));
@@ -55,8 +57,8 @@ const { ActivityPersonalSessionMembershipProvider } = await import('@/activity/s
 const { UpdatesSummaryProvider } = await import('@/updates/useUpdatesSummary');
 const { NewSessionDockedHost } = await import('@/components/sessions/new/components/NewSessionDockedHost');
 const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/setup/TeamSetupPlanProvider');
-const { useOptionalWorkspaceNavigation } = await import('./WorkspaceNavigationContext');
-const { DestinationInstanceHost } = await import('./DestinationInstanceHost');
+const { useOptionalWorkspaceNavigation, useWorkspaceFocusedPathname, useWorkspaceFocusedRoute } = await import('./WorkspaceNavigationContext');
+const { DestinationInstanceHost, useDestinationPathname } = await import('./DestinationInstanceHost');
 const { WorkspaceDestinationBody } = await import('./WorkspaceDestinationBody');
 const { useLaunchDestinationBodyMounted, useLaunchUsable, whenLaunchUsable } = await import('@/boot/launchCurtain');
 const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
@@ -137,7 +139,7 @@ function SignedInShell(props: Readonly<{ credentials: Credentials }>) {
                     <NewSessionShellHostProvider><MainAppTabStateProvider><CurrentUiContextProvider><BotsRosterRuntimeProvider>
                         <CommandPaletteProvider>
                             <NewSessionDockedHost enabled><UpdatesSummaryProvider enabled>
-                                <ActivityOwner><SidebarNavigator /><FocusedDestination /></ActivityOwner>
+                                <ActivityOwner><ShellPathnameProbe /><SidebarNavigator /><FocusedDestination /></ActivityOwner>
                             </UpdatesSummaryProvider></NewSessionDockedHost>
                         </CommandPaletteProvider>
                     </BotsRosterRuntimeProvider></CurrentUiContextProvider></MainAppTabStateProvider></NewSessionShellHostProvider>
@@ -145,6 +147,14 @@ function SignedInShell(props: Readonly<{ credentials: Credentials }>) {
             </AuthenticatedTeamSetupPlanProvider></ConcurrentSessionCacheRuntime></AppPaneModalProvider>
         </AppShellPluginUiProjectionProvider>
     </AuthProvider>;
+}
+
+function ShellPathnameProbe() {
+    const workspacePathname = useWorkspaceFocusedPathname();
+    const focused = useWorkspaceFocusedRoute() !== null;
+    const pathname = useDestinationPathname();
+    const instance = React.useRef({});
+    return React.createElement('ShellPathnameProbe', { workspacePathname, focused, pathname, instance: instance.current });
 }
 
 function LaunchBodyProbe(props: Readonly<{ pathname: string }>) {
@@ -173,6 +183,7 @@ async function coldShellLaunch(pathname: string) {
         secret: Buffer.alloc(32, 7).toString('base64url'), custody: 'historical' as const };
     // The root layout mounts the signed-in shell with the boot credentials, before Sync restores their Account.
     const screen = await renderScreen(<><SignedInShell credentials={credentials} /><LaunchBodyProbe pathname={pathname} /></>);
+    const initialShellPath = screen.root.findByType('ShellPathnameProbe').props;
     const restored = await restoreServerAccountForTest({
         serverUrl: `https://shell-launch-reads-${homes}.example.test`, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary,
@@ -204,7 +215,7 @@ async function coldShellLaunch(pathname: string) {
         await launch.paint();
         await new Promise(resolve => setTimeout(resolve, 10));
     }
-    return { paths, screen };
+    return { paths, screen, initialShellPath };
 }
 
 describe('a cold desktop launch of a destination beside the shell', () => {
@@ -229,7 +240,11 @@ describe('a cold desktop launch of a destination beside the shell', () => {
     });
 
     it('reads them once the destination is usable', async () => {
-        const { paths } = await coldShellLaunch('/settings/account');
+        const { paths, screen, initialShellPath } = await coldShellLaunch('/settings/account');
+        expect(initialShellPath).toMatchObject({ focused: false, workspacePathname: '/settings/account', pathname: '/settings/account' });
+        const settledShellPath = screen.root.findByType('ShellPathnameProbe').props;
+        expect(settledShellPath).toMatchObject({ focused: true, workspacePathname: '/settings/account', pathname: '/settings/account' });
+        expect(settledShellPath.instance).toBe(initialShellPath.instance);
         expect(readDeferredReads(paths)).toEqual(NONE);
         launch.releaseShell();
         await launch.paint();

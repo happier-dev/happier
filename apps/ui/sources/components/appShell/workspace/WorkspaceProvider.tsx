@@ -1011,7 +1011,7 @@ export function WorkspaceProvider(props: Readonly<{
     hostsActiveRoute.current = navigation.active;
     const content = <><WorkspaceWindowTitle />{typeof props.children === 'function' ? props.children(navigation) : props.children}</>;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
-        <WorkspaceNavigationProvider value={navigation} routePathname={pathname} destinationTitles={destinationTitles}>
+        <WorkspaceNavigationProvider value={navigation} routePathname={pathname} routeParams={params} destinationTitles={destinationTitles}>
             {props.appWindow ? <AppWindowCurrentRouteLocation>{content}</AppWindowCurrentRouteLocation>
                 : <CurrentRouteLocationProvider value={currentRouteLocation}>{content}</CurrentRouteLocationProvider>}
         </WorkspaceNavigationProvider>
