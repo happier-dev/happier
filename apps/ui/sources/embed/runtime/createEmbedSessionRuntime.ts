@@ -1,4 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveEffectiveApiTokenModelRefV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     type AccountApiTokenSelfV1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { type ProviderBoundModelRef,
@@ -158,18 +160,21 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     draftInput: { agentTarget, executionTarget: { machineId: binding.machineId } },
                 }, { surface: 'ui', serverId: input.endpointUrl, signal: controller.signal });
                 if (!current(target) || scope !== admittedScope) { controller.abort(); return; }
-                if (!resolved.ok) throw new Error('credential_unavailable');
-                // The owning Action supplies the catalog; the grant narrows it but cannot create
-                // a model row or turn a Provider-bound reference into a native one.
+                if (!resolved.ok) {
+                    const fixedModel = self.grant.models?.length === 1
+                        && resolveEffectiveApiTokenModelRefV1(self.grant, undefined, binding.agentTargetKey) !== null;
+                    if (resolved.errorCode !== 'target_unavailable' || !fixedModel) throw createActionExecuteFailureError(resolved);
+                }
+                // A fixed model is still applied when spawning. Only the Action can provide picker rows.
                 const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
-                const catalog = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(resolved.result);
-                const nativeModels = catalog.modelCatalog?.nativeModels ?? catalog.options.flatMap((option) =>
+                const catalog = resolved.ok ? PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(resolved.result) : null;
+                const nativeModels = catalog?.modelCatalog?.nativeModels ?? catalog?.options.flatMap((option) =>
                     typeof option.value === 'string' && !option.disabled ? [{
                         value: option.value, label: option.label, description: option.description,
-                    }] : []);
+                    }] : []) ?? [];
                 const modelCatalog = {
                     nativeModels: nativeModels.map((option) => ({ ...option, description: option.description ?? '' })),
-                    providerProjection: catalog.modelCatalog?.providerProjection ?? null,
+                    providerProjection: catalog?.modelCatalog?.providerProjection ?? null,
                 };
                 creationModels = self.grant.models;
                 const draftScope = { serverId: input.endpointUrl, accountId: self.accountId };

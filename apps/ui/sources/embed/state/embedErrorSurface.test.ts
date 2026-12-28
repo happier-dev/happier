@@ -7,6 +7,8 @@ describe('embed error surfaces', () => {
     it('gives every refusal a designed state, keeping the code for Details only', () => {
         const presentation = {
             origin_not_allowed: { kind: 'denied', iconName: 'globe', titleKey: 'embed.errors.originNotAllowed', reasonKey: 'embed.errors.originNotAllowedReason' },
+            client_required: { kind: 'unavailable', iconName: 'chat-circle', titleKey: 'embed.errors.unavailable', reasonKey: null },
+            target_unavailable: { kind: 'unavailable', iconName: 'chat-circle', titleKey: 'embed.errors.unavailable', reasonKey: null },
             credential_rejected: { kind: 'unavailable', iconName: 'chat-circle', titleKey: 'embed.errors.unavailable', reasonKey: null },
             session_not_found: { kind: 'unavailable', iconName: 'chat-circle', titleKey: 'embed.errors.unavailable', reasonKey: null },
             session_key_unavailable: { kind: 'unavailable', iconName: 'lock', titleKey: 'embed.errors.encrypted', reasonKey: null },

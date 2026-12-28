@@ -28,6 +28,8 @@ export function resolveEmbedErrorSurface(code: EmbedSurfaceErrorCode): EmbedErro
             return null;
         case 'origin_not_allowed':
             return { kind: 'denied', titleKey: 'embed.errors.originNotAllowed', reasonKey: 'embed.errors.originNotAllowedReason', iconName: 'globe', diagnosticCode: code };
+        case 'client_required':
+        case 'target_unavailable':
         case 'credential_rejected':
         case 'session_not_found':
             return { kind: 'unavailable', titleKey: 'embed.errors.unavailable', reasonKey: null, iconName: 'chat-circle', diagnosticCode: code };
